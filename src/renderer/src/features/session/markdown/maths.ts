@@ -189,8 +189,8 @@ export function replyMath(this: { data(): object }) {
   })
 }
 
-// A `\[` that starts a line, after any quote markers and a list item's marker.
-const OPEN = /^((?:[ \t]*>)*[ \t]*)((?:[-*+]|\d{1,9}[.)])[ \t]+)?\\\[/
+// A line-leading `\[^label]` escapes a footnote. Keep it out of the live math repair.
+const OPEN = /^((?:[ \t]*>)*[ \t]*)((?:[-*+]|\d{1,9}[.)])[ \t]+)?\\\[(?!\^[^\]\s]+\])/
 const LIST_ITEM = /^(?:[ \t]*>)*[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/
 const ONLY_PREFIX = /^(?:[ \t]*>)*[ \t]*$/
 const CLOSE = '\\]'

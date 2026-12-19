@@ -460,8 +460,7 @@ export function useRenderedChunks(
 
 /**
  * Whether the chunk at `index` of `count` renders: near the view, or held, or the tail while the
- * text is written. A text cut back to one chunk, as a footnote makes it, renders it whatever was
- * hidden.
+ * text is written. A text edited back to one chunk renders it whatever was hidden.
  */
 export function isRendered(view: View, index: number, count: number, live: boolean): boolean {
   return count === 1 || (live && index >= count - 1) || !view.hidden.has(index)

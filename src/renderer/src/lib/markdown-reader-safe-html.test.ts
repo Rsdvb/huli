@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { describe, expect, it } from 'vitest'
 import type { MediaGrant } from '@shared/media'
 import { previewImagePath } from '@renderer/features/files/file-refs'
@@ -12,6 +13,17 @@ import {
   resolveMarkdownAnchor,
   safeAnchorHref,
 } from '@renderer/features/files/markdown-reader-safe-html'
+import {
+  localContent,
+  referenceContext,
+  renderInput,
+} from '@renderer/features/session/markdown/references'
+import {
+  splitIntoChunks,
+  hasFootnoteDefinition,
+  parseMarkdownBlocks,
+  type Chunks,
+} from '@renderer/features/session/markdown/chunks'
 import { DocumentCodec } from '@renderer/viewers/document/markdown-doc'
 
 const codec = new DocumentCodec()
@@ -654,5 +666,165 @@ describe('Markdown 只读预览器安全白名单 HTMLBlock 净化与渲染 (#47
     const editDoc = codec.schema.nodeFromJSON(readEdit.content)
     const base = codec.base(readEdit, editDoc)
     expect(codec.write(editDoc, base).text).toBe(readme)
+  })
+})
+
+// Exercise the exact GFM parser and HAST converter installed with Streamdown, without a DOM.
+const fromStreamdown = createRequire(import.meta.resolve('streamdown'))
+const gfm = fromStreamdown('unified')
+  .unified()
+  .use(fromStreamdown('remark-parse').default)
+  .use(fromStreamdown('remark-gfm').default)
+  .use(fromStreamdown('remark-rehype').default)
+
+function parsed(source: string, scope: ReturnType<typeof renderInput>['scope'] = null) {
+  const tree = gfm.runSync(gfm.parse(source))
+  if (scope) localContent(scope)(tree)
+  return tree.children.filter((node: { type: string }) => node.type !== 'text')
+}
+
+function compareWithWhole(split: Chunks) {
+  const actual = [...split.settled, split.tail].flatMap((text, index) => {
+    const last = index === split.settled.length
+    const { prefix, suffix } = referenceContext(split.references, index, text, last)
+    const { source, scope } = renderInput(text, prefix, suffix, last)
+    return scope
+      ? parsed(source, scope)
+      : parseMarkdownBlocks(source).flatMap((block) => parsed(block))
+  })
+  const normalize = (tree: unknown) =>
+    JSON.stringify(tree, (key, value) => (key === 'position' ? undefined : value))
+  const expected = parsed(split.markdown)
+  expect(actual).toHaveLength(expected.length)
+  actual.forEach((node, i) => expect(normalize(node), 'block ' + i).toBe(normalize(expected[i])))
+}
+
+describe('streaming Markdown reference boundaries', () => {
+  const prose = ('An ordinary paragraph. '.repeat(10) + '\n\n').repeat(48)
+
+  it('keeps the immutable prefix when a definition arrives late', () => {
+    const text = '[open][doc] and note[^n]\n\n' + prose
+    const before = splitIntoChunks(text, true)
+    const delta = '[doc]: https://example.org\n\n[^n]: a note\n\n'
+    const after = splitIntoChunks(text + delta, true, before, delta)
+    compareWithWhole(after)
+    expect(before.settled.length).toBeGreaterThan(1)
+    expect(after.settled.slice(0, before.settled.length)).toEqual(before.settled)
+  })
+
+  it('keeps the first URL, titles, images, shortcuts and case-folded references', () => {
+    const text =
+      '[Doc]: <https://example.org/first>\n  "A title"\n\n' +
+      prose +
+      '[label][DOc] ![image][doc] [doc][] [Doc]\n\n' +
+      prose +
+      '[doc]: https://example.org/ignored\n\n'
+    compareWithWhole(splitIntoChunks(text, false))
+  })
+
+  it('numbers by first use across chunks with one footer, nested links and repeated backrefs', () => {
+    const text =
+      'First[^b] then [^a] and `[^c]`.\n\n' +
+      prose +
+      '[^a]: alpha with [URL][target]\n\n    second **paragraph**\n\n' +
+      '[^c]: third\n\nAgain[^b].\n\n' +
+      prose +
+      'Later[^c].\n\n[^b]: bravo\n\n[target]: https://example.org\n\n' +
+      prose
+    const split = splitIntoChunks(text, true)
+    compareWithWhole(split)
+    compareWithWhole(splitIntoChunks(text, false, split))
+  })
+
+  it('ignores fenced, nested, indented and inline examples including different fence lengths', () => {
+    const fake =
+      [
+        '````md\n```\n[^x]: fake\n[doc]: /wrong\n```\n````',
+        '> ~~~~md\n> ~~~\n> [^x]: no\n> ~~~~',
+        '- ```md\n  [^x]: no\n  ```',
+        'Outside the list.',
+        '    [^x]: code',
+        '`[^x]: no`',
+      ].join('\n\n') + '\n\n'
+    expect(hasFootnoteDefinition(fake)).toBe(false)
+    const text =
+      fake +
+      prose +
+      'Go [here][doc][^x].\n\n' +
+      prose +
+      '[doc]: https://example.org\n\n[^x]: real\n\n'
+    const split = splitIntoChunks(text, false)
+    expect(split.references.entries[0]?.index).toBeGreaterThan(0)
+    compareWithWhole(split)
+  })
+
+  it('allows real definitions in containers after a nested fence', () => {
+    const text =
+      'Call[^x] [label][doc]\n\n' +
+      prose +
+      '- ```md\n  [^x]: no\n  ```\n\n    [^x]: yes\n\n> [doc]: /inside\n\n' +
+      prose
+    compareWithWhole(splitIntoChunks(text, false))
+  })
+
+  it('keeps CRLF, literal mask characters and continuation paragraphs across cuts', () => {
+    const text = (
+      'Read[^x] [link][y] [\uE000 ]\uE001\n\n' +
+      prose +
+      '[^x]: ' +
+      'body '.repeat(620) +
+      '\n\n    more text\n\n[y]: https://example.org\n\n' +
+      prose
+    ).replaceAll('\n', '\r\n')
+    const split = splitIntoChunks(text, true)
+    expect(split.settled.join('') + split.tail).toBe(text)
+    compareWithWhole(split)
+  })
+
+  it('invalidates definitions on tail replacement and discards the index on a prefix edit', () => {
+    const prefix = 'Read [doc][^a]\n\n' + prose
+    const old = splitIntoChunks(prefix + '[doc]: /old\n\n[^a]: old', true)
+    const next = splitIntoChunks(prefix + '[doc]: /new\n\n[^a]: new', true, old)
+    compareWithWhole(next)
+    compareWithWhole(splitIntoChunks(prefix, true, next))
+    const reset = splitIntoChunks('Start again.\n\n' + prose, false, next)
+    expect(reset.references.entries).toEqual([])
+    compareWithWhole(reset)
+  })
+
+  it('keeps dense repeated calls compact without changing GFM numbering or escaping', () => {
+    const text =
+      ('long sentence '.repeat(12) + '[^a] and [^b].\n\n').repeat(64) +
+      '\\[^a] `[^b]`\n\n[^a]: first\n\n[^b]: second\n\n'
+    const split = splitIntoChunks(text, true)
+    expect(split.references.preceding.length).toBeLessThan(text.length / 5)
+    compareWithWhole(split)
+  })
+
+  it('handles definitions streamed one character at a time and a live open fence', () => {
+    let text = '[go][d] [^1]\n\n' + prose + '[d]: /one\n\n'
+    let split = splitIntoChunks(text, true)
+    for (const delta of '[^1]: details\n\n```md\n[^2]: fake\n') {
+      text += delta
+      split = splitIntoChunks(text, true, split, delta)
+      compareWithWhole(split)
+    }
+  })
+
+  it('only revisits a bounded tail on a 500 KiB stream with early definitions', () => {
+    let text = 'Go [here][doc][^x].\n\n[doc]: https://example.org\n\n[^x]: real\n\n'
+    let split = splitIntoChunks(text, true)
+    const delta = prose.slice(0, 932)
+    let reused = 0
+    while (text.length < 500 * 1024) {
+      text += delta
+      const next = splitIntoChunks(text, true, split, delta)
+      expect(next.settledLength).toBeGreaterThanOrEqual(split.settledLength)
+      expect(next.rest.length).toBeLessThan(5000)
+      if (next.settled === split.settled) reused++
+      split = next
+    }
+    expect(reused).toBeGreaterThan(300)
+    expect(split.settled.join('') + split.tail).toBe(text)
   })
 })

@@ -59,6 +59,7 @@ import { localImageTarget, parseImageDimension, pictureRun, spacedImages } from 
 import { ArtifactLink } from './artifact-link'
 import { INCOMPLETE_LINK, localTarget, unopenedTarget } from './local-links'
 import { bareReferenceNumber } from './github-refs'
+import { localContent, referenceContext, renderInput, type References } from './references'
 import { rehypePlugins } from './rehype'
 import { cjkPlugin, remarkDocumentPlugins, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
@@ -471,6 +472,7 @@ const controls = false
 // A `$$` still open is left open, so it shows as its source and KaTeX draws it once it closes
 // (maths.ts, openMath), instead of being closed for KaTeX at every chunk.
 const repair = { katex: false }
+const singleBlock = (markdown: string): string[] => [markdown]
 
 /**
  * How often, at most, a text being written renders what came: each render of the tail parses its
@@ -633,6 +635,8 @@ function chunkElement(
   index: number,
   markdown: string,
   rendered: boolean,
+  refs: References,
+  last: boolean,
   view: View,
   live: boolean,
   { components, remarkPlugins, hardBreaks }: ChunkOptions,
@@ -641,6 +645,8 @@ function chunkElement(
   return rendered ? (
     <Chunk
       key={index}
+      {...referenceContext(refs, index, markdown, last)}
+      last={last}
       markdown={markdown}
       live={live}
       components={components}
@@ -680,7 +686,7 @@ function MarkdownImpl({
   const key = sessionId !== null && entryId !== null ? `${sessionId}\0${entryId}` : null
   const text = useWritingCadence(markdown, step, streaming)
   const split = useChunks(text.markdown, live, key, text.step)
-  const { settled, tail, slots } = split
+  const { settled, tail, slots, references } = split
   const count = settled.length + 1
   const root = useRef<HTMLDivElement>(null)
   const view = useRenderedChunks(split, streaming, root, slots)
@@ -704,15 +710,26 @@ function MarkdownImpl({
   const settledElements = useMemo(
     () =>
       settled.map((chunk, i) =>
-        chunkElement(i, chunk, isRendered(view, i, count, streaming), view, live, options),
+        chunkElement(
+          i,
+          chunk,
+          isRendered(view, i, count, streaming),
+          references,
+          false,
+          view,
+          live,
+          options,
+        ),
       ),
-    [settled, view, count, streaming, live, options],
+    [settled, references, view, count, streaming, live, options],
   )
   const last = settled.length
   const tailElement = chunkElement(
     last,
     tail,
     isRendered(view, last, count, streaming),
+    references,
+    true,
     view,
     live,
     options,
@@ -735,12 +752,18 @@ function MarkdownImpl({
  */
 const Chunk = memo(function Chunk({
   markdown,
+  prefix,
+  suffix,
+  last,
   live,
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
   hardBreaks = true,
 }: Pick<MarkdownProps, 'components' | 'remarkPlugins' | 'hardBreaks'> & {
   markdown: string
+  prefix: string
+  suffix: string
+  last: boolean
   live: boolean
 }) {
   const mergedComponents = useMemo(
@@ -753,24 +776,32 @@ const Chunk = memo(function Chunk({
       customRemarkPlugins ? [...baseRemarkPlugins, ...customRemarkPlugins] : baseRemarkPlugins,
     [baseRemarkPlugins, customRemarkPlugins],
   )
-  const source = useMemo(() => spacedImages(markdown), [markdown])
+  const { source, scope } = useMemo(
+    () => renderInput(spacedImages(markdown), prefix, suffix, last),
+    [markdown, prefix, suffix, last],
+  )
+  const scopedPlugins = useMemo<typeof rehypePlugins>(
+    () => (scope ? [[localContent, scope], ...rehypePlugins] : rehypePlugins),
+    [scope],
+  )
   const themes = useCodeThemes()
   const plugins = useMemo(() => pluginsFor(themes), [themes])
   return (
     <LiveContext value={live}>
       {/* The last-block rules in globals.css name the chunks by this class. */}
       <Streamdown
+        key={scope ? (last ? 'footer' : 'body') : 'plain'}
         className="markdown-chunk"
         mode="streaming"
-        parseIncompleteMarkdown={live}
-        parseMarkdownIntoBlocksFn={parseMarkdownBlocks}
+        parseIncompleteMarkdown={live && !suffix}
+        parseMarkdownIntoBlocksFn={scope ? singleBlock : parseMarkdownBlocks}
         remend={repair}
         isAnimating={live}
         animated={false}
         skipHtml
         plugins={plugins}
         remarkPlugins={mergedRemarkPlugins}
-        rehypePlugins={rehypePlugins}
+        rehypePlugins={scopedPlugins}
         components={mergedComponents}
         linkSafety={linkSafety}
         controls={controls}
