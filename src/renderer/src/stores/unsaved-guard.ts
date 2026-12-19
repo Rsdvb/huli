@@ -44,11 +44,27 @@ export function guardNavigation(
   return controller.guard(scopes, proceed, options)
 }
 
+let reloading = false
+
+export function isReloadPrompt(): boolean {
+  return reloading
+}
+
 export function confirmUnsavedGuards(
   scopes: UnsavedGuardScope | readonly UnsavedGuardScope[],
   callbacks: { onProceed: () => void; onAbort: () => void },
+  reload = false,
 ): UnsavedGuardPendingHandle {
-  return controller.confirm(scopes, callbacks)
+  reloading = reload
+  const finish = (fn: () => void) => {
+    reloading = false
+    fn()
+  }
+  const handle = controller.confirm(scopes, {
+    onProceed: () => finish(callbacks.onProceed),
+    onAbort: () => finish(callbacks.onAbort),
+  })
+  return { dismiss: () => finish(() => handle.dismiss()) }
 }
 
 export function guardSettingsNavigation(

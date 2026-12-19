@@ -733,7 +733,7 @@ async function start(): Promise<void> {
   // Shown while general.trayIcon is on, whatever Run in the background says. The updater is made later.
   let checkForUpdates = (): void => {}
   // Bound to hide covering BrowserViews once BrowserViews is created below.
-  let reloadAppWindow = (target: BrowserWindow | null): boolean => reloadMainWindow(target)
+  let reloadAppWindow: (target: BrowserWindow, force?: boolean) => void = () => {}
   // The panel's page reads its settings as it starts, so it opens only once main answers calls.
   let ipcReady = false
   let trayHostAgents: TrayHostAgentsFeed | null = null
@@ -3236,15 +3236,18 @@ async function start(): Promise<void> {
     toggleAlwaysOnTop: () => {
       settings.update({ appearance: { alwaysOnTop: !settings.get().appearance.alwaysOnTop } })
     },
-    reloadWindow: (win: BrowserWindow | null) => {
+    reloadWindow: (win: BrowserWindow | null, force = false) => {
       const target = win && !win.isDestroyed() ? win : currentWindow()
-      if (target) reloadAppWindow(target)
+      if (target) reloadAppWindow(target, force)
     },
     reportProblem: () => sendCommand({ kind: 'report-problem' }),
     shortcuts: () => settings.get().shortcuts.overrides,
     enterThemeSafeMode,
   }
-  reloadAppWindow = (target) => reloadMainWindow(target, (win) => browserViews.hideWindow(win))
+  reloadAppWindow = (target, force) =>
+    quitFlow.reloadWindow(target, () =>
+      reloadMainWindow(target, (win) => browserViews.hideWindow(win), force),
+    )
   const applyDiagnostics = (until: number | null): void =>
     applyVerbose(
       until,

@@ -2223,6 +2223,56 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     }
   })
 
+  it('guards reload for just the target window and never closes it', async () => {
+    const { quit } = createHarness()
+    const win = makeFakeWindow()
+    const reload = vi.fn()
+    const ask = () => quit.reloadWindow(win as never, reload)
+    const prompt = () =>
+      mockState.sendEvent.mock.calls.findLast(
+        ([, channel]) => channel === 'app:confirm-quit',
+      )?.[2] as { id: number }
+    quit.setUnsavedGuards(win.webContents as never, ['Role'])
+    quit.setUnsaved(win.webContents as never, [{ projectPath: '/work', path: '/work/file' }])
+    quit.reloadWindow(makeFakeWindow({ id: 102 }) as never, reload)
+    expect(reload).toHaveBeenCalledOnce()
+    reload.mockClear()
+    ask()
+    expect(prompt()).toMatchObject({ reload: true, unsavedGuards: ['Role'] })
+    quit.respond(prompt().id, false)
+    await flushMicrotasks()
+    expect(reload).not.toHaveBeenCalled()
+    ask()
+    quit.respond(prompt().id, true)
+    await flushMicrotasks()
+    expect(prompt()).toMatchObject({ reload: true, unsaved: [{ path: '/work/file' }] })
+    quit.respond(prompt().id, false)
+    await flushMicrotasks()
+    expect(reload).not.toHaveBeenCalled()
+    quit.setUnsavedGuards(win.webContents as never, [])
+    ask()
+    quit.respond(prompt().id, true)
+    await flushMicrotasks()
+    expect(reload).toHaveBeenCalledOnce()
+    expect(win.close).not.toHaveBeenCalled()
+  })
+
+  it('recovers immediately if a renderer crashes before or during a reload prompt', async () => {
+    const { quit } = createHarness()
+    const win = makeFakeWindow()
+    quit.watchWindow(win as never)
+    const reload = vi.fn()
+    quit.setUnsavedGuards(win.webContents as never, ['Role'])
+    quit.reloadWindow(win as never, reload)
+    win.webContents.isCrashed = () => true
+    win.webContents.emit('render-process-gone')
+    await flushMicrotasks()
+    expect(reload).toHaveBeenCalledOnce()
+    quit.setUnsavedGuards(win.webContents as never, ['Role'])
+    quit.reloadWindow(win as never, reload)
+    expect(reload).toHaveBeenCalledTimes(2)
+  })
+
   it('prompts dirty unsaved guards on window close and app quit, targeting the dirty window (#6987)', async () => {
     const originalPlatform = process.platform
     Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })

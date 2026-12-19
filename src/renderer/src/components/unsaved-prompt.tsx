@@ -18,6 +18,7 @@ import {
   answerUnsavedGuard,
   getUnsavedGuardSnapshot,
   hasDirtyUnsavedGuard,
+  isReloadPrompt,
   subscribeUnsavedGuard,
   useUnsavedGuardSnapshot,
 } from '@renderer/stores/unsaved-guard'
@@ -25,6 +26,17 @@ import {
 const MAX_REPORTED_GUARD_NAME_CHARS = 500
 
 export type { UnsavedPromptAnswer }
+
+export function useReloadLabels() {
+  const { i18n } = useTranslation()
+  return i18n.language.startsWith('zh')
+    ? { title: '重载窗口前保存更改？', save: '保存并重载', discard: '放弃更改并重载' }
+    : {
+        title: 'Save changes before reloading?',
+        save: 'Save and reload',
+        discard: 'Discard changes and reload',
+      }
+}
 
 export interface UnsavedPromptProps {
   open: boolean
@@ -35,6 +47,7 @@ export interface UnsavedPromptProps {
   /** Reason displayed beneath the description when the draft fails validation. */
   validationError?: string | null
   /** True while an in-flight save triggered by this prompt is running. */
+  reload?: boolean
   saving?: boolean
 }
 
@@ -49,8 +62,10 @@ export function UnsavedPrompt({
   saveDisabled = false,
   validationError = null,
   saving = false,
+  reload = false,
 }: UnsavedPromptProps) {
   const { t } = useTranslation('common')
+  const labels = useReloadLabels()
   const blocked = saveDisabled || Boolean(validationError) || saving
 
   return (
@@ -82,11 +97,11 @@ export function UnsavedPrompt({
             disabled={saving}
             onClick={() => onAnswer('discard')}
           >
-            {t('unsaved.dontSave')}
+            {reload ? labels.discard : t('unsaved.dontSave')}
           </Button>
           <AlertDialogCancel disabled={saving}>{t('actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction disabled={blocked} onClick={() => onAnswer('save')}>
-            {saving ? t('unsaved.saving') : t('unsaved.save')}
+            {saving ? t('unsaved.saving') : reload ? labels.save : t('unsaved.save')}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -154,6 +169,7 @@ export function UnsavedGuardHost() {
   return (
     <UnsavedPrompt
       open={pending !== null}
+      reload={isReloadPrompt()}
       name={pending?.name ?? ''}
       validationError={pending?.validationError ?? null}
       saving={pending?.saving ?? false}

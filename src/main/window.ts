@@ -969,6 +969,7 @@ export function showMainWindow(): BrowserWindow {
 export function reloadMainWindow(
   window: BrowserWindow | null,
   onBeforeReload?: (window: BrowserWindow) => void,
+  force = false,
 ): boolean {
   if (!window || window.isDestroyed() || window.webContents.isDestroyed() || panels.has(window)) {
     return false
@@ -978,7 +979,8 @@ export function reloadMainWindow(
   const crashed =
     typeof window.webContents.isCrashed === 'function' && window.webContents.isCrashed()
   if (rendererPage(url) === 'index' && !crashed) {
-    window.webContents.reload()
+    if (force) window.webContents.reloadIgnoringCache()
+    else window.webContents.reload()
   } else {
     void loadRenderer(window).catch((error: unknown) =>
       log.error('Could not reload the renderer', error),

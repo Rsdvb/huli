@@ -17,6 +17,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { folderOf, nameOf } from '@renderer/features/files/paths'
 import { cn } from '@renderer/lib/utils'
+import { useReloadLabels } from '@renderer/components/unsaved-prompt'
 import { saveAll } from '@renderer/stores/files'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { confirmUnsavedGuards } from '@renderer/stores/unsaved-guard'
@@ -51,6 +52,8 @@ export function QuitConfirmView({
 }: QuitConfirmViewProps) {
   const { t } = useTranslation(['updates', 'common'])
   const open = request !== null
+  const labels = useReloadLabels()
+  const reload = request && 'reload' in request && request.reload === true
   const reason = request?.reason ?? 'quit'
   const restarts = reason === 'update' || reason === 'restart'
   const sessions = request?.sessions ?? []
@@ -62,8 +65,9 @@ export function QuitConfirmView({
   // Waiting covers turns and subagents; terminal commands and background tasks still stop.
   const notWaited = terminals.length > 0 || sessions.some((s) => !restartWaitsFor(s))
   const hasBody = busy || unsaved.length > 0 || saveFailed || keepRunning
-  const title =
-    reason === 'update'
+  const title = reload
+    ? labels.title
+    : reason === 'update'
       ? t('quit.titleUpdate')
       : reason === 'restart'
         ? t('quit.titleRestart')
@@ -175,15 +179,17 @@ export function QuitConfirmView({
                 disabled={saving}
                 onClick={() => onAnswer(true)}
               >
-                {t('quit.dontSave')}
+                {reload ? labels.discard : t('quit.dontSave')}
               </Button>
               <AlertDialogAction disabled={saving} onClick={onSaveThenAnswer}>
                 {saving && <Spinner />}
-                {restarts
-                  ? t('quit.saveAndRestart')
-                  : reason === 'close'
-                    ? t('quit.saveAndClose')
-                    : t('quit.saveAndQuit')}
+                {reload
+                  ? labels.save
+                  : restarts
+                    ? t('quit.saveAndRestart')
+                    : reason === 'close'
+                      ? t('quit.saveAndClose')
+                      : t('quit.saveAndQuit')}
               </AlertDialogAction>
             </>
           ) : keepRunning ? (
@@ -250,10 +256,14 @@ export function QuitConfirm() {
           }
           void window.kettu.app.respondQuit(next.id, proceed)
         }
-        const handle = confirmUnsavedGuards(['settings', 'main'], {
-          onProceed: () => settle(true),
-          onAbort: () => settle(false),
-        })
+        const handle = confirmUnsavedGuards(
+          ['settings', 'main'],
+          {
+            onProceed: () => settle(true),
+            onAbort: () => settle(false),
+          },
+          'reload' in next && next.reload === true,
+        )
         if (!settled) {
           guardPromptRef.current = {
             id: next.id,
@@ -297,7 +307,7 @@ export function QuitConfirm() {
 
   const saveThenAnswer = async () => {
     setSaving(true)
-    const saved = await saveAll()
+    const saved = await saveAll().catch(() => false)
     setSaving(false)
     if (saved) answer(true)
     else setSaveFailed(true)

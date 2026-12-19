@@ -94,7 +94,7 @@ interface AskResolution {
 }
 
 interface PendingAnswer {
-  request: QuitRequest
+  request: QuitRequest & { reload?: boolean }
   webContents: WebContents | null
   remoteInitiated: boolean
   updateRequestId: string | null
@@ -371,7 +371,21 @@ export class QuitFlow {
     this.systemShuttingDown = true
   }
 
-  private async confirmClose(window: BrowserWindow): Promise<void> {
+  reloadWindow(window: BrowserWindow, reload: () => void): void {
+    if (window.isDestroyed() || window.webContents.isDestroyed()) return
+    if (window.webContents.isCrashed()) {
+      reload()
+      return
+    }
+    if (this.phase !== 'idle') return
+    if (!this.hasUnsavedForWindow(window.webContents.id)) {
+      reload()
+      return
+    }
+    void this.confirmClose(window, reload)
+  }
+
+  private async confirmClose(window: BrowserWindow, reload?: () => void): Promise<void> {
     if (this.phase !== 'idle') return
     this.phase = 'asking'
     this.askingClose = true
@@ -383,6 +397,7 @@ export class QuitFlow {
           {
             id: this.nextId++,
             reason: 'close',
+            ...(reload ? { reload: true } : {}),
             sessions: [],
             terminals: [],
             unsaved: [],
@@ -404,6 +419,7 @@ export class QuitFlow {
               {
                 id: this.nextId++,
                 reason: 'close',
+                ...(reload ? { reload: true } : {}),
                 sessions: [],
                 terminals: [],
                 unsaved,
@@ -422,10 +438,13 @@ export class QuitFlow {
     const queued = this.queuedAfterClose
     this.queuedAfterClose = null
     if (answer && !window.isDestroyed()) {
-      this.closing = window
       this.unsaved.delete(window.webContents.id)
       this.unsavedGuards.delete(window.webContents.id)
-      window.close()
+      if (reload) reload()
+      else {
+        this.closing = window
+        window.close()
+      }
     }
     if (queued) {
       this.request(queued.reason, queued.confirmed, queued.resumeAfterUpdate, queued.options)
@@ -700,7 +719,7 @@ export class QuitFlow {
   }
 
   private ask(
-    request: QuitRequest,
+    request: QuitRequest & { reload?: boolean },
     target?: BrowserWindow,
     options: { remoteInitiated?: boolean; updateRequestId?: string | null } = {},
   ): Promise<AskResolution> {
@@ -723,6 +742,7 @@ export class QuitFlow {
       ): void => {
         if (details.isMainFrame && !details.isSameDocument) fallBack()
       }
+      const onGone = (): void => pending.resolve({ answer: true, by: 'host' })
       const pending: PendingAnswer = {
         request,
         webContents,
@@ -733,6 +753,7 @@ export class QuitFlow {
           this.pending = null
           if (webContents && !webContents.isDestroyed()) {
             webContents.off('destroyed', fallBack)
+            if (request.reload) webContents.off('render-process-gone', onGone)
             webContents.off('did-start-navigation', onNavigation)
           }
           resolve(resolution)
@@ -744,6 +765,7 @@ export class QuitFlow {
         return
       }
       webContents.once('destroyed', fallBack)
+      if (request.reload) webContents.once('render-process-gone', onGone)
       webContents.on('did-start-navigation', onNavigation)
       if (!remoteInitiated) {
         if (window.isMinimized()) window.restore()
@@ -767,14 +789,20 @@ export class QuitFlow {
     } = pending.request
     const hasUnsaved = unsaved.length > 0 || unsavedGuards.length > 0
     const window = shownWindow()
-    const buttons = [t('quit.cancel'), confirmLabel(reason, hasUnsaved, keepRunning, whenIdle)]
+    const buttons = [
+      t('quit.cancel'),
+      pending.request.reload
+        ? t('menu.reloadWindow')
+        : confirmLabel(reason, hasUnsaved, keepRunning, whenIdle),
+    ]
     if (keepRunning) buttons.push(t('quit.keepRunning'))
     else if (whenIdle) buttons.push(t('quit.restartWhenIdle'))
     const restarts = reason === 'update' || reason === 'restart'
     const options: Electron.MessageBoxOptions = {
       type: 'warning',
-      message:
-        reason === 'update'
+      message: pending.request.reload
+        ? t('menu.reloadWindow')
+        : reason === 'update'
           ? t('quit.titleUpdate')
           : reason === 'restart'
             ? t('quit.titleRestart', { name: app.name })
@@ -794,7 +822,7 @@ export class QuitFlow {
       buttons,
       cancelId: 0,
       // Stopping can lose work, so keeping it running, or waiting for it, is the default.
-      defaultId: keepRunning || whenIdle ? 2 : 1,
+      defaultId: pending.request.reload ? 0 : keepRunning || whenIdle ? 2 : 1,
       noLink: true,
     }
     const { response } = window

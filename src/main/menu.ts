@@ -28,7 +28,7 @@ export interface MenuDeps {
   shortcuts?(): CustomShortcutOverrides
   enterThemeSafeMode?(): void
   /** Reloads the target main window without restarting background hosts. */
-  reloadWindow?(window: BrowserWindow | null): void
+  reloadWindow?(window: BrowserWindow | null, force?: boolean): void
   reportProblem(): void
 }
 
@@ -130,8 +130,17 @@ export function installMenu(deps: MenuDeps): void {
   const development: MenuItemConstructorOptions[] = !app.isPackaged
     ? [
         { type: 'separator' },
-        { role: 'reload', label: t('menu.reload') },
-        { role: 'forceReload', label: t('menu.forceReload') },
+        {
+          label: t('menu.reload'),
+          accelerator: 'CmdOrCtrl+R',
+          click: (_item, win) => deps.reloadWindow?.(win instanceof BrowserWindow ? win : null),
+        },
+        {
+          label: t('menu.forceReload'),
+          accelerator: 'CmdOrCtrl+Shift+R',
+          click: (_item, win) =>
+            deps.reloadWindow?.(win instanceof BrowserWindow ? win : null, true),
+        },
         toggleDevToolsItem,
       ]
     : [
