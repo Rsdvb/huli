@@ -19,6 +19,7 @@ import {
   getUnsavedGuardSnapshot,
   hasDirtyUnsavedGuard,
   isReloadPrompt,
+  useReloadLabels,
   subscribeUnsavedGuard,
   useUnsavedGuardSnapshot,
 } from '@renderer/stores/unsaved-guard'
@@ -26,17 +27,6 @@ import {
 const MAX_REPORTED_GUARD_NAME_CHARS = 500
 
 export type { UnsavedPromptAnswer }
-
-export function useReloadLabels() {
-  const { i18n } = useTranslation()
-  return i18n.language.startsWith('zh')
-    ? { title: '重载窗口前保存更改？', save: '保存并重载', discard: '放弃更改并重载' }
-    : {
-        title: 'Save changes before reloading?',
-        save: 'Save and reload',
-        discard: 'Discard changes and reload',
-      }
-}
 
 export interface UnsavedPromptProps {
   open: boolean
@@ -47,8 +37,8 @@ export interface UnsavedPromptProps {
   /** Reason displayed beneath the description when the draft fails validation. */
   validationError?: string | null
   /** True while an in-flight save triggered by this prompt is running. */
-  reload?: boolean
   saving?: boolean
+  reload?: boolean
 }
 
 /**

@@ -14,6 +14,7 @@ import {
   type UpdateInitiator,
   type UpdateOutcomeCode,
 } from '@shared/updates'
+import { isRevoked } from './subframes'
 import { sendEvent } from './events'
 import { t } from './i18n'
 import { createLogger } from './log'
@@ -760,7 +761,13 @@ export class QuitFlow {
         },
       }
       this.pending = pending
-      if (!window || !webContents || webContents.isLoadingMainFrame() || webContents.isCrashed()) {
+      if (
+        !window ||
+        !webContents ||
+        webContents.isLoadingMainFrame() ||
+        webContents.isCrashed() ||
+        (request.reload && isRevoked(webContents))
+      ) {
         if (!remoteInitiated) void this.askNatively(pending)
         return
       }

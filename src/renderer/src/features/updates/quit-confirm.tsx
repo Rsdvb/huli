@@ -17,10 +17,9 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { folderOf, nameOf } from '@renderer/features/files/paths'
 import { cn } from '@renderer/lib/utils'
-import { useReloadLabels } from '@renderer/components/unsaved-prompt'
 import { saveAll } from '@renderer/stores/files'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { confirmUnsavedGuards } from '@renderer/stores/unsaved-guard'
+import { confirmUnsavedGuards, useReloadLabels } from '@renderer/stores/unsaved-guard'
 import { RunningWorkList } from './running-work'
 
 export interface QuitConfirmViewProps {

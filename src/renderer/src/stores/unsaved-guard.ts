@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import { useEffect, useId, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import {
   createUnsavedGuardController,
@@ -42,6 +43,17 @@ export function guardNavigation(
   options?: UnsavedGuardOptions,
 ): boolean {
   return controller.guard(scopes, proceed, options)
+}
+
+export function useReloadLabels() {
+  const { i18n } = useTranslation()
+  return i18n.language.startsWith('zh')
+    ? { title: '重载窗口前保存更改？', save: '保存并重载', discard: '放弃更改并重载' }
+    : {
+        title: 'Save changes before reloading?',
+        save: 'Save and reload',
+        discard: 'Discard changes and reload',
+      }
 }
 
 let reloading = false
