@@ -25,13 +25,18 @@ export function listenForWakeups(wake: (reason: WakeReason) => void, sources: Wa
   // Each look at the address, so one that answers late gives way to a newer one.
   let looks = 0
   let disposed = false
+  let networkChangedWhileBackground = false
   let foreground: ReturnType<typeof setTimeout> | undefined
   const cancelForeground = () => {
     clearTimeout(foreground)
     foreground = undefined
   }
   const notify = (changed: boolean) => {
-    if (disposed || !inFront()) return
+    if (disposed) return
+    if (!inFront()) {
+      if (changed) networkChangedWhileBackground = true
+      return
+    }
     if (!changed && foreground === undefined) return
     cancelForeground()
     wake(changed ? 'network' : 'foreground')
@@ -70,11 +75,17 @@ export function listenForWakeups(wake: (reason: WakeReason) => void, sources: Wa
       looks++
       return
     }
-    // One wake per foreground transition. Prefer a real network change, but
-    // don't wait indefinitely for the IP. A late lookup only updates the baseline.
+    if (networkChangedWhileBackground) {
+      networkChangedWhileBackground = false
+      notify(true)
+      // Refresh both baselines without waking twice for the same transition.
+      void moved(true)
+      return
+    }
+    // Bound ordinary recovery, but still upgrade it if the latest read finds a change.
     foreground = setTimeout(() => notify(false), 100)
     void moved(true).then((changed) => {
-      if (changed !== null && foreground !== undefined) notify(changed)
+      if (changed !== null) notify(changed)
     })
   })
   const net = sources.onNetwork((state) => {
@@ -82,6 +93,7 @@ export function listenForWakeups(wake: (reason: WakeReason) => void, sources: Wa
     const kind = network !== null && now !== network
     network = now
     if (state.isConnected === false) {
+      if (kind && !inFront()) networkChangedWhileBackground = true
       looks++
       return
     }
@@ -90,10 +102,8 @@ export function listenForWakeups(wake: (reason: WakeReason) => void, sources: Wa
       // Noted for the next look, which then sees no change.
       return void moved()
     }
-    const resuming = foreground !== undefined
     void moved().then((changed) => {
-      if (changed === null || (resuming && foreground === undefined)) return
-      notify(changed)
+      if (changed !== null) notify(changed)
     })
   })
   const push = sources.onPush(() => {

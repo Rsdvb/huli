@@ -69,14 +69,47 @@ it('absorbs a late network kind notification for the foreground IP change', asyn
   await vi.advanceTimersByTimeAsync(0)
   expect(wake.mock.calls).toEqual([['network']])
 })
-it('bounds a stalled IP lookup and does not interrupt a healthy handshake on late resolution', async () => {
+it('upgrades a bounded foreground wake when a late lookup confirms a new IP', async () => {
   const ip = Promise.withResolvers<string>()
   env.ip.mockReturnValueOnce(ip.promise)
   change('active')
   await vi.advanceTimersByTimeAsync(100)
   ip.resolve('10.0.0.3')
   await vi.advanceTimersByTimeAsync(0)
+  expect(wake.mock.calls).toEqual([['foreground'], ['network']])
+})
+it.each(['kind', 'ip', 'offline'])(
+  'remembers a background %s change after refreshing the baseline',
+  async (changeBy) => {
+    change('background')
+    if (changeBy === 'kind') env.network.type = 'cellular'
+    if (changeBy === 'ip') env.ip.mockResolvedValue('10.0.0.9')
+    if (changeBy === 'offline') env.network.isConnected = false
+    env.net.mock.calls[0]![0](env.network)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(wake).not.toHaveBeenCalled()
+    change('active')
+    expect(wake.mock.calls).toEqual([['network']])
+    await vi.advanceTimersByTimeAsync(200)
+    change('background')
+    change('active')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(wake.mock.calls).toEqual([['network'], ['foreground']])
+  },
+)
+it.each([true, false])('only upgrades a late network lookup on change (%s)', async (changed) => {
+  change('background')
+  const ip = Promise.withResolvers<string>()
+  env.ip.mockReturnValueOnce(ip.promise)
+  if (changed) env.network.type = 'cellular'
+  change('active')
+  await vi.advanceTimersByTimeAsync(120)
   expect(wake.mock.calls).toEqual([['foreground']])
+  ip.resolve('10.0.0.1')
+  await vi.advanceTimersByTimeAsync(0)
+  env.net.mock.calls[0]![0](env.network)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(wake.mock.calls).toEqual(changed ? [['foreground'], ['network']] : [['foreground']])
 })
 it('does not wake after disposal, backgrounding or stale reads', async () => {
   change('active')
