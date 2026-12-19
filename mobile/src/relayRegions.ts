@@ -30,6 +30,7 @@ export interface RegionStorage {
 }
 
 export class RelayRegions {
+  private readonly listeners = new Set<() => void>()
   private list: RegionList | null = null
   private checked = 0
   private next = 0
@@ -58,6 +59,7 @@ export class RelayRegions {
     if (!list || (this.list && list.serial < this.list.serial)) return
     this.list = list
     this.checked = checked
+    for (const listener of this.listeners) listener()
     if (save) {
       this.next = checked + REGIONS_CHECK_MS
       await this.storage.write(JSON.stringify({ signed, checked }))
@@ -89,6 +91,13 @@ export class RelayRegions {
       if (text.length <= MAX_BYTES) await this.accept(JSON.parse(text), Date.now(), true)
     } finally {
       clearTimeout(timer)
+    }
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
     }
   }
 
@@ -136,17 +145,25 @@ export class RelayRegions {
   }
 }
 
+export function officialRegions(
+  regions: readonly ListedRegion[],
+  relay?: HostRelay,
+): ListedRegion[] {
+  if (relay?.groups && !relay.groups.includes('official')) return []
+  return regions.filter((r) => r.state === 'active' && r.group === 'official')
+}
+
 // The desktop omits pinned IPs from HostRelay.urls. Only the signed list can
 // supply them, including their pins. Host-supplied pins are never used here.
 export function regionUrls(
   relay: HostRelay,
   regions: readonly ListedRegion[],
   times: ReadonlyMap<string, number>,
+  preferred?: string | null,
 ): string[] {
-  const listed =
-    relay.groups && !relay.groups.includes('official')
-      ? []
-      : regions.filter((r) => r.state === 'active' && r.group === 'official').map((r) => r.url)
+  const active = officialRegions(regions, relay)
+  const first = active.find((r) => r.id === preferred)?.url
+  const listed = active.map((r) => r.url)
   const urls = [...new Set([...relay.urls, ...listed, RELAY_URL])].filter(
     (url) => (url === RELAY_URL || listed.includes(url)) && trustedRelay(url, RELAY_URL, listed),
   )
@@ -154,9 +171,11 @@ export function regionUrls(
   // on large lists, and include signed-only edges before the main fallback.
   const score = (url: string) =>
     (times.get(url) ?? 250) + (regions.find((r) => r.url === url)?.penaltyMs ?? 0)
+  const compare = (a: string, b: string) =>
+    Number(b === first) - Number(a === first) || score(a) - score(b)
   const edges = urls
     .filter((url) => url !== RELAY_URL)
-    .sort((a, b) => score(a) - score(b))
+    .sort(compare)
     .slice(0, MAX_REGIONS - 1)
-  return [...edges, RELAY_URL].sort((a, b) => score(a) - score(b))
+  return [...edges, RELAY_URL].sort(compare)
 }

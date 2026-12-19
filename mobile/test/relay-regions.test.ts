@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RELAY_URL, type HostRelay } from '@shared/remote/relay'
 import { verifyRegionList } from '@shared/remote/relay-regions'
-import { RelayRegions, regionUrls } from '../src/relayRegions'
+import { RelayRegions, regionUrls, officialRegions } from '../src/relayRegions'
 import { configureRegions, dialRelayTo, relayTokens, relayUrls } from '../src/relay'
+import { relayRuleHosts, relayNodeLabel } from '../src/routeDiag'
 import type { PinnedSockets } from '../src/pinnedSocket'
 import signed from './regions-hk.json'
 
@@ -62,6 +63,33 @@ describe('mobile official relay catalog', () => {
         ]),
       ),
     ).toEqual([RELAY_URL, hk])
+  })
+  it('prefers a signed active official id over latency while keeping fallback routes', async () => {
+    const { catalog } = setup()
+    const regions = await catalog.ready()
+    const times = new Map([
+      [hk, 900],
+      [RELAY_URL, 10],
+    ])
+    expect(regionUrls(relay, regions, times, 'hk')).toEqual([hk, RELAY_URL])
+    expect(regionUrls(relay, regions, new Map(), 'ash')).toEqual([RELAY_URL, hk])
+    expect(regionUrls(relay, regions, times, 'unknown')).toEqual([RELAY_URL, hk])
+    expect(regionUrls(relay, regions, times, 'https://attacker.test')).toEqual([RELAY_URL, hk])
+    expect(regionUrls({ ...relay, groups: ['community'] }, regions, times, 'hk')).toEqual([
+      RELAY_URL,
+    ])
+    expect(officialRegions(regions).map((r) => r.id)).toEqual(['ash', 'hk'])
+    const probe = { ...regions[1]!, state: 'probe' as const }
+    expect(regionUrls(relay, [probe], times, 'hk')).toEqual([RELAY_URL])
+    expect(relayRuleHosts([probe])).not.toContain('23.145.92.222')
+    expect(relayRuleHosts(regions)).toEqual([
+      new URL(RELAY_URL).hostname,
+      '132.145.200.0',
+      '23.145.92.222',
+    ])
+    expect(relayNodeLabel(hk, regions)).toBe('香港（23.145.92.222:9443）')
+    expect(relayNodeLabel(RELAY_URL, regions)).toContain('阿什本')
+    expect(relayNodeLabel('https://132.145.200.0', regions)).toBe('阿什本（132.145.200.0）')
   })
   it('keeps a verified list in memory on a failed asynchronous cache write', async () => {
     const { catalog, write } = setup()

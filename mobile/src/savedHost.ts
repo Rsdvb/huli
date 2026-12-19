@@ -31,6 +31,8 @@ export interface SavedHost {
   relay?: HostRelay
   /** The way the user picked to reach it: its addresses alone or the relay alone; else both. */
   route?: RoutePick
+  /** A preferred signed official region id. Null or absent lets timings decide. */
+  relayRegion?: string | null
 }
 
 export type RoutePick = 'direct' | 'relay'

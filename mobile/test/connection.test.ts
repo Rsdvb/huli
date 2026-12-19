@@ -3,7 +3,10 @@ import { connectionRoutes, dialPair } from '../src/connectionRoutes'
 import { routeName } from '../src/linkInfo'
 import type { Transport } from '@shared/remote/transport'
 import { RELAY_URL } from '@shared/remote/relay'
-import { afterGrace, relayTokens, RELAY_GRACE_MS } from '../src/relay'
+import { RouteDiagnostics } from '../src/routeDiag'
+import { RelayRegions } from '../src/relayRegions'
+import signed from './regions-hk.json'
+import { configureRegions, testRelay, afterGrace, relayTokens, RELAY_GRACE_MS } from '../src/relay'
 import type { SavedHost } from '../src/savedHost'
 
 const saved: SavedHost = {
@@ -29,6 +32,7 @@ class Socket extends EventTarget {
     super()
     sockets.push(this)
   }
+  send = vi.fn()
   fail() {
     this.dispatchEvent(new Event('error'))
   }
@@ -43,12 +47,92 @@ beforeEach(() => {
   vi.stubGlobal('WebSocket', Socket)
 })
 afterEach(() => {
+  configureRegions(undefined, null)
   relayTokens(null)
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
 describe('mobile connection races', () => {
+  it('changes relay route identity for one computer and falls back with separate node timings', async () => {
+    const catalog = new RelayRegions({ read: async () => '', write: async () => {} })
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(signed)))
+    const open = vi.fn(async () => {})
+    let fail!: () => void
+    let id = ''
+    configureRegions(catalog, {
+      open: async (key) => {
+        id = key
+        await open()
+      },
+      send: async () => {},
+      close: async () => {},
+      addListener: (_, listener) => {
+        fail = () => listener({ id, type: 'close', code: 1006 })
+        return { remove() {} }
+      },
+    })
+    relayTokens(async () => 'token')
+    const host: SavedHost = { ...saved, route: 'relay', relayRegion: 'ash' }
+    const note = vi.fn()
+    const link = connectionRoutes(() => host, note, true)
+    const first = link.routes()[0]!
+    const second = options({ route: 'relay', relayRegion: 'hk' }).routes()[0]!
+    expect(first.key).not.toBe(second.key)
+    const dialing = first.dial()
+    await vi.advanceTimersByTimeAsync(30)
+    expect(new URL(sockets[0]!.url).origin).toBe(RELAY_URL.replace('https:', 'wss:'))
+    expect(open).not.toHaveBeenCalled()
+    sockets[0]!.dispatchEvent(new CloseEvent('close', { reason: 'DNS' }))
+    await vi.advanceTimersByTimeAsync(8)
+    sockets[1]!.dispatchEvent(new CloseEvent('close', { reason: 'connection refused' }))
+    await vi.advanceTimersByTimeAsync(12)
+    expect(open).toHaveBeenCalledOnce()
+    fail()
+    await expect(dialing).rejects.toMatchObject({ reason: 'unreachable' })
+    expect(note.mock.calls[0]![0].entries).toEqual([
+      expect.objectContaining({ label: expect.stringContaining('阿什本'), failure: 'dns', ms: 30 }),
+      expect.objectContaining({ label: '阿什本（132.145.200.0）', failure: 'conn_refused', ms: 8 }),
+      expect.objectContaining({ label: '香港（23.145.92.222:9443）', failure: 'tls', ms: 12 }),
+    ])
+    host.relayRegion = 'hk'
+    expect(link.routes()[0]!.key).toBe(second.key)
+    const diagnostics = new RouteDiagnostics()
+    diagnostics.record(host.id, note.mock.calls[0]![0])
+    expect(diagnostics.get(host.id).attempts.size).toBe(4)
+    const fallback = link.routes()[0]!.dial()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(sockets).toHaveLength(2)
+    fail()
+    await vi.advanceTimersByTimeAsync(1)
+    const main = sockets[2]!
+    main.readyState = 1
+    main.dispatchEvent(new Event('open'))
+    main.dispatchEvent(new MessageEvent('message', { data: '{"type":"joined"}' }))
+    const transport = await fallback
+    expect(transport).toMatchObject({ region: '阿什本' })
+    diagnostics.record(host.id, note.mock.calls[1]![0])
+    expect(diagnostics.get(host.id).attempts.get('https://132.145.200.0')).toMatchObject({
+      ms: 8,
+      failure: 'conn_refused',
+    })
+    expect(diagnostics.get(host.id).attempts.get(RELAY_URL)?.ok).toBe(true)
+    transport.close()
+    main.dispatchEvent(new CloseEvent('close'))
+    host.relayRegion = null
+    expect(link.routes()[0]!.key).toBe('relay')
+    const testing = testRelay(host.relay!, 'hk')
+    await vi.advanceTimersByTimeAsync(4)
+    fail()
+    for (const socket of sockets.slice(3)) socket.dispatchEvent(new CloseEvent('close'))
+    const results = (await testing).entries
+    expect(results.map((r) => r.label)).toEqual([
+      '香港（23.145.92.222:9443）',
+      expect.stringContaining('阿什本'),
+      '阿什本（132.145.200.0）',
+    ])
+  })
   it('displays route and region separately', () => {
     expect(routeName({ kind: 'direct', address: saved.addresses[1]! })).toBe('直连 · 局域网')
     expect(routeName({ kind: 'relay', region: '香港' })).toBe('中转 · 香港')

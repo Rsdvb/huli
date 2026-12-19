@@ -223,5 +223,5 @@ export function followAppPace(link: HostLink): () => void {
  * view's 测试中转; null for a computer that never named one.
  */
 export function testRelayOf(host: SavedHost): Promise<RelayTest> | null {
-  return host.relay ? testRelay(host.relay) : null
+  return host.relay ? testRelay(host.relay, host.relayRegion) : null
 }

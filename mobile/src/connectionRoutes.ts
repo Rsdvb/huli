@@ -26,7 +26,10 @@ export function routeKind(address: DirectAddress): RouteKind {
 
 // Use HostLink's welcomed route, not whichever probe most recently received
 // bytes. Keep side links separate and recover the exact route on adoption.
-type Heard = Map<Transport, { address: DirectAddress | null; at: number; region?: string }>
+type Heard = Map<
+  Transport,
+  { address: DirectAddress | null; at: number; region?: string; key: string }
+>
 const heard: Heard = new Map()
 let activeRoute: LinkRoute | null = null
 
@@ -34,8 +37,9 @@ function tracked(
   address: DirectAddress | null,
   transport: Transport & { region?: string },
   into: Heard,
+  key = address ? routeKey(address) : 'relay',
 ): Transport {
-  const entry = { address, at: 0, region: transport.region }
+  const entry = { address, at: 0, region: transport.region, key }
   const wrapped: Transport = {
     ...transport,
     onMessage: (listener) =>
@@ -64,14 +68,17 @@ function relayRoute(
   attempts: DirectAttempts,
   into: Heard,
   note?: NoteAttempt,
+  region?: string | null,
   options?: { only: boolean; recentRelay: boolean; connectedDirect(): boolean },
 ): LinkRoute {
   const { only = false, recentRelay = false, connectedDirect } = options ?? {}
+  // HostLink reroutes only when the old route key is no longer offered.
+  const key = region ? 'relay:' + region : 'relay'
   return {
-    key: 'relay',
+    key,
     relay: true,
     dial: afterGrace(
-      (signal) => dialRelayTo(relay, signal, note).then((t) => tracked(null, t, into)),
+      (signal) => dialRelayTo(relay, signal, note, region).then((t) => tracked(null, t, into, key)),
       {
         now: only || recentRelay,
         attempts,
@@ -88,11 +95,12 @@ function dialAny(
   relay: HostRelay | undefined,
   into: Heard = heard,
   note?: NoteAttempt,
+  region?: string | null,
 ): Promise<Transport> {
   if (!relay) return dialFirst(addresses, undefined, into, note)
   const attempts = new DirectAttempts()
   const controller = new AbortController()
-  const viaRelay = relayRoute(relay, attempts, into, note).dial
+  const viaRelay = relayRoute(relay, attempts, into, note, region).dial
   const direct = attempts.run(() => dialFirst(addresses, undefined, into, note, controller.signal))
   return firstOpen([direct, viaRelay(controller.signal)], controller)
 }
@@ -128,8 +136,7 @@ export type CurrentRoute =
 export function currentRoute(): CurrentRoute | null {
   let best: { address: DirectAddress | null; at: number; region?: string } | null = null
   for (const entry of heard.values()) {
-    if (activeRoute && activeRoute.key !== (entry.address ? routeKey(entry.address) : 'relay'))
-      continue
+    if (activeRoute && activeRoute.key !== entry.key) continue
     if (entry.at > 0 && (!best || entry.at > best.at)) best = entry
   }
   if (!best) return null
@@ -315,7 +322,7 @@ export function connectionRoutes(
     }
     return [
       ...direct,
-      relayRoute(saved.relay, attempts, into, note, {
+      relayRoute(saved.relay, attempts, into, note, saved.relayRegion, {
         only: pick === 'relay',
         recentRelay,
         connectedDirect: () => connectedDirect,
@@ -323,12 +330,19 @@ export function connectionRoutes(
     ]
   }
   const adopted = adopt ? into.get(adopt.opened.transport) : null
-  const adoptedKey = adopted?.address ? routeKey(adopted.address) : 'relay'
+  const adoptedKey = adopted?.address ? routeKey(adopted.address) : null
+  const adoptedRoute = adopt
+    ? routes().find((r) => (adoptedKey ? r.key === adoptedKey : r.relay))
+    : undefined
+  if (adopted && adoptedRoute) adopted.key = adoptedRoute.key
 
   return {
-    dial: () => dialAny(current().addresses, current().relay, into),
+    dial: () => {
+      const saved = current()
+      return dialAny(saved.addresses, saved.relay, into, note, saved.relayRegion)
+    },
     routes,
-    ...(adopt ? { adopt: { ...adopt, route: routes().find((r) => r.key === adoptedKey) } } : {}),
+    ...(adopt ? { adopt: { ...adopt, route: adoptedRoute } } : {}),
     onRoute: (route: LinkRoute | null) => {
       connectedDirect = route?.relay === false
       if (route) recentRelay = route.relay

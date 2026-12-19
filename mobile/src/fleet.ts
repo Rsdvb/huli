@@ -227,7 +227,9 @@ export function wakeFleet(): void {
 
 /** A computer of the fleet takes the way the user picked for it now. */
 export function rerouteFleet(computerId: string): void {
-  running.get(computerId)?.link?.reroute()
+  const link = running.get(computerId)?.link
+  if (link?.state.kind === 'connected') link.reroute()
+  else link?.networkChanged()
 }
 
 /** A computer's light link while it is up, for an action on one of its sessions. */

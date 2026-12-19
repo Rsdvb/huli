@@ -1,14 +1,14 @@
 // Settings › 已配对的电脑 › one computer › 连接诊断: whether the phone knows the computer's relay
 // and would dial it, how the last try of each route went and why it failed, and 测试中转, which
-// dials the relay once by its name and at its address and says how each went. Lets the owner see
+// dials each relay endpoint separately and says how each went. Lets the owner see
 // in seconds why the phone never connects through the relay.
 
 import { useState, useSyncExternalStore } from 'react'
 import { ActivityIndicator, Animated } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router, useLocalSearchParams } from 'expo-router'
-import { RELAY_URL, relayIpAlias } from '@shared/remote/relay'
-import { useCloudStatus } from '../../cloud'
+import { RELAY_URL } from '@shared/remote/relay'
+import { useCloudStatus, useRelayRegions } from '../../cloud'
 import { routeDiagnostics, routeKind, testRelayOf, usableAddresses } from '../../connection'
 import { useHost } from '../../host'
 import { hostPort, ROUTE_NAMES } from '../../linkInfo'
@@ -16,7 +16,7 @@ import type { RelayTest } from '../../relay'
 import {
   failureText,
   relayReadiness,
-  type EntryOutcome,
+  relayRuleHosts,
   type RelayReadiness,
   type RouteAttempt,
 } from '../../routeDiag'
@@ -36,14 +36,7 @@ const READINESS: Record<RelayReadiness, string> = {
   direct_only: '不会：这台电脑选了「只走直连」',
 }
 
-const ENTRY_NAMES: Record<EntryOutcome['entry'], string> = {
-  name: '按域名',
-  address: '按 IP',
-  direct: '直连',
-}
-
-const RELAY_HOST = RELAY_URL.replace(/^https?:\/\//, '')
-const RELAY_IP = relayIpAlias(RELAY_URL)?.replace(/^https:\/\//, '') ?? null
+const RELAY_HOST = new URL(RELAY_URL).host
 
 function outcomeText(outcome: {
   ok: boolean
@@ -60,11 +53,9 @@ function outcomeText(outcome: {
 function attemptText(attempt: RouteAttempt | undefined): string {
   if (!attempt) return '这次打开 App 后还没试过'
   const when = `${ago(attempt.at)} · ${attempt.ms} ms`
-  const ways = (attempt.entries ?? []).filter((entry) => entry.entry !== 'direct')
-  if (ways.length > 1 && !attempt.ok) {
-    return `${when}\n${ways.map((way) => `${ENTRY_NAMES[way.entry]}：${outcomeText(way)}`).join('\n')}`
-  }
-  return `${outcomeText(attempt)} · ${when}`
+  if (attempt.entries?.[0]?.cancelled && attempt.key !== 'relay')
+    return '其他节点已连上，已停止尝试 · ' + when
+  return outcomeText(attempt) + ' · ' + when
 }
 
 function testText(test: RelayTest): { title: string; subtitle: string }[] {
@@ -79,10 +70,8 @@ function testText(test: RelayTest): { title: string; subtitle: string }[] {
   return [
     { title: '中转令牌', subtitle: '拿到了' },
     ...test.entries.map((attempt) => {
-      const entry = attempt.entries?.[0]?.entry ?? 'name'
-      const host = attempt.key.replace(/^https:\/\//, '')
       return {
-        title: `${ENTRY_NAMES[entry]}（${host}）`,
+        title: attempt.label ?? new URL(attempt.key).host,
         subtitle: `${outcomeText(attempt)} · ${attempt.ms} ms`,
       }
     }),
@@ -95,6 +84,7 @@ export default function ConnectionDiagnostics() {
   const params = useLocalSearchParams<{ id?: string }>()
   const header = useCollapsingHeader()
   const insets = useSafeAreaInsets()
+  const regions = useRelayRegions()
   const signedIn = useCloudStatus().state === 'signed-in'
   const computer = params.id ? (host.computers.find((h) => h.id === params.id) ?? null) : host.host
   const diagnostics = useSyncExternalStore(
@@ -122,8 +112,9 @@ export default function ConnectionDiagnostics() {
   const readiness = relayReadiness(computer, signedIn)
   const addresses = usableAddresses(computer.addresses)
   const runTest = () => {
+    if (testing) return
     const started = testRelayOf(computer)
-    if (!started || testing) return
+    if (!started) return
     haptic.tap()
     setTesting(true)
     setTest(null)
@@ -143,10 +134,7 @@ export default function ConnectionDiagnostics() {
           gap: space.xxl,
         }}
       >
-        <ListGroup
-          header="中转"
-          footer={`手机开着 Karing、Stash 这类代理 App 时，请给 ${RELAY_HOST}${RELAY_IP ? ` 和 ${RELAY_IP}` : ''} 加一条「直连」规则；用假 IP（fake-ip）的 TUN 模式时，域名解析会被代理接管，中转可能一直连不上。`}
-        >
+        <ListGroup header="中转">
           <ListRow
             title="手机登录 Kite Cloud"
             value={signedIn ? '已登录' : '未登录'}
@@ -183,11 +171,16 @@ export default function ConnectionDiagnostics() {
                 : failureText('none_known')
             }
           />
+          {[...diagnostics.attempts.values()].map((attempt) =>
+            attempt.kind === 'relay' && attempt.key !== 'relay' && attempt.label ? (
+              <ListRow key={attempt.key} title={attempt.label} subtitle={attemptText(attempt)} />
+            ) : null,
+          )}
         </ListGroup>
 
         <ListGroup
           header="测试中转"
-          footer="按域名和按 IP 各连一次中转，连上就马上断开，不影响现在的连接。"
+          footer="分别测试各区域节点和主站入口，连上后立即断开，不影响当前连接。"
         >
           <ListRow
             title={testing ? '正在测试…' : '测试中转'}
@@ -204,6 +197,14 @@ export default function ConnectionDiagnostics() {
                 <ListRow key={row.title} title={row.title} subtitle={row.subtitle} />
               ))
             : null}
+        </ListGroup>
+        <ListGroup
+          header="代理直连规则"
+          footer="使用 Karing、Stash 等代理 App 时，请将这些域名和 IP 设为直连。使用假 IP（fake-ip）时，还需让这些域名使用真实解析。"
+        >
+          {relayRuleHosts(regions).map((hostname) => (
+            <ListRow key={hostname} title={hostname} />
+          ))}
         </ListGroup>
       </Animated.ScrollView>
       <NavBar header={header} title="连接诊断" titleAlways />

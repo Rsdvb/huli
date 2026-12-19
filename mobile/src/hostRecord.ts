@@ -21,6 +21,7 @@ export function pairedHost(input: {
   const relay = welcome.relay ?? input.relay
   return {
     id: input.id,
+    relayRegion: null,
     hostKey: input.hostKey,
     name: welcome.host.name,
     deviceName: welcome.device.name,

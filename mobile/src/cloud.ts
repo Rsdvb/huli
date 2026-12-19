@@ -3,7 +3,7 @@
 // to relay.ts once signed in. Also the account's devices and computers, which the account page and
 // the computer sheet list, and signing devices out.
 
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { AppState } from 'react-native'
 import { requireOptionalNativeModule } from 'expo'
 import { File, Paths } from 'expo-file-system'
@@ -93,6 +93,28 @@ const regions = new RelayRegions({
     await file.write(text)
   },
 })
+
+/** Show verified cache hits immediately, then follow refreshes and recheck on resume. */
+export function useRelayRegions() {
+  const [list, setList] = useState(() => regions.current())
+  useEffect(() => {
+    const update = () => setList(regions.current())
+    const refresh = () => {
+      update()
+      void regions.refresh()
+    }
+    const unsubscribe = regions.subscribe(update)
+    const app = AppState.addEventListener('change', (next) => {
+      if (next === 'active') refresh()
+    })
+    refresh()
+    return () => {
+      unsubscribe()
+      app.remove()
+    }
+  }, [])
+  return list
+}
 
 session.onChanged((next) => {
   if (next.state === 'signed-in') void regions.refresh()

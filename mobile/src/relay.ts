@@ -13,6 +13,8 @@ import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import {
   relayAttempt,
+  regionName,
+  relayNodeLabel,
   relayEntries,
   watchSocket,
   type EntryOutcome,
@@ -60,13 +62,13 @@ export function configureRegions(
 }
 
 /** The order is advisory. The first actual join wins, including on a new network. */
-export function relayUrls(relay: HostRelay): string[] {
+export function relayUrls(relay: HostRelay, preferred?: string | null): string[] {
   const times = new Map<string, number>()
   for (const [url, sample] of timings) {
     if (Date.now() - sample.at < 10 * 60_000) times.set(url, sample.ms)
     else timings.delete(url)
   }
-  return regionUrls(relay, catalog?.current() ?? [], times)
+  return regionUrls(relay, catalog?.current() ?? [], times, preferred)
 }
 
 export class RelayUnavailable extends Error {
@@ -87,10 +89,11 @@ async function dialWatched(
   options: { signal?: AbortSignal; addressPin?: null },
 ): Promise<{ result: RelayDialResult; attempt: RouteAttempt }> {
   const startedAt = Date.now()
-  const watched: { socket: WebSocket; watch: ReturnType<typeof watchSocket> }[] = []
+  const regions = catalog?.current() ?? []
+  const watched: { url: string; outcome(joined: WebSocket | null): EntryOutcome }[] = []
   const result = await dialRelay({
     relays: urls.map((url) => {
-      const region = catalog?.current().find((r) => r.url === url)
+      const region = regions.find((r) => r.url === url)
       return region?.pin ? { url, pin: region.pin } : { url }
     }),
     staggerMs: 80,
@@ -101,16 +104,26 @@ async function dialWatched(
       const origin = new URL(url.replace(/^wss:/, 'https:')).origin
       const region = catalog?.current().find((r) => r.url === origin)
       const alias = origin === relayIpAlias(RELAY_URL)
-      if (origin !== RELAY_URL && !alias && (!region || (region.pin ?? undefined) !== pin)) {
-        throw new Error('Unlisted relay')
-      }
-      const socket = pin ? pinnedSocket(native, url, pin) : new WebSocket(url)
       const entry = alias || pin ? 'address' : 'name'
+      let socket: WebSocket
+      try {
+        if (origin !== RELAY_URL && !alias && (!region || (region.pin ?? undefined) !== pin)) {
+          throw new Error('Unlisted relay')
+        }
+        socket = pin ? pinnedSocket(native, url, pin) : new WebSocket(url)
+      } catch (error) {
+        watched.push({
+          url: origin,
+          outcome: () => ({ entry, ok: false, ms: 0, failure: 'unreachable' }),
+        })
+        throw error
+      }
       const start = Date.now()
       socket.addEventListener('open', () => {
         if (!alias) timings.set(origin, { ms: Date.now() - start, at: Date.now() })
       })
-      watched.push({ socket, watch: watchSocket(socket as never, entry) })
+      const watch = watchSocket(socket as never, entry)
+      watched.push({ url: origin, outcome: (joined) => watch.outcome(socket === joined) })
       return socket
     },
     timeoutMs: RELAY_TIMEOUT_MS,
@@ -118,17 +131,21 @@ async function dialWatched(
     ...(options.signal ? { signal: options.signal } : {}),
   })
   const joined = result.kind === 'joined' ? result.socket : null
-  // One outcome a way, a hedge being a second socket of it: the one that joined, else the first
-  // that says more than a timeout.
-  const byEntry = new Map<string, EntryOutcome>()
-  for (const { socket, watch } of watched) {
-    const outcome = watch.outcome(socket === joined)
-    const known = byEntry.get(outcome.entry)
-    if (!known || outcome.ok || (!known.ok && known.failure === 'timeout')) {
-      byEntry.set(outcome.entry, outcome)
+  // Only hedges of the same origin share a result. Distinct IP nodes stay separate.
+  const byOrigin = new Map<string, EntryOutcome>()
+  for (const { url, outcome } of watched) {
+    const entry = outcome(joined)
+    const known = byOrigin.get(url)
+    if (!known || entry.ok || (!known.ok && known.failure === 'timeout')) {
+      byOrigin.set(url, {
+        ...entry,
+        url,
+        label: relayNodeLabel(url, regions),
+        ...(joined && entry.failure === 'timeout' ? { cancelled: true } : {}),
+      })
     }
   }
-  const attempt = relayAttempt(result, [...byEntry.values()], startedAt, Date.now() - startedAt)
+  const attempt = relayAttempt(result, [...byOrigin.values()], startedAt, Date.now() - startedAt)
   return { result, attempt }
 }
 
@@ -141,6 +158,7 @@ export async function dialRelayTo(
   relay: HostRelay,
   signal?: AbortSignal,
   note?: (attempt: RouteAttempt) => void,
+  preferred?: string | null,
 ): Promise<Transport & { region?: string }> {
   const startedAt = Date.now()
   const token = await relayToken()
@@ -157,7 +175,7 @@ export async function dialRelayTo(
     throw token
   }
   await catalog?.ready()
-  const { result, attempt } = await dialWatched(relayUrls(relay), relay.id, token, {
+  const { result, attempt } = await dialWatched(relayUrls(relay, preferred), relay.id, token, {
     ...(signal ? { signal } : {}),
   })
   // A try given up, as for a new network, says nothing of the relay.
@@ -178,7 +196,7 @@ export async function dialRelayTo(
   return {
     ...transport,
     ...(result.entry === 'address' || region?.pin ? { via: 'address' as const } : {}),
-    ...(region ? { region: region.names?.['zh-CN'] ?? region.name } : {}),
+    ...(region ? { region: regionName(region) } : {}),
   }
 }
 
@@ -253,29 +271,22 @@ export interface RelayTest {
 }
 
 /**
- * Dials the relay once by each way in alone, by its name and at its address, and closes what
+ * Dials each regional origin and the main IP alias separately, and closes what
  * joins before any handshake, so the computer sees only a connection that went away.
  */
-export async function testRelay(relay: HostRelay): Promise<RelayTest> {
+export async function testRelay(relay: HostRelay, preferred?: string | null): Promise<RelayTest> {
   const token = await relayToken()
   if (typeof token !== 'string') {
     return { token: token.reason === 'no_token' ? 'no_token' : 'signed_out', entries: [] }
   }
   await catalog?.ready()
-  const urls = relayUrls(relay)
+  const urls = relayUrls(relay, preferred)
+  const regions = catalog?.current() ?? []
   const entries = await Promise.all(
-    relayEntries({ ...relay, urls }, RELAY_URL, urls).map(async ({ entry, url }) => {
+    relayEntries({ ...relay, urls }, RELAY_URL, urls).map(async ({ url }) => {
       const { result, attempt } = await dialWatched([url], relay.id, token, { addressPin: null })
       if (result.kind === 'joined') result.socket.close(1000)
-      const region = catalog?.current().find((r) => r.url === url)
-      return {
-        ...attempt,
-        key: url,
-        entries: attempt.entries?.map((e) => ({
-          ...e,
-          entry: region?.pin ? ('address' as const) : entry,
-        })),
-      }
+      return { ...attempt, key: url, label: relayNodeLabel(url, regions) }
     }),
   )
   return { token: 'ok', entries }

@@ -4,10 +4,20 @@
 // the phone never dials from one it cannot reach. iOS's WebSocket says why a socket failed only in
 // its close reason (React Native's `websocketFailed`), which `classifySocketError` reads.
 
-import { relayIpAlias, trustedRelay, type HostRelay } from '@shared/remote/relay'
+import {
+  RELAY_URL,
+  relayIpAlias,
+  relayRefusal,
+  trustedRelay,
+  type HostRelay,
+} from '@shared/remote/relay'
+import { localizedRegionName, type ListedRegion } from '@shared/remote/relay-regions'
+import { officialRegions } from './relayRegions'
 import {
   classifySocketError,
-  type EntryOutcome,
+  type EntryOutcome as SharedEntry,
+  type RouteAttempt as SharedAttempt,
+  RouteDiagnostics as SharedDiagnostics,
   type RouteFailure,
 } from '@shared/remote/route-diag'
 
@@ -17,12 +27,59 @@ export {
   classifySocketError,
   failureWords,
   relayAttempt,
-  RouteDiagnostics,
-  type EntryOutcome,
   type HostDiagnostics,
-  type RouteAttempt,
   type RouteFailure,
 } from '@shared/remote/route-diag'
+
+export interface EntryOutcome extends SharedEntry {
+  url?: string
+  label?: string
+  ms?: number
+  cancelled?: boolean
+}
+
+export interface RouteAttempt extends SharedAttempt {
+  entries?: EntryOutcome[]
+}
+
+/** Keep each node's last result even if a later race ends before that node starts. */
+export class RouteDiagnostics extends SharedDiagnostics {
+  override record(hostId: string, attempt: RouteAttempt): string | null {
+    for (const entry of attempt.entries ?? []) {
+      if (!entry.url || entry.ms === undefined) continue
+      super.record(hostId, {
+        key: entry.url,
+        kind: 'relay',
+        at: attempt.at,
+        ms: entry.ms,
+        label: entry.label,
+        ok: entry.ok,
+        entries: [entry],
+        failure: entry.failure,
+        reason: entry.reason,
+        status: entry.status,
+        detail: entry.detail,
+      })
+    }
+    return super.record(hostId, attempt)
+  }
+}
+
+export function regionName(region: ListedRegion): string {
+  return localizedRegionName(region.name, region.names, 'zh-CN') ?? region.name
+}
+
+export function relayNodeLabel(url: string, regions: readonly ListedRegion[]): string {
+  const origin = url === relayIpAlias(RELAY_URL) ? RELAY_URL : url
+  const region = regions.find((r) => r.url === origin)
+  const name = region ? regionName(region) : origin === RELAY_URL ? '主站' : '中转'
+  return name + '（' + new URL(url).host + '）'
+}
+
+export function relayRuleHosts(regions: readonly ListedRegion[]): string[] {
+  const urls = [RELAY_URL, relayIpAlias(RELAY_URL), ...officialRegions(regions).map((r) => r.url)]
+  return [...new Set(urls.flatMap((url) => (url ? [new URL(url).hostname] : [])))]
+}
 
 /** A failure in the phone's own words, for the 连接诊断 view. */
 export function failureText(failure: RouteFailure, status?: number, reason?: string): string {
@@ -80,23 +137,36 @@ export function watchSocket(
 ): {
   outcome(joined: boolean): EntryOutcome
 } {
+  const start = Date.now()
   let opened = false
-  let closed: { code: number; reason: string } | null = null
+  let closed: { code: number; reason: string; at: number } | null = null
   socket.addEventListener('open', () => {
     opened = true
   })
   socket.addEventListener('close', (event: { code?: number; reason?: string }) => {
-    closed ??= { code: event.code ?? 0, reason: event.reason ?? '' }
+    closed ??= { at: Date.now(), code: event.code ?? 0, reason: event.reason ?? '' }
   })
   return {
     outcome(joined) {
-      if (joined) return { entry, ok: true }
-      if (!closed) return { entry, ok: false, failure: 'timeout' }
-      if (opened)
-        return { entry, ok: false, failure: 'unreachable', detail: `closed ${closed.code}` }
+      const ms = (closed?.at ?? Date.now()) - start
+      if (joined) return { entry, ms, ok: true }
+      if (!closed) return { entry, ms, ok: false, failure: 'timeout' }
+      if (opened) {
+        const reason = relayRefusal(closed.code)
+        if (reason)
+          return {
+            entry,
+            ms,
+            ok: false,
+            reason,
+            failure: reason === 'offline' || reason === 'forbidden' ? reason : 'refused',
+          }
+        return { entry, ms, ok: false, failure: 'unreachable', detail: 'closed ' + closed.code }
+      }
       const { failure, status } = classifySocketError(closed.reason)
       return {
         entry,
+        ms,
         ok: false,
         failure,
         ...(status !== undefined ? { status } : {}),

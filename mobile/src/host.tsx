@@ -53,7 +53,7 @@ import { createStore, sameFields, sameItems, useSelector } from './select'
 import { pushTokenOf, stopPush, syncPush } from './push/sync'
 import { addPendingRemoval, cancelPendingRemoval, finishPendingRemovals } from './pendingRemovals'
 import { markPaired, markRemoved } from './removedComputers'
-import { fleetLink } from './fleet'
+import { fleetLink, rerouteFleet } from './fleet'
 import { showLimitAlert } from './usage/limitAlert'
 import {
   computerName,
@@ -123,6 +123,7 @@ export interface HostActions {
   rename(id: string, label: string | null): void
   /** The way the phone reaches a computer from now on; null takes every way. */
   setRoute(id: string, route: RoutePick | null): void
+  setRelayRegion(id: string, relayRegion: string | null): void
   /**
    * Reads the lists again; settles within REFRESH_LIMIT, connected or not. One read runs at a time:
    * asked while one runs, it reads again after it, or with `join` takes the one under way.
@@ -1070,6 +1071,7 @@ export function HostProvider(props: { children: ReactNode }) {
       const before = getHost().computers.hosts.find((h) => h.id === host.id)
       const saved: SavedHost = {
         ...host,
+        relayRegion: before?.relayRegion ?? null,
         ...(before?.label ? { label: before.label } : {}),
         ...(before?.pushId ? { pushId: before.pushId } : {}),
       }
@@ -1141,6 +1143,13 @@ export function HostProvider(props: { children: ReactNode }) {
         patchHost(id, { route: route ?? undefined })
         const ready = getHost().ready
         if (ready?.host.id === id) ready.link.reroute()
+      },
+      setRelayRegion: (id, relayRegion) => {
+        patchHost(id, { relayRegion })
+        const ready = getHost().ready
+        if (ready?.host.id !== id) return rerouteFleet(id)
+        if (ready.link.state.kind === 'connected') ready.link.reroute()
+        else ready.link.networkChanged()
       },
       refresh,
       renamedDevice: (name) => {
