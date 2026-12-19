@@ -34,6 +34,7 @@ import {
   type PendingAttachment,
   type PickedSource,
 } from '../attachments'
+import { PairingReadError } from '../components/PairingReadError'
 import { useComputerId, useHost } from '../host'
 import { LockLayer } from '../lock'
 import { keepFile, queueMessage, type NewSessionPlan, type OutboxAttachment } from '../outbox'
@@ -319,7 +320,11 @@ export default function Share() {
         <Stack.Screen options={{ headerShown: false }} />
         {header}
         <View style={styles.center}>
-          <ActivityIndicator color={c.textSecondary} />
+          {host.phase === 'loading' && host.notice ? (
+            <PairingReadError message={host.notice} />
+          ) : (
+            <ActivityIndicator color={c.textSecondary} />
+          )}
         </View>
         <LockLayer />
       </View>

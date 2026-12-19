@@ -39,6 +39,7 @@ import {
   computerIdOf,
   fromBase64,
   fromBase64Url,
+  InvalidPairing,
   loadDeviceKey,
   saveDeviceKey,
   toBase64,
@@ -58,9 +59,10 @@ const CLIENT = {
 }
 
 /** This phone's key, made on first use and kept in the Keychain. */
-export async function deviceKey(): Promise<KeyPair> {
+export async function deviceKey(allowCreate = true): Promise<KeyPair> {
   const saved = await loadDeviceKey()
   if (saved) return importKeyPair(saved)
+  if (!allowCreate) throw new InvalidPairing()
   const key = await generateKeyPair()
   const raw = (key.privateKey as { x25519?: Uint8Array }).x25519
   if (!raw) throw new Error('The device key cannot be kept')

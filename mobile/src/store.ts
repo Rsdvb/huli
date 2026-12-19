@@ -44,7 +44,10 @@ export function computerName(host: Pick<SavedHost, 'name' | 'label'> | null | un
 
 export async function loadDeviceKey(): Promise<Uint8Array | null> {
   const text = await SecureStore.getItemAsync(KEY_ITEM, OPTIONS)
-  return text ? fromBase64(text) : null
+  if (text === null) return null
+  const key = fromBase64(text)
+  if (key.length !== 32) throw new InvalidPairing()
+  return key
 }
 
 export async function saveDeviceKey(privateKey: Uint8Array): Promise<void> {
@@ -52,33 +55,41 @@ export async function saveDeviceKey(privateKey: Uint8Array): Promise<void> {
 }
 
 function withId(host: Omit<SavedHost, 'id'> & { id?: string }): SavedHost {
+  if (typeof host?.hostKey !== 'string' || !host.hostKey || !Array.isArray(host.addresses)) {
+    throw new InvalidPairing()
+  }
   return { ...host, id: host.id || computerIdOf(host.hostKey) }
 }
 
-function parse<T>(text: string | null): T | null {
-  if (!text) return null
+export class InvalidPairing extends Error {}
+
+/** Read the computers first. A missing identity for an existing pairing must never be replaced. */
+export async function loadPairing<T>(deviceKey: (allowCreate: boolean) => Promise<T>) {
+  const saved = await loadComputers()
+  return { saved, key: await deviceKey(saved.hosts.length === 0) }
+}
+
+function parse<T>(text: string): T {
   try {
     return JSON.parse(text) as T
   } catch {
-    return null
+    throw new InvalidPairing()
   }
 }
 
-/** The paired computers; a phone paired before there could be several has its one moved over. */
+/** Only an absent item means no pairing. Keep unreadable data in place for a retry. */
 export async function loadComputers(): Promise<SavedComputers> {
-  const saved = parse<{ v: 1; active: string | null; hosts: SavedHost[] }>(
-    await SecureStore.getItemAsync(HOSTS_ITEM, OPTIONS),
-  )
-  if (saved && Array.isArray(saved.hosts)) {
-    const hosts = saved.hosts.filter((h) => typeof h?.hostKey === 'string').map(withId)
+  const text = await SecureStore.getItemAsync(HOSTS_ITEM, OPTIONS)
+  if (text !== null) {
+    const saved = parse<SavedComputers & { v: number }>(text)
+    if (saved?.v !== 1 || !Array.isArray(saved.hosts)) throw new InvalidPairing()
+    const hosts = saved.hosts.map(withId)
     const active = hosts.some((h) => h.id === saved.active) ? saved.active : (hosts[0]?.id ?? null)
     return { active, hosts }
   }
-  const legacy = parse<Omit<SavedHost, 'id'>>(
-    await SecureStore.getItemAsync(LEGACY_HOST_ITEM, OPTIONS),
-  )
-  if (!legacy || typeof legacy.hostKey !== 'string') return { active: null, hosts: [] }
-  const host = withId(legacy)
+  const legacy = await SecureStore.getItemAsync(LEGACY_HOST_ITEM, OPTIONS)
+  if (legacy === null) return { active: null, hosts: [] }
+  const host = withId(parse<Omit<SavedHost, 'id'>>(legacy))
   const migrated = { active: host.id, hosts: [host] }
   await saveComputers(migrated)
   await SecureStore.deleteItemAsync(LEGACY_HOST_ITEM, OPTIONS).catch(() => {})

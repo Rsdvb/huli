@@ -57,7 +57,8 @@ import { fleetLink } from './fleet'
 import { showLimitAlert } from './usage/limitAlert'
 import {
   computerName,
-  loadComputers,
+  InvalidPairing,
+  loadPairing,
   saveComputers,
   type RoutePick,
   type SavedComputers,
@@ -111,6 +112,7 @@ export interface HostData {
 export interface HostActions {
   /** Tries the computer again now. */
   retry(): void
+  retryRead(): void
   paired(host: SavedHost, key: KeyPair, paired: Paired): Promise<void>
   /** Forgets the active computer without asking it anything, as when it removed this phone. */
   forget(notice: string | null): Promise<void>
@@ -625,33 +627,45 @@ export function HostProvider(props: { children: ReactNode }) {
     [clearLists],
   )
 
+  const retryRead = useRef<(() => Promise<void>) | null>(null)
   // The Keychain cannot be read before the first unlock after a reboot, as when a push wakes the
   // app: the start then waits for the app to come to the front, and tries again each time.
   useEffect(() => {
+    let disposed = false
     let done = false
     let trying = false
     const boot = async () => {
-      if (done || trying) return
+      if (disposed || done || trying) return
       trying = true
       try {
-        const [saved, key] = await Promise.all([loadComputers(), deviceKey()])
-        done = true
+        setHost({ notice: null })
+        const { saved, key } = await loadPairing(deviceKey)
+        if (disposed) return
         keyRef.current = key
         setHost({ computers: saved })
         const active = saved.hosts.find((h) => h.id === saved.active)
         if (active) start(active, key)
         else setHost({ phase: 'pair' })
+        done = true
         void finishPendingRemovals(
           key,
           saved.hosts.map((h) => h.id),
           (host, k) => linkTo(host, k, undefined, () => host, true),
         ).catch(() => {})
       } catch (error) {
-        console.warn('Could not read the paired computers yet', error)
+        if (!disposed) {
+          setHost({
+            notice:
+              error instanceof InvalidPairing
+                ? '本机的配对记录或设备密钥不完整。原记录已保留，请重试读取。'
+                : '暂时无法读取系统安全存储。请先解锁手机，再重试读取。原配对记录已保留。',
+          })
+        }
       } finally {
         trying = false
       }
     }
+    retryRead.current = boot
     void boot()
     const app = AppState.addEventListener('change', (next) => {
       if (next !== 'active') return
@@ -664,7 +678,11 @@ export function HostProvider(props: { children: ReactNode }) {
         (host, k) => linkTo(host, k, undefined, () => host, true),
       ).catch(() => {})
     })
-    return () => app.remove()
+    return () => {
+      disposed = true
+      retryRead.current = null
+      app.remove()
+    }
   }, [start])
 
   /** The read of the lists under way, and the one asked for after it. */
@@ -1113,6 +1131,7 @@ export function HostProvider(props: { children: ReactNode }) {
   const actions = useMemo<HostActions>(
     () => ({
       retry,
+      retryRead: () => void retryRead.current?.(),
       paired,
       forget,
       unpair,

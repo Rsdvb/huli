@@ -11,6 +11,7 @@
 import { View } from 'react-native'
 import { router } from 'expo-router'
 import { NativeTabs } from 'expo-router/native-tabs'
+import { PairingReadError } from '../../components/PairingReadError'
 import { SessionRowSkeleton } from '../../components/SessionRow'
 import { getHost, sameFields, useHostActions, useHostSelector, type HostData } from '../../host'
 import { linkProblem } from '../../linkInfo'
@@ -37,7 +38,11 @@ export default function TabsLayout() {
     return (
       <Screen edges={['top']}>
         <View style={{ paddingTop: space.xxxl * 2 }}>
-          <SessionRowSkeleton count={6} />
+          {host.notice ? (
+            <PairingReadError message={host.notice} />
+          ) : (
+            <SessionRowSkeleton count={6} />
+          )}
         </View>
       </Screen>
     )
