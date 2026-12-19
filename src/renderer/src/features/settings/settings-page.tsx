@@ -32,6 +32,7 @@ import {
   useSettingsHostStore,
   type HostScope,
 } from '@renderer/stores/host-scope'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { FLEET_UPDATE_ROW } from '@shared/fleet-harness-updates'
@@ -125,10 +126,12 @@ function SettingsSectionsHost({
   scope: HostScope
   titleId?: string
 }) {
-  const connection = useOtherHost(scope.hostId)?.connection
+  const other = useOtherHost(scope.hostId)
+  const browserConnection = useWebHostStore((s) => s.host?.connection)
+  const connection = scope.hostId === null ? browserConnection : other?.connection
   // Never mount host settings hooks until the handshake establishes management access.
   if (
-    scope.hostId !== null &&
+    (scope.hostId !== null || isWeb) &&
     (connection?.state !== 'online' || connection.features?.includes(GUEST_FEATURE))
   ) {
     return (
