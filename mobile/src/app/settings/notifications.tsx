@@ -21,6 +21,7 @@ import { fleetLink, useFleet } from '../../fleet'
 import { useHost } from '../../host'
 import { hostErrorText } from '../../hostErrors'
 import { muteSession, mutedIds, onMutedChange } from '../../push/muted'
+import { platform } from '../../push/platform'
 import { usePushStatus } from '../../push/sync'
 import { errorText, sessionTitle } from '../../sessions'
 import { computerName } from '../../store'
@@ -137,7 +138,7 @@ export default function NotificationSettings() {
           ? host.link
           : null
         : fleetLink(computer)
-  const { loaded, set, reload } = useChoices(link)
+  const { loaded, set, reload } = useChoices(platform.supported ? link : null)
   const phoneMuted = usePhoneMuted()
   const sessions: ReadonlyMap<string, SessionSummary> | undefined = active
     ? host.sessions
@@ -175,7 +176,7 @@ export default function NotificationSettings() {
     )
   }
 
-  const off = !choices || !link
+  const off = !platform.supported || !choices || !link
   const blocked = push === 'off'
 
   return (
@@ -189,22 +190,28 @@ export default function NotificationSettings() {
           gap: space.xxl,
         }}
       >
-        <ListGroup
-          footer={
-            blocked
-              ? `通知在系统设置里关着，打开后${THIS_DEVICE}才能收到下面这些。`
-              : '这些设置存在各台电脑上，只管这台手机收到什么。'
-          }
-        >
-          <ListRow
-            title="系统通知权限"
-            icon="bell"
-            plainIcon
-            value={blocked ? '已关闭' : push === 'on' ? '已开启' : undefined}
-            external
-            onPress={() => void Linking.openSettings()}
-          />
-        </ListGroup>
+        {!platform.supported ? (
+          <Text style={[typeScale.callout, { color: c.text }]}>
+            Android 后台推送将在后续版本支持，当前仅在打开应用时同步状态。
+          </Text>
+        ) : (
+          <ListGroup
+            footer={
+              blocked
+                ? `通知在系统设置里关着，打开后${THIS_DEVICE}才能收到下面这些。`
+                : '这些设置存在各台电脑上，只管这台手机收到什么。'
+            }
+          >
+            <ListRow
+              title="系统通知权限"
+              icon="bell"
+              plainIcon
+              value={blocked ? '已关闭' : push === 'on' ? '已开启' : undefined}
+              external
+              onPress={() => void Linking.openSettings()}
+            />
+          </ListGroup>
+        )}
 
         {host.computers.length > 1 ? (
           <ListGroup header="电脑">
@@ -229,7 +236,7 @@ export default function NotificationSettings() {
           </ListGroup>
         ) : null}
 
-        {loaded.kind !== 'ready' ? (
+        {platform.supported && loaded.kind !== 'ready' ? (
           <ListGroup>
             <ListRow
               title={
@@ -251,7 +258,10 @@ export default function NotificationSettings() {
           </ListGroup>
         ) : null}
 
-        <ListGroup header="通知我" footer="关掉的这类事，这台电脑就不再推送到这台手机。">
+        <ListGroup
+          header="通知我"
+          footer={platform.supported ? '关掉的这类事，这台电脑就不再推送到这台手机。' : undefined}
+        >
           {KINDS.map((kind) => (
             <ListRow
               key={kind.key}
@@ -274,7 +284,13 @@ export default function NotificationSettings() {
           ))}
         </ListGroup>
 
-        <ListGroup footer="开启后，你正在电脑前用纸鸢时，手机不再响；离开电脑一会儿后才推送。">
+        <ListGroup
+          footer={
+            platform.supported
+              ? '开启后，你正在电脑前用纸鸢时，手机不再响；离开电脑一会儿后才推送。'
+              : undefined
+          }
+        >
           <ListRow
             title="仅在我离开电脑时"
             icon="clock"
@@ -282,7 +298,7 @@ export default function NotificationSettings() {
             disabled={off}
             trailing={
               <Switch
-                value={choices?.onlyAway ?? true}
+                value={choices?.onlyAway ?? platform.supported}
                 disabled={off}
                 onValueChange={(on) => change({ onlyAway: on }, '仅在我离开电脑时')}
                 trackColor={{ true: c.success }}
