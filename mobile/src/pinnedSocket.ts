@@ -3,7 +3,8 @@
 
 interface SocketEvent {
   id: string
-  type: 'open' | 'message' | 'close'
+  type: 'open' | 'message' | 'close' | 'sent'
+  bytes?: number
   code?: number
   text?: string
   binary?: string
@@ -37,20 +38,32 @@ export function pinnedSocket(native: PinnedSockets | null, url: string, pin: str
     removeEventListener(type: string, listener: Listener) {
       listeners.get(type)?.delete(listener)
     },
-    send(data: string | Uint8Array) {
+    send(data: string | ArrayBuffer | ArrayBufferView) {
       if (socket.readyState !== 1) return
-      if (typeof data === 'string') {
-        void native.send(id, data, false).catch(socket.close)
-        return
+      // Count before crossing the bridge. Enqueueing resolves the native promise;
+      // only a send completion or an observed queue decrease releases bytes.
+      try {
+        if (typeof data === 'string') {
+          socket.bufferedAmount += new TextEncoder().encode(data).byteLength
+          void native.send(id, data, false).catch(socket.close)
+          return
+        }
+        const bytes = ArrayBuffer.isView(data)
+          ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+          : new Uint8Array(data)
+        let raw = ''
+        for (let i = 0; i < bytes.length; i += 8192)
+          raw += String.fromCharCode(...bytes.subarray(i, i + 8192))
+        socket.bufferedAmount += bytes.byteLength
+        void native.send(id, btoa(raw), true).catch(socket.close)
+      } catch {
+        socket.close()
       }
-      let raw = ''
-      for (let i = 0; i < data.length; i += 8192)
-        raw += String.fromCharCode(...data.subarray(i, i + 8192))
-      void native.send(id, btoa(raw), true).catch(socket.close)
     },
     close() {
       if (socket.readyState >= 2) return
       socket.readyState = 2
+      socket.bufferedAmount = 0
       void native.close(id).catch(() => {})
       // Native cancellation need not produce a delegate callback.
       queueMicrotask(() => receive({ id, type: 'close', code: 1000 }))
@@ -61,8 +74,14 @@ export function pinnedSocket(native: PinnedSockets | null, url: string, pin: str
     if (event.type === 'close') {
       subscription.remove()
       socket.readyState = 3
+      socket.bufferedAmount = 0
     } else if (socket.readyState === 2) return
-    else if (event.type === 'open') socket.readyState = 1
+    else if (event.type === 'sent') {
+      if (event.bytes && Number.isSafeInteger(event.bytes) && event.bytes > 0) {
+        socket.bufferedAmount = Math.max(0, socket.bufferedAmount - event.bytes)
+      }
+      return
+    } else if (event.type === 'open') socket.readyState = 1
     const data =
       event.binary !== undefined
         ? Uint8Array.from(atob(event.binary), (c) => c.charCodeAt(0)).buffer

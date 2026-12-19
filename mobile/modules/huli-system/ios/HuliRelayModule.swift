@@ -130,14 +130,24 @@ public final class HuliRelayModule: Module {
     AsyncFunction("send") { (id: String, data: String, binary: Bool) in
       guard let task = self.peers[id]?.1 else { return }
       let message: URLSessionWebSocketTask.Message
+      let byteCount: Int
       if binary {
-        guard let bytes = Data(base64Encoded: data) else { return }
+        guard let bytes = Data(base64Encoded: data) else {
+          self.event(id, ["type": "close", "code": 1006])
+          return
+        }
+        byteCount = bytes.count
         message = .data(bytes)
       } else {
+        byteCount = data.utf8.count
         message = .string(data)
       }
       task.send(message) { [weak self] error in
-        if error != nil { self?.event(id, ["type": "close", "code": 1006]) }
+        if error == nil {
+          self?.event(id, ["type": "sent", "bytes": byteCount])
+        } else {
+          self?.event(id, ["type": "close", "code": 1006])
+        }
       }
     }.runOnQueue(queue)
 

@@ -9,6 +9,8 @@ import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -33,7 +35,12 @@ private class RelayTrust(val pin: String) : X509TrustManager {
 }
 
 class HuliRelayModule : Module() {
-  private val sockets = ConcurrentHashMap<String, WebSocket>()
+  private class Peer(val socket: WebSocket) {
+    // Only accessed on Expo's serial modulesQueue, like AsyncFunction("send").
+    var pending = 0L
+  }
+
+  private val sockets = ConcurrentHashMap<String, Peer>()
   private val client by lazy { OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build() }
 
   override fun definition() = ModuleDefinition {
@@ -54,8 +61,8 @@ class HuliRelayModule : Module() {
             }.isSuccess
           }.build()
         synchronized(sockets) {
-          sockets.remove(id)?.cancel()
-          sockets[id] = pinned.newWebSocket(request, listener(id))
+          sockets.remove(id)?.socket?.cancel()
+          sockets[id] = Peer(pinned.newWebSocket(request, listener(id)))
         }
       } catch (_: Exception) {
         closed(id, 1006, force = true)
@@ -63,20 +70,42 @@ class HuliRelayModule : Module() {
     }
 
     AsyncFunction("send") { id: String, data: String, binary: Boolean ->
-      val socket = sockets[id] ?: return@AsyncFunction
-      val sent = if (binary) data.decodeBase64()?.let { socket.send(it) } == true else socket.send(data)
+      val peer = sockets[id] ?: return@AsyncFunction
+      val bytes = if (binary) data.decodeBase64() else null
+      val sent = if (binary) bytes != null && peer.socket.send(bytes) else peer.socket.send(data)
       if (!sent) {
-        socket.cancel()
+        peer.socket.cancel()
         closed(id, 1006)
+        return@AsyncFunction
       }
+      val watching = peer.pending > 0
+      peer.pending += (bytes?.size ?: data.toByteArray(Charsets.UTF_8).size).toLong()
+      if (!watching && peer.pending > 0) watchDrain(id, peer)
     }
     AsyncFunction("close") { id: String ->
-      sockets.remove(id)?.cancel()
+      sockets.remove(id)?.socket?.cancel()
       Unit
     }
     OnDestroy {
-      for (socket in sockets.values) socket.cancel()
+      for (peer in sockets.values) peer.socket.cancel()
       sockets.clear()
+    }
+  }
+
+  // OkHttp accepts a send before it writes it. Report deltas so a delayed
+  // event never overwrites newer sends still crossing the JS bridge.
+  private fun watchDrain(id: String, peer: Peer) {
+    appContext.modulesQueue.launch {
+      while (peer.pending > 0) {
+        delay(16)
+        if (sockets[id] !== peer) return@launch
+        val queued = peer.socket.queueSize()
+        val written = peer.pending - queued
+        peer.pending = queued
+        if (written > 0) {
+          sendEvent("socket", mapOf("id" to id, "type" to "sent", "bytes" to written))
+        }
+      }
     }
   }
 
