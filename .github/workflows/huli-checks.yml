@@ -144,13 +144,12 @@ jobs:
       - run: pnpm lint
       - run: pnpm format:check
 
-  # Huli: the phone's tests run with the workspace's vitest (mobile/ has none), and the node project
-  # type-checks them, whose `satisfies` fails when a thread entry kind is added. The desktop job
-  # runs them too, but it is skipped for a change to mobile/ alone.
+  # Desktop already checks tsconfig.node.json and runs mobile/test via the huli Vitest project.
+  # Keep this fallback for phone-only changes. The separate Metro builds below always need npm ci.
   mobile-tests:
     name: Phone tests
     needs: changes
-    if: needs.changes.outputs.mobile == 'true'
+    if: needs.changes.outputs.mobile == 'true' && needs.changes.outputs.desktop != 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
