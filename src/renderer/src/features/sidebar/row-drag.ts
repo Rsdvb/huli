@@ -10,6 +10,7 @@ import { flushSync } from 'react-dom'
 import type { SessionSummary } from '@shared/agent-host'
 import type { MoveProblem } from '@shared/session-move'
 import { canOrder, withRowsMoved } from '@shared/session-order'
+import { areSidebarRowsAdjacent } from '@shared/sidebar-glide'
 import { toast } from '@renderer/components/ui/toast'
 import { orderFolder } from '@renderer/features/session-folders/store'
 import { askMove, canMove, runningMove } from '@renderer/features/session/move/move'
@@ -191,6 +192,7 @@ interface Item {
 interface Sorting {
   group: RowGroup
   list: HTMLElement
+  gap: number
   items: Item[]
   source: Item
   moving: ReadonlySet<string>
@@ -253,6 +255,11 @@ function dragged(sessionId: string): string[] {
   return picked ? [...picked] : [sessionId]
 }
 
+function listRowGap(list: Element): number {
+  const gap = Number.parseFloat(getComputedStyle(list).rowGap)
+  return Number.isFinite(gap) && gap > 0 ? gap : 0
+}
+
 /**
  * The row's group, measured, when the dragged sessions are rows of it that can be reordered. Rows
  * slid by `translate` keep their place in the layout, so the measures hold the whole drag.
@@ -264,6 +271,7 @@ function measure(row: Element, ids: readonly string[]): Sorting | null {
   const group = key ? groups.get(key) : undefined
   if (!li || !list || !group || !orderable(group)) return null
   if (!ids.every((id) => group.rows.includes(id))) return null
+  const gap = listRowGap(list)
   const origin = list.getBoundingClientRect().top
   const items = Array.from(list.children).flatMap((el): Item[] => {
     const id = el instanceof HTMLElement ? rowIdOf(el) : null
@@ -277,13 +285,14 @@ function measure(row: Element, ids: readonly string[]): Sorting | null {
   if (at < 0) return null
   let from = at
   let to = at + 1
-  const touches = (a: Item, b: Item) => Math.abs(a.top + a.height - b.top) < 1
+  const touches = (a: Item, b: Item) => areSidebarRowsAdjacent(a.top, a.height, b.top, gap)
   while (from > 0 && touches(items[from - 1]!, items[from]!)) from--
   while (to < items.length && touches(items[to - 1]!, items[to]!)) to++
   const run = items.slice(from, to)
   const source = items[at]!
   if (run.length < 2) return null
-  return { group, list, items: run, source, moving: new Set(ids), target: null }
+  clearSettling(list)
+  return { group, list, gap, items: run, source, moving: new Set(ids), target: null }
 }
 
 /** A drag of a session began, from its sidebar row `element` or a pane's title. */
@@ -362,7 +371,7 @@ function slide(sorting: Sorting, target: number | null): void {
   let top = items[0]!.top
   for (const item of placed) {
     setShift(item, top - item.top)
-    top += item.height
+    top += item.height + sorting.gap
   }
 }
 
@@ -468,6 +477,7 @@ export function rowDragEnded(skip: boolean): boolean {
     const { list } = sorting
     if (target !== null) {
       // The rows land where they stand, without sliding back first.
+      clearSettling(list)
       delete list.dataset.sorting
       drop(sorting, target)
       slide(sorting, null)
@@ -486,18 +496,24 @@ export function rowDragEnded(skip: boolean): boolean {
   return current.inSidebar
 }
 
-let settling: { list: HTMLElement; timer: ReturnType<typeof setTimeout> } | null = null
+const settling = new Map<HTMLElement, ReturnType<typeof setTimeout>>()
+
+function clearSettling(list: HTMLElement): void {
+  const timer = settling.get(list)
+  if (timer !== undefined) {
+    clearTimeout(timer)
+    settling.delete(list)
+  }
+}
 
 /** Lets the rows slide back into place, then takes the list's transition away. */
 function settle(list: HTMLElement): void {
-  if (settling) clearTimeout(settling.timer)
-  settling = {
-    list,
-    timer: setTimeout(() => {
-      if (!drag?.sorting || drag.sorting.list !== list) delete list.dataset.sorting
-      settling = null
-    }, 400),
-  }
+  clearSettling(list)
+  const timer = setTimeout(() => {
+    settling.delete(list)
+    if (!drag?.sorting || drag.sorting.list !== list) delete list.dataset.sorting
+  }, 400)
+  settling.set(list, timer)
 }
 
 /** Saves the order a drop gives the group, unless it changed nothing. */

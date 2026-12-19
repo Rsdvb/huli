@@ -98,12 +98,14 @@ import {
 } from './thread-items'
 import {
   advanceGapForViewport,
+  canSkipScrollHitTest,
   computeIdleWindow,
   computeInitialShownFrom,
   expandWindowForScroll,
   findVisibleIndexRange,
   windowConfigForPanes,
   type IndexRange,
+  type ScrollHitTestCache,
 } from './thread-window'
 
 // A thread renders near its viewport, so opening one costs its first screen however long it is.
@@ -122,6 +124,7 @@ const KEEP_ITEMS = 3 * FIRST_ITEMS
 /** How long a thread rests at its end before it does. */
 const TRIM_AFTER_MS = 3000
 const URGENT_VIEWPORT_BUFFER = 4
+const SCROLL_HOVER_SETTLE_MS = 120
 const WIDTH_BUCKET_PX = 16
 const MAX_WIDTH_BUCKETS = 4
 
@@ -337,6 +340,7 @@ const ThreadItem = memo(function ThreadItem({
     <MessageScrollerItem
       messageId={item.key}
       data-reply-key={replyKey ?? undefined}
+      data-reply-footer={item.type === 'reply' ? '' : undefined}
       data-return-item={isReturnTarget ? '' : undefined}
       style={estimateStyleFor(estimate)}
       className={cn(
@@ -349,9 +353,9 @@ const ThreadItem = memo(function ThreadItem({
         'data-[sticky-open]:[content-visibility:visible]',
         spacingClass,
         // A reply's action tooltips float outside its row, which paint containment
-        // would clip; they show only while it is pointed at or focused.
-        item.type === 'reply' &&
-          'hover:[content-visibility:visible] focus-within:[content-visibility:visible]',
+        // would clip; hover containment is lifted via `.ks-thread__column:not([data-scrolling])`
+        // so wheel scrolling never flaps content-visibility on passing reply footers.
+        item.type === 'reply' && 'focus-within:[content-visibility:visible]',
         // The growing tail would flip between skipped and rendered on every chunk,
         // recalculating its whole subtree each time. With the status last, the entry
         // before it grows the same way.
@@ -1598,8 +1602,13 @@ export const Thread = memo(function Thread({
     }
   }, [syncWidthBucket])
 
+  const lastHitTestRef = useRef<ScrollHitTestCache | null>(null)
+  const pendingFollowSync = useRef(false)
+  const isScrollingRef = useRef(false)
+  const scrollHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null)
+
   const syncWindowActive = useCallback(() => {
-    windowFrame.current = 0
     const view = viewport.current
     const column = content.current
     if (!view || !column || view.clientHeight <= 0) return
@@ -1663,11 +1672,32 @@ export const Thread = memo(function Thread({
 
     const prev = windowStateRef.current
     if (prev !== null) {
+      if (
+        canSkipScrollHitTest(
+          lastHitTestRef.current,
+          prev,
+          view.scrollTop,
+          view.clientHeight,
+          shownFrom,
+          items.length,
+          windowConfig,
+        )
+      ) {
+        scheduleIdleEvict()
+        return
+      }
       const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
         allowHitTest: true,
         heightAt,
       })
       if (visible) {
+        lastHitTestRef.current = {
+          scrollTop: view.scrollTop,
+          start: visible.start,
+          end: visible.end,
+          shownFrom,
+          totalItems: items.length,
+        }
         const tailCutoff = items.length - windowConfig.pinTail
         const hasUnpinnedVisible = visible.start < tailCutoff
         const visibleEndUnpinned = Math.min(visible.end, tailCutoff - 1)
@@ -1692,6 +1722,7 @@ export const Thread = memo(function Thread({
             const heights = measuredHeights.current
             const widthBucket = activeWidthBucket.current
             pendingWindowRef.current = null
+            lastHitTestRef.current = null
             setWindowState({ start: next.start, end: next.end, widthBucket, heights })
           }
         } else {
@@ -1713,6 +1744,7 @@ export const Thread = memo(function Thread({
               const heights = measuredHeights.current
               const widthBucket = activeWidthBucket.current
               pendingWindowRef.current = next
+              lastHitTestRef.current = null
               startTransition(() =>
                 setWindowState({ start: next.start, end: next.end, widthBucket, heights }),
               )
@@ -1765,6 +1797,7 @@ export const Thread = memo(function Thread({
     stalledWithoutScrollRef.current = false
     lastGapAutoLoadRef.current = null
     stalledGapRef.current = false
+    lastHitTestRef.current = null
   }, [sessionId])
 
   const checkNearStart = useCallback(() => {
@@ -1878,17 +1911,66 @@ export const Thread = memo(function Thread({
     loadHistoryGap,
   ])
 
+  const clearScrollHoverGate = useCallback(() => {
+    if (scrollHoverTimerRef.current !== null) {
+      clearTimeout(scrollHoverTimerRef.current)
+      scrollHoverTimerRef.current = null
+    }
+    if (!isScrollingRef.current) return
+    isScrollingRef.current = false
+    content.current?.removeAttribute('data-scrolling')
+  }, [])
+
+  const markScrollHoverActive = useCallback(() => {
+    if (!isScrollingRef.current) {
+      isScrollingRef.current = true
+      content.current?.setAttribute('data-scrolling', '')
+      hoverReply(null)
+    }
+    if (scrollHoverTimerRef.current !== null) clearTimeout(scrollHoverTimerRef.current)
+    scrollHoverTimerRef.current = setTimeout(() => {
+      scrollHoverTimerRef.current = null
+      isScrollingRef.current = false
+      content.current?.removeAttribute('data-scrolling')
+    }, SCROLL_HOVER_SETTLE_MS)
+  }, [])
+
   const scheduleScrollSync = useCallback(
-    (options?: { checkStart?: boolean }) => {
+    (options?: { checkStart?: boolean; follow?: boolean }) => {
+      const wantFollow = options?.follow === true
       const wantStart = options?.checkStart !== false && canCheckNearStart
+      if (wantFollow) pendingFollowSync.current = true
       if (wantStart) pendingCheckStart.current = true
-      if (!wantStart && !needsWindowSync) return
+      if (!wantFollow && !wantStart && !needsWindowSync) return
       if (windowFrame.current !== 0) return
       windowFrame.current = requestAnimationFrame(() => {
+        windowFrame.current = 0
+        const shouldFollow = pendingFollowSync.current
         const shouldCheckStart = pendingCheckStart.current
+        pendingFollowSync.current = false
         pendingCheckStart.current = false
-        syncWindowActive()
-        if (shouldCheckStart) checkNearStart()
+        let skipAutoStart = false
+        if (shouldFollow) {
+          const state: ViewportScrollFollowState = {
+            followBottom: followBottomRef.current,
+            detached: detachedRef.current,
+            userScrolled: userScrolledRef.current,
+            returnPending: returnToRef.current !== null,
+            gapOpen: gapOpenRef.current,
+          }
+          const reattach = syncViewportScrollFollow(viewport.current, content.current, state)
+          detachedRef.current = state.detached
+          userScrolledRef.current = state.userScrolled
+          if (reattach) {
+            followBottomRef.current = true
+            setFollowBottom(true)
+          }
+          // Auto-following scroll at the bottom only moves downward; skip near-start layout reads
+          // until the user scrolls or detaches from the bottom.
+          skipAutoStart = state.followBottom && !state.detached && !state.userScrolled
+        }
+        if (needsWindowSync) syncWindowActive()
+        if (shouldCheckStart && !skipAutoStart && canCheckNearStart) checkNearStart()
       })
     },
     [canCheckNearStart, needsWindowSync, syncWindowActive, checkNearStart],
@@ -1969,28 +2051,11 @@ export const Thread = memo(function Thread({
       anchor.viewportTop -= st - anchor.scrollTop
       anchor.scrollTop = st
     }
-    const state: ViewportScrollFollowState = {
-      followBottom: followBottomRef.current,
-      detached: detachedRef.current,
-      userScrolled: userScrolledRef.current,
-      returnPending: returnToRef.current !== null,
-      gapOpen: gapOpenRef.current,
+    if (userScrolledRef.current || detachedRef.current) {
+      markScrollHoverActive()
     }
-    const reattach = syncViewportScrollFollow(viewport.current, content.current, state)
-    detachedRef.current = state.detached
-    userScrolledRef.current = state.userScrolled
-    if (reattach) {
-      followBottomRef.current = true
-      setFollowBottom(true)
-    }
-    // Auto-following scroll at the bottom only moves downward; skip near-start layout reads until
-    // the user scrolls or detaches from the bottom.
-    if (state.followBottom && !state.detached && !state.userScrolled) {
-      if (needsWindowSync) scheduleScrollSync({ checkStart: false })
-      return
-    }
-    scheduleScrollSync()
-  }, [needsWindowSync, scheduleScrollSync])
+    scheduleScrollSync({ follow: true })
+  }, [markScrollHoverActive, scheduleScrollSync])
 
   useEffect(() => {
     scheduleScrollSync()
@@ -1998,9 +2063,12 @@ export const Thread = memo(function Thread({
 
   useEffect(
     () => () => {
+      pendingFollowSync.current = false
       pendingCheckStart.current = false
       pendingScrollAnchor.current = null
       pendingWindowRef.current = null
+      lastHitTestRef.current = null
+      clearScrollHoverGate()
       if (windowFrame.current !== 0) {
         cancelAnimationFrame(windowFrame.current)
         windowFrame.current = 0
@@ -2014,7 +2082,7 @@ export const Thread = memo(function Thread({
         idleHandle.current = null
       }
     },
-    [],
+    [clearScrollHoverGate],
   )
   const trimmable = !held && !returnTo && !gap && shownFrom < items.length - KEEP_ITEMS
   const trim = useCallback(() => showFrom(items.length - FIRST_ITEMS), [items.length, showFrom])
@@ -2058,6 +2126,7 @@ export const Thread = memo(function Thread({
   )
 
   const onContentPointerOver = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (isScrollingRef.current) return
     const target = event.target
     const item =
       target instanceof Element
@@ -2066,7 +2135,29 @@ export const Thread = memo(function Thread({
     hoverReply(item?.dataset.replyKey || null)
   }, [])
 
-  const onContentPointerLeave = useCallback(() => hoverReply(null), [])
+  const onContentPointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.pointerType === 'touch') return
+      const prev = lastPointerRef.current
+      const moved =
+        !prev || Math.abs(event.clientX - prev.x) > 1 || Math.abs(event.clientY - prev.y) > 1
+      lastPointerRef.current = { x: event.clientX, y: event.clientY }
+      if (!moved || !isScrollingRef.current) return
+      clearScrollHoverGate()
+      const target = event.target
+      const item =
+        target instanceof Element
+          ? target.closest<HTMLElement>('[data-slot="message-scroller-item"]')
+          : null
+      hoverReply(item?.dataset.replyKey || null)
+    },
+    [clearScrollHoverGate],
+  )
+
+  const onContentPointerLeave = useCallback(() => {
+    lastPointerRef.current = null
+    hoverReply(null)
+  }, [])
 
   // Read, not watched: an estimate matters only until its item first lays out.
   const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
@@ -2119,6 +2210,7 @@ export const Thread = memo(function Thread({
               data-find-active={findActive ? '' : undefined}
               className="ks-thread__column relative mx-auto w-full gap-0 px-8 pt-8 pb-14"
               onPointerOver={onContentPointerOver}
+              onPointerMove={onContentPointerMove}
               onPointerLeave={onContentPointerLeave}
             >
               {shownFrom === 0 && !hasOlder && <SubSessionStart sessionId={sessionId} />}

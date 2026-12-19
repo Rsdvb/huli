@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  canSkipScrollHitTest,
   computeIdleWindow,
   DESKTOP_GRID_WINDOW_CONFIG,
+  DESKTOP_WINDOW_CONFIG,
   estimateVisibleIndexRange,
   expandWindowForScroll,
   WEB_WINDOW_CONFIG,
+  type ScrollHitTestCache,
 } from './thread-window'
 
 describe('estimateVisibleIndexRange', () => {
@@ -238,5 +241,59 @@ describe('computeIdleWindow', () => {
       WEB_WINDOW_CONFIG,
     )
     expect(skipped).toBeNull()
+  })
+})
+
+describe('canSkipScrollHitTest', () => {
+  it('skips redundant hit-tests inside mounted margin and re-probes past stride or near boundaries', () => {
+    const cache: ScrollHitTestCache = {
+      scrollTop: 2000,
+      start: 90,
+      end: 102,
+      shownFrom: 0,
+      totalItems: 240,
+    }
+    const windowRange = { start: 60, end: 180 }
+
+    // Small scroll delta safely inside [60, 180] skips hit-test.
+    expect(canSkipScrollHitTest(cache, windowRange, 2120, 800, 0, 240, DESKTOP_WINDOW_CONFIG)).toBe(
+      true,
+    )
+
+    // Reaching stride threshold (35% of 800 = 280px) triggers fresh hit-test.
+    expect(canSkipScrollHitTest(cache, windowRange, 2280, 800, 0, 240, DESKTOP_WINDOW_CONFIG)).toBe(
+      false,
+    )
+
+    // Near window start edge (< safeMargin) triggers fresh hit-test even for tiny scroll deltas.
+    expect(
+      canSkipScrollHitTest(
+        { ...cache, start: 65, end: 76 },
+        windowRange,
+        2010,
+        800,
+        0,
+        240,
+        DESKTOP_WINDOW_CONFIG,
+      ),
+    ).toBe(false)
+
+    // At shownFrom or pinned tail, being close to the outer bound is already fully mounted.
+    expect(
+      canSkipScrollHitTest(
+        { ...cache, start: 0, end: 10 },
+        { start: 0, end: 120 },
+        2050,
+        800,
+        0,
+        240,
+        DESKTOP_WINDOW_CONFIG,
+      ),
+    ).toBe(true)
+
+    // Item count or shownFrom change invalidates the cache.
+    expect(canSkipScrollHitTest(cache, windowRange, 2010, 800, 0, 241, DESKTOP_WINDOW_CONFIG)).toBe(
+      false,
+    )
   })
 })

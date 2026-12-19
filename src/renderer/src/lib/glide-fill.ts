@@ -11,6 +11,11 @@ export interface GlideFillOptions {
   rest?: () => Element | null
   /** Follow keyboard focus as well, as a menu's arrow keys move it. */
   followFocus?: boolean
+  /**
+   * Hide the hover fill immediately while the container scrolls instead of chasing rows under a
+   * stationary pointer, then fade cleanly onto the resting row once scrolling settles.
+   */
+  hideOnScroll?: boolean
 }
 
 // A row gains or loses its own fill without moving, such as when a click makes it the current one.
@@ -64,6 +69,27 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
   let dirty = true
   let pointer: { x: number; y: number } | null = null
   let frame = 0
+  let scrolling = false
+  let scrollTimer: ReturnType<typeof setTimeout> | null = null
+  const SCROLL_SETTLE_MS = 120
+
+  const clearScrollTimer = () => {
+    if (scrollTimer !== null) {
+      clearTimeout(scrollTimer)
+      scrollTimer = null
+    }
+  }
+
+  const hideFill = () => {
+    mark(null, false, false)
+    resetGlideFillBox(fill)
+    shown = false
+    lastPointing = false
+    lastCovered = false
+    lastTargetTop = Number.NaN
+    lastTargetHeight = Number.NaN
+    dirty = true
+  }
 
   const mark = (next: Element | null, pointing: boolean, covered: boolean) => {
     if (current !== next) {
@@ -129,9 +155,11 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
   }
 
   const resync = () => {
+    if (scrolling) return
     dirty = true
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(() => {
+      if (scrolling || document.documentElement.dataset.kettuDragging !== undefined) return
       if (pointer) atPointer()
       else if (current?.isConnected) place(current, container.hasAttribute('data-pointing'))
       else place(options.rest?.() ?? null, false)
@@ -149,6 +177,14 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
 
   const onMove = (event: PointerEvent) => {
     if (event.pointerType === 'touch') return
+    if (event.buttons !== 0 || document.documentElement.dataset.kettuDragging !== undefined) {
+      if (options.hideOnScroll && (shown || current !== null)) hideFill()
+      return
+    }
+    if (scrolling) {
+      clearScrollTimer()
+      scrolling = false
+    }
     if (!pointer) observer.observe(container, WATCH)
     pointer = { x: event.clientX, y: event.clientY }
     if (!(event.target instanceof Element)) return
@@ -187,11 +223,28 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
   const onLeave = () => {
     pointer = null
     dirty = true
+    clearScrollTimer()
+    scrolling = false
     if (!options.rest) observer.disconnect()
     place(options.rest?.() ?? null, false)
   }
   const onScroll = () => {
     dirty = true
+    if (options.hideOnScroll) {
+      scrolling = true
+      cancelAnimationFrame(frame)
+      frame = 0
+      if (shown || current !== null) hideFill()
+      clearScrollTimer()
+      scrollTimer = setTimeout(() => {
+        scrollTimer = null
+        scrolling = false
+        if (pointer && document.documentElement.dataset.kettuDragging === undefined) {
+          atPointer()
+        }
+      }, SCROLL_SETTLE_MS)
+      return
+    }
     if (pointer) resync()
   }
   const onFocus = (event: FocusEvent) => {
@@ -229,6 +282,7 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
   }
 
   return () => {
+    clearScrollTimer()
     cancelAnimationFrame(frame)
     observer.disconnect()
     resizeObserver?.disconnect()

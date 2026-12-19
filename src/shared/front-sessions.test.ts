@@ -152,4 +152,74 @@ describe('FrontSessionsTracker', () => {
       }),
     ).toBe(false)
   })
+
+  it('re-sends A when switching A -> B -> A before B resolves', async () => {
+    const tracker = new FrontSessionsTracker({ retryDelaysMs: [] })
+    const firstA = deferred()
+    const inFlightB = deferred()
+    const secondA = deferred()
+    const send = vi
+      .fn<(ids: string[]) => Promise<void>>()
+      .mockReturnValueOnce(firstA.promise)
+      .mockReturnValueOnce(inFlightB.promise)
+      .mockReturnValueOnce(secondA.promise)
+
+    expect(tracker.sync({ sessionIds: ['A'], key: 'A', send })).toBe(true)
+    firstA.resolve()
+    await Promise.resolve()
+
+    // Switch to B while B remains in flight.
+    expect(tracker.sync({ sessionIds: ['B'], key: 'B', send })).toBe(true)
+
+    // Quickly return to A before B resolves -> must send A instead of matching acknowledgedKey.
+    expect(tracker.sync({ sessionIds: ['A'], key: 'A', send })).toBe(true)
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(send).toHaveBeenLastCalledWith(['A'])
+
+    // Stale B resolution must not overwrite the newer A sync.
+    inFlightB.resolve()
+    secondA.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(tracker.sync({ sessionIds: ['A'], key: 'A', send })).toBe(false)
+  })
+
+  it('schedules bounded automatic retry on failure and cancels retry on newer sync or reset', async () => {
+    vi.useFakeTimers()
+    try {
+      const tracker = new FrontSessionsTracker({ retryDelaysMs: [50, 100] })
+      const send = vi
+        .fn<(ids: string[]) => Promise<void>>()
+        .mockRejectedValueOnce(new Error('offline-1'))
+        .mockRejectedValueOnce(new Error('offline-2'))
+        .mockResolvedValueOnce(undefined)
+
+      expect(tracker.sync({ sessionIds: ['s1'], key: 's1', send })).toBe(true)
+      expect(send).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(50)
+      expect(send).toHaveBeenCalledTimes(2)
+
+      await vi.advanceTimersByTimeAsync(100)
+      expect(send).toHaveBeenCalledTimes(3)
+
+      // After succeeding, deduped again and no extra retries fire.
+      await vi.advanceTimersByTimeAsync(500)
+      expect(send).toHaveBeenCalledTimes(3)
+      expect(tracker.sync({ sessionIds: ['s1'], key: 's1', send })).toBe(false)
+
+      // Failure retry is cancelled when a newer sync arrives.
+      send.mockRejectedValueOnce(new Error('offline-3'))
+      expect(tracker.sync({ sessionIds: ['s2'], key: 's2', send })).toBe(true)
+      await Promise.resolve()
+      await Promise.resolve()
+      // Returning to already-acknowledged s1 supersedes s2 and cancels its retry timer.
+      expect(tracker.sync({ sessionIds: ['s1'], key: 's1', send })).toBe(false)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(send).toHaveBeenCalledTimes(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

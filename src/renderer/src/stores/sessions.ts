@@ -3103,6 +3103,30 @@ export function listedSubSessions(
   return under(sessionId)
 }
 
+/**
+ * Unread non-archived descendant sub-sessions under `sessionId` (matching `buildTree`'s one-level
+ * child roll-up across nested sub-sessions and sub-agents).
+ */
+export function unreadSubSessionIds(
+  byId: Readonly<Record<string, SessionSummary>>,
+  sessionId: string,
+): string[] {
+  const result: string[] = []
+  const seen = new Set<string>([sessionId])
+  const walk = (parentId: string) => {
+    for (const child of childSummaries(byId, parentId)) {
+      if (seen.has(child.id) || child.archivedAt || child.prepared) continue
+      seen.add(child.id)
+      if (child.origin !== 'subagent' && child.attention === 'unread') {
+        result.push(child.id)
+      }
+      walk(child.id)
+    }
+  }
+  walk(sessionId)
+  return result
+}
+
 /** Archived itself, or under a session that is. A missing parent is not treated as archived. */
 export function sessionArchived(byId: Record<string, SessionSummary>, sessionId: string): boolean {
   let current: SessionSummary | undefined = byId[sessionId]

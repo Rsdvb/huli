@@ -49,6 +49,7 @@ import {
   detachSession,
   forkSession,
   leaveSession,
+  markSessionsRead,
   markSessionUnread,
   muteSession,
   pinSession,
@@ -118,6 +119,7 @@ import {
   hostOfSession,
   listedSubSessions,
   sessionTitle,
+  unreadSubSessionIds,
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { extractEditableStepSuffix } from '@shared/workflow-step-title'
@@ -361,6 +363,7 @@ export function SessionMenuItems({
   const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[id]))
   const terminalCount = useTerminalsStore((s) => (terminal ? terminalsOf(s.byId, id).length : 0))
   const subSessions = useListedSubSessions([id])
+  const unreadChildIds = useSessionsStore(useShallow((s) => unreadSubSessionIds(s.byId, id)))
   const showFinished = useViewStore((s) => s.showFinishedSubagents)
   const listed = subagents ? listedSubagents(subagents, showFinished) : []
   const menuOptions = useMenuOptions(summary.id)
@@ -495,19 +498,39 @@ export function SessionMenuItems({
             {shortcut}
           </DropdownMenuItem>
         )
-      case 'unread':
+      case 'unread': {
+        const hasUnreadChildren = unreadChildIds.length > 0
+        const markReadAction = unread || hasUnreadChildren
+        const label = unread
+          ? hasUnreadChildren
+            ? t('row.markAllRead')
+            : t('row.markRead')
+          : hasUnreadChildren
+            ? t('row.markChildrenRead', { count: unreadChildIds.length })
+            : t('row.markUnread')
         return (
           <DropdownMenuItem
             key={name}
             {...props}
-            disabled={inFront}
-            onClick={() => void markSessionUnread(id, !unread)}
+            disabled={!markReadAction && inFront}
+            onClick={() => {
+              if (unread && hasUnreadChildren) {
+                void markSessionsRead([id, ...unreadChildIds])
+              } else if (unread) {
+                void markSessionUnread(id, false)
+              } else if (hasUnreadChildren) {
+                void markSessionsRead(unreadChildIds)
+              } else {
+                void markSessionUnread(id, true)
+              }
+            }}
           >
             <MenuGlyph icon={ViewIcon} />
-            {unread ? t('row.markRead') : t('row.markUnread')}
+            {label}
             {shortcut}
           </DropdownMenuItem>
         )
+      }
       case 'mute':
         return (
           <DropdownMenuItem

@@ -36,6 +36,10 @@ export interface RowStatus {
   background: Background | null
   starting: boolean
   unread: boolean
+  /** Whether the row's own session is unread (false when `unread` comes only from collapsed children). */
+  ownUnread?: boolean
+  /** Number of unread child sub-sessions rolled up into this collapsed parent row. */
+  childUnread?: number
   /** Huli: stopped at its plan limit, to go on by itself once the plan resets. */
   paused?: boolean
   /** Huli: its running turn has said nothing for a while and may be stuck. */
@@ -87,6 +91,7 @@ const sumBackground = (nodes: readonly SessionNode[]): Background | null =>
  * parent shows it, the loudest of it and its sub-sessions.
  */
 export function rowStatus(node: SessionNode, rolledUp: boolean): RowStatus {
+  const ownUnread = node.summary.attention === 'unread'
   const own: RowStatus = {
     waiting: node.own.permissionCount,
     failed: failed(node),
@@ -94,11 +99,17 @@ export function rowStatus(node: SessionNode, rolledUp: boolean): RowStatus {
     interrupted: interrupted(node),
     background: sumBackground([node]),
     starting: node.summary.status === 'starting',
-    unread: node.summary.attention === 'unread',
+    unread: ownUnread,
+    ownUnread,
+    childUnread: 0,
     paused: Boolean(node.summary.limitPause),
     stalled: Boolean(node.summary.stall),
   }
   if (!rolledUp || node.children.length === 0) return own
+  const childUnread = node.children.reduce(
+    (count, child) => count + (child.summary.attention === 'unread' ? 1 : 0),
+    0,
+  )
   return {
     waiting: node.permissionCount,
     failed: own.failed || node.children.some(failed),
@@ -106,7 +117,9 @@ export function rowStatus(node: SessionNode, rolledUp: boolean): RowStatus {
     interrupted: own.interrupted || node.children.some(interrupted),
     background: sumBackground([node, ...node.children]),
     starting: own.starting,
-    unread: own.unread || node.children.some((child) => child.summary.attention === 'unread'),
+    unread: ownUnread || childUnread > 0,
+    ownUnread,
+    childUnread,
     paused: own.paused,
     stalled: own.stalled || node.children.some((child) => Boolean(child.summary.stall)),
   }

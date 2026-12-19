@@ -106,17 +106,32 @@ export function SessionIndicator({
   } else if (expiring) {
     mark = <CacheRing cache={expiring} />
   } else if (status.unread) {
-    const text = label ?? t('indicator.unread')
-    mark = (
-      <span
-        role="img"
-        data-kettu-slot="status-dot"
-        data-status="unread"
-        aria-label={text}
-        title={label}
-        className="size-(--status-dot-size) rounded-(--status-dot-radius) bg-(--status-dot-unread)"
-      />
-    )
+    const childUnreadOnly = status.ownUnread === false && (status.childUnread ?? 0) > 0
+    if (childUnreadOnly) {
+      const text = label ?? t('indicator.childUnread', { count: status.childUnread })
+      mark = (
+        <span
+          role="img"
+          data-kettu-slot="status-dot"
+          data-status="child-unread"
+          aria-label={text}
+          title={text}
+          className="size-[calc(var(--status-dot-size)+1px)] rounded-(--status-dot-radius) border-[1.5px] border-(--status-dot-unread)"
+        />
+      )
+    } else {
+      const text = label ?? t('indicator.unread')
+      mark = (
+        <span
+          role="img"
+          data-kettu-slot="status-dot"
+          data-status="unread"
+          aria-label={text}
+          title={label}
+          className="size-(--status-dot-size) rounded-(--status-dot-radius) bg-(--status-dot-unread)"
+        />
+      )
+    }
   }
 
   if (mark === null && collapseEmpty) return null

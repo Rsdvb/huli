@@ -6,6 +6,7 @@ import {
 
 export {
   advanceGapForViewport,
+  canSkipScrollHitTest,
   computeIdleWindow,
   computeInitialShownFrom,
   DESKTOP_GRID_WINDOW_CONFIG,
@@ -17,6 +18,7 @@ export {
   windowConfigForPanes,
   type GapViewportDecision,
   type IndexRange,
+  type ScrollHitTestCache,
   type ThreadWindowConfig,
   type VisibleEstimateInput,
 } from '@shared/thread-window'

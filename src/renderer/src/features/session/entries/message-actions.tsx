@@ -233,6 +233,7 @@ export const ReplyFooter = memo(
               projectPath: view.projectPath,
               origin: view.origin,
               blocked: forkBlocked(view.status),
+              noForkRewind: Boolean(view.noForkRewind),
             }
           : null
       }),
@@ -247,7 +248,8 @@ export const ReplyFooter = memo(
     )
     const forkCarried = useAgentsStore((s) =>
       session
-        ? isCarriedForkEntry(
+        ? (session.agentId === 'antigravity' && session.noForkRewind) ||
+          isCarriedForkEntry(
             { latest, agentIds },
             agentsOn(s, hostOfSession(session)).byId[session.agentId]?.capabilities,
           )
@@ -353,7 +355,7 @@ export const ReplyFooter = memo(
         )}
         <div
           className={cn('ks-reply-foot', animation)}
-          data-shown={hovered || forking || costOpen ? '' : undefined}
+          data-shown={hovered || forking || costOpen || Boolean(error) ? '' : undefined}
         >
           <div className="ks-reply-foot__actions">
             <MessageActions
@@ -380,7 +382,7 @@ export const ReplyFooter = memo(
             />
           </div>
           {error && (
-            <span className="ml-2 min-w-0 truncate text-danger" title={error}>
+            <span className="ks-reply-foot__error" role="alert" title={error}>
               {error}
             </span>
           )}

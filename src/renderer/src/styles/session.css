@@ -704,10 +704,16 @@
 }
 
 /* A reply's actions, timestamp and turn duration stay quiet at rest and fade in together on hover
-   or focus without shifting layout. */
+   or focus without shifting layout. Lifting content-visibility only while not actively scrolling
+   prevents wheel scrolling from invalidating every reply footer passing under a resting cursor. */
+.ks-thread__column:not([data-scrolling]) > [data-reply-footer]:hover {
+  content-visibility: visible;
+}
 .ks-reply-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  gap: 2px 8px;
   min-width: 0;
   min-height: 28px;
   margin-left: -6px;
@@ -717,10 +723,18 @@
 .ks-reply-foot__actions {
   display: flex;
   align-items: center;
-  flex: 1;
+  flex: 1 0 auto;
   min-width: 0;
   opacity: 0;
   transition: opacity var(--duration-sm) ease;
+}
+.ks-reply-foot__error {
+  flex: 1 1 100%;
+  min-width: 0;
+  padding-left: 6px;
+  color: var(--danger);
+  line-height: 18px;
+  overflow-wrap: anywhere;
 }
 .ks-reply-foot[data-shown] .ks-reply-foot__actions,
 .ks-reply-foot:focus-within .ks-reply-foot__actions {

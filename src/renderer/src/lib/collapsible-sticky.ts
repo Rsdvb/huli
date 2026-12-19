@@ -20,13 +20,17 @@ interface RegisteredStickyBlock {
   root: HTMLElement
   header: HTMLElement
   stuck: boolean
+  headerHeight: number
+  stickyTopOffset: number
   onStuckChange: (stuck: boolean) => void
 }
 
 interface ViewportStickyRegistry {
   viewport: HTMLElement
+  threadEl: HTMLElement | null
   entries: Set<RegisteredStickyBlock>
   frame: number
+  metricsDirty: boolean
   resizeObserver: ResizeObserver | null
   resizeDefer: ShellResizeDeferrer | null
   schedule: () => void
@@ -65,8 +69,11 @@ export function getEnclosingStickyGroupOffset(element: HTMLElement | null): numb
   return resolveNestedStickyOffset(true, outerHeader.offsetHeight)
 }
 
-function updateThreadStickyActive(viewport: HTMLElement, active: boolean): void {
-  const thread = viewport.closest<HTMLElement>('.ks-thread')
+function updateThreadStickyActive(registry: ViewportStickyRegistry, active: boolean): void {
+  if (!registry.threadEl?.isConnected) {
+    registry.threadEl = registry.viewport.closest<HTMLElement>('.ks-thread')
+  }
+  const thread = registry.threadEl
   if (!thread) return
   if (thread.hasAttribute('data-sticky-active') === active) return
   if (active) thread.setAttribute('data-sticky-active', '')
@@ -77,24 +84,30 @@ function runRegistryCheck(registry: ViewportStickyRegistry): void {
   registry.frame = 0
   const { viewport, entries } = registry
   if (entries.size === 0 || !viewport.isConnected) {
-    updateThreadStickyActive(viewport, false)
+    updateThreadStickyActive(registry, false)
     return
   }
   // Phase 1: batch all layout reads across registered sticky blocks before any writes.
+  // Header height and enclosing group offset are cached and only re-measured on structural/resize
+  // changes instead of calling closest/querySelector/offsetHeight on every scroll frame.
+  const refreshMetrics = registry.metricsDirty
+  registry.metricsDirty = false
   const viewportTop = viewport.getBoundingClientRect().top
   let stuckCount = 0
   const changes: [RegisteredStickyBlock, boolean][] = []
   for (const entry of entries) {
     if (!entry.root.isConnected || !entry.header.isConnected) continue
     const rect = entry.root.getBoundingClientRect()
-    const headerHeight = entry.header.offsetHeight
-    const stickyTopOffset = getEnclosingStickyGroupOffset(entry.root)
+    if (refreshMetrics || entry.headerHeight === 0) {
+      entry.headerHeight = entry.header.offsetHeight
+      entry.stickyTopOffset = getEnclosingStickyGroupOffset(entry.root)
+    }
     const nextStuck = isStickyHeaderStuck({
       blockTop: rect.top,
       blockBottom: rect.bottom,
       viewportTop,
-      stickyTopOffset,
-      headerHeight,
+      stickyTopOffset: entry.stickyTopOffset,
+      headerHeight: entry.headerHeight,
     })
     if (nextStuck) stuckCount++
     if (nextStuck !== entry.stuck) {
@@ -106,7 +119,7 @@ function runRegistryCheck(registry: ViewportStickyRegistry): void {
   for (const [entry, nextStuck] of changes) {
     entry.onStuckChange(nextStuck)
   }
-  updateThreadStickyActive(viewport, stuckCount > 0)
+  updateThreadStickyActive(registry, stuckCount > 0)
 }
 
 function getOrCreateRegistry(viewport: HTMLElement): ViewportStickyRegistry {
@@ -115,8 +128,10 @@ function getOrCreateRegistry(viewport: HTMLElement): ViewportStickyRegistry {
 
   const created: ViewportStickyRegistry = {
     viewport,
+    threadEl: viewport.closest<HTMLElement>('.ks-thread'),
     entries: new Set(),
     frame: 0,
+    metricsDirty: true,
     resizeObserver: null,
     resizeDefer: null,
     schedule: () => {
@@ -133,13 +148,18 @@ function registerStickyBlock(viewport: HTMLElement, entry: RegisteredStickyBlock
   const registry = getOrCreateRegistry(viewport)
   const wasEmpty = registry.entries.size === 0
   registry.entries.add(entry)
+  registry.metricsDirty = true
 
   if (wasEmpty) {
     viewport.addEventListener('scroll', registry.onScroll, { passive: true })
     if (typeof ResizeObserver !== 'undefined') {
-      const resizeDefer = createShellResizeDeferrer(viewport, () => registry.schedule())
+      const resizeDefer = createShellResizeDeferrer(viewport, () => {
+        registry.metricsDirty = true
+        registry.schedule()
+      })
       registry.resizeDefer = resizeDefer
       registry.resizeObserver = new ResizeObserver(() => {
+        registry.metricsDirty = true
         if (resizeDefer.defer()) return
         registry.schedule()
       })
@@ -150,6 +170,7 @@ function registerStickyBlock(viewport: HTMLElement, entry: RegisteredStickyBlock
 
   return () => {
     registry.entries.delete(entry)
+    registry.metricsDirty = true
     if (registry.entries.size === 0) {
       viewport.removeEventListener('scroll', registry.onScroll)
       registry.resizeDefer?.dispose()
@@ -160,7 +181,7 @@ function registerStickyBlock(viewport: HTMLElement, entry: RegisteredStickyBlock
         cancelAnimationFrame(registry.frame)
         registry.frame = 0
       }
-      updateThreadStickyActive(viewport, false)
+      updateThreadStickyActive(registry, false)
     } else {
       registry.schedule()
     }
@@ -170,7 +191,9 @@ function registerStickyBlock(viewport: HTMLElement, entry: RegisteredStickyBlock
 function scheduleViewportStickyCheck(viewport: HTMLElement | null): void {
   if (!viewport) return
   const registry = registries.get(viewport)
-  registry?.schedule()
+  if (!registry) return
+  registry.metricsDirty = true
+  registry.schedule()
 }
 
 function jumpScrollTop(viewport: HTMLElement, top: number): void {
@@ -406,6 +429,8 @@ export function useCollapsibleSticky({
           root,
           header,
           stuck: false,
+          headerHeight: 0,
+          stickyTopOffset: 0,
           onStuckChange: setStuckState,
         })
       : undefined

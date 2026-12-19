@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  areSidebarRowsAdjacent,
+  collapsedSidebarGapHeight,
   resetGlideFillBox,
   resetSidebarScrollForHostFilter,
   resolveGlideFillFallbackAction,
@@ -54,5 +56,20 @@ describe('sidebar glide fill & host filter scroll reset (#5875)', () => {
     expect(scroller.scrollTop).toBe(0)
 
     expect(resetSidebarScrollForHostFilter('__this__', null, null)).toBe(false)
+  })
+
+  it('accounts for vertical row-gap when checking adjacent rows and sizing virtual gap placeholders', () => {
+    // Two 30px rows separated by 2px CSS row-gap: row 0 at top=0, row 1 at top=32.
+    expect(areSidebarRowsAdjacent(0, 30, 32, 2)).toBe(true)
+    // With 125% DPI fractional rounding (e.g. 31.6px or 32.4px), still adjacent.
+    expect(areSidebarRowsAdjacent(0, 30, 32.4, 2)).toBe(true)
+    // A virtual gap or missing row between them is NOT adjacent.
+    expect(areSidebarRowsAdjacent(0, 30, 64, 2)).toBe(false)
+
+    // 1 hidden row -> no internal gap (outer <ul> provides top/bottom gaps).
+    expect(collapsedSidebarGapHeight([30], 2)).toBe(30)
+    // 3 hidden rows of 30px with 2px row-gap -> 90 + 2*2 = 94px.
+    expect(collapsedSidebarGapHeight([30, 30, 30], 2)).toBe(94)
+    expect(collapsedSidebarGapHeight([], 2)).toBe(0)
   })
 })

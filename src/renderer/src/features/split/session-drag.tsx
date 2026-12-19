@@ -34,14 +34,26 @@ import {
 } from './session-drag-model'
 import type { Box } from './layout'
 
+const MOUSE_DRAG_DISTANCE_PX = 8
 const pointerDefaults = PointerSensor.defaults.activationConstraints
 const sensors = [
   PointerSensor.configure({
     activationConstraints: (event, source) => {
       const constraints =
         typeof pointerDefaults === 'function' ? pointerDefaults(event, source) : pointerDefaults
-      // Mouse defaults are [Delay, Distance]; keep only Distance so a hold remains a click.
-      return event.pointerType === 'mouse' ? constraints?.slice(1) : constraints
+      if (event.pointerType !== 'mouse' || !constraints) return constraints
+      // Mouse defaults are [Delay, Distance(5)]; drop Delay so a hold remains a click,
+      // and raise Distance to 8 px so normal clicks with tiny jitter do not turn into drags.
+      return constraints.slice(1).map((constraint) => {
+        const opts = (constraint as unknown as { options?: { value?: unknown } }).options
+        if (typeof opts?.value === 'number') {
+          const DistanceCtor = constraint.constructor as new (options: {
+            value: number
+          }) => typeof constraint
+          return new DistanceCtor({ value: MOUSE_DRAG_DISTANCE_PX })
+        }
+        return constraint
+      })
     },
   }),
 ]

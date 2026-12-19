@@ -82,6 +82,39 @@ export interface IndexRange {
   end: number
 }
 
+export interface ScrollHitTestCache {
+  scrollTop: number
+  start: number
+  end: number
+  shownFrom: number
+  totalItems: number
+}
+
+/**
+ * Returns whether the scroll position is still safely inside the last hit-tested visible window,
+ * allowing active scroll frames to skip expensive `document.elementsFromPoint()` layout probes
+ * until the reader scrolls a meaningful stride or nears the mounted window boundary.
+ */
+export function canSkipScrollHitTest(
+  cache: ScrollHitTestCache | null,
+  windowRange: IndexRange,
+  scrollTop: number,
+  clientHeight: number,
+  shownFrom: number,
+  totalItems: number,
+  config: Pick<ThreadWindowConfig, 'expandBufferItems' | 'pinTail'>,
+): boolean {
+  if (!cache) return false
+  if (cache.shownFrom !== shownFrom || cache.totalItems !== totalItems) return false
+  const stridePx = Math.max(180, Math.min(360, clientHeight * 0.35))
+  if (Math.abs(scrollTop - cache.scrollTop) >= stridePx) return false
+  const tailCutoff = totalItems - config.pinTail
+  const safeMargin = Math.max(6, Math.floor(config.expandBufferItems / 2))
+  const startSafe = cache.start <= shownFrom || cache.start - windowRange.start >= safeMargin
+  const endSafe = cache.end >= tailCutoff - 1 || windowRange.end - cache.end >= safeMargin
+  return startSafe && endSafe
+}
+
 export interface VisibleEstimateInput {
   scrollTop: number
   clientHeight: number

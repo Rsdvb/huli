@@ -880,6 +880,8 @@ function sameRowStatus(a: RowStatus, b: RowStatus): boolean {
     a.interrupted === b.interrupted &&
     a.starting === b.starting &&
     a.unread === b.unread &&
+    (a.ownUnread ?? a.unread) === (b.ownUnread ?? b.unread) &&
+    (a.childUnread ?? 0) === (b.childUnread ?? 0) &&
     sameBackground(a.background, b.background)
   )
 }

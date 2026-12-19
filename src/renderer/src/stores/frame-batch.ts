@@ -137,6 +137,18 @@ export function cancelPendingSummary(sessionId: string): void {
   }
 }
 
+/**
+ * Clears only a queued `unread` attention flag on a pending summary so optimistic foreground
+ * mark-read cannot be reverted on the next animation frame while preserving newer status/title
+ * updates in the same batch.
+ */
+export function clearPendingSummaryUnread(sessionId: string): void {
+  const pending = pendingSummaries.get(sessionId)
+  if (pending?.attention === 'unread') {
+    pendingSummaries.set(sessionId, { ...pending, attention: 'none' })
+  }
+}
+
 /** Drops pending summaries matching `predicate` before a host-wide `setAll` replacement. */
 export function cancelPendingSummariesWhere(predicate: (summary: SessionSummary) => boolean): void {
   for (const [id, summary] of pendingSummaries) {

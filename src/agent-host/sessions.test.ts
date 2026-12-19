@@ -24311,6 +24311,8 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
       replyWithMessageId?: boolean
       /** Reject fork requests carrying a fork point with JSON-RPC -32602. */
       rejectForkPoint?: boolean
+      /** Reject native fork requests because the conversation invoked subagents. */
+      rejectSubagentFork?: boolean
     } = {},
   ) {
     const repo = path.join(dir, `repo-agy-fork-${Math.random().toString(36).slice(2, 8)}`)
@@ -24413,6 +24415,12 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
         if (opts.unpersistedUntilPrompt && !persisted.has(params.sessionId)) {
           throw new RequestError(-32002, `Session not found: ${params.sessionId}`)
         }
+        if (opts.rejectSubagentFork) {
+          throw new RequestError(
+            -32603,
+            `Failed to fork session ${params.sessionId}: failed to fork conversation: forking is not supported for conversations that have invoked subagents`,
+          )
+        }
         if (
           opts.rejectForkPoint &&
           (params._meta as { jetbrains?: { air?: { fork?: unknown } } } | undefined)?.jetbrains?.air
@@ -24449,6 +24457,12 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
         }
         if (opts.unpersistedUntilPrompt && !persisted.has(params.sessionId)) {
           throw new RequestError(-32002, `Session not found: ${params.sessionId}`)
+        }
+        if (opts.rejectSubagentFork) {
+          throw new RequestError(
+            -32603,
+            `Failed to fork session ${params.sessionId}: failed to fork conversation: forking is not supported for conversations that have invoked subagents`,
+          )
         }
         if (
           opts.rejectForkPoint &&
@@ -25003,6 +25017,48 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
       expect(fallbackSnap.entries.filter((entry) => entry.kind === 'notice')).toHaveLength(1)
     } finally {
       await rejectedFx.cleanup()
+    }
+  })
+
+  it('falls back to carried fork when agy rejects native fork after subagent invocation and short-circuits repeat forks', async () => {
+    const fx = await setupAgyForkFixture({
+      version: '1.5.28',
+      forkCapability: {},
+      emitReplies: true,
+      replyWithMessageId: true,
+      rejectSubagentFork: true,
+    })
+    try {
+      const source = await fx.sessions.create({
+        agentId: 'antigravity',
+        projectPath: fx.repo,
+        prompt: [{ type: 'text', text: 'turn one with subagent' }],
+      })
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(source.id)).session.status).toBe('ready')
+      })
+
+      const reply = (await fx.sessions.snapshot(source.id)).entries.find(
+        (entry) => entry.kind === 'agent',
+      )!
+      const firstFork = await fx.sessions.fork(source.id, reply.id)
+      const firstSnap = await fx.sessions.snapshot(firstFork.id)
+      expect(firstSnap.session.status).toBe('closed')
+      expect(firstSnap.entries.filter((entry) => entry.kind === 'agent')).toHaveLength(1)
+      expect(firstSnap.entries.filter((entry) => entry.kind === 'notice')).toHaveLength(1)
+      // Source session is marked noForkRewind after the upstream rejection.
+      expect((await fx.sessions.snapshot(source.id)).session.noForkRewind).toBe(true)
+      expect(fx.sent.filter((item) => item.method === 'fork')).toHaveLength(1)
+
+      // Subsequent fork on the same source short-circuits directly to carried fork without calling session/fork again.
+      const secondFork = await fx.sessions.fork(source.id)
+      const secondSnap = await fx.sessions.snapshot(secondFork.id)
+      expect(secondSnap.session.status).toBe('closed')
+      expect(secondSnap.entries.filter((entry) => entry.kind === 'agent')).toHaveLength(1)
+      expect(secondSnap.entries.filter((entry) => entry.kind === 'notice')).toHaveLength(1)
+      expect(fx.sent.filter((item) => item.method === 'fork')).toHaveLength(1)
+    } finally {
+      await fx.cleanup()
     }
   })
 

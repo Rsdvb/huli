@@ -165,7 +165,11 @@ import {
 } from '@renderer/stores/agent-inbox'
 import { suggestionsHostOpened, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { tasksHostClosed, tasksHostOpened, useTasksStore } from '@renderer/stores/tasks'
-import { cancelPendingSummary, enqueueSessionSummary } from '@renderer/stores/frame-batch'
+import {
+  cancelPendingSummary,
+  clearPendingSummaryUnread,
+  enqueueSessionSummary,
+} from '@renderer/stores/frame-batch'
 import {
   hostSupportsArchivedLazy,
   hydrateSessionSummary,
@@ -835,6 +839,7 @@ function showFront(again = false): void {
     onClearUnread: (ids) => {
       const store = useSessionsStore.getState()
       for (const id of ids) {
+        clearPendingSummaryUnread(id)
         const currentSummary = store.byId[id]
         if (currentSummary?.attention === 'unread') {
           store.upsert({ ...currentSummary, attention: 'none' })
@@ -858,6 +863,7 @@ function showFront(again = false): void {
     }
     // 同步乐观清除当前已打开 Bot 对话会话的本地未读态，避免往返主机期间蓝点闪烁或残留。
     if (activeBotId !== null && botMainSessionId !== null) {
+      clearPendingSummaryUnread(botMainSessionId)
       const currentSummary = useSessionsStore.getState().byId[botMainSessionId]
       if (currentSummary?.attention === 'unread') {
         useSessionsStore.getState().upsert({ ...currentSummary, attention: 'none' })

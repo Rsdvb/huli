@@ -19653,7 +19653,11 @@ export class SessionManager {
     }
     // 已读会话切换时不再改写 lastViewedAt，避免每次点击会话重写整份 sessions.json。
     if (wasPersistedUnread || hadLiveUnread) {
-      record.lastViewedAt = Math.max(this.now(), record.updatedAt)
+      record.lastViewedAt = Math.max(
+        this.now(),
+        record.updatedAt,
+        live?.thread.session.updatedAt ?? 0,
+      )
       // 未读转已读采用 8 秒慢防抖，高频连点多个未读会话合并为单次落盘。
       if (this.records.has(sessionId)) this.saveIndex(sessionId, { delayMs: 8_000 })
       this.touch(sessionId)
@@ -32607,6 +32611,19 @@ export class SessionManager {
         )
         return await this.forkAntigravityCarried(source, kept, worktree, assertSourceStable)
       }
+      // Antigravity CLI 禁止对调用过子代理的会话执行原生 `session/fork`；若本会话已知处于该状态，
+      // 直接走携带上下文的新会话降级分叉，避免发起必然失败的原生分叉再报错。
+      if (isAgy && source.record.noForkRewind) {
+        const runtime = await this.deps.agents.ensureReady(source.record.agentId)
+        assertSourceStable()
+        if (!runtime.init.capabilities.forkSession) {
+          throw this.cannotForkError(source.record.agentId, runtime.init.version)
+        }
+        const kept = (cut?.entries ?? threadEntries(source.thread)).filter(
+          (entry) => entry.id !== carryNoticeId,
+        )
+        return await this.forkAntigravityCarried(source, kept, worktree, assertSourceStable)
+      }
       const capable = (await this.deps.agents.ensureReady(source.record.agentId)).init.capabilities
       assertSourceStable()
       if (!capable.forkSession || (cut && !capable.forkAtMessage && !isAgy)) {
@@ -32711,13 +32728,24 @@ export class SessionManager {
           this.deps.mcp?.detached(forkId)
           if (own && ports) this.pendingPorts.delete(ports.first)
           if (own) void this.discardWorktree(sourceRecordSnapshot.projectPath, own)
-          if (
-            isAgy &&
-            error instanceof ForkSubagentUnsupportedError &&
-            this.isLiveCurrent(sessionId, source) &&
-            source.record.acpSessionId === sourceRecordSnapshot.acpSessionId
-          ) {
-            this.markNoForkRewind(source)
+          if (isAgy && error instanceof ForkSubagentUnsupportedError) {
+            if (
+              this.isLiveCurrent(sessionId, source) &&
+              source.record.acpSessionId === sourceRecordSnapshot.acpSessionId
+            ) {
+              this.markNoForkRewind(source)
+            }
+            // Antigravity CLI 禁止对调用过子代理的会话执行原生 `session/fork`；
+            // 自动降级为携带上下文的新会话分叉，同时保留源会话的 noForkRewind 标记。
+            this.deps.diagnostics.log(
+              'warn',
+              `agy rejected native fork after subagent invocation (${error.message}); falling back to carried fork`,
+            )
+            assertSourceStable()
+            const kept = (cut?.entries ?? threadEntries(source.thread)).filter(
+              (entry) => entry.id !== carryNoticeId,
+            )
+            return await this.forkAntigravityCarried(source, kept, worktree, assertSourceStable)
           }
           if (isAgy && cut?.point && isAgyForkInvalidPointError(error)) {
             // agy 1.5.28+ rejects unknown or out-of-range messageIds with JSON-RPC -32602;

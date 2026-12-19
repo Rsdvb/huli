@@ -24,6 +24,7 @@ const SIDEBAR_GLIDE: GlideFillOptions = {
     row.matches(
       '[aria-current="page"], [data-multi-selected], [data-popup-open]:not([data-base-ui-tooltip-trigger]), .kettu-row-in-view, :focus-visible',
     ) || !!row.parentElement?.matches(`:is(${HOLDERS}):is([data-menu], :has(:focus-visible))`),
+  hideOnScroll: true,
 }
 
 /**

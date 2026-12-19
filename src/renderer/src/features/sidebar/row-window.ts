@@ -12,6 +12,7 @@ import {
   type FocusEvent,
 } from 'react'
 import { create } from 'zustand'
+import { collapsedSidebarGapHeight } from '@shared/sidebar-glide'
 import { useSessionDragStore } from '@renderer/features/split/session-drag-model'
 import type { SessionNode, SidebarRow } from '@renderer/stores/sessions'
 
@@ -54,12 +55,19 @@ interface Range {
   last: number
 }
 
+function listRowGap(el: Element | null): number {
+  if (!el || typeof getComputedStyle !== 'function') return 0
+  const gap = Number.parseFloat(getComputedStyle(el).rowGap)
+  return Number.isFinite(gap) && gap > 0 ? gap : 0
+}
+
 /** The rows from `top` to `bottom`, in the list's own coordinates. */
 function span(
   heights: ReadonlyMap<string, number>,
   all: readonly SidebarRow[],
   top: number,
   bottom: number,
+  rowGap: number,
 ): Range {
   let y = 0
   let first = all.length
@@ -69,7 +77,7 @@ function span(
     if (first === all.length && y + h > top) first = i
     if (y < bottom) last = i + 1
     else break
-    y += h
+    y += h + (i + 1 < all.length ? rowGap : 0)
   }
   return { first: Math.min(first, last), last }
 }
@@ -108,10 +116,21 @@ export function useRowWindow(
   const wanted = useWantedRow((s) => (on ? s.id : null))
   // Rows' heights as last drawn, by id; measuring them draws nothing again.
   const [heights] = useState(() => new Map<string, number>())
+  const [rowGap, setRowGap] = useState(0)
+  const rowGapRef = useRef(0)
   // The rows and range of the latest render, for the listeners.
   const latest = useRef({ rows, range })
   const observer = useRef<ResizeObserver | null>(null)
   const observed = useRef(new Map<Element, string>())
+
+  const refreshRowGap = useCallback((el: HTMLElement | null): number => {
+    const next = listRowGap(el)
+    if (next !== rowGapRef.current) {
+      rowGapRef.current = next
+      setRowGap(next)
+    }
+    return next
+  }, [])
 
   // A group that just grew long is placed where it stood, so a group out of view draws no rows
   // at all instead of FIRST_ROWS it then takes away again.
@@ -119,12 +138,25 @@ export function useRowWindow(
   if (on !== wasOn) {
     setWasOn(on)
     const start = on ? viewOf(list) : null
-    if (start) setRange(span(heights, rows, start.top - OVERSCAN, start.bottom + OVERSCAN))
+    if (start) {
+      const gap = listRowGap(list)
+      setRowGap(gap)
+      setRange(span(heights, rows, start.top - OVERSCAN, start.bottom + OVERSCAN, gap))
+    }
   }
 
   useLayoutEffect(() => {
     latest.current = { rows, range }
   })
+
+  useLayoutEffect(() => {
+    rowGapRef.current = rowGap
+  }, [rowGap])
+
+  useLayoutEffect(() => {
+    if (!on || !list) return
+    refreshRowGap(list)
+  }, [on, list, refreshRowGap])
 
   // `scrolled`: the list moved, which redraws only once the rows drawn no longer reach
   // MARGIN past the view, and then off the frame (a transition React spreads out).
@@ -134,16 +166,17 @@ export function useRowWindow(
       if (!view) return
       // A drag measured the rows when it began; they hold still until it ends.
       if (useSessionDragStore.getState().dragging) return
+      const gap = rowGapRef.current
       const { rows: all, range: prev } = latest.current
       const { top, bottom } = view
       if (scrolled) {
-        const need = span(heights, all, top - MARGIN, bottom + MARGIN)
-        const most = span(heights, all, top - 3 * OVERSCAN, bottom + 3 * OVERSCAN)
+        const need = span(heights, all, top - MARGIN, bottom + MARGIN, gap)
+        const most = span(heights, all, top - 3 * OVERSCAN, bottom + 3 * OVERSCAN, gap)
         const covers = prev.first <= need.first && prev.last >= need.last
         const lean = prev.first >= most.first && prev.last <= most.last
         if (covers && lean) return
       }
-      const next = span(heights, all, top - OVERSCAN, bottom + OVERSCAN)
+      const next = span(heights, all, top - OVERSCAN, bottom + OVERSCAN, gap)
       if (next.first === prev.first && next.last === prev.last) return
       if (scrolled) startTransition(() => setRange(next))
       else setRange(next)
@@ -200,8 +233,12 @@ export function useRowWindow(
         place(true)
       })
     }
+    const onResize = () => {
+      refreshRowGap(list)
+      schedule()
+    }
     nav.addEventListener('scroll', schedule, { passive: true })
-    const resize = new ResizeObserver(schedule)
+    const resize = new ResizeObserver(onResize)
     resize.observe(nav)
     resize.observe(list)
     const content = nav.firstElementChild
@@ -215,7 +252,7 @@ export function useRowWindow(
       resize.disconnect()
       unsubscribe()
     }
-  }, [on, list, place])
+  }, [on, list, place, refreshRowGap])
 
   const onFocus = useCallback((event: FocusEvent<HTMLElement>) => {
     const li = (event.target as Element).closest('li')
@@ -228,7 +265,17 @@ export function useRowWindow(
 
   if (!on) return { parts: null, attach, onFocus, onBlur }
   const parts: WindowPart[] = []
-  let gap: { key: string; height: number; ids: string[] } | null = null
+  let gap: { key: string; heights: number[]; ids: string[] } | null = null
+  const flushGap = () => {
+    if (!gap) return
+    parts.push({
+      kind: 'gap',
+      key: gap.key,
+      height: collapsedSidebarGapHeight(gap.heights, rowGap),
+      ids: gap.ids,
+    })
+    gap = null
+  }
   const first = Math.min(range.first, rows.length)
   const last = Math.min(range.last, rows.length)
   // The focused row's neighbours stay drawn too, where the arrow keys go next.
@@ -241,15 +288,14 @@ export function useRowWindow(
       keep(row) ||
       (wanted !== null && rowHolds(row, wanted))
     if (drawn) {
-      if (gap) parts.push({ kind: 'gap', ...gap })
-      gap = null
+      flushGap()
       parts.push({ kind: 'row', row })
       continue
     }
-    gap ??= { key: `gap:${row.id}`, height: 0, ids: [] }
-    gap.height += heights.get(row.id) ?? ROW_HEIGHT
+    gap ??= { key: `gap:${row.id}`, heights: [], ids: [] }
+    gap.heights.push(heights.get(row.id) ?? ROW_HEIGHT)
     gap.ids.push(row.id)
   }
-  if (gap) parts.push({ kind: 'gap', ...gap })
+  flushGap()
   return { parts, attach, onFocus, onBlur }
 }
