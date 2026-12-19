@@ -1,58 +1,59 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import * as SecureStore from 'expo-secure-store'
-import { loadComputers, loadDeviceKey, loadPairing } from '../src/store'
+import {
+  loadComputersFrom,
+  loadDeviceKeyFrom,
+  loadPairingFrom,
+  type PairingKeyValueStore,
+} from '../src/pairingStore'
 
-vi.mock('expo-secure-store', () => ({
-  AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 1,
-  getItemAsync: vi.fn(),
-  setItemAsync: vi.fn(),
-  deleteItemAsync: vi.fn(),
-}))
+const getItem = vi.fn<(key: string) => Promise<string | null>>()
+const setItem = vi.fn<(key: string, value: string) => Promise<void>>()
+const deleteItem = vi.fn<(key: string) => Promise<void>>()
+const store: PairingKeyValueStore = { getItem, setItem, deleteItem }
 
-const read = vi.mocked(SecureStore.getItemAsync)
 const host = { id: 'desktop', hostKey: btoa('h'.repeat(32)), addresses: [] }
 const saved = { active: host.id, hosts: [host] }
 beforeEach(() => {
   vi.resetAllMocks()
-  read.mockResolvedValue(null)
+  getItem.mockResolvedValue(null)
 })
 
 it('retries a locked store without creating a new identity or losing the pairing', async () => {
   const key = vi.fn(async () => 'existing')
-  read.mockRejectedValueOnce(new Error('locked'))
-  await expect(loadPairing(key)).rejects.toThrow('locked')
+  getItem.mockRejectedValueOnce(new Error('locked'))
+  await expect(loadPairingFrom(store, key)).rejects.toThrow('locked')
   expect(key).not.toHaveBeenCalled()
-  read.mockResolvedValueOnce(JSON.stringify({ v: 1, ...saved }))
-  await expect(loadPairing(key)).resolves.toEqual({ saved, key: 'existing' })
+  getItem.mockResolvedValueOnce(JSON.stringify({ v: 1, ...saved }))
+  await expect(loadPairingFrom(store, key)).resolves.toEqual({ saved, key: 'existing' })
   expect(key).toHaveBeenCalledWith(false)
-  expect(SecureStore.setItemAsync).not.toHaveBeenCalled()
-  expect(SecureStore.deleteItemAsync).not.toHaveBeenCalled()
+  expect(setItem).not.toHaveBeenCalled()
+  expect(deleteItem).not.toHaveBeenCalled()
 })
 
 it('only allows key creation for a genuinely empty store', async () => {
   const key = vi.fn(async () => 'new')
-  await expect(loadPairing(key)).resolves.toEqual({
+  await expect(loadPairingFrom(store, key)).resolves.toEqual({
     saved: { active: null, hosts: [] },
     key: 'new',
   })
   expect(key).toHaveBeenCalledWith(true)
-  read.mockResolvedValueOnce('')
-  await expect(loadDeviceKey()).rejects.toThrow()
+  getItem.mockResolvedValueOnce('')
+  await expect(loadDeviceKeyFrom(store)).rejects.toThrow()
 })
 
 it.each(['{', 'null', '{"hosts":[{}]}', '{"v":1,"hosts":[null]}'])(
   'keeps unreadable records intact (%s)',
   async (raw) => {
-    read.mockResolvedValueOnce(raw)
-    await expect(loadComputers()).rejects.toThrow()
-    expect(read).toHaveBeenCalledTimes(1)
-    expect(SecureStore.setItemAsync).not.toHaveBeenCalled()
-    expect(SecureStore.deleteItemAsync).not.toHaveBeenCalled()
+    getItem.mockResolvedValueOnce(raw)
+    await expect(loadComputersFrom(store)).rejects.toThrow()
+    expect(getItem).toHaveBeenCalledTimes(1)
+    expect(setItem).not.toHaveBeenCalled()
+    expect(deleteItem).not.toHaveBeenCalled()
   },
 )
 
 it('does not silently discard an unreadable legacy pairing', async () => {
-  read.mockResolvedValueOnce(null).mockResolvedValueOnce('garbled')
-  await expect(loadComputers()).rejects.toThrow()
-  expect(SecureStore.deleteItemAsync).not.toHaveBeenCalled()
+  getItem.mockResolvedValueOnce(null).mockResolvedValueOnce('garbled')
+  await expect(loadComputersFrom(store)).rejects.toThrow()
+  expect(deleteItem).not.toHaveBeenCalled()
 })
