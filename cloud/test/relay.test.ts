@@ -162,9 +162,14 @@ describe('relay info and region list', () => {
     expect(answer.status).toBe(200)
     const etag = answer.headers.get('etag')
     const list = await verifyRegionList(await answer.json(), RELAY_URL, REGION_KEYS)
-    expect(list?.regions.map((region) => region.url)).toEqual([RELAY_URL])
-    expect(list?.regions[0]?.state).toBe('active')
-    expect(regionIdOf(SIGNED, RELAY_URL)).toBe(list?.regions[0]?.id)
+    expect(list?.serial).toBeGreaterThanOrEqual(2)
+    expect(list?.regions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'ash', url: RELAY_URL, state: 'active' }),
+        expect.objectContaining({ id: 'hk', state: 'active' }),
+      ]),
+    )
+    expect(regionIdOf(SIGNED, RELAY_URL)).toBe('ash')
     const again = await fetch(`${base}/v1/regions`, { headers: { 'if-none-match': etag! } })
     expect(again.status).toBe(304)
   })
