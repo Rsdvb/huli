@@ -3,7 +3,7 @@
 // 并借助 TypeScript 穷尽检查防止桌面端与 Daemon 再次出现分支漂移。
 
 import path from 'node:path'
-import type { DiscoveredTarget } from '@shared/remote/discovery'
+import type { DiscoveredTarget } from '@shared/remote/desktop-control'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import {
   botProjectBasename,

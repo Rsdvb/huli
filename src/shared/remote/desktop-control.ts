@@ -8,7 +8,8 @@ export type MainToRemoteHost =
   | { type: 'remote-host:remove-guest'; id: string; requestId: number }
 
 export type RemoteHostToMain =
-  | (Reply & { probe?: RelayProbe })
+  | Exclude<Reply, { type: 'remote-host:relay-measured' }>
+  | { type: 'remote-host:relay-measured'; requestId: number; probe?: RelayProbe }
   | { type: 'remote-host:removed'; requestId: number; removed: boolean }
 
 export interface RelayProbe {
@@ -19,4 +20,10 @@ export interface RelayProbe {
 export interface GuestRemoval extends ComputerGuestsResult {
   local: boolean
   cloudRemoved: boolean
+}
+
+/** A partial discovery may know the host and projects but have no session count. */
+export type DiscoveredTarget<T extends { load: object | null }> = Omit<T, 'load'> & {
+  load:
+    (Omit<NonNullable<T['load']>, 'workingSessions'> & { workingSessions: number | null }) | null
 }
