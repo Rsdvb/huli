@@ -37,15 +37,14 @@ import { radius, size as sizes, space, type as typeScale, useTokens } from '../u
 const FAILURES: Record<PairFailure, string> = {
   void: '这个配对码已经失效或用过了，请在电脑上重新显示二维码。',
   rejected: '电脑上拒绝了这台手机。',
-  unreachable:
-    '连不上电脑。下面是每条路线的结果；确认电脑开着远程访问，手机和电脑在同一个网络、都开着 Tailscale，或都登录了 Kite Cloud。',
+  unreachable: '连不上电脑。请确认电脑已开启远程访问，并检查下方的直连和中转测试结果。',
   update_client: '这个 App 版本太旧，电脑上的纸鸢不支持，请更新 App。',
   update_host: '电脑上的纸鸢版本太旧，请先更新电脑端。',
-  relay_off: '这个配对码需要中继，而纸鸢不使用中继。请在电脑上用直连的二维码。',
+  relay_off: '这个配对码需要中转。请在电脑上检查中转设置，或使用直连配对码。',
   wrong_account: '这个配对码属于另一个账号。',
   other_account: '这台电脑登录的是另一个纸鸢账号，请用同一个账号登录后再配对。',
   host_offline: '电脑现在不在线。',
-  own_relay: '这台电脑用的是自己的中继，不是纸鸢的中继。请在电脑上用直连的二维码。',
+  own_relay: '请检查电脑提供的自建中转地址和证书，或使用直连配对码。',
   other_relay: '这个配对码不经过这台中继。请在电脑上重新显示二维码。',
 }
 

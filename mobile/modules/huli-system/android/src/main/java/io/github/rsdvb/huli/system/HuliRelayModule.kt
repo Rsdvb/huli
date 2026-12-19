@@ -46,23 +46,26 @@ class HuliRelayModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("HuliRelay")
     Events("socket")
+    Constant("systemTrust") { true }
 
     AsyncFunction("open") { id: String, url: String, pin: String ->
       try {
         require(url.startsWith("wss://"))
         val request = Request.Builder().url(url).build()
-        val trust = RelayTrust(pin)
-        val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
-        // The signed IP + leaf SPKI identifies this peer, including IP certs without SAN.
-        val pinned = client.newBuilder().sslSocketFactory(tls.socketFactory, trust)
-          .hostnameVerifier { host, session ->
-            host == request.url.host && runCatching {
-              trust.checkServerTrusted(arrayOf(session.peerCertificates.first() as X509Certificate), "TLS")
-            }.isSuccess
-          }.build()
+        val transport = if (pin.isEmpty()) client else {
+          val trust = RelayTrust(pin)
+          val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
+          // Only the pinned peer may use a certificate without a matching SAN.
+          client.newBuilder().sslSocketFactory(tls.socketFactory, trust)
+            .hostnameVerifier { host, session ->
+              host == request.url.host && runCatching {
+                trust.checkServerTrusted(arrayOf(session.peerCertificates.first() as X509Certificate), "TLS")
+              }.isSuccess
+            }.build()
+        }
         synchronized(sockets) {
           sockets.remove(id)?.socket?.cancel()
-          sockets[id] = Peer(pinned.newWebSocket(request, listener(id)))
+          sockets[id] = Peer(transport.newWebSocket(request, listener(id)))
         }
       } catch (_: Exception) {
         closed(id, 1006, force = true)

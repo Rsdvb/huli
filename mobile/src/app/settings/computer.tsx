@@ -16,8 +16,9 @@ import { pickedRoute, routeKind, usableAddresses } from '../../connection'
 import { rerouteFleet } from '../../fleet'
 import { useEntryOn, useHost } from '../../host'
 import { hostPort, osName, platformOf, ROUTE_NAMES, ROUTE_PICKS, routesNote } from '../../linkInfo'
-import { officialRegions } from '../../relayRegions'
-import { regionName } from '../../routeDiag'
+import { ownNodes, cloudEnabled } from '../../relayPlan'
+import { RelayPreference } from '../../components/RelayPreference'
+import { relayReadiness } from '../../routeDiag'
 import { ago } from '../../sessions'
 import { computerName } from '../../store'
 import { THIS_DEVICE } from '../../system/device'
@@ -72,9 +73,8 @@ export default function Computer() {
   const current = connected && route?.kind === 'direct' ? hostPort(route.address) : null
   const busy = actions.busy.has(computer.id)
   const picked = pickedRoute(computer)
-  const choices = officialRegions(regions, computer.relay)
-  const preferred = computer.relayRegion ?? null
-  const unavailable = preferred && !choices.some((r) => r.id === preferred)
+  const own = computer.relay ? ownNodes(computer.relay) : []
+  const offeredRelay = relayReadiness({ relay: computer.relay }, signedIn) === 'ready'
 
   return (
     <Screen readable>
@@ -136,7 +136,7 @@ export default function Computer() {
           {ROUTE_PICKS.map((option) => {
             const offered =
               option.pick === 'relay'
-                ? !!computer.relay && signedIn
+                ? offeredRelay
                 : option.pick === 'direct'
                   ? addresses.length > 0
                   : true
@@ -149,8 +149,8 @@ export default function Computer() {
                     ? option.subtitle
                     : option.pick === 'direct'
                       ? '电脑没有给出地址'
-                      : !computer.relay
-                        ? '这台电脑没有登录 Kite Cloud'
+                      : !computer.relay || !cloudEnabled(computer.relay)
+                        ? '这台电脑没有提供可用的安全中转地址'
                         : '手机还没登录 Kite Cloud'
                 }
                 disabled={!offered}
@@ -171,38 +171,12 @@ export default function Computer() {
         </ListGroup>
 
         {computer.relay ? (
-          <ListGroup
-            header="首选官方中转区域"
-            footer={
-              unavailable
-                ? '首选区域暂不可用，当前自动择优。区域恢复后会再次优先尝试。'
-                : choices.length === 0
-                  ? '暂时没有可选的官方区域，仍可自动连接。'
-                  : '仅在使用中转时生效。首选节点连不上时，会自动尝试其他节点。'
-            }
-          >
-            {[null, ...choices].map((region) => {
-              const id = region?.id ?? null
-              const selected = id === preferred
-              return (
-                <ListRow
-                  key={id === null ? 'auto' : 'region:' + id}
-                  title={region ? regionName(region) : '自动择优'}
-                  subtitle={region ? new URL(region.url).host : undefined}
-                  trailing={
-                    selected ? (
-                      <Icon name="check" size={18} color={c.tint} weight="semibold" />
-                    ) : undefined
-                  }
-                  onPress={() => {
-                    if (selected) return
-                    haptic.select()
-                    host.setRelayRegion(computer.id, id)
-                  }}
-                />
-              )
-            })}
-          </ListGroup>
+          <RelayPreference
+            relay={computer.relay}
+            regions={regions}
+            preferred={computer.relayRegion}
+            select={(id) => host.setRelayRegion(computer.id, id)}
+          />
         ) : null}
 
         <ListGroup header="地址" footer={routesNote(!!computer.relay, picked)}>
@@ -230,11 +204,15 @@ export default function Computer() {
               key="relay"
               title="中转"
               subtitle={
-                signedIn
-                  ? connected && route?.kind === 'relay'
-                    ? 'Kite Cloud · ' + (route.region ?? '主站')
-                    : 'Kite Cloud'
-                  : 'Kite Cloud · 手机没登录，不会走中转'
+                connected && route?.kind === 'relay'
+                  ? (route.region ?? 'Kite Cloud · 主站')
+                  : own.length
+                    ? '自建中转 · ' + own.length + ' 个节点'
+                    : !cloudEnabled(computer.relay)
+                      ? '暂无可用的安全中转地址'
+                      : signedIn
+                        ? 'Kite Cloud'
+                        : '官方中转需要登录 Kite Cloud'
               }
               trailing={
                 connected && route?.kind === 'relay' ? (

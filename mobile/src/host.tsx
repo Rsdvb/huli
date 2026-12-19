@@ -44,7 +44,7 @@ import { admin } from './admin'
 import { clearComputer, dropThread, readLists, writeLists } from './cache'
 import { currentAddress, deviceKey, followAppPace, linkTo } from './connection'
 import { dropDrafts } from './drafts'
-import { welcomePatch } from './hostRecord'
+import { relayUpdate, welcomePatch } from './hostRecord'
 import { dropSeen } from './seen'
 import { liftMuted } from './push/muted'
 import { dropOutbox } from './outbox'
@@ -1047,6 +1047,14 @@ export function HostProvider(props: { children: ReactNode }) {
     })
     const offFeatures = link.onMessage((message) => {
       if (message.type === 'features' && Array.isArray(message.off)) takeFeatures(message.off)
+      if (message.type === 'relay' || message.type === 'relay.own') {
+        const saved = getHost().computers.hosts.find((h) => h.id === id)
+        if (!saved) return
+        const next = relayUpdate(saved.relay, message)
+        if (next !== undefined && !same(saved.relay, next ?? undefined)) {
+          patchHost(id, { relay: next ?? undefined })
+        }
+      }
     })
     // Back in front, on a new network or with a notification, the computer is tried at once
     // rather than when the backoff says.

@@ -10,9 +10,11 @@ import {
   relayRefusal,
   trustedRelay,
   type HostRelay,
+  type OwnRelayEndpoint,
 } from '@shared/remote/relay'
 import { localizedRegionName, type ListedRegion } from '@shared/remote/relay-regions'
 import { officialRegions } from './relayRegions'
+import { cloudEnabled, ownNodes, planRelay } from './relayPlan'
 import {
   classifySocketError,
   type EntryOutcome as SharedEntry,
@@ -69,15 +71,41 @@ export function regionName(region: ListedRegion): string {
   return localizedRegionName(region.name, region.names, 'zh-CN') ?? region.name
 }
 
-export function relayNodeLabel(url: string, regions: readonly ListedRegion[]): string {
+export function ownNodeLabel(node: OwnRelayEndpoint): string {
+  return '自建中转 · ' + (node.name || new URL(node.url).host)
+}
+
+export function relayChoices(relay: HostRelay, regions: readonly ListedRegion[]) {
+  const own = ownNodes(relay)
+  return planRelay(relay, regions, new Map()).endpoints.flatMap((entry) => {
+    const node = own.find((e) => e.url === entry.url)
+    const region = regions.find((r) => r.url === entry.url)
+    const address = new URL(entry.url).host
+    if (entry.own && node) return [{ id: 'own:' + node.url, title: ownNodeLabel(node), address }]
+    return region ? [{ id: region.id, title: '官方中转 · ' + regionName(region), address }] : []
+  })
+}
+
+export function relayNodeLabel(
+  url: string,
+  regions: readonly ListedRegion[],
+  own: readonly OwnRelayEndpoint[] = [],
+): string {
+  const node = own.find((e) => e.url === url)
+  if (node)
+    return node.name ? ownNodeLabel(node) + '（' + new URL(url).host + '）' : ownNodeLabel(node)
   const origin = url === relayIpAlias(RELAY_URL) ? RELAY_URL : url
   const region = regions.find((r) => r.url === origin)
   const name = region ? regionName(region) : origin === RELAY_URL ? '主站' : '中转'
   return name + '（' + new URL(url).host + '）'
 }
 
-export function relayRuleHosts(regions: readonly ListedRegion[]): string[] {
-  const urls = [RELAY_URL, relayIpAlias(RELAY_URL), ...officialRegions(regions).map((r) => r.url)]
+export function relayRuleHosts(regions: readonly ListedRegion[], relay?: HostRelay): string[] {
+  const urls = relay
+    ? planRelay(relay, regions, new Map()).endpoints.flatMap(({ url }) =>
+        url === RELAY_URL ? [url, relayIpAlias(url)] : [url],
+      )
+    : [RELAY_URL, relayIpAlias(RELAY_URL), ...officialRegions(regions).map((r) => r.url)]
   return [...new Set(urls.flatMap((url) => (url ? [new URL(url).hostname] : [])))]
 }
 
@@ -85,7 +113,7 @@ export function relayRuleHosts(regions: readonly ListedRegion[]): string[] {
 export function failureText(failure: RouteFailure, status?: number, reason?: string): string {
   switch (failure) {
     case 'none_known':
-      return '电脑没告诉手机中转（电脑没登录 Kite Cloud，或手机连上时中转还没就绪）'
+      return '电脑尚未提供可用的安全中转地址'
     case 'signed_out':
       return '手机没登录 Kite Cloud，拿不到中转令牌'
     case 'unavailable':
@@ -194,6 +222,12 @@ export function relayEntries(
   return out
 }
 
+export function relayTokenText(token: import('./relay').RelayTest['token']): string {
+  if (token === 'not_required') return '自建中转不需要官方令牌'
+  if (token === 'ok') return '已获取'
+  return token === 'signed_out' ? '未登录，已跳过官方节点' : '未获取，已跳过官方节点'
+}
+
 /** Whether the phone would dial the relay to a computer, and why not. */
 export type RelayReadiness = 'ready' | 'none_known' | 'signed_out' | 'direct_only'
 
@@ -203,6 +237,8 @@ export function relayReadiness(
 ): RelayReadiness {
   if (!saved.relay) return 'none_known'
   if (saved.route === 'direct') return 'direct_only'
+  if (ownNodes(saved.relay).length) return 'ready'
+  if (!cloudEnabled(saved.relay)) return 'none_known'
   if (!signedIn) return 'signed_out'
   return 'ready'
 }

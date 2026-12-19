@@ -1,5 +1,5 @@
-// Only for IP endpoints vouched for by the verified region list. RN's
-// WebSocket can't bind a socket to a particular certificate public key.
+// Native relay sockets reject redirects. An empty pin uses the platform's
+// standard chain and hostname verification.
 
 interface SocketEvent {
   id: string
@@ -11,6 +11,7 @@ interface SocketEvent {
 }
 
 export interface PinnedSockets {
+  readonly systemTrust?: boolean
   addListener(type: 'socket', listener: (event: SocketEvent) => void): { remove(): void }
   open(id: string, url: string, pin: string): Promise<void>
   send(id: string, data: string, binary: boolean): Promise<void>

@@ -76,7 +76,15 @@ private final class RelayPeer: NSObject, URLSessionWebSocketDelegate, @unchecked
     let space = challenge.protectionSpace
     verified = false
     guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-      space.host == host, let trust = space.serverTrust,
+      space.host == host else {
+      completionHandler(.cancelAuthenticationChallenge, nil)
+      return
+    }
+    if pin.isEmpty {
+      completionHandler(.performDefaultHandling, nil)
+      return
+    }
+    guard let trust = space.serverTrust,
       let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
       let leaf = chain.first, let key = SecCertificateCopyKey(leaf),
       let spki = relaySPKI(key),
@@ -103,7 +111,7 @@ private final class RelayPeer: NSObject, URLSessionWebSocketDelegate, @unchecked
   func urlSession(
     _ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol negotiatedProtocol: String?
   ) {
-    guard verified else {
+    guard pin.isEmpty || verified else {
       emit(["type": "close", "code": 1006])
       return
     }
@@ -157,6 +165,7 @@ public final class HuliRelayModule: Module {
   public func definition() -> ModuleDefinition {
     Name("HuliRelay")
     Events("socket")
+    Constant("systemTrust") { true }
 
     AsyncFunction("open") { (id: String, address: String, pin: String) in
       guard let url = URL(string: address), url.scheme == "wss", let host = url.host else {

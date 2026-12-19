@@ -7,7 +7,8 @@ import { useState, useSyncExternalStore } from 'react'
 import { ActivityIndicator, Animated } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router, useLocalSearchParams } from 'expo-router'
-import { RELAY_URL } from '@shared/remote/relay'
+import { RelayPreference } from '../../components/RelayPreference'
+import { ownNodes, cloudEnabled } from '../../relayPlan'
 import { useCloudStatus, useRelayRegions } from '../../cloud'
 import { routeDiagnostics, routeKind, testRelayOf, usableAddresses } from '../../connection'
 import { useHost } from '../../host'
@@ -16,6 +17,7 @@ import type { RelayTest } from '../../relay'
 import {
   failureText,
   relayReadiness,
+  relayTokenText,
   relayRuleHosts,
   type RelayReadiness,
   type RouteAttempt,
@@ -30,13 +32,11 @@ import { useCollapsingHeader } from '../../ui/ScrollHeader'
 import { space, useTokens } from '../../ui/tokens'
 
 const READINESS: Record<RelayReadiness, string> = {
-  ready: '会：Tailscale 和局域网都连不上时走中转',
-  none_known: '不会：电脑没告诉手机中转。在电脑上登录 Kite Cloud 并打开中转，再让手机连上一次',
-  signed_out: '不会：手机没登录 Kite Cloud，拿不到中转令牌',
+  ready: '会按所选线路使用中转',
+  none_known: '电脑尚未提供可用的安全中转地址，请在电脑上检查中转设置。',
+  signed_out: '官方中转需要登录 Kite Cloud',
   direct_only: '不会：这台电脑选了「只走直连」',
 }
-
-const RELAY_HOST = new URL(RELAY_URL).host
 
 function outcomeText(outcome: {
   ok: boolean
@@ -59,16 +59,8 @@ function attemptText(attempt: RouteAttempt | undefined): string {
 }
 
 function testText(test: RelayTest): { title: string; subtitle: string }[] {
-  if (test.token !== 'ok') {
-    return [
-      {
-        title: '中转令牌',
-        subtitle: failureText(test.token === 'no_token' ? 'no_token' : 'signed_out'),
-      },
-    ]
-  }
   return [
-    { title: '中转令牌', subtitle: '拿到了' },
+    { title: '官方中转令牌', subtitle: relayTokenText(test.token) },
     ...test.entries.map((attempt) => {
       return {
         title: attempt.label ?? new URL(attempt.key).host,
@@ -91,6 +83,7 @@ export default function ConnectionDiagnostics() {
     (listener) => routeDiagnostics.subscribe(listener),
     () => routeDiagnostics.get(computer?.id ?? ''),
   )
+  const [failed, setFailed] = useState(false)
   const [testing, setTesting] = useState(false)
   const [test, setTest] = useState<RelayTest | null>(null)
 
@@ -116,11 +109,10 @@ export default function ConnectionDiagnostics() {
     const started = testRelayOf(computer)
     if (!started) return
     haptic.tap()
+    setFailed(false)
     setTesting(true)
     setTest(null)
-    void started
-      .then(setTest, () => setTest({ token: 'ok', entries: [] }))
-      .finally(() => setTesting(false))
+    void started.then(setTest, () => setFailed(true)).finally(() => setTesting(false))
   }
 
   return (
@@ -143,11 +135,28 @@ export default function ConnectionDiagnostics() {
           />
           <ListRow
             title="电脑给的中转"
-            value={computer.relay ? '知道' : '不知道'}
-            {...(computer.relay ? { subtitle: computer.relay.urls.join('、') || RELAY_HOST } : {})}
+            subtitle={
+              computer.relay && readiness !== 'none_known'
+                ? [
+                    cloudEnabled(computer.relay) && 'Kite Cloud',
+                    ...ownNodes(computer.relay).map((e) => '自建中转 · ' + new URL(e.url).host),
+                  ]
+                    .filter(Boolean)
+                    .join('、') || '暂无安全地址'
+                : '暂无安全地址'
+            }
           />
           <ListRow title="会不会走中转" subtitle={READINESS[readiness]} />
         </ListGroup>
+
+        {computer.relay ? (
+          <RelayPreference
+            relay={computer.relay}
+            regions={regions}
+            preferred={computer.relayRegion}
+            select={(id) => host.setRelayRegion(computer.id, id)}
+          />
+        ) : null}
 
         <ListGroup
           header="各线路上次尝试"
@@ -180,7 +189,7 @@ export default function ConnectionDiagnostics() {
 
         <ListGroup
           header="测试中转"
-          footer="分别测试各区域节点和主站入口，连上后立即断开，不影响当前连接。"
+          footer="逐个测试可用的自建和官方节点，连上后立即断开，不影响当前连接。"
         >
           <ListRow
             title={testing ? '正在测试…' : '测试中转'}
@@ -192,6 +201,7 @@ export default function ConnectionDiagnostics() {
             }
             onPress={runTest}
           />
+          {failed ? <ListRow title="测试失败，请稍后重试" /> : null}
           {test
             ? testText(test).map((row) => (
                 <ListRow key={row.title} title={row.title} subtitle={row.subtitle} />
@@ -202,7 +212,7 @@ export default function ConnectionDiagnostics() {
           header="代理直连规则"
           footer="使用 Karing、Stash 等代理 App 时，请将这些域名和 IP 设为直连。使用假 IP（fake-ip）时，还需让这些域名使用真实解析。"
         >
-          {relayRuleHosts(regions).map((hostname) => (
+          {relayRuleHosts(regions, computer.relay).map((hostname) => (
             <ListRow key={hostname} title={hostname} />
           ))}
         </ListGroup>

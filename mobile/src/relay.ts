@@ -1,13 +1,15 @@
-// The phone's way to its computer through Huli Cloud's relay, from any network: the fallback when
-// no direct address (the local network or Tailscale) answers. The relay joins the phone to the
-// computer only with a token of the computer's Huli Cloud account, and passes the channel's Noise
-// messages it cannot read; the computer still decides inside the channel whether the phone may
-// connect. Where the token comes from is the phone's Huli Cloud sign-in, which sets `relayTokens`;
-// until it does, the relay is never dialed.
+// Cloud sockets take an account token. Own sockets never do, even in the
+// same race. Both still have to complete the authenticated Noise handshake.
 
-import { RELAY_URL, relayIpAlias, type HostRelay } from '@shared/remote/relay'
+import {
+  RELAY_URL,
+  relayIpAlias,
+  type HostRelay,
+  type OwnRelayEndpoint,
+} from '@shared/remote/relay'
 import { pinnedSocket, type PinnedSockets } from './pinnedSocket'
-import { regionUrls, type RelayRegions } from './relayRegions'
+import type { RelayRegions } from './relayRegions'
+import { cloudEnabled, ownNodes, planRelay, type RelayPlan } from './relayPlan'
 import { dialRelay, type RelayDialResult } from '@shared/remote/relay-device'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
@@ -15,7 +17,7 @@ import {
   relayAttempt,
   regionName,
   relayNodeLabel,
-  relayEntries,
+  ownNodeLabel,
   watchSocket,
   type EntryOutcome,
   type RouteAttempt,
@@ -63,12 +65,48 @@ export function configureRegions(
 
 /** The order is advisory. The first actual join wins, including on a new network. */
 export function relayUrls(relay: HostRelay, preferred?: string | null): string[] {
+  return currentPlan(relay, preferred, true).endpoints.map((e) => e.url)
+}
+
+function currentPlan(
+  relay: HostRelay,
+  preferred: string | null | undefined,
+  withCloud: boolean,
+): RelayPlan {
   const times = new Map<string, number>()
   for (const [url, sample] of timings) {
     if (Date.now() - sample.at < 10 * 60_000) times.set(url, sample.ms)
     else timings.delete(url)
   }
-  return regionUrls(relay, catalog?.current() ?? [], times, preferred)
+  return planRelay(relay, catalog?.current() ?? [], times, preferred, withCloud)
+}
+
+// A stalled cloud refresh must not hold up an otherwise usable own route.
+async function cloudAuth(hasOwn: boolean) {
+  if (!hasOwn) return relayToken()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      relayToken(),
+      new Promise<RelayUnavailable>((resolve) => {
+        timer = setTimeout(
+          () => resolve(new RelayUnavailable(signedIn() ? 'no_token' : 'signed_out')),
+          1500,
+        )
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function prepare(relay: HostRelay, preferred?: string | null) {
+  const own = ownNodes(relay)
+  const auth = cloudEnabled(relay) ? await cloudAuth(own.length > 0) : null
+  const token = typeof auth === 'string' ? auth : null
+  if (token) await catalog?.ready()
+  const plan = currentPlan(relay, preferred, token !== null)
+  return { auth, token, plan, own }
 }
 
 export class RelayUnavailable extends Error {
@@ -83,20 +121,21 @@ export class RelayUnavailable extends Error {
 
 /** Dials the relays, noting how each socket ended. */
 async function dialWatched(
-  urls: string[],
+  plan: RelayPlan,
+  own: OwnRelayEndpoint[],
   id: string,
-  token: string,
+  token: string | null,
   options: { signal?: AbortSignal; addressPin?: null },
 ): Promise<{ result: RelayDialResult; attempt: RouteAttempt }> {
   const startedAt = Date.now()
   const regions = catalog?.current() ?? []
   const watched: { url: string; outcome(joined: WebSocket | null): EntryOutcome }[] = []
   const result = await dialRelay({
-    relays: urls.map((url) => {
-      const region = regions.find((r) => r.url === url)
-      return region?.pin ? { url, pin: region.pin } : { url }
-    }),
+    relays: plan.endpoints,
+    mode: plan.mode,
     staggerMs: 80,
+    // Leave time for every slot within the shared 15 second deadline.
+    tierStaggerMs: Math.min(1800, Math.floor(12000 / Math.max(1, plan.endpoints.length))),
     id,
     token,
     openSocket: (url, pin) => {
@@ -107,10 +146,27 @@ async function dialWatched(
       const entry = alias || pin ? 'address' : 'name'
       let socket: WebSocket
       try {
-        if (origin !== RELAY_URL && !alias && (!region || (region.pin ?? undefined) !== pin)) {
-          throw new Error('Unlisted relay')
+        const endpoint = plan.endpoints.find((e) => e.url === origin)
+        if (endpoint?.own) {
+          if (
+            region ||
+            endpoint.pin !== pin ||
+            !own.some((node) => node.url === origin && node.pin === pin)
+          ) {
+            throw new Error('Unlisted own relay')
+          }
+          // The native bridge disables redirects and uses system TLS for an empty pin.
+          socket = pinnedSocket(native, url, pin ?? '')
+        } else {
+          if (
+            !token ||
+            (origin !== RELAY_URL && !alias && (!region || (region.pin ?? undefined) !== pin))
+          ) {
+            throw new Error('Unlisted relay')
+          }
+          socket =
+            pin || native?.systemTrust ? pinnedSocket(native, url, pin ?? '') : new WebSocket(url)
         }
-        socket = pin ? pinnedSocket(native, url, pin) : new WebSocket(url)
       } catch (error) {
         watched.push({
           url: origin,
@@ -127,7 +183,11 @@ async function dialWatched(
       return socket
     },
     timeoutMs: RELAY_TIMEOUT_MS,
-    ...(options.addressPin === null ? { addressPin: null } : {}),
+    // Only the main site's alias is an authorized cloud destination here.
+    ...(options.addressPin === null ||
+    plan.endpoints.some((e) => !e.own && e.url !== RELAY_URL && relayIpAlias(e.url))
+      ? { addressPin: null }
+      : {}),
     ...(options.signal ? { signal: options.signal } : {}),
   })
   const joined = result.kind === 'joined' ? result.socket : null
@@ -140,7 +200,7 @@ async function dialWatched(
       byOrigin.set(url, {
         ...entry,
         url,
-        label: relayNodeLabel(url, regions),
+        label: relayNodeLabel(url, regions, own),
         ...(joined && entry.failure === 'timeout' ? { cancelled: true } : {}),
       })
     }
@@ -149,11 +209,6 @@ async function dialWatched(
   return { result, attempt }
 }
 
-/**
- * Joins the computer through the relay; rejects without a token, when no relay joins it, or once
- * `signal` aborts. The relay is dialed by its name and, a moment later, at the address the name
- * spells (relay-device.ts), whose certificate the system checks as any.
- */
 export async function dialRelayTo(
   relay: HostRelay,
   signal?: AbortSignal,
@@ -161,21 +216,20 @@ export async function dialRelayTo(
   preferred?: string | null,
 ): Promise<Transport & { region?: string }> {
   const startedAt = Date.now()
-  const token = await relayToken()
-  if (typeof token !== 'string') {
-    token.attempt = {
+  const { auth, token, plan, own } = await prepare(relay, preferred)
+  if (auth instanceof RelayUnavailable && !plan.endpoints.length) {
+    auth.attempt = {
       key: 'relay',
       kind: 'relay',
       at: startedAt,
       ms: Date.now() - startedAt,
       ok: false,
-      failure: token.reason === 'no_token' ? 'no_token' : 'signed_out',
+      failure: auth.reason === 'no_token' ? 'no_token' : 'signed_out',
     }
-    note?.(token.attempt)
-    throw token
+    note?.(auth.attempt)
+    throw auth
   }
-  await catalog?.ready()
-  const { result, attempt } = await dialWatched(relayUrls(relay, preferred), relay.id, token, {
+  const { result, attempt } = await dialWatched(plan, own, relay.id, token, {
     ...(signal ? { signal } : {}),
   })
   // A try given up, as for a new network, says nothing of the relay.
@@ -192,11 +246,12 @@ export async function dialRelayTo(
   }
   const transport = await webSocketTransport(socket, true)
   // The connection log says when the relay was reached at its address.
+  const node = own.find((e) => e.url === result.relay)
   const region = catalog?.current().find((r) => r.url === result.relay)
   return {
     ...transport,
     ...(result.entry === 'address' || region?.pin ? { via: 'address' as const } : {}),
-    ...(region ? { region: regionName(region) } : {}),
+    ...(node ? { region: ownNodeLabel(node) } : region ? { region: regionName(region) } : {}),
   }
 }
 
@@ -266,28 +321,40 @@ export function afterGrace(
 
 /** How a test of the relay went: the token, then each way in, each dialed alone. */
 export interface RelayTest {
-  token: 'ok' | 'signed_out' | 'no_token'
+  token: 'ok' | 'signed_out' | 'no_token' | 'not_required'
   entries: RouteAttempt[]
 }
 
-/**
- * Dials each regional origin and the main IP alias separately, and closes what
- * joins before any handshake, so the computer sees only a connection that went away.
- */
+/** Test only routes eligible for a real connection, one socket per origin. */
 export async function testRelay(relay: HostRelay, preferred?: string | null): Promise<RelayTest> {
-  const token = await relayToken()
-  if (typeof token !== 'string') {
-    return { token: token.reason === 'no_token' ? 'no_token' : 'signed_out', entries: [] }
-  }
-  await catalog?.ready()
-  const urls = relayUrls(relay, preferred)
+  const { auth, token, plan, own } = await prepare(relay, preferred)
   const regions = catalog?.current() ?? []
+  const endpoints = plan.endpoints.flatMap((e) => {
+    const alias = e.url === RELAY_URL ? relayIpAlias(e.url) : null
+    return alias ? [e, { url: alias }] : [e]
+  })
   const entries = await Promise.all(
-    relayEntries({ ...relay, urls }, RELAY_URL, urls).map(async ({ url }) => {
-      const { result, attempt } = await dialWatched([url], relay.id, token, { addressPin: null })
+    endpoints.map(async (endpoint) => {
+      const { result, attempt } = await dialWatched(
+        { mode: 'auto', endpoints: [endpoint] },
+        own,
+        relay.id,
+        token,
+        { addressPin: null },
+      )
       if (result.kind === 'joined') result.socket.close(1000)
-      return { ...attempt, key: url, label: relayNodeLabel(url, regions) }
+      return { ...attempt, key: endpoint.url, label: relayNodeLabel(endpoint.url, regions, own) }
     }),
   )
-  return { token: 'ok', entries }
+  return {
+    token:
+      auth === null
+        ? 'not_required'
+        : auth instanceof RelayUnavailable
+          ? auth.reason === 'no_token'
+            ? 'no_token'
+            : 'signed_out'
+          : 'ok',
+    entries,
+  }
 }

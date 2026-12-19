@@ -31,7 +31,7 @@ export interface SavedHost {
   relay?: HostRelay
   /** The way the user picked to reach it: its addresses alone or the relay alone; else both. */
   route?: RoutePick
-  /** A preferred signed official region id. Null or absent lets timings decide. */
+  /** A signed region id or own:<origin>. Null follows the host's routing policy. */
   relayRegion?: string | null
 }
 

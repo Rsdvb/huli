@@ -1,5 +1,5 @@
 // The session list's notice that Kite Cloud ended this phone's sign-in (signed out elsewhere, or
-// the cloud refused its refresh token), so the relay stays unused until it signs in again. It
+// the cloud refused its refresh token), so cloud relays stay unused until it signs in again. It
 // stays across launches until the user signs in or closes it.
 
 import { router } from 'expo-router'
@@ -38,7 +38,7 @@ export function CloudSignedOutBanner() {
         <View style={styles.flex}>
           <Text style={[typeScale.subhead, { color: c.text }]}>纸鸢云已退出，请重新登录</Text>
           <Text style={[typeScale.footnote, { color: c.textSecondary }]}>
-            重新登录前，不在同一个网络时连不上电脑。点按去登录
+            官方中转需要登录。直连和自建中转仍可使用。
           </Text>
         </View>
       </Press>

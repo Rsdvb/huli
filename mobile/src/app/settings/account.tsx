@@ -84,8 +84,8 @@ export default function AccountSettings() {
             <Text style={[typeScale.headline, { color: c.text }]}>Kite Cloud 账号</Text>
             <Text style={[typeScale.footnote, { color: c.textSecondary }]}>
               {cloud.state === 'signed-out' && cloud.reason === 'revoked'
-                ? '纸鸢云已退出这台手机的登录。重新登录后，才能经中转连接电脑、看到账号里的电脑。'
-                : '登录后，不在同一个网络也能经中转连上电脑，还能直接添加账号里的电脑，不用扫码。'}
+                ? '纸鸢云已退出这台手机的登录。重新登录后，才能经官方中转连接电脑、看到账号里的电脑。'
+                : '登录后，不在同一个网络也能经官方中转连上电脑，还能直接添加账号里的电脑，不用扫码。'}
             </Text>
           </View>
         </View>
@@ -123,7 +123,7 @@ export default function AccountSettings() {
       title: `让「${device.name ?? KIND_TEXT[device.kind]}」退出登录？`,
       message:
         device.kind === 'desktop' || device.kind === 'daemon'
-          ? '这台电脑会在一分钟内离开中转，账号里的电脑列表也不再有它，直到它重新登录。'
+          ? '这台电脑会在一分钟内离开官方中转，账号里的电脑列表也不再有它，直到它重新登录。'
           : '它要重新登录才能再用这个账号。',
       confirm: '退出登录',
     })
@@ -133,7 +133,7 @@ export default function AccountSettings() {
   const revokeOthers = async () => {
     const ok = await confirm({
       title: '让其他设备都退出登录？',
-      message: `除了${THIS_DEVICE}，账号下的手机、浏览器和电脑都要重新登录；电脑会离开中转。`,
+      message: `除了${THIS_DEVICE}，账号下的手机、浏览器和电脑都要重新登录；电脑会离开官方中转。`,
       confirm: '全部退出',
     })
     if (ok) await run('others', () => revokeDevices({ others: true }), '没能退出')
@@ -142,7 +142,7 @@ export default function AccountSettings() {
   const leave = async () => {
     const ok = await confirm({
       title: '退出 Kite Cloud？',
-      message: `${THIS_DEVICE}不再经中转连接电脑；局域网和 Tailscale 照常。已配对的电脑都会留着。`,
+      message: `${THIS_DEVICE}不再经官方中转连接电脑；局域网、Tailscale 和自建中转照常。已配对的电脑都会留着。`,
       confirm: '退出登录',
     })
     if (ok) await run('signout', () => signOut(), '没能退出')
