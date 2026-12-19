@@ -11,15 +11,14 @@ import type {
   AdminAnswer,
   DaemonClientMeta,
   DelegateDaemonAnswer,
-  MainToRemoteHost,
   OwnRelayInit,
   OwnRelayStatus,
   RemoteHostStatus,
-  RemoteHostToMain,
   SessionProgress,
   RemoteSyncHandoffResult,
   RemoteSyncPeerNotificationWire,
 } from '@shared/host-control'
+import type { MainToRemoteHost, RemoteHostToMain } from '@shared/remote/desktop-control'
 import type { SyncPeerChangeNotification } from '@shared/config-sync'
 import { isBrowserForward, isBrowserForwardPort } from '@shared/browser'
 import { setLocale, t } from '@shared/hosts-text'
@@ -1994,11 +1993,39 @@ export function startRemoteHost(
         break
       }
       case 'remote-host:remove-device':
-        if (typeof message.id === 'string') {
-          userForwards.closeDevice(message.id)
-          withServing(({ server }) => server.removeDevice(message.id))
+      case 'remote-host:remove-guest': {
+        const { id, requestId } = message
+        const reply = (removed: boolean): void => {
+          if (requestId !== undefined && Number.isSafeInteger(requestId))
+            send({ type: 'remote-host:removed', requestId, removed })
         }
+        if (typeof id !== 'string' || !id) {
+          reply(false)
+          break
+        }
+        const guest = message.type === 'remote-host:remove-guest'
+        if (guest) guests = guests.filter((item) => item.id !== id)
+        const started = withServing(
+          async ({ server }) => {
+            try {
+              if (guest) {
+                for (const device of server.options.devices.list())
+                  if (device.guest?.id === id) userForwards.closeDevice(device.id)
+                await server.removeGuest(id)
+                reply(true)
+              } else {
+                userForwards.closeDevice(id)
+                reply(await server.removeDevice(id))
+              }
+            } catch {
+              reply(false)
+            }
+          },
+          () => reply(false),
+        )
+        if (!started) reply(false)
         break
+      }
       case 'remote-host:direct':
         withServing(({ direct }) =>
           direct.apply(init?.demo && !init.demo.loopback ? undefined : message.direct),

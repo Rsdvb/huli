@@ -248,8 +248,7 @@ export class DeviceStore {
       this.removedByKey.delete(key)
     }
     this.save()
-    await this.file.flush()
-    return true
+    return this.file.flushWritten()
   }
 
   /** Empties the removed list, as a reset does: a new identity is a new host to every device. */

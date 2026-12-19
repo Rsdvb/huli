@@ -500,7 +500,11 @@ export class RemoteServer {
    */
   async removeGuest(id: string): Promise<string[]> {
     const devices = this.options.devices.list().filter((device) => device.guest?.id === id)
-    await Promise.all(devices.map((device) => this.removeDevice(device.id, 'owner')))
+    const results = await Promise.allSettled(
+      devices.map((device) => this.removeDevice(device.id, 'owner')),
+    )
+    if (results.some((r) => r.status === 'rejected' || !r.value))
+      throw new Error('Guest device removal failed')
     return devices.map((device) => device.id)
   }
 
@@ -667,8 +671,11 @@ export class RemoteServer {
         .filter((lane) => lane.device.id === id)
         .map((lane) => lane.close('removed')),
     ]
-    const removed = await removing
-    await Promise.all(closing)
+    const [deletion, ...closed] = await Promise.allSettled([removing, ...closing] as const)
+    const removed =
+      deletion.status === 'fulfilled' &&
+      deletion.value === true &&
+      closed.every((result) => result.status === 'fulfilled')
     if (removed) {
       this.options.notifications?.()?.forget(id)
       this.options.activity.record(id, { kind: 'removed', by })

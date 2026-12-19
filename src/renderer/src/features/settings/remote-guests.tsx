@@ -71,13 +71,28 @@ export function GuestsPanel({ enabled }: { enabled: boolean }) {
 
   const remove = (guest: ComputerGuest): void => {
     setRemoving(null)
-    api.remote.removeGuest(guest.id).then(
-      (next) => {
-        setResult(next)
-        toast(t('remote.guests.removed', { name: guest.name }))
-      },
-      (caught: unknown) => setError(errorMessage(caught)),
-    )
+    setBusy(true)
+    setError(null)
+    api.remote
+      .removeGuest(guest.id)
+      .then(
+        (next) => {
+          setResult(next)
+          if (!('local' in next) || next.local !== true) {
+            setError(t('remote.device.failed.not_removed'))
+            return
+          }
+          if (next.cloud !== 'ok' || !('cloudRemoved' in next) || next.cloudRemoved !== true) {
+            setError(
+              t(`remote.guests.cloudState.${next.cloud === 'ok' ? 'unavailable' : next.cloud}`),
+            )
+            return
+          }
+          toast(t('remote.guests.removed', { name: guest.name }))
+        },
+        (caught: unknown) => setError(errorMessage(caught)),
+      )
+      .finally(() => setBusy(false))
   }
 
   const cloudNote =

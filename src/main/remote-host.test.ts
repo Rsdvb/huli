@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { MainToRemoteHost, RemoteHostToMain } from '@shared/host-control'
+import type { MainToRemoteHost, RemoteHostToMain } from '@shared/remote/desktop-control'
 import type { ClientRelayNodes } from '@shared/remote/hosts'
 import type { UtilityHostConfig } from './utility-host'
 
@@ -372,6 +372,26 @@ describe('RemoteHost relayNodes lifecycle (#6810)', () => {
       ['sh3', 12],
       ['main', 38],
     ])
+  })
+
+  it('waits for the matching removal receipt and propagates negative replies', async () => {
+    const { host } = createRemoteHost()
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+    for (const removed of [false, true]) {
+      const done = vi.fn()
+      const operation = host.removeDevice('device').then(done)
+      await vi.waitFor(() => expect(child.posted.at(-1)?.type).toBe('remote-host:remove-device'))
+      const request = child.posted.pop()!
+      if (request.type !== 'remote-host:remove-device') throw new Error('missing request')
+      const requestId = request.requestId!
+      child.emit({ type: 'remote-host:removed', requestId: requestId + 10, removed: true })
+      await Promise.resolve()
+      expect(done).not.toHaveBeenCalled()
+      child.emit({ type: 'remote-host:removed', requestId, removed })
+      await operation
+      expect(done).toHaveBeenCalledWith(removed)
+    }
   })
 
   it('starts remote-host ephemerally for measureClientRelays() while idle and commits failed probes', async () => {

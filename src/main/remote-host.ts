@@ -12,16 +12,15 @@ import type {
   AdminAnswer,
   DelegateDaemonAnswer,
   HostToMain,
-  MainToRemoteHost,
   RemoteHostStatus,
   RemoteHostStopReason,
-  RemoteHostToMain,
   RemoteSyncHandoffConfirmPrompt,
   RemoteSyncHandoffResult,
   RemoteSyncPeerNotificationWire,
   OwnRelayInit,
   SessionProgress,
 } from '@shared/host-control'
+import type { MainToRemoteHost, RemoteHostToMain } from '@shared/remote/desktop-control'
 import type { InboxRecentItem } from '@shared/remote/inbox'
 import type { RemoteDesktopBinaryViewerOpenParams } from '@shared/remote-desktop'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
@@ -500,9 +499,29 @@ export class RemoteHost {
   /** Forgets a device and ends its sessions; false when it could not. */
   removeDevice(id: string): Promise<boolean> {
     return this.withDevices(
-      () => this.toServer({ type: 'remote-host:remove-device', id }),
+      () => this.removeOnServer('remote-host:remove-device', id),
       (stored) => stored.remove(id),
     )
+  }
+
+  /** Remove against the authoritative list even when the last status was stale. */
+  removeGuestDevices(id: string): Promise<boolean> {
+    return this.withDevices(
+      () => this.removeOnServer('remote-host:remove-guest', id),
+      async (stored) => {
+        const devices = stored.list().filter((d) => d.guest?.id === id)
+        const results = await Promise.allSettled(devices.map((d) => stored.remove(d.id)))
+        return results.every((r) => r.status === 'fulfilled' && r.value)
+      },
+    )
+  }
+
+  private async removeOnServer(
+    type: 'remote-host:remove-device' | 'remote-host:remove-guest',
+    id: string,
+  ): Promise<boolean> {
+    const answer = await this.request((requestId) => ({ type, id, requestId }))
+    return answer?.type === 'remote-host:removed' && answer.removed === true
   }
 
   /** Passes the direct connections' settings on when they changed; each start reads them anew. */
@@ -2259,6 +2278,7 @@ export class RemoteHost {
         break
       case 'remote-host:activity':
       case 'remote-host:discovery-answer':
+      case 'remote-host:removed':
       case 'remote-host:device-renamed':
       case 'remote-host:reverse-host':
       case 'remote-host:events-flushed':

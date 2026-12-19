@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { AccountNetworkError, AccountServiceError } from '@shared/account-api'
 import type { ComputerGuest, ComputerGuestsResult } from '@shared/computer-guests'
+import type { GuestRemoval } from '@shared/remote/desktop-control'
 import type { HuliCloudApi } from '@shared/huli-cloud'
 import { isCloudUsername } from '@shared/huli-cloud'
 import {
@@ -69,7 +70,7 @@ export interface ComputerGuestsDeps {
   relayId(): Promise<string | null>
   /** The paired devices, the LAN guests' among them. */
   devices(): PairedDevice[]
-  removeDevice(id: string): Promise<boolean>
+  removeGuestDevices(id: string): Promise<boolean>
   /** The Kite Cloud guests changed: the remote host goes by the new list. */
   changed(): void
   /** Stops the running turns of the guest's sessions. */
@@ -148,27 +149,31 @@ export class ComputerGuests {
    * turned away whatever Kite Cloud says, then its devices are forgotten, its turns stopped, and
    * Kite Cloud told.
    */
-  async remove(id: string): Promise<ComputerGuestsResult> {
+  async remove(id: string): Promise<GuestRemoval> {
     await this.load()
-    const before = this.guests.length
+    const lan = isLanGuest(id)
     this.guests = this.guests.filter((g) => g.id !== id)
-    if (this.guests.length !== before) {
-      await this.save()
-      this.deps.changed()
-    }
-    const devices = this.deps.devices().filter((device) => device.guest?.id === id)
-    await Promise.all(devices.map((device) => this.deps.removeDevice(device.id)))
     this.deps.stopTurns(id)
+    // The removal request revokes access and drains connections together. Broadcasting
+    // the list first would start a competing, unacknowledged removal.
+    const [saved, removed] = await Promise.allSettled([
+      lan ? Promise.resolve() : this.save(),
+      this.deps.removeGuestDevices(id),
+    ])
+    if (!lan) this.deps.changed()
+    const local = saved.status === 'fulfilled' && removed.status === 'fulfilled' && removed.value
     let cloud: ComputerGuestsResult['cloud'] = 'ok'
-    if (!isLanGuest(id)) {
-      cloud = await this.withCloud((token, computer) =>
-        this.deps.api.removeGuest(token, computer, id),
-      ).then(
-        (): ComputerGuestsResult['cloud'] => 'ok',
-        (error: unknown) => this.cloudState(error),
-      )
+    let cloudRemoved = lan
+    if (!lan) {
+      try {
+        cloudRemoved = await this.withCloud((token, computer) =>
+          this.deps.api.removeGuest(token, computer, id),
+        )
+      } catch (error) {
+        cloud = this.cloudState(error)
+      }
     }
-    return { cloud, guests: this.view() }
+    return { cloud, local, cloudRemoved, guests: this.view() }
   }
 
   /** A new LAN guest, by the name the owner gives, for a guest pairing code. */

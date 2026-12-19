@@ -78,9 +78,9 @@ function setup(dir = mkdtempSync(path.join(os.tmpdir(), 'kite-computer-guests-')
     api,
     relayId: async () => COMPUTER,
     devices: () => devices,
-    removeDevice: async (id) => {
-      removed.push(id)
-      devices = devices.filter((d) => d.id !== id)
+    removeGuestDevices: async (id) => {
+      removed.push(...devices.filter((d) => d.guest?.id === id).map((d) => d.id))
+      devices = devices.filter((d) => d.guest?.id !== id)
       return true
     },
     changed,
@@ -88,6 +88,7 @@ function setup(dir = mkdtempSync(path.join(os.tmpdir(), 'kite-computer-guests-')
     log: { warn: () => {}, info: () => {}, error: () => {} } as unknown as Logger,
   }
   return {
+    deps,
     guests: new ComputerGuests(deps),
     dir,
     cloud,
@@ -124,12 +125,23 @@ describe('Huli: the computer’s guests', () => {
     expect(again.guests.cloudGuests()).toEqual([{ id: 'labmate-id', name: 'labmate' }])
   })
 
+  it('reports failed local receipts separately and still attempts cloud removal', async () => {
+    const t = setup()
+    await t.guests.add('labmate')
+    t.deps.removeGuestDevices = async () => false
+    expect(await t.guests.remove('labmate-id')).toMatchObject({ local: false, cloudRemoved: true })
+    expect(t.stopped).toEqual(['labmate-id'])
+    t.deps.removeGuestDevices = async () => {
+      throw new Error('timeout')
+    }
+    expect(await t.guests.remove('labmate-id')).toMatchObject({ local: false, cloudRemoved: false })
+  })
   it('removes a guest here first, its devices and turns with it, whatever Kite Cloud says', async () => {
     const t = setup()
     await t.guests.add('labmate')
     t.setDown(true)
     const after = await t.guests.remove('labmate-id')
-    expect(after.cloud).toBe('unavailable')
+    expect(after).toMatchObject({ cloud: 'unavailable', local: true, cloudRemoved: false })
     expect(t.guests.cloudGuests()).toEqual([])
     expect(t.removed).toEqual(['guest-phone'])
     expect(t.stopped).toEqual(['labmate-id'])

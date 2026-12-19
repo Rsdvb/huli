@@ -2336,7 +2336,7 @@ async function start(): Promise<void> {
       return relayHostId(key.publicKey)
     },
     devices: () => remoteHost.devices,
-    removeDevice: (id) => remoteHost.removeDevice(id),
+    removeGuestDevices: (id) => remoteHost.removeGuestDevices(id),
     changed: () => remoteHost.guestsChanged(),
     stopTurns: (guestId) => agentHost.stopGuest(guestId),
     log: remoteLog,
