@@ -1,8 +1,8 @@
-// One file of a session's folder, read-only: its text in monospace with line numbers, scrolled
+// One file of a session's folder: its text in monospace with line numbers, scrolled
 // sideways rather than wrapped, and a button that copies it all. A file that is no text, or too
 // long to show, opens in the system's viewer instead; any can go to another app.
 
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react'
+import { useCallback, useMemo, useState, type ReactElement } from 'react'
 import {
   FlatList,
   Pressable,
@@ -14,13 +14,15 @@ import {
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Stack, useLocalSearchParams } from 'expo-router'
-import type { DeviceFileContent } from '@shared/files'
+import { useProjectFile } from '../files'
+import { canEditFile } from '../fileEdit'
+import { ProjectFileEditor, type EditSession } from '../components/ProjectFileEditor'
 import { formatBytes } from '../attachments'
 import { Button } from '../manage/kit'
 import { previewFile as preview } from '../preview/preview'
 import { SHARE_LABEL } from '../preview/PreviewSheet'
-import { call, errorText, sessionFolder } from '../git'
-import { sameFields, useHostSelector, useLink, type HostData } from '../host'
+import { sessionFolder } from '../git'
+import { sameFields, useHostSelector, useHostState, useLink, type HostData } from '../host'
 import { ContextMenu } from '../ui/ContextMenu'
 import { copyText } from '../ui/session/feedback'
 import { baseName, dirName } from '../ui/session/format'
@@ -53,19 +55,11 @@ export default function FileScreen() {
   // React Native scales a line height with its text, so the styles keep the unscaled one.
   const scale = Math.min(useWindowDimensions().fontScale, FONT_SCALE.dense)
   const rowHeight = Math.ceil(LINE * scale)
-  const [content, setContent] = useState<DeviceFileContent | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const state = useHostState()
+  const [editing, setEditing] = useState<EditSession | null>(null)
+  const { content, error, reload, accept } = useProjectFile(link, folder, path)
   const [copied, setCopied] = useState(false)
-
-  const load = useCallback(() => {
-    if (!folder) return
-    setError(null)
-    call(link, 'files.read', { projectPath: folder, path }).then(setContent, (failed: unknown) =>
-      setError(errorText(failed, '没能读取这个文件。')),
-    )
-  }, [link, folder, path])
-
-  useEffect(load, [load])
+  const editable = useMemo(() => canEditFile(state, content, path), [state, content, path])
 
   const lines = useMemo(
     () => (content?.kind === 'text' ? content.text.split(/\r?\n/) : []),
@@ -80,9 +74,26 @@ export default function FileScreen() {
       selectText({ text: content.text, mono: true, title: baseName(path) })
   }
 
+  if (editing) {
+    const current = editing.link === link && editing.folder === folder && editing.path === path
+    return (
+      <>
+        <Stack.Screen options={{ headerShown: false }} />
+        <ProjectFileEditor
+          source={editing}
+          writable={current && editable && editing.base === content}
+          close={(next) => {
+            if (current && next) accept(editing, next)
+            setEditing(null)
+          }}
+        />
+      </>
+    )
+  }
+
   let body: ReactElement
   if (error) {
-    body = <StateView text={error} tone="danger" retry={load} />
+    body = <StateView text={error} tone="danger" retry={reload} />
   } else if (known && !folder) {
     body = <StateView text="这个会话没有项目，没有可看的文件。" icon={G.folder} />
   } else if (!content) {
@@ -217,6 +228,20 @@ export default function FileScreen() {
           ) : null
         }
       />
+      {editable && folder && content?.kind === 'text' ? (
+        <View style={styles.edit}>
+          <Text style={{ color: c.textSecondary, flex: 1 }}>
+            {formatBytes(content.size)} · UTF-8
+          </Text>
+          <Button
+            label="编辑"
+            onPress={() => {
+              if (canEditFile(link.state, content, path))
+                setEditing({ link, folder, path, base: content })
+            }}
+          />
+        </View>
+      ) : null}
       <View style={[styles.frame, { borderColor: s.codeBorder }]}>{body}</View>
     </View>
   )
@@ -228,6 +253,7 @@ const LINE = 18
 const EDGE = 10
 
 const styles = StyleSheet.create({
+  edit: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 8 },
   frame: { flex: 1, borderTopWidth: StyleSheet.hairlineWidth },
   actions: { flexDirection: 'row', gap: 8 },
   other: { flex: 1 },

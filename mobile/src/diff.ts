@@ -195,7 +195,11 @@ function shown(line: string): string {
   return text.length > MAX_ROW_CHARS ? `${text.slice(0, MAX_ROW_CHARS)}…` : text
 }
 
-export function diffTexts(oldText: string | null, newText: string | null): Diff {
+export function diffTexts(
+  oldText: string | null,
+  newText: string | null,
+  options?: { fullLines: boolean },
+): Diff {
   const a = splitLines(oldText)
   const b = splitLines(newText)
   let prefix = 0
@@ -280,18 +284,32 @@ export function diffTexts(oldText: string | null, newText: string | null): Diff 
       const op = ops[j]
       let row: DiffRow
       if (op === SAME) {
-        row = { kind: 'same', old: oldNo, new: newNo, text: shown(b[newNo - 1]!) }
+        row = { kind: 'same', old: oldNo, new: newNo, text: b[newNo - 1]! }
         oldNo++
         newNo++
       } else if (op === DEL) {
-        row = { kind: 'del', old: oldNo, new: null, text: shown(a[oldNo - 1]!) }
+        row = { kind: 'del', old: oldNo, new: null, text: a[oldNo - 1]! }
         oldNo++
         deletions++
       } else {
-        row = { kind: 'add', old: null, new: newNo, text: shown(b[newNo - 1]!) }
+        row = { kind: 'add', old: null, new: newNo, text: b[newNo - 1]! }
         newNo++
         insertions++
       }
+      if (options?.fullLines) {
+        // A save preview must show even a change past the usual ellipsis.
+        // Keep continuation rows within a native text view's width limit.
+        row.text = row.text.replace(/\t/g, '→   ')
+        while (row.text.length > MAX_ROW_CHARS) {
+          const cut: number = /[\uD800-\uDBFF]/.test(row.text[MAX_ROW_CHARS - 1]!)
+            ? MAX_ROW_CHARS - 1
+            : MAX_ROW_CHARS
+          const part = row.text.slice(0, cut)
+          rows.push({ ...row, text: part })
+          widest = Math.max(widest, columns(part))
+          row = { ...row, old: null, new: null, text: row.text.slice(cut) }
+        }
+      } else row.text = shown(row.text)
       widest = Math.max(widest, columns(row.text))
       rows.push(row)
     }

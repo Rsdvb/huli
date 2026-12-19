@@ -1,5 +1,5 @@
-// The files of the folder a session works in, read-only: one folder at a time, its folders first,
-// with a search over the whole project; a file opens in a plain viewer, or a document in the
+// The files of the folder a session works in: one folder at a time, its folders first,
+// with a search over the whole project; a file opens in the text viewer and editor, or a document in the
 // system's viewer, and a long press hands one to another app.
 
 import { useDeferredValue, useMemo, useState, type ReactElement } from 'react'
@@ -13,7 +13,8 @@ import { ContextMenu } from '../../ui/ContextMenu'
 import type { MenuNode } from '../../ui/menu'
 import { openFile } from '../../ui/session/fileRefs'
 import { sessionFolder } from '../../git'
-import { useLink, useSession } from '../../host'
+import { canWriteProject } from '../../fileEdit'
+import { useHostState, useLink, useSession } from '../../host'
 import { baseName } from '../../ui/session/format'
 import { GlassHeader } from '../../ui/session/GlassHeader'
 import { FileMark, G, Icon, TOOL_ICONS } from '../../ui/session/icons'
@@ -52,6 +53,7 @@ export default function FilesScreen() {
   const { id, dir = '' } = useLocalSearchParams<{ id: string; dir?: string }>()
   const { c, s } = useSessionTokens()
   const link = useLink()
+  const writable = canWriteProject(useHostState())
   const summary = useSession(id)
   // A session started with no project has a folder of its own, where its files are.
   const folder = summary ? sessionFolder(summary) : null
@@ -122,19 +124,26 @@ export default function FilesScreen() {
         keyboardShouldPersistTaps="handled"
         refreshControl={pull}
         ListHeaderComponent={
-          <View style={[styles.search, { backgroundColor: c.fill }]}>
-            <Icon icon={TOOL_ICONS.search} size={15} color={c.textTertiary} />
-            <TextInput
-              value={query}
-              onChangeText={setQuery}
-              placeholder="搜索整个项目的文件"
-              placeholderTextColor={c.textTertiary}
-              autoCapitalize="none"
-              autoCorrect={false}
-              clearButtonMode="while-editing"
-              accessibilityLabel="搜索文件"
-              style={[styles.input, { color: c.text }]}
-            />
+          <View>
+            <View style={[styles.search, { backgroundColor: c.fill }]}>
+              <Icon icon={TOOL_ICONS.search} size={15} color={c.textTertiary} />
+              <TextInput
+                value={query}
+                onChangeText={setQuery}
+                placeholder="搜索整个项目的文件"
+                placeholderTextColor={c.textTertiary}
+                autoCapitalize="none"
+                autoCorrect={false}
+                clearButtonMode="while-editing"
+                accessibilityLabel="搜索文件"
+                style={[styles.input, { color: c.text }]}
+              />
+            </View>
+            {writable && !query ? (
+              <Text style={[styles.hint, { color: c.textSecondary }]}>
+                打开 256 KiB 以内的可写文本文件后，可点「编辑」修改并预览差异。
+              </Text>
+            ) : null}
           </View>
         }
         renderItem={({ item, index }) => (
@@ -218,6 +227,7 @@ export default function FilesScreen() {
 }
 
 const styles = StyleSheet.create({
+  hint: { fontSize: 13, lineHeight: 18, marginBottom: 14, paddingHorizontal: 4 },
   search: {
     flexDirection: 'row',
     alignItems: 'center',

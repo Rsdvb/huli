@@ -4,7 +4,8 @@
 // same list answers `unchanged` with no paths (an older one ignores it and sends the list).
 
 import { useCallback, useEffect, useState } from 'react'
-import type { FileList } from '@shared/files'
+import type { DeviceFileContent, FileList } from '@shared/files'
+import { editRequest, type TextFile } from './fileEdit'
 import type { HostLink } from '@shared/remote/link'
 import { call, errorText } from './git'
 
@@ -131,4 +132,68 @@ export function matchFiles(
     )
     .slice(0, limit)
     .map((each) => each.path)
+}
+
+export interface FileSource {
+  link: HostLink
+  folder: string
+  path: string
+}
+
+export function readProjectFile({ link, folder, path }: FileSource, signal?: AbortSignal) {
+  return call(link, 'files.read', { projectPath: folder, path }, signal)
+}
+
+export async function saveProjectFile(
+  source: FileSource,
+  file: TextFile,
+  text: string,
+): Promise<TextFile> {
+  const { link, folder, path } = source
+  const params = editRequest(link.state, folder, path, file, text)
+  if (!params) throw new Error('文件或连接状态已变化，无法保存。')
+  const { version, size } = await call(link, 'files.write', params)
+  return { ...file, text, version, size }
+}
+
+// Tie each read to the link and project that requested it. A late response
+// from a previous computer or worktree must never become the edit base.
+export function useProjectFile(link: HostLink, folder: string | null, path: string) {
+  const [result, setResult] = useState<
+    | (FileSource & {
+        content?: DeviceFileContent
+        error?: string
+      })
+    | null
+  >(null)
+  const [round, setRound] = useState(0)
+  useEffect(() => {
+    if (!folder) return
+    const controller = new AbortController()
+    const source = { link, folder, path }
+    readProjectFile(source, controller.signal).then(
+      (content) => {
+        if (!controller.signal.aborted) setResult({ ...source, content })
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted)
+          setResult({ ...source, error: errorText(error, '没能读取这个文件。') })
+      },
+    )
+    return () => controller.abort()
+  }, [link, folder, path, round])
+
+  const current =
+    result?.link === link && result.folder === folder && result.path === path ? result : null
+  return {
+    content: current?.content ?? null,
+    error: current?.error,
+    reload() {
+      setResult(null)
+      setRound((n) => n + 1)
+    },
+    accept(source: FileSource, content: DeviceFileContent) {
+      setResult({ link: source.link, folder: source.folder, path: source.path, content })
+    },
+  }
 }
