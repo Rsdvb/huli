@@ -2207,21 +2207,6 @@ export function startRemoteHost(
           for (const active of ownSwitches.values()) active.switch.current?.retry()
         })
         break
-      case 'remote-host:relay-measure': {
-        const { requestId } = message
-        if (!Number.isSafeInteger(requestId)) break
-        const done = (): void => send({ type: 'remote-host:relay-measured', requestId })
-        const started = withRunning(async () => {
-          try {
-            await regions?.measureNow()
-            notifyRelayNodes(true)
-          } finally {
-            done()
-          }
-        })
-        if (!started) done()
-        break
-      }
       case 'remote-host:relay-preference': {
         const next = serializeRelayPreference(parseRelayPreference(message.preference))
         relayPreference = next
@@ -2231,19 +2216,24 @@ export function startRemoteHost(
         })
         break
       }
+      case 'remote-host:relay-measure':
       case 'remote-host:hosts-measure-relays': {
         const { requestId } = message
         if (!Number.isSafeInteger(requestId)) break
-        const done = (): void => send({ type: 'remote-host:relay-measured', requestId })
-        const started = withRunning(async () => {
-          try {
-            if (client) await client.measureRelays()
-            else await regions?.measureClientRelays()
-          } finally {
-            done()
-          }
-        })
-        if (!started) done()
+        const done = (probe = { total: 0, succeeded: 0 }): void =>
+          send({ type: 'remote-host:relay-measured', requestId, probe })
+        if (!running) done()
+        else
+          void running
+            .then(async () => {
+              if (message.type === 'remote-host:relay-measure') {
+                const probe = await regions?.measureNow()
+                notifyRelayNodes(true)
+                return probe
+              }
+              return client ? client.measureRelays() : regions?.measureClientRelays()
+            })
+            .then(done, () => done())
         break
       }
       case 'remote-host:terminal': {

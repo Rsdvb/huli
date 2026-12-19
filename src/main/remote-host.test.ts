@@ -394,6 +394,30 @@ describe('RemoteHost relayNodes lifecycle (#6810)', () => {
     }
   })
 
+  it('rejects unavailable, partial and timed-out relay probes', async () => {
+    const { host } = createRemoteHost()
+    await expect(host.measureRelays()).rejects.toThrow(/unavailable|不可用/)
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+    const partial = host.measureRelays()
+    const req = child.posted.at(-1)!
+    if (req.type !== 'remote-host:relay-measure') throw new Error('missing probe')
+    child.emit({
+      type: 'remote-host:relay-measured',
+      requestId: req.requestId,
+      probe: { total: 3, succeeded: 1 },
+    })
+    await expect(partial).rejects.toThrow('1/3')
+    vi.useFakeTimers()
+    try {
+      const check = expect(host.measureRelays()).rejects.toThrow(/timed out|超时/)
+      await vi.advanceTimersByTimeAsync(21000)
+      await check
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('starts remote-host ephemerally for measureClientRelays() while idle and commits failed probes', async () => {
     let pairingDuringTokenReady = false
     const { host, relayTokenReady } = createRemoteHost({
@@ -421,7 +445,11 @@ describe('RemoteHost relayNodes lifecycle (#6810)', () => {
       hosts: [],
       relayNodes: sampleRelayNodes({ own: [] }),
     })
-    child1.emit({ type: 'remote-host:relay-measured', requestId: req1.requestId })
+    child1.emit({
+      type: 'remote-host:relay-measured',
+      requestId: req1.requestId,
+      probe: { total: 2, succeeded: 2 },
+    })
     await firstMeasure
     await flushChanges(host)
 
@@ -465,8 +493,12 @@ describe('RemoteHost relayNodes lifecycle (#6810)', () => {
       ['sh3', 16],
       ['main', 42],
     ])
-    child2.emit({ type: 'remote-host:relay-measured', requestId: req2.requestId })
-    await secondMeasure
+    child2.emit({
+      type: 'remote-host:relay-measured',
+      requestId: req2.requestId,
+      probe: { total: 2, succeeded: 0 },
+    })
+    await expect(secondMeasure).rejects.toThrow(/failed|失败/)
     await flushChanges(host)
     expect(host.relayNodes?.official.map((n) => [n.id, n.rtt])).toEqual([
       ['sh3', null],

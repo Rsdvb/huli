@@ -7,6 +7,7 @@
 // only with a relay token, which is all such a region ever gets.
 
 import path from 'node:path'
+import type { RelayProbe } from '@shared/remote/desktop-control'
 import type { P2pFailureReason } from '@shared/remote/p2p'
 import { effectiveRtt, failurePenalty } from '@shared/remote/paths'
 import {
@@ -462,8 +463,8 @@ export class RemoteRegions {
   }
 
   /** Forces a fresh RTT probe across all official regions (when signed in) and known own relays. */
-  async measureClientRelays(ownRelays: readonly RelayRegion[] = []): Promise<void> {
-    if (this.stopped) return
+  async measureClientRelays(ownRelays: readonly RelayRegion[] = []): Promise<RelayProbe> {
+    if (this.stopped) return { total: 0, succeeded: 0 }
     const targets: RelayRegion[] = []
     const seen = new Set<string>()
     if (this.running) {
@@ -487,7 +488,7 @@ export class RemoteRegions {
         this.replan()
         this.options.statusChanged?.()
       }
-      return
+      return { total: 0, succeeded: 0 }
     }
     await Promise.all([
       this.times.measure(targets, true),
@@ -496,6 +497,14 @@ export class RemoteRegions {
     if (this.running) {
       this.replan()
       this.options.statusChanged?.()
+    }
+    return this.probeResult(targets)
+  }
+
+  private probeResult(targets: readonly RelayRegion[]): RelayProbe {
+    return {
+      total: targets.length,
+      succeeded: targets.filter((region) => this.times.rtt(region) !== null).length,
     }
   }
 
@@ -564,8 +573,8 @@ export class RemoteRegions {
   }
 
   /** 手动测速：先强制刷新区域清单，再对全部区域与主机控制连接重新测速。 */
-  async measureNow(): Promise<void> {
-    if (this.stopped || !this.running) return
+  async measureNow(): Promise<RelayProbe> {
+    if (this.stopped || !this.running) return { total: 0, succeeded: 0 }
     await this.refreshRegionList()
     const targets = this.measurableRegions()
     const toProbe = targets.length > 0 ? targets : [{ id: 'main', url: this.options.main }]
@@ -575,6 +584,7 @@ export class RemoteRegions {
     ])
     this.replan()
     this.options.statusChanged?.()
+    return this.probeResult(toProbe)
   }
 
   private hostRtt(region: { url: string }): number | null {

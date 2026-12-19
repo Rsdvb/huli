@@ -8,7 +8,13 @@ export type MainToRemoteHost =
   | { type: 'remote-host:remove-guest'; id: string; requestId: number }
 
 export type RemoteHostToMain =
-  Reply | { type: 'remote-host:removed'; requestId: number; removed: boolean }
+  | (Reply & { probe?: RelayProbe })
+  | { type: 'remote-host:removed'; requestId: number; removed: boolean }
+
+export interface RelayProbe {
+  total: number
+  succeeded: number
+}
 
 export interface GuestRemoval extends ComputerGuestsResult {
   local: boolean

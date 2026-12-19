@@ -67,7 +67,7 @@ export function ClientRelayNodesMeasureButton({
   const probing = refresh.phase === 'turning'
   return (
     <>
-      <ControlError error={error} />
+      <ControlError error={error} wrap />
       <SetButton
         size="sm"
         disabled={probing}
@@ -75,7 +75,7 @@ export function ClientRelayNodesMeasureButton({
           probing ? (
             <TurnDots phase="working" className="size-3" />
           ) : (
-            <Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={13} />
+            <Icon icon={!error && refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={13} />
           )
         }
         onClick={() => {

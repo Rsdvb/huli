@@ -1051,12 +1051,47 @@ export class RemoteHost {
     this.toServer({ type: 'remote-host:relay-retry' })
   }
 
+  private checkProbe(answer: RemoteHostToMain | null): void {
+    const zh = currentLocale().startsWith('zh')
+    if (!answer)
+      throw new Error(
+        zh
+          ? '测速超时或远程进程已断开，请重试。'
+          : 'Relay test timed out or the remote process disconnected. Try again.',
+      )
+    const probe = answer.type === 'remote-host:relay-measured' ? answer.probe : null
+    if (!probe || !probe.total)
+      throw new Error(zh ? '没有可用的中继节点，无法测速。' : 'No relay nodes available to test.')
+    if (!probe.succeeded)
+      throw new Error(
+        zh
+          ? '所有中继节点测速失败，请检查网络。'
+          : 'All relay probes failed. Check your connection.',
+      )
+    if (probe.succeeded < probe.total)
+      throw new Error(
+        zh
+          ? `仅 ${probe.succeeded}/${probe.total} 个中继节点测速成功。`
+          : `Only ${probe.succeeded}/${probe.total} relay probes succeeded.`,
+      )
+  }
+
   /** Measures latency to every official relay region and refreshes host region status. */
   async measureRelays(): Promise<void> {
-    if (!this.serving || !this.host) return
-    await this.request(
-      (requestId) => ({ type: 'remote-host:relay-measure', requestId }),
-      MEASURE_TIMEOUT_MS,
+    if (!this.serving || !this.host) throw this.noProbeHost()
+    this.checkProbe(
+      await this.request(
+        (requestId) => ({ type: 'remote-host:relay-measure', requestId }),
+        MEASURE_TIMEOUT_MS,
+      ),
+    )
+  }
+
+  private noProbeHost(): Error {
+    return new Error(
+      currentLocale().startsWith('zh')
+        ? '远程服务不可用，无法测速。'
+        : 'Remote host unavailable for relay test.',
     )
   }
 
@@ -1065,14 +1100,14 @@ export class RemoteHost {
    * the remote host temporarily when it is idle.
    */
   async measureClientRelays(): Promise<void> {
-    if (!this.host && !(await this.loadDevice())) return
+    if (!this.host && !(await this.loadDevice())) throw this.noProbeHost()
     this.measuring++
     try {
       if (!this.host) {
         await this.deps.relayTokenReady?.()
         await this.reconcile()
       }
-      if (!this.host) return
+      if (!this.host) throw this.noProbeHost()
       const answer = await this.request(
         (requestId) => ({ type: 'remote-host:hosts-measure-relays', requestId }),
         MEASURE_TIMEOUT_MS,
@@ -1086,6 +1121,7 @@ export class RemoteHost {
           this.deps.hostsChanged?.()
         }
       }
+      this.checkProbe(answer)
     } finally {
       this.measuring--
       this.scheduleReconcile()

@@ -9,6 +9,7 @@ import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import type { DaemonDelegationMode } from '@shared/account-api'
 import type { BrowserForward } from '@shared/browser'
 import type { DelegateDaemonAnswer } from '@shared/host-control'
+import type { RelayProbe } from '@shared/remote/desktop-control'
 import { portError } from '@shared/hosts-text'
 import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
@@ -380,7 +381,7 @@ export interface ClientRegions {
   /** Measures device-to-own-relay RTT for self-hosted relays without sending Kettu tokens. */
   measureOwnRelays?(relays: readonly RelayRegion[], all?: boolean): Promise<void>
   /** Forces a fresh RTT probe across all official regions and known own relays. */
-  measureClientRelays?(ownRelays?: readonly RelayRegion[]): Promise<void>
+  measureClientRelays?(ownRelays?: readonly RelayRegion[]): Promise<RelayProbe | void>
   /** 所有可选官方中继区域，支持按当前使用中的节点集合优先排序。 */
   officialNodes?(inUseUrls?: ReadonlySet<string>): {
     id: string
@@ -5169,14 +5170,21 @@ export class HostClient {
   }
 
   /** Re-probes all official regions and known hosts' own relays, then notifies listeners. */
-  async measureRelays(): Promise<void> {
+  async measureRelays(): Promise<RelayProbe> {
     const ownRelays = this.knownOwnRelays()
-    if (this.options.relay?.regions?.measureClientRelays) {
-      await this.options.relay.regions.measureClientRelays(ownRelays)
-    } else if (ownRelays.length > 0) {
-      await this.options.relay?.regions?.measureOwnRelays?.(ownRelays, true)
+    const regions = this.options.relay?.regions
+    let result: RelayProbe | void = undefined
+    if (regions?.measureClientRelays) {
+      result = await regions.measureClientRelays(ownRelays)
+    } else if (ownRelays.length > 0 && regions?.measureOwnRelays) {
+      await regions.measureOwnRelays(ownRelays, true)
+      result = {
+        total: ownRelays.length,
+        succeeded: ownRelays.filter((r) => regions.ownRtt?.(r.url) != null).length,
+      }
     }
     this.options.changed()
+    return result ?? { total: 0, succeeded: 0 }
   }
 
   /** Re-emits the host and relay-node snapshot after shared official relay RTTs update. */
