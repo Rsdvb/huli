@@ -33,6 +33,7 @@ import {
   NEW_SESSION_DRAFT,
   NEW_SESSION_DRAFT_PREFIX,
 } from '@shared/sidebar-drafts'
+import { currentLocale } from '@renderer/lib/i18n'
 import { normalizeLineBreaks } from './editor-selection'
 
 // Unsent composer text, attachments, attached artifact references, browser element references,
@@ -249,6 +250,18 @@ export function parseDraft(raw: string): Draft {
   }
 }
 
+// Storage can throw even when reading the localStorage property. Keep reads empty and
+// route attempted writes through the same warning path as quota and disk failures.
+const unavailableStorage = {
+  length: 0,
+  key: () => null,
+  getItem: () => null,
+  removeItem: () => {},
+  setItem: () => {
+    throw new Error('Draft storage unavailable')
+  },
+}
+const warned = new Set<'size' | 'write'>()
 const store = createDebouncedDraftStore<Draft>({
   empty: EMPTY,
   parse: parseDraft,
@@ -284,10 +297,31 @@ const store = createDebouncedDraftStore<Draft>({
   prefix: PREFIX,
   writeDelayMs: WRITE_DELAY_MS,
   maxDraftBytes: MAX_DRAFT_BYTES,
-  getStorage: () => (typeof localStorage !== 'undefined' ? localStorage : null),
+  getStorage: () => {
+    try {
+      return globalThis.localStorage ?? unavailableStorage
+    } catch {
+      return unavailableStorage
+    }
+  },
   onWarn: (message, error) => {
     if (error !== undefined) console.warn(message, error)
     else console.warn(message)
+    const reason = error === undefined ? 'size' : 'write'
+    if (warned.has(reason)) return
+    warned.add(reason)
+    const zh = currentLocale()?.startsWith('zh')
+    const title =
+      reason === 'size'
+        ? zh
+          ? '草稿超过 1 MB，仅保留在当前窗口。关闭或重载前请复制内容。'
+          : 'Draft exceeds 1 MB. Copy it before closing or reloading this window.'
+        : zh
+          ? '草稿保存失败，仅保留在当前窗口。关闭或重载前请复制内容。'
+          : 'Draft could not be saved. Copy it before closing or reloading this window.'
+    void import('@renderer/components/ui/toast')
+      .then(({ toast }) => toast(title, undefined, { tone: 'warning' }))
+      .catch(() => warned.delete(reason))
   },
 })
 
