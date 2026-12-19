@@ -84,6 +84,7 @@ export interface EdgeConfig extends Pick<
   primary: string
   secret: string
   pollMs: number
+  maxStaleMs: number
 }
 
 // Numeric addresses only. Never bind a wildcard or send the bearer token through DNS.
@@ -144,7 +145,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config | EdgeC
     if (!Number.isInteger(pollMs) || pollMs < 1 || pollMs > 2_147_483_647) {
       throw new Error('HULI_EDGE_POLL_MS is invalid')
     }
-    return { ...common, primary: url.origin, secret: edgeSecret(env), pollMs }
+    const maxStaleMs = Number(env.HULI_EDGE_MAX_STALE_MS ?? 15 * 60_000)
+    if (!Number.isSafeInteger(maxStaleMs) || maxStaleMs < 1) {
+      throw new Error('HULI_EDGE_MAX_STALE_MS is invalid')
+    }
+    return { ...common, primary: url.origin, secret: edgeSecret(env), pollMs, maxStaleMs }
   }
   const keyFile = env.APNS_KEY_FILE?.trim()
   return {

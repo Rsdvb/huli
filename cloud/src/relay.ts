@@ -177,6 +177,8 @@ export interface RelayOptions {
   regions: string | null
   tokens: Pick<RelayTokens, 'check' | 'holds' | 'signedIn'>
   registry: RelayRegistry
+  /** An edge may lose a fresh snapshot between upgrade and authorization. */
+  canAuthorize?: () => boolean
   /** Huli: whether an account is a review demo's, whose hosts get no data lane. */
   demo?: (account: string) => boolean
   trustProxy: boolean
@@ -401,6 +403,10 @@ export class Relay {
         return true
       }
       case 'GET /v1/hosts': {
+        if (this.options.canAuthorize?.() === false) {
+          send(503, { error: 'unavailable' })
+          return true
+        }
         const token = bearer(request)
         const grant = token ? this.options.tokens.check(token) : null
         if (!grant) {
@@ -553,6 +559,7 @@ export class Relay {
         )
         return
       }
+      if (this.options.canAuthorize?.() === false) return this.refuse(ws, RELAY_CLOSE.offline)
       const grant = this.options.tokens.check(message.token)
       if (
         !grant ||
@@ -585,6 +592,10 @@ export class Relay {
       (await relayHostId(publicKey)) === id &&
       (await verifyRelaySignature(publicKey, signature, signInText(this.options.origin, id, nonce)))
     if (ws.readyState !== ws.OPEN) return false
+    if (this.options.canAuthorize?.() === false) {
+      this.refuse(ws, RELAY_CLOSE.offline)
+      return false
+    }
     if (!valid || !grant) {
       this.refusals.hit(address)
       this.log(`huli-cloud: relay sign-in of ${short(id)} refused from ${address}`)
@@ -641,6 +652,7 @@ export class Relay {
       if (!message) return this.refuse(ws, RELAY_CLOSE.malformed)
       asked = true
       clearTimeout(timer)
+      if (this.options.canAuthorize?.() === false) return this.refuse(ws, RELAY_CLOSE.offline)
       // A device of an account's computer comes with its token; one without is no account's.
       const grant = message.token === undefined ? null : this.options.tokens.check(message.token)
       if (!grant) {

@@ -49,17 +49,25 @@ export interface ServerParts {
   adminServer: NetServer | null
 }
 
-/** The id the signed list gives the region at `origin`, the relay's own; `main` without one. */
-export function regionIdOf(regions: string | null, origin: string): string {
+/** Read both fields from the same region list so a refresh changes them together. */
+export function regionInfoOf(regions: string | null, origin: string) {
   const signed = regions ? parseSignedRegionList(JSON.parse(regions)) : null
   const payload = signed ? decodeRelayBytes(signed.payload) : null
-  if (!payload) return 'main'
+  const fallback = { region: 'main', serial: null }
+  if (!payload) return fallback
   try {
     const list = parseRegionPayload(JSON.parse(new TextDecoder().decode(payload)), origin)
-    return list?.regions.find((region) => region.url === origin)?.id ?? 'main'
+    return {
+      region: list?.regions.find((region) => region.url === origin)?.id ?? 'main',
+      serial: list?.serial ?? null,
+    }
   } catch {
-    return 'main'
+    return fallback
   }
+}
+
+export function regionIdOf(regions: string | null, origin: string): string {
+  return regionInfoOf(regions, origin).region
 }
 
 export function makeServer(

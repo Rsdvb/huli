@@ -7,11 +7,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AccountApi, DESKTOP_CLIENT } from '@shared/account-api'
 import { MOBILE_CLIENT } from '@shared/huli-cloud'
 import {
+  connectSocketPath,
   encodeRelayBytes,
   hostProfile,
   importRelayKey,
   newRelaySeed,
   relayHostId,
+  relaySocketUrl,
   RELAY_CLOSE,
 } from '@shared/remote/relay'
 import { dialRelay } from '@shared/remote/relay-device'
@@ -46,12 +48,12 @@ const listen = (server: Server, port = 0) =>
   })
 const close = (server: Server) => new Promise<void>((resolve) => server.close(() => resolve()))
 
-async function signedList(url: string): Promise<string> {
+async function signedList(url: string, serial = 1): Promise<string> {
   const key = await importRelayKey(await newRelaySeed())
   const payload = Buffer.from(
     JSON.stringify({
       v: 1,
-      serial: 1,
+      serial,
       issuedAt: Date.now(),
       regions: [{ id: 'hk', url, name: 'Hong Kong', country: 'HK', state: 'active' }],
     }),
@@ -132,8 +134,16 @@ it('requires explicit private endpoints and strong bearer tokens, without readin
   }
   expect(() => loadConfig({ ...edge, HULI_EDGE_PRIMARY: 'http://example.org' })).toThrow(/PRIMARY/)
   expect(() => loadConfig({ ...edge, HULI_EDGE_POLL_MS: '0' })).toThrow(/POLL/)
+  for (const value of ['0', '-1', '1.5', 'NaN', 'Infinity', '9007199254740992']) {
+    expect(() => loadConfig({ ...edge, HULI_EDGE_MAX_STALE_MS: value })).toThrow(/MAX_STALE/)
+  }
+  expect(loadConfig({ ...edge, HULI_EDGE_MAX_STALE_MS: '50' })).toMatchObject({ maxStaleMs: 50 })
   const loaded = loadConfig({ ...edge, HULI_REGIONS_FILE: 'missing', APNS_KEY_FILE: 'missing' })
-  expect(loaded).toMatchObject({ primary: edge.HULI_EDGE_PRIMARY, pollMs: 5000 })
+  expect(loaded).toMatchObject({
+    primary: edge.HULI_EDGE_PRIMARY,
+    pollMs: 5000,
+    maxStaleMs: 15 * 60_000,
+  })
   expect(loaded).not.toHaveProperty('dataDir')
   expect(loaded).not.toHaveProperty('apns')
 })
@@ -182,6 +192,7 @@ describe('a primary and a regional edge on loopback', () => {
       primary: origin(sync),
       secret,
       pollMs: 45,
+      maxStaleMs: 15 * 60_000,
     }
     await close(probe)
   })
@@ -205,8 +216,8 @@ describe('a primary and a regional edge on loopback', () => {
       })
     ).json()) as EdgeSnapshot
   const health = () => fetch(config.origin + '/healthz')
-  async function start(ready = true) {
-    edge = makeEdgeServer(config, log)
+  async function start(ready = true, now = Date.now) {
+    edge = makeEdgeServer(config, log, now)
     await listen(edge.server, config.port)
     if (ready) await expect.poll(async () => (await health()).status).toBe(200)
   }
@@ -273,6 +284,10 @@ describe('a primary and a regional edge on loopback', () => {
       mode: 'edge',
       region: 'hk',
       syncedAt: expect.any(Number),
+      lastSyncAgeMs: expect.any(Number),
+      consecutiveFailures: 0,
+      snapshotSerial: 1,
+      stale: false,
     })
     expect(await (await fetch(config.origin + '/v1')).json()).toMatchObject({
       regions: [{ id: 'hk', url: config.origin }],
@@ -405,7 +420,13 @@ describe('a primary and a regional edge on loopback', () => {
     await close(sync)
     await start(false)
     expect((await health()).status).toBe(503)
-    expect(await (await health()).json()).toMatchObject({ ok: false, syncedAt: null })
+    expect(await (await health()).json()).toMatchObject({
+      ok: false,
+      syncedAt: null,
+      lastSyncAgeMs: null,
+      snapshotSerial: null,
+      stale: true,
+    })
     const demo = makeMember(cloud.store, 'kite-demo')
     const access = cloud.store.issue(demo.id, DESKTOP_CLIENT, null)!.access_token
     await listen(sync, port)
@@ -418,17 +439,96 @@ describe('a primary and a regional edge on loopback', () => {
     await expect
       .poll(() => lines.filter((line) => line.includes('keeping last snapshot')).length)
       .toBeGreaterThan(1)
-    const last = await (await health()).json()
-    expect(last).toMatchObject({ ok: true, region: 'hk' })
+    const last = (await (await health()).json()) as { syncedAt: number }
+    expect(last).toMatchObject({ ok: true, region: 'hk', stale: false })
     cloud.store.setDisabled(demo.id, true)
     await exchange(control)
     const second = await pc.join(access)
     await exchange(second)
-    expect(await (await health()).json()).toEqual(last)
+    expect(await (await health()).json()).toMatchObject({ ok: true, syncedAt: last.syncedAt })
     const kicked = closed(control.device)
     await listen(sync, port)
     expect(await kicked).toBe(RELAY_CLOSE.unauthorized)
     expect(lines.join('\n')).not.toContain(secret)
+  })
+
+  it('stops granting access only past the stale limit and resumes on the first good poll', async () => {
+    const owner = makeOwner(cloud.store)
+    const access = cloud.store.issue(owner.id, DESKTOP_CLIENT, null)!.access_token
+    const port = (sync.address() as AddressInfo).port
+    const initial = Date.now()
+    let now = initial
+    config.maxStaleMs = 100
+    await start(true, () => now)
+    const pc = await connectHost(access)
+    const control = await pc.join(access)
+    await close(sync)
+    await expect.poll(() => lines.some((s) => s.includes('keeping last snapshot'))).toBe(true)
+    now += config.maxStaleMs
+    const warm = await health()
+    expect(warm.status).toBe(200)
+    expect(await warm.json()).toMatchObject({
+      ok: true,
+      stale: false,
+      lastSyncAgeMs: 100,
+      syncedAt: initial,
+    })
+    await exchange(control)
+    await exchange(await pc.join(access))
+
+    // A device can finish its upgrade before the deadline and present the token afterwards.
+    const url = relaySocketUrl(config.origin, connectSocketPath(pc.id))
+    const pending = new WebSocket(url)
+    sockets.push(pending)
+    await new Promise<void>((resolve, reject) => {
+      pending.onopen = () => resolve()
+      pending.onerror = reject
+    })
+    now++
+    const stale = await health()
+    expect(stale.status).toBe(503)
+    const body = (await stale.json()) as { consecutiveFailures: number }
+    expect(body).toMatchObject({
+      ok: false,
+      stale: true,
+      lastSyncAgeMs: 101,
+      syncedAt: initial,
+      snapshotSerial: 1,
+    })
+    expect(body.consecutiveFailures).toBeGreaterThan(0)
+    const refused = closed(pending)
+    pending.send(JSON.stringify({ type: 'connect', token: access }))
+    expect(await refused).toBe(RELAY_CLOSE.offline)
+    const hosts = () => fetch(config.origin + '/v1/hosts', { headers: auth(access) })
+    expect((await hosts()).status).toBe(503)
+    const { WebSocket: Ws } = await import('ws')
+    const blocked = new Ws(url)
+    await expect(
+      new Promise<number>((resolve, reject) => {
+        blocked.on('unexpected-response', (_, response) => {
+          response.resume()
+          resolve(response.statusCode ?? 0)
+        })
+        blocked.on('open', () => {
+          blocked.close()
+          resolve(101)
+        })
+        blocked.on('error', reject)
+      }),
+    ).resolves.toBe(503)
+    await exchange(control)
+
+    await listen(sync, port)
+    await expect.poll(async () => (await health()).status).toBe(200)
+    expect(await (await health()).json()).toMatchObject({
+      ok: true,
+      syncedAt: now,
+      lastSyncAgeMs: 0,
+      consecutiveFailures: 0,
+      stale: false,
+    })
+    expect((await hosts()).status).toBe(200)
+    await exchange(await pc.join(access))
   })
 
   it('replays offline registration and refreshes the signed list without disturbing either lane', async () => {
@@ -445,7 +545,7 @@ describe('a primary and a regional edge on loopback', () => {
     expect(cloud.store.computer(pc.id)).toBeNull()
     await Promise.all([exchange(control), exchange(lane)])
 
-    const updated = await signedList(config.origin)
+    const updated = await signedList(config.origin, 2)
     const restarted = makeEdgeApi(cloud.store, secret, loadRelayTokenKey(dir), [], updated)
     await listen(restarted, port)
     try {
@@ -456,6 +556,7 @@ describe('a primary and a regional edge on loopback', () => {
       expect(list.status).toBe(200)
       expect(list.headers.get('etag')).not.toBe(etag)
       expect(await list.text()).toBe(updated)
+      expect(await (await health()).json()).toMatchObject({ snapshotSerial: 2 })
       await Promise.all([exchange(control), exchange(lane)])
     } finally {
       await close(restarted)

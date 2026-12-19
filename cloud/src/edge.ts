@@ -4,7 +4,7 @@ import type { EdgeSnapshot, RegistryEvent } from './edge-api'
 import { EdgeMirror } from './edge-mirror'
 import { readBody, sendJson } from './http'
 import { Relay } from './relay'
-import { regionIdOf } from './server'
+import { regionInfoOf } from './server'
 
 // Direct HTTP over the Tailnet, with no proxy, redirect, or credentials in the URL.
 function syncRequest(
@@ -41,16 +41,28 @@ function syncRequest(
   })
 }
 
-export function makeEdgeServer(config: EdgeConfig, log: (line: string) => void = console.warn) {
+export function makeEdgeServer(
+  config: EdgeConfig,
+  log: (line: string) => void = console.warn,
+  now: () => number = Date.now,
+) {
   const secure = config.origin.startsWith('https:')
   const stop = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   let syncedAt: number | null = null
+  let consecutiveFailures = 0
+  let snapshotSerial: number | null = null
   let region: string | null = null
   let regions: string | null = null
   let mirror: EdgeMirror | undefined
   let relay: Relay | undefined
   let metadata: Relay | undefined
+
+  // Check at request time, even if the next poll is still in flight.
+  function freshness() {
+    const lastSyncAgeMs = syncedAt === null ? null : Math.max(0, now() - syncedAt)
+    return { lastSyncAgeMs, stale: lastSyncAgeMs === null || lastSyncAgeMs > config.maxStaleMs }
+  }
 
   async function post(event: RegistryEvent): Promise<boolean> {
     const result = await syncRequest(config, stop.signal, event)
@@ -65,6 +77,7 @@ export function makeEdgeServer(config: EdgeConfig, log: (line: string) => void =
       regions: list,
       regionId,
       registry,
+      canAuthorize: () => !freshness().stale,
       get tokens() {
         return registry.tokens
       },
@@ -82,7 +95,9 @@ export function makeEdgeServer(config: EdgeConfig, log: (line: string) => void =
       else mirror = new EdgeMirror(snapshot, post, log)
       if (!relay || regions !== snapshot.regions) {
         regions = snapshot.regions
-        region = regionIdOf(regions, config.origin)
+        const info = regionInfoOf(regions, config.origin)
+        region = info.region
+        snapshotSerial = info.serial
         // Relay caches the signed list's ETag at construction. A new list only replaces the
         // metadata handler, never the relay holding live sockets, host lists and rate limits.
         if (metadata !== relay) metadata?.close()
@@ -90,9 +105,11 @@ export function makeEdgeServer(config: EdgeConfig, log: (line: string) => void =
         relay ??= metadata
       }
       relay.checkGrants()
-      syncedAt = Date.now()
+      syncedAt = now()
+      consecutiveFailures = 0
     } catch {
       if (!stop.signal.aborted) {
+        consecutiveFailures++
         log(
           syncedAt === null
             ? 'huli-cloud: edge waiting for first valid snapshot'
@@ -106,9 +123,18 @@ export function makeEdgeServer(config: EdgeConfig, log: (line: string) => void =
 
   const server = createServer((req, res) => {
     const path = URL.parse(req.url ?? '/', config.origin)?.pathname
-    const ok = syncedAt !== null
     if (req.method === 'GET' && path === '/healthz') {
-      return sendJson(res, secure, ok ? 200 : 503, { ok, mode: 'edge', region, syncedAt })
+      const { lastSyncAgeMs, stale } = freshness()
+      return sendJson(res, secure, stale ? 503 : 200, {
+        ok: !stale,
+        mode: 'edge',
+        region,
+        syncedAt,
+        lastSyncAgeMs,
+        consecutiveFailures,
+        snapshotSerial,
+        stale,
+      })
     }
     if (path === '/v1' || path?.startsWith('/v1/')) {
       const handler = path === '/v1' || path === '/v1/regions' ? metadata : relay
@@ -119,6 +145,10 @@ export function makeEdgeServer(config: EdgeConfig, log: (line: string) => void =
   })
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => {})
+    if (freshness().stale) {
+      socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
+      return
+    }
     if (req.headers.upgrade?.toLowerCase() !== 'websocket' || !relay?.upgrade(req, socket, head)) {
       socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n')
     }
