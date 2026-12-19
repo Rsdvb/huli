@@ -148,6 +148,7 @@ function manager(
     outside?: OutsideReader
     cacheTtl?: SessionManagerDeps['cacheTtl']
     isGuest?: SessionManagerDeps['isGuest']
+    markGuest?: SessionManagerDeps['markGuest']
     idleRelease?: SessionManagerDeps['idleRelease']
     attachments?: SessionManagerDeps['attachments']
     threads?: Partial<ThreadStore>
@@ -297,6 +298,7 @@ function manager(
     ...(extra.usage ? { usage: extra.usage } : {}),
     ...(extra.applyTurnUndo ? { applyTurnUndo: extra.applyTurnUndo } : {}),
     ...(extra.isGuest ? { isGuest: extra.isGuest } : {}),
+    ...(extra.markGuest ? { markGuest: extra.markGuest } : {}),
     ...(extra.now ? { now: extra.now } : {}),
   } satisfies ConstructorParameters<typeof SessionManager>[0]
   const sessions = new SessionManager(deps)
@@ -1635,6 +1637,34 @@ describe('answering a problem report', () => {
     release()
     await Promise.all([first, second])
     expect(seen.at(-1)).toEqual(['e:1', 'e:2'])
+  })
+
+  it('applies guest ownership before the 100 session search limit and snippet reads', async () => {
+    const store = sessionsFile(dir, log)
+    const rows = Array.from({ length: 111 }, (_, i) => ({ ...record, id: String(i) }))
+    store.save({ version: 1, sessions: rows })
+    await store.flush()
+    const { sessions } = manager(
+      {},
+      {
+        threads: {
+          search: async () => ({
+            candidates: rows.map(({ id }) => ({ sessionId: id, pos: 0, matches: 1, updatedAt: 1 })),
+            indexing: null,
+          }),
+          snippets: async (_words, picks) => {
+            expect(picks.map((p) => p.sessionId)).toEqual(['110'])
+            return [{ sessionId: '110', pos: 0, entryId: 'e', role: 'user', snippet: 'needle' }]
+          },
+        },
+      },
+    )
+    await sessions.load()
+    expect(
+      (await sessions.search('needle', { filter: (id) => id === '110' })).hits.map(
+        (h) => h.sessionId,
+      ),
+    ).toEqual(['110'])
   })
 
   it('excludes archived sessions and archived-project sessions from search by default and includes them on demand', async () => {
@@ -5921,6 +5951,57 @@ describe('agent-started turns and empty turn_end deduplication', () => {
     }
     return { agents, targets }
   }
+
+  it('excludes owner memory from guest creation, preparation, children and restored frozen prompts', async () => {
+    const guests = new Set<string>()
+    const guest = { id: 'guest1', name: 'Guest' }
+    const index = vi.fn(async () => '<kettu-memory>owner-secret</kettu-memory>')
+    const harness = fakeAgentHarness()
+    const connection = harness.agents.runtime().connection
+    Object.assign(connection, { systemPromptAppend: true })
+    const start = vi.spyOn(connection, 'newSession')
+    const { sessions } = manager(
+      { find: () => ({ path: '/repo', name: 'repo', addedAt: 1, lastOpenedAt: 1 }) },
+      {
+        agents: harness.agents,
+        portDevice: () => ({ id: 'a'.repeat(32), name: 'Phone', guest }),
+        markGuest: (id, owner, source) => {
+          if (owner || (source && guests.has(source))) guests.add(id)
+        },
+        isGuest: (id) => guests.has(id),
+        memory: { enabled: true, index } as unknown as SessionManagerDeps['memory'],
+      },
+    )
+    await sessions.load()
+    const params = { agentId: 'claude-code' as const, projectPath: '/repo' }
+    const parent = await sessions.create(params, 'guest')
+    await sessions.create({ ...params, parentId: parent.id })
+    await sessions.prepare(params, 'guest')
+    expect(start).toHaveBeenCalledTimes(3)
+    expect(index).not.toHaveBeenCalled()
+    const owner = await sessions.create(params)
+    expect(index).toHaveBeenCalledOnce()
+    guests.add(owner.id)
+    const record = (sessions as unknown as { recordOf(id: string): SessionRecord }).recordOf(
+      owner.id,
+    )
+    record.promptPrefixSnapshot = {
+      acpSessionId: record.acpSessionId,
+      memory: { text: 'owner-secret' },
+      botContext: null,
+      systemPromptAppend: 'owner-secret',
+    }
+    delete record.promptPrefixRef
+    const restored = await (
+      sessions as unknown as {
+        attachOptions(id: string, r: SessionRecord, runtime: unknown): Promise<SessionOptions>
+      }
+    ).attachOptions(owner.id, record, harness.agents.runtime())
+    expect(restored.memory).toBeUndefined()
+    expect(restored.systemPromptAppend ?? '').not.toContain('owner-secret')
+    expect(index).toHaveBeenCalledOnce()
+    await sessions.flush()
+  })
 
   it('omits turn_end for empty background Claude Code agentTurns while settling state, draining queue, and reporting real turns', async () => {
     const { sdk, connection, sessions } = await claudeSetup()

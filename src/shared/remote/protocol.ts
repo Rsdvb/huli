@@ -136,6 +136,9 @@ export const AGENT_LIST_KNOWN_FEATURE = 'agent-list-known'
  */
 export const ARCHIVED_SESSIONS_LAZY_FEATURE = 'archived-sessions-lazy'
 
+/** An authenticated guest connection, which has no host management rights. */
+export const GUEST_FEATURE = 'guest'
+
 /**
  * Explicit device list polling capability: hosts advertise this in `welcome.features` to indicate
  * support for `devices.watchList` / `devices.unwatchList`, and clients advertising it in

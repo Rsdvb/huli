@@ -1448,6 +1448,8 @@ export interface BotWorkPermissionSnapshot {
 export interface SessionManagerDeps {
   /** Huli: a guest's session, including a child it started, cannot grant owner access. */
   isGuest?(sessionId: string): boolean
+  /** Bind ownership before the first attach can read memory or issue a token. */
+  markGuest?(id: string, guest: PortDevice['guest'], source?: string): void
   platform: Platform
   /** Running Kettu version, recorded on resume events so the thread shows what resumed it. */
   appVersion?: string
@@ -15661,7 +15663,7 @@ export class SessionManager {
    */
   async search(
     query: string,
-    options?: { includeArchived?: boolean },
+    options?: { includeArchived?: boolean; filter?: ((id: string) => boolean) | undefined },
   ): Promise<{ hits: ConversationHit[]; indexing: SearchIndexing | null }> {
     const words = queryWords(query)
     const threads = this.deps.threads
@@ -15669,7 +15671,10 @@ export class SessionManager {
     const includeArchived = options?.includeArchived === true
     const { candidates, indexing } = await threads.search(words)
     const picks = candidates
-      .filter((c) => this.searchable(c.sessionId, includeArchived))
+      .filter(
+        (c) =>
+          (options?.filter?.(c.sessionId) ?? true) && this.searchable(c.sessionId, includeArchived),
+      )
       .slice(0, SEARCH_SESSIONS)
     const found = new Map(
       (await threads.snippets(words, picks)).map((snippet) => [snippet.sessionId, snippet]),
@@ -16290,7 +16295,10 @@ export class SessionManager {
     const skills = (await this.deps.skills?.(record, reached)) ?? {}
     // Reuse the frozen static prefix snapshot byte-for-byte when reconnecting to the same
     // acpSessionId so dynamic memory or botContext changes do not invalidate the prompt cache.
-    const frozen = await this.loadFrozenPromptPrefix(record, options?.freshPrefix === true)
+    // A legacy snapshot may include owner memory in both memory and systemPromptAppend.
+    const frozen = this.deps.isGuest?.(sessionId)
+      ? null
+      : await this.loadFrozenPromptPrefix(record, freshPrefix)
     const memory = frozen
       ? frozen.memory
         ? { text: frozen.memory.text }
@@ -17140,6 +17148,7 @@ export class SessionManager {
     record: SessionRecord,
     tools: boolean,
   ): Promise<SessionMemory | null> {
+    if (this.deps.isGuest?.(sessionId)) return null
     const memory = this.deps.memory
     if (!memory) return null
     if (this.deps.mcp?.memoryDisabled?.() === true) return null
@@ -17994,6 +18003,7 @@ export class SessionManager {
     sessionId: string,
     record: SessionRecord,
   ): Promise<string | null> {
+    if (this.deps.isGuest?.(sessionId)) return null
     const botId = record.bot?.botId
     if (!botId) return null
     if (record.origin === 'bot_work' && !hasActiveWorktree(record.worktree)) {
@@ -19718,6 +19728,7 @@ export class SessionManager {
     },
     portId?: string,
   ): Promise<SessionSummary> {
+    const guest = portId === undefined ? undefined : this.deps.portDevice?.(portId)?.guest
     const { agents, projects, scratch } = this.deps
     if (!agents.has(params.agentId))
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
@@ -19928,6 +19939,7 @@ export class SessionManager {
       ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
       ...(resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
     }
+    this.deps.markGuest?.(record.id, guest, params.parentId ?? params.startedBy)
     if (params.startedBy !== undefined) record.startedBy = params.startedBy
     if (params.handoffFrom !== undefined) record.handedOffFrom = params.handoffFrom
     if (params.remoteStartedBy !== undefined) record.remoteStartedBy = params.remoteStartedBy
@@ -20685,6 +20697,7 @@ export class SessionManager {
     },
     portId: string,
   ): Promise<SessionSummary> {
+    const guest = this.deps.portDevice?.(portId)?.guest
     if (!this.deps.agents.has(asked.agentId)) {
       throw invalidParams(t('agent.unknown', { agent: asked.agentId }))
     }
@@ -20757,7 +20770,7 @@ export class SessionManager {
       }
       return this.summary(held.id)
     }
-    const live = await this.openPrepared(params, portId, key, externalConfigChanged)
+    const live = await this.openPrepared(params, portId, key, externalConfigChanged, guest)
     if (slot.next && slot.next !== live) void this.dropPrepared(slot.next)
     slot.next = live
     try {
@@ -20817,6 +20830,7 @@ export class SessionManager {
     portId: string,
     key: string,
     externalConfigChanged = false,
+    guest?: PortDevice['guest'],
   ): Promise<Live> {
     const { projects, scratch } = this.deps
     let projectPath: string
@@ -20880,6 +20894,7 @@ export class SessionManager {
       ...(resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
     }
     const options = resolvedProvider.options
+    this.deps.markGuest?.(record.id, guest, params.parentId)
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     const prepared: Prepared = {
@@ -32662,6 +32677,7 @@ export class SessionManager {
       try {
         assertSourceStable()
         const forkCwd = own?.path ?? workDir(sourceRecordSnapshot)
+        this.deps.markGuest?.(forkId, undefined, sessionId)
         forkAttach = await this.forkAttachOptions(forkId, source, runtime, ports)
         assertSourceStable()
         const emptyForkSource =

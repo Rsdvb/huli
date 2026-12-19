@@ -50,6 +50,10 @@ describe('Huli: guest sessions', () => {
     expect(t.told.at(-1)).toEqual({ mine: LABMATE.id })
     for (const id of ['mine', 'sub', 'started']) expect(t.guests.guestOf(id)).toEqual(LABMATE)
     expect(t.guests.guestOf('owners')).toBeNull()
+    expect(['mine', 'sub', 'started', 'owners'].filter(t.guests.searchFilter(guestPhone)!)).toEqual(
+      ['mine', 'sub', 'started'],
+    )
+    expect(t.guests.searchFilter(null)).toBeUndefined()
 
     await t.guests.flush()
     const again = await setup(t.dir)

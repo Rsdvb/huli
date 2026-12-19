@@ -473,7 +473,10 @@ describe('the memory tools of a session whose memory starts empty', () => {
     const deps = {
       log: () => {},
       plan: {},
-      sessions: { info: () => ({ origin, startedBy: null }) },
+      sessions: {
+        info: () => ({ origin, startedBy: null }),
+        guestOf: () => (origin === 'guest' ? 'visitor' : null),
+      },
       memory: {
         service: { enabled: true, listsNothing },
         projectOf: () => '/repo',
@@ -497,6 +500,21 @@ describe('the memory tools of a session whose memory starts empty', () => {
         .map((tool) => tool.name),
     }
   }
+
+  it('withholds memory tools and denies stale direct calls by guests', async () => {
+    const check = vi.fn(async () => false)
+    const service = await withMemory(check, { origin: 'guest' })
+    const { listed } = await upFront(service)
+    expect(service.memoryAccessFor('s1')).toBeNull()
+    for (const tool of [...ENTRY_TOOLS, 'list_memories', 'remember'])
+      expect(listed).not.toContain(tool)
+    const call = await answer<CallToolResult>(service, 'tools/call', {
+      name: 'list_memories',
+      arguments: {},
+    })
+    expect(Boolean(call.error || call.result?.isError)).toBe(true)
+    expect(check).not.toHaveBeenCalled()
+  })
 
   it('lists the entry tools for a search and keeps remember up front', async () => {
     const { listed, loaded } = await upFront(await withMemory(async () => true))

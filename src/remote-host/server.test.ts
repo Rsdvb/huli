@@ -63,6 +63,7 @@ const CONNECTION_LINE =
 
 async function setup(
   options: {
+    guest?: boolean
     agentDown?: boolean
     helloTimeoutMs?: number
     resumeMs?: number
@@ -120,6 +121,7 @@ async function setup(
     kind: 'ios',
     platform: 'ios',
     model: 'iPhone 17 Pro',
+    ...(options.guest ? { guest: { id: 'lan-' + 'a'.repeat(24), name: 'Guest' } } : {}),
   }))!
   // What each asker heard of its code, by code id.
   const heard = new Map<number, PairingState[]>()
@@ -352,6 +354,13 @@ async function setup(
 }
 
 describe('a paired device', () => {
+  it('identifies a guest and omits the data lane and host file features', async () => {
+    const t = await setup({ guest: true })
+    const { features } = (await (await t.connect()).first) as { features: string[] }
+    expect(features).toContain('guest')
+    for (const name of ['data-lane', 'file-transfer', 'host-fs', 'archived-sessions-lazy'])
+      expect(features).not.toContain(name)
+  })
   it('is welcomed and runs a session with the fake agent, its events coming back', async () => {
     const t = await setup({ withAgent: true })
     const device = await t.connect()

@@ -87,6 +87,7 @@ import {
   ACCOUNT_ATTACH_FEATURE,
   AGENT_LIST_KNOWN_FEATURE,
   ARCHIVED_SESSIONS_LAZY_FEATURE,
+  GUEST_FEATURE,
   BACKGROUND_PACE_MS,
   BACKGROUND_RESUME_MS,
   BROWSER_FEATURE,
@@ -2297,18 +2298,17 @@ class DeviceSession {
         AGENT_LIST_KNOWN_FEATURE,
         // Huli: a guest lists its archived sessions with sessions.list, which the agent host
         // filters; sessions.listArchived and archivedStats are every session's.
-        ...(this.device.guest ? [] : [ARCHIVED_SESSIONS_LAZY_FEATURE]),
+        ...(this.device.guest ? [GUEST_FEATURE] : [ARCHIVED_SESSIONS_LAZY_FEATURE]),
         DEVICE_LIST_WATCH_FEATURE,
         SESSION_SCOPE_FEATURE,
         RESPONSE_STREAM_FEATURE,
         REMOVE_SELF_ONLY_FEATURE,
         CLIENT_IDS_FEATURE,
         LINK_LOG_FEATURE,
-        ...(this.server.options.demo ? [] : [DATA_LANE_FEATURE]),
         // Huli: the host-wide file reads and browser are the owner's: never a demo's or a guest's.
         ...(this.server.options.demo || this.device.guest
           ? []
-          : [FILE_TRANSFER_FEATURE, HOST_FS_FEATURE]),
+          : [DATA_LANE_FEATURE, FILE_TRANSFER_FEATURE, HOST_FS_FEATURE]),
         ...(this.version >= PUSH_VERSION && this.server.options.notifications?.()
           ? [PUSH_FEATURE, WEB_PUSH_FEATURE]
           : []),

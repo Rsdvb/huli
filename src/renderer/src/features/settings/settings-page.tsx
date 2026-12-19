@@ -20,6 +20,7 @@ import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { css as modelsCss } from '@renderer/components/affect/settings-models'
 import { css as prefsCss } from '@renderer/components/affect/settings-preferences'
+import { GUEST_FEATURE } from '@shared/remote/protocol'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
@@ -124,6 +125,27 @@ function SettingsSectionsHost({
   scope: HostScope
   titleId?: string
 }) {
+  const connection = useOtherHost(scope.hostId)?.connection
+  // Never mount host settings hooks until the handshake establishes management access.
+  if (
+    scope.hostId !== null &&
+    (connection?.state !== 'online' || connection.features?.includes(GUEST_FEATURE))
+  ) {
+    return (
+      <SettingsLayout
+        all={[
+          [client.general, client.appearance, client.conversation, client.shortcuts],
+          [client.about],
+        ]}
+        scope={scope}
+        titleId={titleId}
+      />
+    )
+  }
+  return <ManagedSettings client={client} scope={scope} titleId={titleId} />
+}
+
+function ManagedSettings({ client, scope, titleId }: Parameters<typeof SettingsSectionsHost>[0]) {
   const all = useSettingsSections(client)
   return <SettingsLayout all={all} scope={scope} titleId={titleId} />
 }
@@ -191,7 +213,7 @@ function SettingsLayout({
     return { hits: filtered, hitCount: count }
   }, [searching, needle, sections])
   const shown = useViewStore((s) => s.settings.section)
-  const active = shown ?? 'general'
+  const active = sections.find((s) => s.id === shown)?.id ?? sections[0]!.id
   const phone = usePhoneWindow()
   // A phone shows one screen at a time: the list, the search over it with its results, or a page.
   const phoneView = searching ? 'results' : shown ? 'page' : 'list'

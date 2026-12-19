@@ -3425,6 +3425,10 @@ export class AgentHost {
     const claudeTranscriptCache = createClaudeTranscriptPathCache()
     this.sessions = new SessionManager({
       isGuest: (id) => this.guestSessions.guestOf(id) !== null,
+      markGuest: (id, guest, source) => {
+        const owner = guest ?? (source ? this.guestSessions.guestOf(source) : null)
+        if (owner) this.guestSessions.mark(id, owner)
+      },
       platform,
       appVersion: options.appVersion,
       agents: this.agents,
@@ -5199,7 +5203,7 @@ export class AgentHost {
     const [, , , remembered, updates, listing, manifest, pendingUpdateResume] = await Promise.all([
       host.scratch.ready(),
       host.projects.load(),
-      host.sessions.load(),
+      host.guestSessions.ready.then(() => host.sessions.load()),
       host.remembered.load(),
       host.updates.load(),
       host.registryListing.load(),
@@ -11216,8 +11220,11 @@ export class AgentHost {
         sessions.modelRequestsOverview(sessionId),
       'sessions.modelRequestRaw': ({ sessionId, raw, full }) =>
         sessions.modelRequestRaw(sessionId, raw, full === true),
-      'sessions.search': ({ query, includeArchived }) =>
-        sessions.search(query, { includeArchived: includeArchived === true }),
+      'sessions.search': ({ query, includeArchived }, { device }) =>
+        sessions.search(query, {
+          includeArchived: includeArchived === true,
+          filter: this.guestSessions.searchFilter(device),
+        }),
       'sessions.find': ({ sessionId, query }) => sessions.find(sessionId, query),
       'sessions.outputs': ({ sessionId }) => sessions.outputs(sessionId),
       'sessions.outlineTitles': ({ sessionId }) => sessions.outlineTitles(sessionId),

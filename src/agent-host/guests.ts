@@ -185,6 +185,12 @@ export class GuestSessions {
     return guest ? owner?.id === guest.id : owner === null
   }
 
+  /** Restrict candidates before the search limit and snippet reads. */
+  searchFilter(device: PortDevice | null): ((id: string) => boolean) | undefined {
+    const guest = device?.guest
+    return guest ? (id) => this.owns(guest, id) : undefined
+  }
+
   // ---- What each port sees ----------------------------------------------------------------------
 
   /** Whether a guest's device is refused a request: the owner's methods, or another's session. */

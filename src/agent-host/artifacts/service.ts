@@ -1309,8 +1309,13 @@ export class ArtifactService {
     return Boolean(this.deps.memory?.botOf?.({ sessionId, project }))
   }
 
+  private guestSession(id: string): boolean {
+    return this.deps.sessions?.guestOf?.(id) != null
+  }
+
   /** Whether Kettu memory tools and guide hints are active for `sessionId`. */
   private memoryEnabledFor(sessionId: string | null): boolean {
+    if (sessionId !== null && this.guestSession(sessionId)) return false
     if (this.memoryOn) return true
     if (!this.botMemoryOn) return false
     return this.isBotSession(sessionId)
@@ -1319,6 +1324,7 @@ export class ArtifactService {
   /** Whether any session attached to `grant` has Kettu memory active. */
   private memoryEnabledForGrant(grant: Grant, sessionId: string | null): boolean {
     if (sessionId !== null) return this.memoryEnabledFor(sessionId)
+    if ('sessions' in grant && [...grant.sessions].some((id) => this.guestSession(id))) return false
     if (this.memoryOn) return true
     if (!this.botMemoryOn) return false
     if ('sessions' in grant) {
@@ -1704,23 +1710,26 @@ export class ArtifactService {
         ? (this.workflowTools?.listedForSessions(folderSessions) ?? [])
         : (this.workflowTools?.listed(sessionId) ?? [])
     const memoryTools =
-      grant === undefined && callerSessionId === undefined
-        ? this.memoryOn || this.botMemoryOn
-          ? MEMORY_TOOLS
-          : []
-        : sessionId !== null
-          ? memoryToolsFor({
-              globalProject: this.memoryOn,
-              bot: this.botMemoryOn && this.isBotSession(sessionId),
-            })
-          : folderSessions !== null
+      (grant && !this.memoryEnabledForGrant(grant, sessionId)) ||
+      (sessionId !== null && this.guestSession(sessionId))
+        ? []
+        : grant === undefined && callerSessionId === undefined
+          ? this.memoryOn || this.botMemoryOn
+            ? MEMORY_TOOLS
+            : []
+          : sessionId !== null
             ? memoryToolsFor({
                 globalProject: this.memoryOn,
-                bot: this.botMemoryOn && [...folderSessions].some((id) => this.isBotSession(id)),
+                bot: this.botMemoryOn && this.isBotSession(sessionId),
               })
-            : this.memoryOn
-              ? MEMORY_TOOLS
-              : []
+            : folderSessions !== null
+              ? memoryToolsFor({
+                  globalProject: this.memoryOn,
+                  bot: this.botMemoryOn && [...folderSessions].some((id) => this.isBotSession(id)),
+                })
+              : this.memoryOn
+                ? MEMORY_TOOLS
+                : []
     const guide = includeGuide ? [guideTool(this.guideFlagsFor(sessionId))] : []
     return [
       ...guide,
@@ -3204,6 +3213,8 @@ export class ArtifactService {
       }
     }
     if (this.memoryTools && isMemoryToolName(name)) {
+      if (this.guestSession(caller.sessionId))
+        throw new McpError(ErrorCode.InvalidParams, 'Memory unavailable')
       // While memory is off they are not listed, and a call answers that it is off.
       try {
         return await this.memoryTools.call(caller, name, input)
