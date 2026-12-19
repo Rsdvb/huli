@@ -11160,6 +11160,8 @@ export class AgentHost {
           return sessions.create(
             device ? { ...withHome, device: fromDevice(device) } : withHome,
             portId,
+            // The port may have closed while the environment was getting ready.
+            device?.guest,
           )
         }),
       'sessions.prepare': (params, { portId }) => sessions.prepare(params, portId),

@@ -5964,7 +5964,8 @@ describe('agent-started turns and empty turn_end deduplication', () => {
       { find: () => ({ path: '/repo', name: 'repo', addedAt: 1, lastOpenedAt: 1 }) },
       {
         agents: harness.agents,
-        portDevice: () => ({ id: 'a'.repeat(32), name: 'Phone', guest }),
+        portDevice: (port) =>
+          port === 'guest' ? { id: 'a'.repeat(32), name: 'Phone', guest } : null,
         markGuest: (id, owner, source) => {
           if (owner || (source && guests.has(source))) guests.add(id)
         },
@@ -5974,7 +5975,7 @@ describe('agent-started turns and empty turn_end deduplication', () => {
     )
     await sessions.load()
     const params = { agentId: 'claude-code' as const, projectPath: '/repo' }
-    const parent = await sessions.create(params, 'guest')
+    const parent = await sessions.create(params, 'disconnected', guest)
     await sessions.create({ ...params, parentId: parent.id })
     await sessions.prepare(params, 'guest')
     expect(start).toHaveBeenCalledTimes(3)

@@ -19727,8 +19727,10 @@ export class SessionManager {
       remoteStartedBy?: RemoteStarterRef
     },
     portId?: string,
+    guest: PortDevice['guest'] = portId === undefined
+      ? undefined
+      : this.deps.portDevice?.(portId)?.guest,
   ): Promise<SessionSummary> {
-    const guest = portId === undefined ? undefined : this.deps.portDevice?.(portId)?.guest
     const { agents, projects, scratch } = this.deps
     if (!agents.has(params.agentId))
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
