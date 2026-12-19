@@ -21,6 +21,13 @@ const LOGIN_WAIT_TIMEOUT_MS = 15 * 60_000
 const SIGN_IN_URL_RE = /https:\/\/accounts\.google\.com\/[^\s"'<>]+/
 const UNIFIED_SESSION_ACTIVE_RE = /unified\s+Google\s+session\s+is\s+active/i
 
+interface LoginAttempt {
+  agentId: AgentId
+  loginId: string
+  active?: ActiveLogin
+  finishing?: boolean
+}
+
 interface ActiveLogin {
   child: ChildProcess
   waitTimer: ReturnType<typeof setTimeout>
@@ -35,7 +42,7 @@ type StartAttemptResult =
 
 interface SpawnLoginAttemptOptions {
   agentId: AgentId
-  seq: number
+  attempt: LoginAttempt
   program: string
   args: readonly string[]
   env: Env
@@ -46,6 +53,7 @@ interface SpawnLoginAttemptOptions {
 }
 
 export interface StartAgyLoginOptions {
+  loginId: string
   agentId: AgentId
   program: string
   /** Isolated `.gemini` directory to pass via `--gemini-dir`; null for the default agent. */
@@ -107,24 +115,48 @@ function stopChild(child: ChildProcess): void {
 }
 
 export class AntigravityLoginManager {
-  private readonly active = new Map<AgentId, ActiveLogin>()
-  private readonly startSeq = new Map<AgentId, number>()
+  private readonly attempts = new Map<string, LoginAttempt>()
 
-  /**
-   * Starts `agy acp --login` for `agentId` (falling back to `agy login --no-browser` when an
-   * active unified Google session blocks `acp --login`) and resolves with the Google OAuth URL
-   * once `agy` prints it. Starting a second login for the same agent stops the previous one.
-   */
-  async start(options: StartAgyLoginOptions): Promise<{ url: string }> {
-    this.cancel(options.agentId)
-    const seq = (this.startSeq.get(options.agentId) ?? 0) + 1
-    this.startSeq.set(options.agentId, seq)
+  /** Reserve before asynchronous discovery so closing a window can cancel even a pending start. */
+  async start(options: StartAgyLoginOptions): Promise<{ url: string; loginId: string }> {
+    return this.prepare(options.agentId, options.loginId, () => options)
+  }
+
+  async prepare(
+    agentId: AgentId,
+    loginId: string,
+    resolve: () => StartAgyLoginOptions | Promise<StartAgyLoginOptions>,
+  ): Promise<{ url: string; loginId: string }> {
+    if (!loginId || this.attempts.has(loginId))
+      throw new Error('Invalid or duplicate sign-in attempt.')
+    const attempt: LoginAttempt = { agentId, loginId }
+    this.attempts.set(loginId, attempt)
+    try {
+      const options = await resolve()
+      if (!this.current(attempt)) throw new Error('Sign-in was cancelled.')
+      const result = await this.open(options, attempt)
+      if (!this.current(attempt) || !attempt.active) throw new Error('Sign-in was cancelled.')
+      return { ...result, loginId }
+    } catch (error) {
+      if (this.current(attempt)) this.cancel(agentId, loginId)
+      throw error
+    }
+  }
+
+  private current(attempt: LoginAttempt): boolean {
+    return this.attempts.get(attempt.loginId) === attempt
+  }
+
+  private async open(
+    options: StartAgyLoginOptions,
+    attempt: LoginAttempt,
+  ): Promise<{ url: string }> {
     if (options.geminiDir) {
       // Pre-create the CLI data directory so `agy acp --login` does not emit summary_store errors.
       const p = options.platform === 'win32' ? path.win32 : path.posix
       await mkdir(p.join(options.geminiDir, 'antigravity-cli'), { recursive: true, mode: 0o700 })
     }
-    if (this.startSeq.get(options.agentId) !== seq) {
+    if (!this.current(attempt)) {
       throw new Error('Sign-in was cancelled.')
     }
     const startTimeoutMs = options.startTimeoutMs ?? LOGIN_START_TIMEOUT_MS
@@ -138,7 +170,7 @@ export class AntigravityLoginManager {
 
     const first = await this.spawnLoginAttempt({
       agentId: options.agentId,
-      seq,
+      attempt,
       program: options.program,
       args: acpArgs,
       env: options.env,
@@ -148,7 +180,7 @@ export class AntigravityLoginManager {
       spawnFn: options.spawnFn,
     })
     if (first.kind === 'url') return { url: first.url }
-    if (this.startSeq.get(options.agentId) !== seq) {
+    if (!this.current(attempt)) {
       throw new Error('Sign-in was cancelled.')
     }
     if (/Usage:/i.test(first.output) && !SIGN_IN_URL_RE.test(first.output)) {
@@ -168,7 +200,7 @@ export class AntigravityLoginManager {
       try {
         fallback = await this.spawnLoginAttempt({
           agentId: options.agentId,
-          seq,
+          attempt,
           program: options.program,
           args: ['login', '--no-browser'],
           env: fallbackEnv,
@@ -178,14 +210,14 @@ export class AntigravityLoginManager {
           spawnFn: options.spawnFn,
         })
       } catch (error) {
-        if (this.startSeq.get(options.agentId) !== seq) throw error
+        if (!this.current(attempt)) throw error
         throw new Error(
           `An active unified Google session prevented \`agy acp --login\` from starting, and fallback \`agy login --no-browser\` failed: ${(error as Error).message} Run \`agy login\` (or \`agy logout\` then \`agy login\`) in a terminal, then refresh.`,
           { cause: error },
         )
       }
       if (fallback.kind === 'url') return { url: fallback.url }
-      if (this.startSeq.get(options.agentId) !== seq) {
+      if (!this.current(attempt)) {
         throw new Error('Sign-in was cancelled.')
       }
       const detail = lastNonEmptyLine(fallback.output)
@@ -201,8 +233,9 @@ export class AntigravityLoginManager {
 
   private async spawnLoginAttempt(options: SpawnLoginAttemptOptions): Promise<StartAttemptResult> {
     const spawnProcess = options.spawnFn ?? spawn
+    const { attempt } = options
     return await new Promise<StartAttemptResult>((resolve, reject) => {
-      if (this.startSeq.get(options.agentId) !== options.seq) {
+      if (!this.current(options.attempt)) {
         reject(new Error('Sign-in was cancelled.'))
         return
       }
@@ -237,9 +270,7 @@ export class AntigravityLoginManager {
       }
 
       const waitTimer = setTimeout(() => {
-        if (this.active.get(options.agentId) === entry) {
-          this.active.delete(options.agentId)
-        }
+        if (this.current(attempt) && attempt.active === entry) this.attempts.delete(attempt.loginId)
         stopChild(child)
       }, options.waitTimeoutMs)
       waitTimer.unref?.()
@@ -252,12 +283,10 @@ export class AntigravityLoginManager {
         waiters: [],
         onCancel: () => settleReject('Sign-in was cancelled.'),
       }
-      this.active.set(options.agentId, entry)
+      attempt.active = entry
 
       const startTimer = setTimeout(() => {
-        if (this.active.get(options.agentId) === entry) {
-          this.active.delete(options.agentId)
-        }
+        if (this.current(attempt) && attempt.active === entry) this.attempts.delete(attempt.loginId)
         clearTimeout(waitTimer)
         stopChild(child)
         const tail = lastNonEmptyLine(entry.output)
@@ -281,7 +310,11 @@ export class AntigravityLoginManager {
 
       child.on('error', (error) => {
         clearTimeout(waitTimer)
-        if (this.active.get(options.agentId) === entry) this.active.delete(options.agentId)
+        if (attempt.active === entry) {
+          attempt.active = undefined
+          // An early exit may still start the unified-session fallback.
+          if (settled && this.current(attempt)) this.attempts.delete(attempt.loginId)
+        }
         entry.exited = { code: null, error: error.message }
         for (const wake of entry.waiters.splice(0)) wake()
         settleReject(`Could not run agy: ${error.message}`)
@@ -289,7 +322,11 @@ export class AntigravityLoginManager {
 
       child.on('close', (code) => {
         clearTimeout(waitTimer)
-        if (this.active.get(options.agentId) === entry) this.active.delete(options.agentId)
+        if (attempt.active === entry) {
+          attempt.active = undefined
+          // An early exit may still start the unified-session fallback.
+          if (settled && this.current(attempt)) this.attempts.delete(attempt.loginId)
+        }
         entry.exited ??= { code }
         for (const wake of entry.waiters.splice(0)) wake()
         settleResolve({ kind: 'exited', code, output: entry.output })
@@ -300,17 +337,27 @@ export class AntigravityLoginManager {
   /** Submits the pasted authorization code or callback URL to the running `agy acp --login` process. */
   async finish(
     agentId: AgentId,
+    loginId: string,
     codeOrUrl: string,
     options: { finishTimeoutMs?: number } = {},
   ): Promise<void> {
-    const entry = this.active.get(agentId)
+    const attempt = this.attempts.get(loginId)
+    const entry = attempt?.active
     const trimmed = codeOrUrl.trim()
     if (!trimmed || /[\r\n]/.test(trimmed)) {
       throw new Error('Paste the authorization code or full callback URL shown by Google.')
     }
-    if (!entry || entry.exited) {
+    if (
+      !attempt ||
+      attempt.agentId !== agentId ||
+      attempt.finishing ||
+      !entry ||
+      entry.onCancel ||
+      entry.exited
+    ) {
       throw new Error('This sign-in session has expired. Start sign-in again to get a new link.')
     }
+    attempt.finishing = true
     const finishTimeoutMs = options.finishTimeoutMs ?? LOGIN_FINISH_TIMEOUT_MS
     const beforeLen = entry.output.length
     const exitedPromise = new Promise<{
@@ -334,7 +381,7 @@ export class AntigravityLoginManager {
       entry.child.stdin?.write(`${trimmed}\n`)
       const outcome = await Promise.race([exitedPromise, timeoutPromise])
       if (outcome.kind === 'timeout') {
-        this.cancel(agentId)
+        if (this.current(attempt)) this.cancel(agentId, loginId)
         throw new Error(
           `agy did not finish signing in within ${Math.round(finishTimeoutMs / 1000)}s.`,
         )
@@ -358,23 +405,25 @@ export class AntigravityLoginManager {
     )
   }
 
-  /** Cancels an active login process for `agentId`, if any. */
-  cancel(agentId: AgentId): void {
-    this.startSeq.set(agentId, (this.startSeq.get(agentId) ?? 0) + 1)
-    const entry = this.active.get(agentId)
+  cancel(agentId: AgentId, loginId: string): void {
+    const attempt = this.attempts.get(loginId)
+    if (!attempt || attempt.agentId !== agentId) return
+    this.attempts.delete(loginId)
+    const entry = attempt.active
     if (!entry) return
-    this.active.delete(agentId)
     clearTimeout(entry.waitTimer)
     entry.onCancel?.()
+    entry.exited = { code: null, error: 'Sign-in was cancelled.' }
+    for (const wake of entry.waiters.splice(0)) wake()
     stopChild(entry.child)
   }
 
-  /** Terminates all active login processes (called when the agent host shuts down). */
+  cancelAgent(agentId: AgentId): void {
+    for (const attempt of this.attempts.values())
+      if (attempt.agentId === agentId) this.cancel(agentId, attempt.loginId)
+  }
+
   dispose(): void {
-    const ids = new Set<AgentId>([...this.active.keys(), ...this.startSeq.keys()])
-    for (const id of ids) {
-      this.cancel(id)
-    }
-    this.startSeq.clear()
+    for (const attempt of this.attempts.values()) this.cancel(attempt.agentId, attempt.loginId)
   }
 }

@@ -30,6 +30,56 @@ class FakeChild extends EventEmitter {
 }
 
 describe('AntigravityLoginManager', () => {
+  it('keeps simultaneous windows independent and rejects stale codes and duplicate starts', async () => {
+    const manager = new AntigravityLoginManager()
+    const a = new FakeChild()
+    const b = new FakeChild()
+    const open = (loginId: string, child: FakeChild) =>
+      manager.start({
+        loginId,
+        agentId: 'antigravity',
+        program: 'agy',
+        geminiDir: null,
+        env: {},
+        platform: 'darwin',
+        spawnFn: (() => child) as unknown as typeof spawn,
+      })
+    const first = open('one', a)
+    const second = open('two', b)
+    await expect(open('two', a)).rejects.toThrow(/duplicate/)
+    const url = 'https://accounts.google.com/auth'
+    a.stdout.write(url + '\n')
+    b.stdout.write(url + '\n')
+    await expect(first).resolves.toEqual({ loginId: 'one', url })
+    await expect(second).resolves.toEqual({ loginId: 'two', url })
+    manager.cancel('antigravity', 'one')
+    manager.cancel('antigravity~work', 'two')
+    expect(a.killed).toBe(true)
+    expect(b.killed).toBe(false)
+    await expect(manager.finish('antigravity', 'one', 'wrong')).rejects.toThrow(/expired/)
+    await expect(manager.finish('antigravity~work', 'two', 'wrong')).rejects.toThrow(/expired/)
+    const finished = manager.finish('antigravity', 'two', 'right')
+    expect(b.received).toBe('right\n')
+    b.emit('close', 0)
+    await finished
+  })
+
+  it('cancels before discovery resolves without spawning a process', async () => {
+    const manager = new AntigravityLoginManager()
+    const start = manager.prepare('antigravity', 'early', async () => ({
+      loginId: 'early',
+      agentId: 'antigravity',
+      program: 'agy',
+      geminiDir: null,
+      env: {},
+      platform: 'darwin',
+      spawnFn: (() => {
+        throw new Error('unexpected spawn')
+      }) as unknown as typeof spawn,
+    }))
+    manager.cancel('antigravity', 'early')
+    await expect(start).rejects.toThrow(/cancelled/)
+  })
   it('pre-creates antigravity-cli, captures the Google OAuth URL, and finishes on code submit', async () => {
     const dir = await tempFolder('kettu-agy-login-')
     const geminiDir = path.join(dir, '.gemini')
@@ -38,6 +88,7 @@ describe('AntigravityLoginManager', () => {
 
     const manager = new AntigravityLoginManager()
     const startPromise = manager.start({
+      loginId: 'attempt',
       agentId: 'antigravity~work',
       program: '/usr/local/bin/agy',
       geminiDir,
@@ -59,9 +110,13 @@ describe('AntigravityLoginManager', () => {
 
     const oauthUrl = 'https://accounts.google.com/o/oauth2/auth?client_id=abc&state=123'
     child.stdout.write(`Open this URL to sign in:\n${oauthUrl}\nEnter code: `)
-    await expect(startPromise).resolves.toEqual({ url: oauthUrl })
+    await expect(startPromise).resolves.toEqual({ url: oauthUrl, loginId: 'attempt' })
 
-    const finishPromise = manager.finish('antigravity~work', 'http://localhost:9999/?code=4/xyz')
+    const finishPromise = manager.finish(
+      'antigravity~work',
+      'attempt',
+      'http://localhost:9999/?code=4/xyz',
+    )
     await new Promise((r) => setTimeout(r, 10))
     expect(child.received).toBe('http://localhost:9999/?code=4/xyz\n')
     child.emit('close', 0)
@@ -72,6 +127,7 @@ describe('AntigravityLoginManager', () => {
     const child = new FakeChild()
     const manager = new AntigravityLoginManager()
     const startPromise = manager.start({
+      loginId: 'attempt',
       agentId: 'antigravity',
       program: 'agy',
       geminiDir: null,
@@ -84,11 +140,11 @@ describe('AntigravityLoginManager', () => {
     child.stderr.write('https://accounts.google.com/o/oauth2/v2/auth?x=1\n')
     await startPromise
 
-    await expect(manager.finish('antigravity', 'abc\ndef')).rejects.toThrow(
+    await expect(manager.finish('antigravity', 'attempt', 'abc\ndef')).rejects.toThrow(
       /Paste the authorization/,
     )
 
-    const finishPromise = manager.finish('antigravity', 'bad-code')
+    const finishPromise = manager.finish('antigravity', 'attempt', 'bad-code')
     await new Promise((r) => setTimeout(r, 10))
     child.stderr.write('oauth2: "invalid_grant" Bad Request\n')
     child.emit('close', 1)
@@ -99,6 +155,7 @@ describe('AntigravityLoginManager', () => {
     const child = new FakeChild()
     const manager = new AntigravityLoginManager()
     const startPromise = manager.start({
+      loginId: 'attempt',
       agentId: 'antigravity~old',
       program: 'agy',
       geminiDir: null,
@@ -116,6 +173,7 @@ describe('AntigravityLoginManager', () => {
     const child = new FakeChild()
     const manager = new AntigravityLoginManager()
     const startPromise = manager.start({
+      loginId: 'attempt',
       agentId: 'antigravity~work',
       program: 'agy',
       geminiDir: null,
@@ -127,9 +185,9 @@ describe('AntigravityLoginManager', () => {
     child.stdout.write('https://accounts.google.com/o/oauth2/auth?s=1\n')
     await startPromise
 
-    manager.cancel('antigravity~work')
+    manager.cancel('antigravity~work', 'attempt')
     expect(child.killed).toBe(true)
-    await expect(manager.finish('antigravity~work', 'late')).rejects.toThrow(/expired/)
+    await expect(manager.finish('antigravity~work', 'attempt', 'late')).rejects.toThrow(/expired/)
   })
 
   it('falls back to `agy login --no-browser` when `agy acp --login` reports an active unified Google session', async () => {
@@ -143,6 +201,7 @@ describe('AntigravityLoginManager', () => {
 
     const manager = new AntigravityLoginManager()
     const startPromise = manager.start({
+      loginId: 'attempt',
       agentId: 'antigravity',
       program: '/usr/local/bin/agy',
       geminiDir: null,
@@ -169,9 +228,9 @@ describe('AntigravityLoginManager', () => {
 
     const oauthUrl = 'https://accounts.google.com/o/oauth2/auth?client_id=unified&state=xyz'
     second.stdout.write(`Open this URL in a browser to sign in with Google:\n\n  ${oauthUrl}\n`)
-    await expect(startPromise).resolves.toEqual({ url: oauthUrl })
+    await expect(startPromise).resolves.toEqual({ url: oauthUrl, loginId: 'attempt' })
 
-    const finishPromise = manager.finish('antigravity', '4/unified-code')
+    const finishPromise = manager.finish('antigravity', 'attempt', '4/unified-code')
     await new Promise((r) => setTimeout(r, 10))
     expect(second.received).toBe('4/unified-code\n')
     second.emit('close', 0)
@@ -190,6 +249,7 @@ describe('AntigravityLoginManager', () => {
 
     const manager = new AntigravityLoginManager()
     const startPromise = manager.start({
+      loginId: 'attempt',
       agentId: 'antigravity~work',
       program: 'agy',
       geminiDir,
@@ -213,8 +273,8 @@ describe('AntigravityLoginManager', () => {
 
     const oauthUrl = 'https://accounts.google.com/o/oauth2/auth?client_id=iso'
     second.stdout.write(`${oauthUrl}\n`)
-    await expect(startPromise).resolves.toEqual({ url: oauthUrl })
-    manager.cancel('antigravity~work')
+    await expect(startPromise).resolves.toEqual({ url: oauthUrl, loginId: 'attempt' })
+    manager.cancel('antigravity~work', 'attempt')
   })
 
   it('returns an actionable message when unified-session fallback `agy login --no-browser` also exits early', async () => {
@@ -224,6 +284,7 @@ describe('AntigravityLoginManager', () => {
 
     const manager = new AntigravityLoginManager()
     const startPromise = manager.start({
+      loginId: 'attempt',
       agentId: 'antigravity',
       program: 'agy',
       geminiDir: null,
@@ -254,6 +315,7 @@ describe('AntigravityLoginManager', () => {
 
     const manager = new AntigravityLoginManager()
     const startPromise = manager.start({
+      loginId: 'attempt',
       agentId: 'antigravity',
       program: 'agy',
       geminiDir: null,
@@ -266,7 +328,7 @@ describe('AntigravityLoginManager', () => {
     })
 
     await new Promise((r) => setTimeout(r, 20))
-    manager.cancel('antigravity')
+    manager.cancel('antigravity', 'attempt')
     first.stderr.write("unified Google session is active; run 'agy login' to sign in again\n")
     first.emit('close', 1)
 

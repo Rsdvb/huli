@@ -21,6 +21,7 @@ import {
   type TerminalCallErrorCode,
 } from '@shared/terminal-agent'
 import type { ClosedTerminal } from '@shared/terminal-idle'
+import { loginIdOf } from '@shared/remote/agy-login'
 import { GuestSessions, guestAgentStatus } from './guests'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
@@ -687,6 +688,12 @@ function fromDevice(device: PortDevice | null): FromDevice | undefined {
  */
 function clientScope(method: string, portId: string, device: PortDevice | null): string {
   return `${method}:${device ? `device:${device.id}` : `port:${portId}`}`
+}
+
+function requireLoginId(params: object): string {
+  const loginId = loginIdOf(params)
+  if (!loginId) throw invalidParams('Missing or invalid loginId')
+  return loginId
 }
 
 /** The user's own writes to Kettu's memory, from Settings, name no agent or session. */
@@ -10439,9 +10446,12 @@ export class AgentHost {
             this.hub.send([ctx.portId], { type: 'agents.signInImage', agentId, image }),
         }),
       'agents.cancelSignIn': ({ agentId }) => agents.cancelSignIn(agentId),
-      'agents.startAgyLogin': ({ agentId }) => agents.startAntigravityLogin(agentId),
-      'agents.finishAgyLogin': ({ agentId, code }) => agents.finishAntigravityLogin(agentId, code),
-      'agents.cancelAgyLogin': ({ agentId }) => agents.cancelAntigravityLogin(agentId),
+      'agents.startAgyLogin': (params) =>
+        agents.startAntigravityLogin(params.agentId, requireLoginId(params)),
+      'agents.finishAgyLogin': (params) =>
+        agents.finishAntigravityLogin(params.agentId, requireLoginId(params), params.code),
+      'agents.cancelAgyLogin': (params) =>
+        agents.cancelAntigravityLogin(params.agentId, requireLoginId(params)),
       'agents.probeAgyFolder': ({ folder }) => agents.probeAntigravityFolder(folder),
       'agents.logout': ({ agentId }) => agents.logout(agentId),
       'agents.clearCredentials': ({ agentId }) => agents.clearCredentials(agentId),

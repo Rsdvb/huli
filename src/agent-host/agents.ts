@@ -130,6 +130,7 @@ import {
   readAntigravityUsage,
 } from './antigravity-usage'
 import { savedGoogleSignIn } from './antigravity-sign-in'
+import type { AgyLoginStarted } from '@shared/remote/agy-login'
 import { AntigravityLoginManager } from './antigravity-login'
 import {
   AGY_FILE_TOKEN_ENV,
@@ -2401,7 +2402,7 @@ export class AgentManager {
     }
     await Promise.all(
       removed.map(async (agentId) => {
-        this.agyLogin.cancel(agentId)
+        this.agyLogin.cancelAgent(agentId)
         const slot = previousSlots.get(agentId)
         if (slot) await this.stopProcess(slot)
       }),
@@ -12622,7 +12623,7 @@ export class AgentManager {
     const slot = this.registeredSlot(agentId)
     const ownHome = slot.def.id === 'antigravity' ? this.ownHome(slot) : null
     if (ownHome) {
-      this.agyLogin.cancel(agentId)
+      this.agyLogin.cancelAgent(agentId)
       if (slot.runtime?.init.capabilities.logout) {
         await slot.runtime.connection.logout().catch(() => {})
       }
@@ -12731,48 +12732,55 @@ export class AgentManager {
   }
 
   /** Starts an in-app `agy acp --login` flow for an Antigravity agent and returns its Google OAuth URL. */
-  async startAntigravityLogin(agentId: AgentId): Promise<{ url: string }> {
-    const slot = this.registeredSlot(agentId)
-    if (slot.def.id !== 'antigravity') {
-      throw invalidParams(t('agent.agyOnly', { agent: slot.name }))
-    }
-    await this.detectAll()
-    await slot.h.binaryVersionAsked
-    const detection = slot.h.detection
-    if (!detection || detection.state !== 'available') {
-      throw new HostError(
-        'agent_unavailable',
-        detection?.detail ?? t('agent.notInstalled', { agent: slot.name }),
-      )
-    }
-    const ownHome = this.ownHome(slot)
-    const version = this.programVersion(slot.h, detection.spec)
-    if (ownHome && version && !supportsAgyIsolation(version)) {
-      throw new HostError(
-        'agent_unavailable',
-        t('agent.agyIsolationTooOld', {
-          version,
-          minVersion: AGY_ISOLATION_MIN_VERSION,
-        }),
-      )
-    }
-    if (ownHome && slot.added?.sharedConfig) {
-      await ensureSharedAgyConfig(ownHome, { platform: this.deps.platform })
-    }
-    const p = this.deps.platform === 'win32' ? path.win32 : path.posix
-    const program = this.binaryProgram(slot)
-    const geminiDir = ownHome ? p.join(ownHome, '.gemini') : null
-    return await this.agyLogin.start({
-      agentId,
-      program,
-      geminiDir,
-      env: this.startEnv(slot),
-      platform: this.deps.platform,
+  async startAntigravityLogin(agentId: AgentId, loginId: string): Promise<AgyLoginStarted> {
+    return this.agyLogin.prepare(agentId, loginId, async () => {
+      const slot = this.registeredSlot(agentId)
+      if (slot.def.id !== 'antigravity') {
+        throw invalidParams(t('agent.agyOnly', { agent: slot.name }))
+      }
+      await this.detectAll()
+      await slot.h.binaryVersionAsked
+      const detection = slot.h.detection
+      if (!detection || detection.state !== 'available') {
+        throw new HostError(
+          'agent_unavailable',
+          detection?.detail ?? t('agent.notInstalled', { agent: slot.name }),
+        )
+      }
+      const ownHome = this.ownHome(slot)
+      const version = this.programVersion(slot.h, detection.spec)
+      if (ownHome && version && !supportsAgyIsolation(version)) {
+        throw new HostError(
+          'agent_unavailable',
+          t('agent.agyIsolationTooOld', {
+            version,
+            minVersion: AGY_ISOLATION_MIN_VERSION,
+          }),
+        )
+      }
+      if (ownHome && slot.added?.sharedConfig) {
+        await ensureSharedAgyConfig(ownHome, { platform: this.deps.platform })
+      }
+      const p = this.deps.platform === 'win32' ? path.win32 : path.posix
+      const program = this.binaryProgram(slot)
+      const geminiDir = ownHome ? p.join(ownHome, '.gemini') : null
+      return {
+        loginId,
+        agentId,
+        program,
+        geminiDir,
+        env: this.startEnv(slot),
+        platform: this.deps.platform,
+      }
     })
   }
 
   /** Completes an in-app `agy acp --login` flow by delivering the authorization code or callback URL. */
-  async finishAntigravityLogin(agentId: AgentId, code: string): Promise<{ email: string | null }> {
+  async finishAntigravityLogin(
+    agentId: AgentId,
+    loginId: string,
+    code: string,
+  ): Promise<{ email: string | null }> {
     const slot = this.registeredSlot(agentId)
     if (slot.def.id !== 'antigravity') {
       throw invalidParams(t('agent.agyOnly', { agent: slot.name }))
@@ -12783,7 +12791,7 @@ export class AgentManager {
       slot.agyClearedIdentityKey = await this.captureAgyIdentityKey(slot)
     }
     try {
-      await this.agyLogin.finish(agentId, code)
+      await this.agyLogin.finish(agentId, loginId, code)
     } catch (error) {
       slot.agyClearedIdentityKey = prevClearedKey
       throw error
@@ -12835,8 +12843,8 @@ export class AgentManager {
   }
 
   /** Cancels an active in-app `agy acp --login` process for `agentId`. */
-  cancelAntigravityLogin(agentId: AgentId): void {
-    this.agyLogin.cancel(agentId)
+  cancelAntigravityLogin(agentId: AgentId, loginId: string): void {
+    this.agyLogin.cancel(agentId, loginId)
   }
 
   /** Probes an existing folder for Antigravity OAuth tokens, config and sessions. */

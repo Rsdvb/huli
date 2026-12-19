@@ -13,6 +13,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { loginIdOf, type AgyLoginRequest, type AgyLoginFinish } from '@shared/remote/agy-login'
 import type { AgentStatus } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { agentColor } from '@shared/settings'
@@ -102,26 +103,33 @@ function AntigravityLoginDialogBody({
   const [showTerminalFallback, setShowTerminalFallback] = useState(false)
   const [shell, setShell] = useState<FallbackShell>(() => defaultFallbackShell(targetPlatform))
   const codeInputRef = useRef<HTMLInputElement>(null)
-  const startSeqRef = useRef(0)
+  const active = useRef<AgyLoginRequest | null>(null)
 
   const cancelActive = useCallback((): void => {
-    void request('agents.cancelAgyLogin', { agentId: status.id }).catch(() => {})
-  }, [request, status.id])
+    const login = active.current
+    active.current = null
+    if (login) void request('agents.cancelAgyLogin', login).catch(() => {})
+  }, [request])
 
   const runStart = useCallback((): void => {
-    const seq = ++startSeqRef.current
-    void request('agents.startAgyLogin', { agentId: status.id })
+    cancelActive()
+    const login = { agentId: status.id, loginId: crypto.randomUUID() }
+    active.current = login
+    void request('agents.startAgyLogin', login)
       .then((result) => {
-        if (startSeqRef.current !== seq) return
+        if (active.current !== login) return
+        if (loginIdOf(result) !== login.loginId)
+          throw new Error('Incompatible sign-in response. Update the remote host.')
         setUrl(result.url)
         setStarting(false)
       })
       .catch((e: unknown) => {
-        if (startSeqRef.current !== seq) return
+        if (active.current !== login) return
+        active.current = null
         setError(errorMessage(e))
         setStarting(false)
       })
-  }, [request, status.id])
+  }, [request, status.id, cancelActive])
 
   const restartLogin = (): void => {
     setStarting(true)
@@ -136,15 +144,10 @@ function AntigravityLoginDialogBody({
     if (unsupported) return
     // Defer by a tick so React StrictMode's instant mount/cleanup cycle does not spawn and kill
     // an extra `agy acp --login` child process before the real mount runs.
-    let started = false
-    const timer = setTimeout(() => {
-      started = true
-      runStart()
-    }, 0)
+    const timer = setTimeout(runStart, 0)
     return () => {
       clearTimeout(timer)
-      startSeqRef.current++
-      if (started) cancelActive()
+      cancelActive()
     }
   }, [unsupported, runStart, cancelActive])
 
@@ -157,16 +160,20 @@ function AntigravityLoginDialogBody({
 
   const submitCode = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
-    if (!url || !code.trim() || submitting) return
+    const login = active.current
+    if (!login || !url || !code.trim() || submitting) return
     setSubmitting(true)
     setError(null)
     try {
-      await request('agents.finishAgyLogin', { agentId: status.id, code: code.trim() })
+      const params: AgyLoginFinish = { ...login, code: code.trim() }
+      await request('agents.finishAgyLogin', params)
+      if (active.current !== login) return
+      active.current = null
       onClose()
     } catch (e) {
-      setError(errorMessage(e))
+      if (active.current === login) setError(errorMessage(e))
     } finally {
-      setSubmitting(false)
+      if (active.current === login) setSubmitting(false)
     }
   }
 
