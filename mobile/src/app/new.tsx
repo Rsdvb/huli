@@ -50,6 +50,7 @@ import {
   useHostSelector,
   useHostState,
   useLink,
+  useLinkDown,
   useListsLoaded,
   useSession,
   type HostData,
@@ -73,6 +74,7 @@ export default function NewSession() {
   // Narrow reads: the sessions change with every streamed turn, which must not redraw the composer.
   const agentMap = useAgents()
   const state = useHostState()
+  const down = useLinkDown()
   const loaded = useListsLoaded()
   const projects = useHostSelector(selectRecent, sameRecent)
   const link = useLink()
@@ -573,6 +575,7 @@ export default function NewSession() {
                 hostName={computer.name}
                 platform={computer.platform}
                 state={state}
+                down={down}
                 folder={project ? project.name : projectPath ? folder(projectPath) : '无项目'}
                 path={projectPath}
                 folderPicker={!parent}

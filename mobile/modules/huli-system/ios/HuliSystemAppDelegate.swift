@@ -7,6 +7,71 @@ import ExpoModulesCore
 import UIKit
 
 public class HuliSystemAppDelegate: ExpoAppDelegateSubscriber {
+  // Keeps the JS loop and relay socket alive briefly across short app switches so the phone
+  // answers the host's keepalive instead of suspending immediately on background entry.
+  private static let maxBackgroundGrace: TimeInterval = 22
+  private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+  private var backgroundTimer: DispatchWorkItem?
+  private var observers: [NSObjectProtocol] = []
+
+  public required init() {
+    super.init()
+    let center = NotificationCenter.default
+    observers = [
+      center.addObserver(
+        forName: UIApplication.didEnterBackgroundNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        self?.beginBackgroundGrace()
+      },
+      center.addObserver(
+        forName: UIApplication.willEnterForegroundNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        self?.endBackgroundGrace()
+      },
+    ]
+  }
+
+  deinit {
+    let center = NotificationCenter.default
+    for observer in observers {
+      center.removeObserver(observer)
+    }
+    backgroundTimer?.cancel()
+  }
+
+  private func beginBackgroundGrace() {
+    guard backgroundTask == .invalid else { return }
+    let id = UIApplication.shared.beginBackgroundTask(withName: "huli.background") { [weak self] in
+      if Thread.isMainThread {
+        self?.endBackgroundGrace()
+      } else {
+        DispatchQueue.main.async {
+          self?.endBackgroundGrace()
+        }
+      }
+    }
+    guard id != .invalid else { return }
+    backgroundTask = id
+    let work = DispatchWorkItem { [weak self] in
+      self?.endBackgroundGrace()
+    }
+    backgroundTimer = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + Self.maxBackgroundGrace, execute: work)
+  }
+
+  private func endBackgroundGrace() {
+    backgroundTimer?.cancel()
+    backgroundTimer = nil
+    guard backgroundTask != .invalid else { return }
+    let id = backgroundTask
+    backgroundTask = .invalid
+    UIApplication.shared.endBackgroundTask(id)
+  }
+
   public func application(
     _ application: UIApplication,
     continue userActivity: NSUserActivity,

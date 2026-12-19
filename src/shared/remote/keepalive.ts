@@ -150,6 +150,8 @@ interface Out {
   /** When after `at` an early path compare runs, for a ping sent while waiting on an answer. */
   earlyMs: number | null
   earlyCompared: boolean
+  /** True once any traffic has arrived since this ping was sent (avoids same-ms clock ties). */
+  answered: boolean
 }
 
 /**
@@ -181,7 +183,7 @@ export class Keepalive implements TrafficWatcher {
 
   /** True while a ping is outstanding and nothing has been heard since it was sent. */
   get pingPending(): boolean {
-    return this.out !== null && this.heardAt < this.out.at
+    return this.out !== null && !this.out.answered
   }
 
   /** Switches between idle keepalive and shorter waiting-for-request-answer keepalive timings. */
@@ -194,7 +196,11 @@ export class Keepalive implements TrafficWatcher {
     }
     const now = this.now()
     this.waitingSince = now
-    if (this.stopped || this.out !== null) return
+    if (this.stopped) return
+    if (this.out !== null) {
+      if (this.out.answered) this.out = null
+      else return
+    }
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     this.schedule(Math.min(this.dueAt, this.waitingDue() ?? Infinity) - now)
@@ -203,6 +209,7 @@ export class Keepalive implements TrafficWatcher {
   /** Something came from the other side. */
   heard(): void {
     this.heardAt = this.now()
+    if (this.out) this.out.answered = true
   }
 
   /** This side handed `bytes` to the transport. */
@@ -220,14 +227,18 @@ export class Keepalive implements TrafficWatcher {
     if (this.stopped) return
     const out = this.out
     if (out !== null) {
-      // One out already waits no longer than asked now.
-      if (answerMs !== undefined && answerMs < out.answerMs) {
-        out.answerMs = answerMs
-        if (this.timer) clearTimeout(this.timer)
-        this.timer = null
-        this.schedule(0)
+      if (out.answered) {
+        this.out = null
+      } else {
+        // One out already waits no longer than asked now.
+        if (answerMs !== undefined && answerMs < out.answerMs) {
+          out.answerMs = answerMs
+          if (this.timer) clearTimeout(this.timer)
+          this.timer = null
+          this.schedule(0)
+        }
+        return
       }
-      return
     }
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
@@ -289,6 +300,7 @@ export class Keepalive implements TrafficWatcher {
       answerMs,
       earlyMs,
       earlyCompared: false,
+      answered: false,
     }
     this.out = out
     const sent = this.options.ping(timed) as Promise<unknown> | undefined
@@ -314,7 +326,7 @@ export class Keepalive implements TrafficWatcher {
     const late = now - this.dueAt > LATE_MS
     const out = this.out
     if (out) {
-      if (this.heardAt >= out.at) this.out = null
+      if (out.answered) this.out = null
       else return this.awaitAnswer(out, now, late)
     }
     const { quietMs } = this.options

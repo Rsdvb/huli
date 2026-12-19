@@ -114,11 +114,15 @@ import {
   type as typeScale,
   useTokens,
 } from '../../ui/tokens'
+import { preloadAgentOptions } from '../../agentOptions'
+import { readThread, recentThread } from '../../cache'
+import { loadDrafts } from '../../drafts'
 import { openSession } from '../../openSession'
 
-// The session screen beside the list is for a wide window only; a phone never loads it here, so
-// the conversation, the composer and their menus stay off the start's path.
-const SessionScreen = lazy(() => import('../session/[id]'))
+// Shared loader so cold-start idle prewarming and iPad's split pane reuse one module import.
+let sessionScreenPromise: Promise<typeof import('../session/[id]')> | null = null
+const loadSessionScreen = () => (sessionScreenPromise ??= import('../session/[id]'))
+const SessionScreen = lazy(loadSessionScreen)
 
 /** The agents of some sessions as small overlapping avatars, inside a line of the greeting. */
 function Inline(props: { agents: SessionSummary[] }) {
@@ -440,6 +444,47 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
   const fleet = useFleet()
   const connected = host.state.kind === 'connected'
   const stale = useListsStale()
+
+  // Warm the session module, drafts, agent options, and top recent cached threads once Home has
+  // settled on cold start so the very first conversation tap renders smoothly without disk or
+  // module-evaluation jank.
+  const prewarmedSessions = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    if (!activeId) return
+    let cancelled = false
+    let idleHandle: number | null = null
+    const timer = setTimeout(() => {
+      if (cancelled) return
+      const run = () => {
+        if (cancelled) return
+        void loadSessionScreen().catch(() => {})
+        void loadDrafts(activeId).catch(() => {})
+        if (activeLink && connected) preloadAgentOptions(activeLink)
+        const top = [...sessions.values()]
+          .filter((s) => s.parentId === null && !s.archivedAt)
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .slice(0, 2)
+        for (const s of top) {
+          const key = `${activeId}/${s.id}`
+          if (prewarmedSessions.current.has(key) || recentThread(activeId, s.id)) continue
+          prewarmedSessions.current.add(key)
+          void readThread(activeId, s.id).catch(() => {})
+        }
+      }
+      if (typeof requestIdleCallback === 'function') {
+        idleHandle = requestIdleCallback(run, { timeout: 1500 })
+      } else {
+        run()
+      }
+    }, 350)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+      if (idleHandle !== null && typeof cancelIdleCallback === 'function') {
+        cancelIdleCallback(idleHandle)
+      }
+    }
+  }, [activeId, activeLink, connected, sessions])
   const current = useCurrentRoute(connected, host.state)
   /** A computer's lists are not live: the active one's by the link, another's until it connects. */
   const staleOn = useCallback(
@@ -698,6 +743,9 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
     }
     return {
       open: (p) => {
+        if (!recentThread(p.computer, p.session.id)) {
+          void readThread(p.computer, p.session.id).catch(() => {})
+        }
         if (p.computer === activeId) return latest.current.onOpen(p.session.id)
         // Another computer's session: that computer becomes the active one, as a link to it does.
         openLink({ target: { kind: 'session', id: p.session.id }, host: p.computer })

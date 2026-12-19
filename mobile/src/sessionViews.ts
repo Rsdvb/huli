@@ -20,6 +20,7 @@ interface Watched {
   /** The host session it was last watched on, while that watch held or is under way. */
   on: number | null
   asked: Promise<void> | null
+  unwatched: boolean
 }
 
 export class SessionViews {
@@ -38,7 +39,12 @@ export class SessionViews {
 
   /** Holds `sessionId` watched until the returned function lets it go. */
   holdWatch(sessionId: string): () => void {
-    const entry = this.watched.get(sessionId) ?? { count: 0, on: null, asked: null }
+    const entry = this.watched.get(sessionId) ?? {
+      count: 0,
+      on: null,
+      asked: null,
+      unwatched: false,
+    }
     entry.count++
     this.watched.set(sessionId, entry)
     let held = true
@@ -48,7 +54,8 @@ export class SessionViews {
       entry.count--
       if (entry.count > 0 || this.watched.get(sessionId) !== entry) return
       this.watched.delete(sessionId)
-      if (entry.on !== null && this.session !== null) {
+      if (entry.on !== null && !entry.unwatched && this.session !== null) {
+        entry.unwatched = true
         void this.link.request('sessions.unwatch', { sessionId }).catch(() => {})
       }
     }
@@ -63,9 +70,20 @@ export class SessionViews {
     // Nobody holds it: a watch now would never be let go.
     if (!entry) return Promise.resolve()
     if (entry.asked && entry.on === this.session && this.session !== null) return entry.asked
-    entry.on = this.session
+    const startedOn = this.session
+    entry.on = startedOn
     const asked = this.link.request('sessions.watch', { sessionId }).then(
-      () => {},
+      () => {
+        if (entry.asked === asked || (startedOn === null && entry.on === null)) {
+          entry.on = this.session
+          entry.asked = asked
+        }
+        // All holders already left while the watch was in flight: release it on the host once.
+        if (this.watched.get(sessionId) !== entry && !entry.unwatched && this.session !== null) {
+          entry.unwatched = true
+          void this.link.request('sessions.unwatch', { sessionId }).catch(() => {})
+        }
+      },
       (error: unknown) => {
         if (entry.asked === asked) {
           entry.asked = null
@@ -76,6 +94,17 @@ export class SessionViews {
     )
     entry.asked = asked
     return asked
+  }
+
+  /** Whether `sessionId` is currently held and watched on the active host session. */
+  isWatched(sessionId: string): boolean {
+    const entry = this.watched.get(sessionId)
+    return (
+      entry !== undefined &&
+      entry.asked !== null &&
+      entry.on === this.session &&
+      this.session !== null
+    )
   }
 
   /**

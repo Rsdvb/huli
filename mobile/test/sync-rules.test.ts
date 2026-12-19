@@ -202,6 +202,74 @@ describe('the sessions watched and shown', () => {
     await tick()
     expect(shown().at(-1)).toEqual({ sessionIds: [] })
   })
+
+  it('stamps host session and unwatches cleanly when ensureWatched starts while disconnected', async () => {
+    const pending: (() => void)[] = []
+    const sent: { method: string; params: unknown }[] = []
+    const listeners = new Set<(state: LinkState) => void>()
+    let state: LinkState = { kind: 'reconnecting', reason: null, kept: true }
+    const link: ViewsLink = {
+      request: (method: string, params: unknown) => {
+        sent.push({ method, params })
+        if (method === 'sessions.watch') {
+          return new Promise<void>((resolve) => void pending.push(resolve))
+        }
+        return Promise.resolve(undefined)
+      },
+      onState: (listener: (s: LinkState) => void) => {
+        listeners.add(listener)
+        listener(state)
+        return () => listeners.delete(listener)
+      },
+    }
+    const views = new SessionViews(link)
+    const release = views.holdWatch('s1')
+    const watching = views.ensureWatched('s1')
+    // Link connects while the queued watch request is still in flight.
+    state = { kind: 'connected', session: 1, welcome: {} } as unknown as LinkState
+    for (const listener of listeners) listener(state)
+    pending.shift()!()
+    await watching
+    expect(views.isWatched('s1')).toBe(true)
+    // A second ensureWatched reuses the resolved watch rather than sending a duplicate.
+    await views.ensureWatched('s1')
+    expect(sent.filter((r) => r.method === 'sessions.watch')).toHaveLength(1)
+    // Releasing now properly sends sessions.unwatch.
+    release()
+    expect(sent.filter((r) => r.method === 'sessions.unwatch')).toEqual([
+      { method: 'sessions.unwatch', params: { sessionId: 's1' } },
+    ])
+  })
+
+  it('sends sessions.unwatch if all holders leave before an in-flight watch resolves', async () => {
+    const pending: (() => void)[] = []
+    const sent: { method: string; params: unknown }[] = []
+    const listeners = new Set<(state: LinkState) => void>()
+    const state = { kind: 'connected', session: 1, welcome: {} } as unknown as LinkState
+    const link: ViewsLink = {
+      request: (method: string, params: unknown) => {
+        sent.push({ method, params })
+        if (method === 'sessions.watch') {
+          return new Promise<void>((resolve) => void pending.push(resolve))
+        }
+        return Promise.resolve(undefined)
+      },
+      onState: (listener: (s: LinkState) => void) => {
+        listeners.add(listener)
+        listener(state)
+        return () => listeners.delete(listener)
+      },
+    }
+    const views = new SessionViews(link)
+    const release = views.holdWatch('s1')
+    const watching = views.ensureWatched('s1')
+    release()
+    pending.shift()!()
+    await watching
+    expect(sent.filter((r) => r.method === 'sessions.unwatch')).toEqual([
+      { method: 'sessions.unwatch', params: { sessionId: 's1' } },
+    ])
+  })
 })
 
 describe('opening a session', () => {

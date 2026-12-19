@@ -71,8 +71,9 @@ const AWAY_TYPING = 56
 const FLING = 1.2
 // A row's height before it is measured, until some rows have been.
 const GUESS = 90
-// How far past the screen rows are drawn ahead of a fling.
+// How far past the screen rows are drawn ahead of a fling, and a tighter window while pushing in.
 const DRAW_AHEAD = 500
+const DRAW_AHEAD_INITIAL = 200
 // Room left above a heading an `#anchor` link scrolls to.
 const ANCHOR_ROOM = 8
 
@@ -144,6 +145,8 @@ export function Conversation(props: {
   find?: FindJumpStore
   /** The room the find's bar takes under the header while it shows. */
   findRoom?: number
+  /** Whether the screen's push transition has settled (keeps initial mount light). */
+  settled?: boolean
 }) {
   countRender('Conversation')
   const { c } = useSessionTokens()
@@ -450,7 +453,7 @@ export function Conversation(props: {
           renderItem={renderRow}
           estimatedItemSize={GUESS}
           estimatedListSize={listSize}
-          drawDistance={DRAW_AHEAD}
+          drawDistance={props.settled === false ? DRAW_AHEAD_INITIAL : DRAW_AHEAD}
           recycleItems={false}
           // Opens at the newest row, a short thread sitting at the bottom as a chat does.
           initialScrollAtEnd

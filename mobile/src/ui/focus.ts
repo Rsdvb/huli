@@ -1,7 +1,7 @@
 // Work an event asks for that only a screen in view needs, as reading a list again: done at once
 // while the screen shows, else once, when it shows again, however many events came meanwhile.
 
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useIsFocused, useNavigation } from 'expo-router'
 
 /** A function that runs `run` now while the screen shows, or once it shows again. */
@@ -44,4 +44,45 @@ export function useOnShown(run: () => void): void {
       offPress()
     }
   }, [navigation])
+}
+
+/**
+ * Stays false while a pushed screen's native stack transition animates, then flips true on
+ * `transitionEnd` (ignoring closing transitions) or after a bounded fallback. Heavy secondary
+ * chrome (SwiftUI menu trees, git status watches) waits for this so first open stays fluid.
+ */
+export function useTransitionSettled(instant = false): boolean {
+  const navigation = useNavigation()
+  const [settled, setSettled] = useState(instant)
+  useEffect(() => {
+    if (instant) {
+      setSettled(true)
+      return
+    }
+    let done = false
+    let raf: number | null = null
+    const finish = () => {
+      if (done) return
+      done = true
+      raf = requestAnimationFrame(() => {
+        raf = null
+        setSettled(true)
+      })
+    }
+    const listen = navigation.addListener.bind(navigation) as unknown as (
+      event: 'transitionEnd',
+      callback: (e: { data?: { closing?: boolean } }) => void,
+    ) => () => void
+    const off = listen('transitionEnd', (e) => {
+      if (!e?.data?.closing) finish()
+    })
+    const timer = setTimeout(finish, 320)
+    return () => {
+      done = true
+      off()
+      clearTimeout(timer)
+      if (raf !== null) cancelAnimationFrame(raf)
+    }
+  }, [navigation, instant])
+  return settled
 }

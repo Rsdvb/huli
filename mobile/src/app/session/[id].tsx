@@ -6,7 +6,7 @@
 // with its add menu, the session's mode and model menus, and the computer's status under it, whose
 // rings open the plan's usage and what fills the context.
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import {
   ActivityIndicator,
   Alert,
@@ -124,7 +124,7 @@ import {
   slotOf,
   useSessionConfig,
 } from '../../components/SessionDock'
-import { useProjectFiles } from '../../files'
+import { useCachedProjectFiles } from '../../files'
 import { call, sessionFolder } from '../../git'
 import {
   sameFields,
@@ -153,6 +153,7 @@ import { FileRefs } from '../../ui/session/fileRefs'
 import { relativePath } from '../../ui/session/format'
 import { G } from '../../ui/session/icons'
 import { GlassCapsule, SolidSurfaces } from '../../ui/Glass'
+import { useTransitionSettled } from '../../ui/focus'
 import { NATIVE_MENUS, NativeMenu } from '../../ui/session/NativeMenu'
 import { GlassHeader, useHeaderHeight } from '../../ui/session/GlassHeader'
 import { tokensText, toneColor, usageTone } from '../../ui/session/limits'
@@ -286,10 +287,6 @@ const pickKeyboard = (state: { isVisible: boolean; height: number }) =>
 // The sessions whose user agreed to go on here while a program outside has them open, once each.
 const outsideAgreed = new Set<string>()
 
-// When, after the screen settles, the folder's files are read, and how long they are kept.
-const FILES_AFTER = 1500
-const FILES_KEPT = 10 * 60_000
-
 // How long Stop waits for the turn to end before it can be asked again.
 const STOP_WAIT = 15_000
 
@@ -337,7 +334,8 @@ function Session() {
   const link = useLink()
   const computer = useComputer()
   const view = useThread(link, id, hostState)
-  const changes = useSessionChanges(id)
+  const transitionSettled = useTransitionSettled(pane !== null)
+  const changes = useSessionChanges(id, transitionSettled)
   const actions = useSessionActions('session', () => (pane ? pane.close() : router.back()))
   const summary = useHostSelector(
     useCallback((d: HostData) => d.sessions.get(id), [id]),
@@ -415,10 +413,11 @@ function Session() {
   const terminalAllowed = useTerminalAllowed(link, hostState)
   const devServers = useEntryOn('phone.devServers')
   const mcpPage = useEntryOn('phone.mcp')
-  // A system menu says nothing as it opens, so what it shows is read beforehand there.
+  // A system menu says nothing as it opens, so what it shows is read beforehand there, after the
+  // push transition settles (and immediately from cache when prewarmed on Home).
   const agentOptions = useAgentOptions(
     link,
-    NATIVE_MENUS || menu.openId === 'model' || pendingSwitch !== null,
+    (NATIVE_MENUS && transitionSettled) || menu.openId === 'model' || pendingSwitch !== null,
   )
   const pendingEntry = pendingSwitch
     ? agentOptions.options?.find((o) => o.agentId === pendingSwitch.agentId)
@@ -445,28 +444,12 @@ function Session() {
 
   useEffect(() => () => forgetTools(id), [id])
 
-  // The folder's files, for the references in replies and prompts that open them. A project
-  // lists up to 50,000, read only once the screen has opened and settled, and kept ten minutes
-  // for the next session in the folder, as only whether a file is there matters here. Read again
-  // as a turn ends, so a file it made opens from the reply that names it. A session with no
-  // project has its files in a folder of its own.
+  // Reuse any folder file list already cached in memory (populated on demand by `@` mentions or
+  // the file browser) without auto-triggering a potentially multi-megabyte `files.list` RPC on
+  // session open or turn end, which can saturate the host outbox and delay `sessions.open`.
   const filesFolder = summary ? sessionFolder(summary) : null
-  const [settled, setSettled] = useState(false)
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(true), FILES_AFTER)
-    return () => clearTimeout(timer)
-  }, [])
-  const projectFiles = useProjectFiles(link, filesFolder, connected && settled, FILES_KEPT)
-  const reloadFiles = projectFiles.reload
-  const wasRunning = useRef(running)
-  useEffect(() => {
-    if (wasRunning.current && !running) reloadFiles()
-    wasRunning.current = running
-  }, [running, reloadFiles])
-  const known = useMemo(
-    () => (projectFiles.list ? new Set(projectFiles.list.paths) : null),
-    [projectFiles.list],
-  )
+  const cachedFiles = useCachedProjectFiles(link, filesFolder)
+  const known = useMemo(() => (cachedFiles ? new Set(cachedFiles.paths) : null), [cachedFiles])
   const fileRefs = useMemo(
     () => ({ sessionId: id, root: filesFolder, known }),
     [id, filesFolder, known],
@@ -1324,7 +1307,7 @@ function Session() {
     // Away from the computer with nothing kept of it, it says so rather than spin until it is back.
     body = (
       <View style={{ flex: 1, paddingBottom: dockHeight }}>
-        {connected || !view.cacheRead ? (
+        {connected || !view.cacheRead || (!down && hostState.kind !== 'stopped') ? (
           <StateView loading />
         ) : (
           <StateView
@@ -1357,6 +1340,7 @@ function Session() {
         keyboardOverlap={overlap}
         find={findJump}
         findRoom={finding ? FIND_BAR_ROOM : 0}
+        settled={transitionSettled}
       />
     )
     // The rows' file references open the folder's files.
@@ -1545,19 +1529,24 @@ function Session() {
             onAttach={(anchor) =>
               menu.open('attach', anchor, { placement: 'above', align: 'start' })
             }
-            attachMenu={(anchor) => ({
-              root: 'attach',
-              pages,
-              popover: {
-                pages: ['mention'],
-                open: (page) => menu.open(page, anchor, { placement: 'above', align: 'start' }),
-              },
-            })}
+            {...(transitionSettled
+              ? {
+                  attachMenu: (anchor: RefObject<ViewHandle | null>) => ({
+                    root: 'attach',
+                    pages,
+                    popover: {
+                      pages: ['mention'],
+                      open: (page: string) =>
+                        menu.open(page, anchor, { placement: 'above', align: 'start' }),
+                    },
+                  }),
+                }
+              : {})}
             left={
               // The button and its menu are disabled alike: it looked disabled while setting
               // an option or starting, and still opened.
               <NativeMenu
-                source={{ root: 'mode', pages }}
+                source={transitionSettled ? { root: 'mode', pages } : null}
                 disabled={!connected || config.setting !== null || starting}
               >
                 <ModeButton
@@ -1578,7 +1567,7 @@ function Session() {
             right={
               !starting && (shownModel || shownEffort || switchable || mustSwitch) ? (
                 <NativeMenu
-                  source={{ root: 'model', pages }}
+                  source={transitionSettled ? { root: 'model', pages } : null}
                   disabled={!connected}
                   align="trailing"
                 >
@@ -1617,6 +1606,7 @@ function Session() {
                 hostName={computer.name}
                 platform={computer.platform}
                 state={hostState}
+                down={down}
                 folder={project}
                 path={changes.folder}
                 changed={changes.count}
@@ -1673,7 +1663,7 @@ function Session() {
         title={title}
         subtitle={[agent?.name, profileShown, project].filter(Boolean).join(' · ')}
         titleAnchor={titleAnchor}
-        {...(summary ? { titleMenu: { root: 'title', pages } } : {})}
+        {...(summary && transitionSettled ? { titleMenu: { root: 'title', pages } } : {})}
         {...(summary
           ? {
               onTitlePress: () =>

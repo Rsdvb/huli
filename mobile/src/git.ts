@@ -53,9 +53,21 @@ interface Watch {
 }
 
 const watches = new WeakMap<HostLink, Map<string, Watch>>()
+/** Last known git status/files per folder so deferred session opens show cached info on frame 1. */
+const lastKnown = new WeakMap<HostLink, Map<string, Changes>>()
+
+function peekChanges(link: HostLink, folder: string | null): Changes {
+  if (!folder) return EMPTY
+  return watches.get(link)?.get(folder)?.value ?? lastKnown.get(link)?.get(folder) ?? EMPTY
+}
 
 function publish(watch: Watch, value: Changes) {
   watch.value = value
+  if (value.status !== null && value.error === null) {
+    let byFolder = lastKnown.get(watch.link)
+    if (!byFolder) lastKnown.set(watch.link, (byFolder = new Map()))
+    byFolder.set(watch.folder, value)
+  }
   for (const listener of watch.listeners) listener()
 }
 
@@ -97,7 +109,7 @@ function acquire(link: HostLink, folder: string): Watch {
     link,
     folder,
     users: 1,
-    value: EMPTY,
+    value: lastKnown.get(link)?.get(folder) ?? EMPTY,
     listeners: new Set(),
     reading: false,
     again: false,
@@ -106,10 +118,13 @@ function acquire(link: HostLink, folder: string): Watch {
   byFolder.set(folder, watch)
   let session = 0
   const offState = link.onState((state) => {
-    const now = state.kind === 'connected' ? state.session : 0
-    // A new session on the computer is a new port there, which watches nothing yet.
-    if (now && now !== session) void read(watch)
-    session = now
+    if (state.kind !== 'connected') return
+    // A new session on the computer is a new port there, which watches nothing yet; a resumed
+    // session keeps its session number and git watch, so it does not re-read on every resume.
+    if (state.session !== session) {
+      session = state.session
+      void read(watch)
+    }
   })
   const offEvents = link.onHostEvent((raw) => {
     const event = raw as HostEvent
@@ -299,16 +314,17 @@ export function useCurrentPr(link: HostLink, status: GitStatus | null): CurrentP
   }
 }
 
-/** The folder's changes while the calling screen shows; null folder: none to watch. */
+/** The folder's changes while the calling screen shows; null folder or disabled: cached only. */
 export function useChanges(
   link: HostLink,
   folder: string | null,
+  enabled = true,
 ): Changes & { reload(): Promise<void> } {
-  const [value, setValue] = useState<Changes>(EMPTY)
+  const [value, setValue] = useState<Changes>(() => peekChanges(link, folder))
   const current = useRef<Watch | null>(null)
   useEffect(() => {
-    setValue(EMPTY)
-    if (!folder) return
+    setValue(peekChanges(link, folder))
+    if (!folder || !enabled) return
     const watch = acquire(link, folder)
     current.current = watch
     const update = () => setValue(watch.value)
@@ -319,7 +335,7 @@ export function useChanges(
       current.current = null
       release(watch)
     }
-  }, [link, folder])
+  }, [link, folder, enabled])
   /** Reads again; settles when the read does. */
   const reload = useCallback(
     () => (current.current ? read(current.current) : Promise.resolve()),

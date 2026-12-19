@@ -386,4 +386,20 @@ describe('two-tier waiting-request keepalive', () => {
     expect(pings).toBe(1)
     keepalive.stop()
   })
+
+  it('sends a fresh ping on pingNow() even when a previous ping already received traffic', async () => {
+    const t = watched()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(t.pings).toBe(1)
+    t.buffered = 0
+    await vi.advanceTimersByTimeAsync(200)
+    // Answer arrives before the next scheduled check clears `out`.
+    t.keepalive.heard()
+    expect(t.keepalive.pingPending).toBe(false)
+    // Calling pingNow() on foreground return must still send a fresh liveness ping.
+    t.keepalive.pingNow()
+    expect(t.pings).toBe(2)
+    expect(t.keepalive.pingPending).toBe(true)
+    t.keepalive.stop()
+  })
 })

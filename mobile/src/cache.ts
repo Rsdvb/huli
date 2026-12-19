@@ -109,6 +109,7 @@ export function writeLists(computer: string, lists: CachedLists): Promise<void> 
 const RECENT_KEPT = 6
 const RECENT_ENTRIES = 1000
 const recent = new Map<string, CachedThread>()
+const readingThreads = new Map<string, Promise<CachedThread | null>>()
 
 function remember(computer: string, sessionId: string, thread: CachedThread): void {
   const key = `${computer}/${sessionId}`
@@ -131,14 +132,23 @@ export function recentThread(computer: string, sessionId: string): CachedThread 
   return recent.get(`${computer}/${sessionId}`) ?? null
 }
 
-export async function readThread(
-  computer: string,
-  sessionId: string,
-): Promise<CachedThread | null> {
-  const copy = await readJson<CachedThread>(threadFile(computer, sessionId))
-  // The copy in memory is never older than the file, and may hold more.
-  if (copy && !recent.has(`${computer}/${sessionId}`)) remember(computer, sessionId, copy)
-  return copy
+export function readThread(computer: string, sessionId: string): Promise<CachedThread | null> {
+  const key = `${computer}/${sessionId}`
+  const cached = recent.get(key)
+  if (cached) return Promise.resolve(cached)
+  const pending = readingThreads.get(key)
+  if (pending) return pending
+  const reading = readJson<CachedThread>(threadFile(computer, sessionId))
+    .then((copy) => {
+      // The copy in memory is never older than the file, and may hold more.
+      if (copy && !recent.has(key)) remember(computer, sessionId, copy)
+      return recent.get(key) ?? copy
+    })
+    .finally(() => {
+      if (readingThreads.get(key) === reading) readingThreads.delete(key)
+    })
+  readingThreads.set(key, reading)
+  return reading
 }
 
 /** The cached threads' ids, latest opened first. */

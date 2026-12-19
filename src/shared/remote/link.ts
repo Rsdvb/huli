@@ -117,6 +117,12 @@ export const STABLE_MS = 30_000
  */
 export const NETWORK_ANSWER_MS = 3_000
 
+/**
+ * Huli: how long after returning from background a pre-background connection ending is still
+ * treated as a background suspension rather than a broken route, avoiding false route cooldowns.
+ */
+const BACKGROUND_DROP_GRACE_MS = 5_000
+
 /** Deeper than any request or result nests, so nothing below it is looked at. */
 const MAX_DEPTH = 64
 
@@ -472,6 +478,8 @@ export class HostLink {
   private keptTimer: ReturnType<typeof setTimeout> | null = null
   private keptUntil = 0
   private paceMs = 0
+  /** Huli: when the link last returned from background pace, to ignore suspended-socket fallout. */
+  private wokeFromBackgroundAt: number | null = null
   private readonly hostListeners = new Set<(event: unknown) => void>()
   private readonly terminalListeners = new Set<(event: unknown) => void>()
   private readonly deviceListeners = new Set<(event: unknown) => void>()
@@ -695,16 +703,18 @@ export class HostLink {
 
   /**
    * Tries at once, as when the page comes to the front or the network changed; connected, it
-   * pings the host, so a connection that went is noticed soon, and compares the routes again.
+   * pings the host, so a connection that went is noticed soon, and compares the routes again
+   * unless `compare` is false (e.g. a brief foreground return on the same network).
    */
-  wake(): void {
+  wake(options?: { compare?: boolean }): void {
     this.p2pBackoff.reset()
     if (this.restartable()) return this.restart()
     if (this.stopped || this.connecting || this.taking) return
     const session = this.session
     if (session) {
       session.keepalive?.pingNow()
-      return this.compareSoon(0)
+      if (options?.compare !== false) this.compareSoon(0)
+      return
     }
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
@@ -715,11 +725,11 @@ export class HostLink {
    * As `wake`, and the backoff starts over, as when the network changed or a phone came back to
    * the front: a try already under way that fails is followed at once by another.
    */
-  reconnectNow(): void {
+  reconnectNow(options?: { compare?: boolean }): void {
     if (this.stopped && !this.restartable()) return
     this.failures = 0
     if (!this.session && (this.connecting || this.taking)) this.hurry = true
-    this.wake()
+    this.wake(options)
   }
 
   /**
@@ -832,6 +842,9 @@ export class HostLink {
   /** How often the host may send patches, in milliseconds; 0 as they come. */
   setPace(ms: number): void {
     if (ms === this.paceMs) return
+    if (this.paceMs >= BACKGROUND_PACE_MS && ms < BACKGROUND_PACE_MS) {
+      this.wokeFromBackgroundAt = this.now()
+    }
     this.paceMs = ms
     const session = this.session
     if (session && resumable(session)) this.send({ type: 'pace', ms } satisfies Pace)
@@ -1229,7 +1242,7 @@ export class HostLink {
     opened.channel.onMessage((value) => this.receive(session, value))
     opened.channel.onBytes((stream, data) => this.receiveBytes(session, stream, data))
     void opened.channel.closed.then(() => this.ended(session))
-    if (resumable(session) && this.paceMs !== 0) {
+    if (resumable(session) && (resumed || this.paceMs !== 0)) {
       this.send({ type: 'pace', ms: this.paceMs } satisfies Pace)
     }
     this.setState({ kind: 'connected', welcome, session: this.sessions })
@@ -1284,7 +1297,13 @@ export class HostLink {
     if (stops(reason)) {
       return this.end(reason)
     }
-    if (reason === null) {
+    const backgrounded =
+      (this.options.visible !== undefined && !this.options.visible()) ||
+      this.paceMs >= BACKGROUND_PACE_MS ||
+      (this.wokeFromBackgroundAt !== null &&
+        session.upAt < this.wokeFromBackgroundAt &&
+        this.now() - this.wokeFromBackgroundAt < BACKGROUND_DROP_GRACE_MS)
+    if (reason === null && !backgrounded) {
       this.times.failed(session.route.key)
       this.options.onRouteFailed?.(session.route)
     }
@@ -1415,17 +1434,16 @@ export class HostLink {
     let transport: Transport | null = null
     let untrackTransport: (() => void) | null = null
     let late = false
-    const onStop = (): void => {
+    const controller = new AbortController()
+    const abortProbe = (): void => {
       late = true
+      if (!controller.signal.aborted) controller.abort()
       transport?.close()
     }
-    this.stopController.signal.addEventListener('abort', onStop, { once: true })
-    const timer = setTimeout(() => {
-      late = true
-      transport?.close()
-    }, PROBE_TIMEOUT_MS)
+    this.stopController.signal.addEventListener('abort', abortProbe, { once: true })
+    const timer = setTimeout(abortProbe, PROBE_TIMEOUT_MS)
     try {
-      transport = await route.dial()
+      transport = await route.dial(controller.signal)
       if (late || this.isStale(gen)) throw new Error('Too late')
       const dialed = transport
       untrackTransport = this.trackPending(() => dialed.close())
@@ -1453,7 +1471,7 @@ export class HostLink {
       return { ...route, opened: null }
     } finally {
       untrackTransport?.()
-      this.stopController.signal.removeEventListener('abort', onStop)
+      this.stopController.signal.removeEventListener('abort', abortProbe)
       clearTimeout(timer)
     }
   }

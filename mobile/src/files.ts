@@ -14,6 +14,17 @@ const KEEP_MS = 60_000
 const kept = new WeakMap<HostLink, Map<string, { at: number; list: Promise<FileList> }>>()
 /** The last list each folder read, with its hash, kept across a failed read. */
 const held = new WeakMap<HostLink, Map<string, FileList>>()
+const heldListeners = new Set<() => void>()
+
+function notifyHeld(): void {
+  for (const listener of heldListeners) listener()
+}
+
+/** Returns the already-cached file list for `folder` without issuing a `files.list` RPC. */
+export function peekFiles(link: HostLink, folder: string | null): FileList | null {
+  if (!folder) return null
+  return held.get(link)?.get(folder) ?? null
+}
 
 /**
  * The folder's files, read again once the kept list is `maxAge` old (a minute by default) or
@@ -46,6 +57,7 @@ export function readFiles(
     (read) => {
       if (read.hash) lists.set(folder, read)
       else lists.delete(folder)
+      notifyHeld()
     },
     () => byFolder.delete(folder),
   )
@@ -84,6 +96,24 @@ export function useProjectFiles(
 
   const reload = useCallback(() => setRound((n) => n + 1), [])
   return { list: folder ? list : null, error, reload }
+}
+
+/**
+ * Uses any file list already cached in memory for `folder` (populated on demand when the user opens
+ * `@` mentions or the file browser) without auto-triggering a potentially multi-megabyte
+ * `files.list` RPC on session open.
+ */
+export function useCachedProjectFiles(link: HostLink, folder: string | null): FileList | null {
+  const [list, setList] = useState<FileList | null>(() => peekFiles(link, folder))
+  useEffect(() => {
+    const sync = () => setList(peekFiles(link, folder))
+    sync()
+    heldListeners.add(sync)
+    return () => {
+      heldListeners.delete(sync)
+    }
+  }, [link, folder])
+  return folder ? list : null
 }
 
 // A list's paths in lower case, worked out once per list: a project lists up to 50,000 files, and

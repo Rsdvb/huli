@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Channel } from './channel'
 import { generateKeyPair, Handshake, type KeyPair } from './noise'
 import { hello, HostLink, type LinkState, type Opened } from './link'
-import type { Welcome } from './protocol'
+import { BACKGROUND_PACE_MS, type Welcome } from './protocol'
 import type { Transport } from './transport'
 
 const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
@@ -305,5 +305,210 @@ describe('reconnecting a link at once', () => {
     expect(asked).toEqual([1])
     expect(dial).toHaveBeenCalledTimes(2)
     link.stop()
+  })
+})
+
+describe('background resume and route stability', () => {
+  /** In-memory loopback responder whose welcome/resume replies and received messages a test inspects. */
+  async function pairServer(hostKey: KeyPair, options: { resumeToken?: string } = {}) {
+    const received: unknown[] = []
+    let sessions = 0
+    const transports: { close(): void }[] = []
+
+    const dial = async (): Promise<Transport> => {
+      const responderHandshake = await Handshake.create({
+        role: 'responder',
+        pattern: 'IK',
+        staticKey: hostKey,
+        accept: () => true,
+      })
+      let deviceOnMessage: ((data: Uint8Array) => void) | null = null
+      let deviceOnClose: (() => void) | null = null
+      let responderChannel: Channel | null = null
+      let closed = false
+
+      const close = () => {
+        if (closed) return
+        closed = true
+        deviceOnClose?.()
+      }
+      transports.push({ close })
+
+      const transport: Transport = {
+        send(frame) {
+          if (closed) return
+          if (!responderChannel) {
+            void (async () => {
+              await responderHandshake.readMessage(frame)
+              const reply = await responderHandshake.writeMessage()
+              const ciphers = await responderHandshake.split()
+              responderChannel = new Channel(ciphers, {
+                write: (out) => {
+                  if (!closed) deviceOnMessage?.(out)
+                },
+                message: (msg) => {
+                  if (msg.kind !== 'json') return
+                  received.push(msg.value)
+                  const value = msg.value as { type?: string; resume?: { token: string } }
+                  if (value.type === 'hello') {
+                    sessions++
+                    const resumed =
+                      value.resume &&
+                      options.resumeToken &&
+                      value.resume.token === options.resumeToken
+                        ? { request: 0 }
+                        : undefined
+                    const welcome: Welcome = {
+                      ...makeWelcome(),
+                      ...(options.resumeToken ? { resume: options.resumeToken } : {}),
+                      ...(resumed ? { resumed } : {}),
+                    }
+                    void responderChannel?.send({ kind: 'json', value: welcome })
+                  }
+                },
+                end: () => {},
+              })
+              if (!closed) deviceOnMessage?.(reply)
+            })()
+            return
+          }
+          void responderChannel.receive(frame)
+        },
+        onMessage(listener) {
+          deviceOnMessage = listener
+        },
+        onClose(listener) {
+          deviceOnClose = listener
+        },
+        close,
+        buffered: () => 0,
+        drained: async () => {},
+        pause: () => {},
+        resume: () => {},
+      }
+      return transport
+    }
+
+    return {
+      dial,
+      received,
+      dropLatest: () => transports.at(-1)?.close(),
+      sessionCount: () => sessions,
+    }
+  }
+
+  it('restores foreground pace: 0 when resuming a session that dropped in background', async () => {
+    const hostKey = await generateKeyPair()
+    const deviceKey = await generateKeyPair()
+    const server = await pairServer(hostKey, { resumeToken: 'tok-resume-pace' })
+    let visible = true
+    const failedRoutes: string[] = []
+    const link = new HostLink({
+      routes: () => [{ key: 'hk', relay: true, dial: server.dial }],
+      dial: server.dial,
+      hostKey: hostKey.publicKey,
+      key: deviceKey,
+      hello: hello({ kind: 'ios', version: '1.0.0-test', platform: 'ios' }),
+      visible: () => visible,
+      onRouteFailed: (route) => failedRoutes.push(route.key),
+    })
+
+    link.start()
+    await expect.poll(() => link.state.kind).toBe('connected')
+
+    // Go to background -> host receives pace: BACKGROUND_PACE_MS.
+    visible = false
+    link.setPace(BACKGROUND_PACE_MS)
+    await expect
+      .poll(() =>
+        server.received.some(
+          (m) =>
+            (m as { type?: string; ms?: number }).type === 'pace' &&
+            (m as { ms?: number }).ms === BACKGROUND_PACE_MS,
+        ),
+      )
+      .toBe(true)
+
+    // Socket drops while backgrounded: must NOT penalize/cooldown the route.
+    server.dropLatest()
+    await expect.poll(() => link.state.kind).toBe('reconnecting')
+    expect(failedRoutes).toEqual([])
+
+    // Return to foreground while disconnected -> paceMs resets to 0 locally, then resumes.
+    visible = true
+    link.setPace(0)
+    server.received.length = 0
+    link.reconnectNow()
+    await expect.poll(() => link.state.kind).toBe('connected')
+    // Must explicitly send { type: 'pace', ms: 0 } so host leaves background pace on resumed session.
+    await expect
+      .poll(() =>
+        server.received.some(
+          (m) =>
+            (m as { type?: string; ms?: number }).type === 'pace' &&
+            (m as { ms?: number }).ms === 0,
+        ),
+      )
+      .toBe(true)
+
+    // A later genuine foreground drop DOES record route failure.
+    await new Promise((r) => setTimeout(r, 10))
+    const linkWithFastClock = link as unknown as { wokeFromBackgroundAt: number | null }
+    linkWithFastClock.wokeFromBackgroundAt = Date.now() - 10_000
+    server.dropLatest()
+    await expect.poll(() => failedRoutes).toEqual(['hk'])
+    link.stop()
+  })
+
+  it('aborts route.dial(signal) when stop() cancels an in-flight comparison probe and skips compare when disabled', async () => {
+    const hostKey = await generateKeyPair()
+    const deviceKey = await generateKeyPair()
+    const primary = await pairServer(hostKey, { resumeToken: 'tok-probe' })
+    let probeCalls = 0
+    let probeAborted = false
+    let probeStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+      probeStarted = resolve
+    })
+    let offerSlow = false
+    const slowRoute = {
+      key: 'slow-probe',
+      relay: false,
+      dial: (signal?: AbortSignal) =>
+        new Promise<Transport>((_resolve, reject) => {
+          probeCalls++
+          probeStarted()
+          signal?.addEventListener('abort', () => {
+            probeAborted = true
+            reject(new Error('aborted'))
+          })
+        }),
+    }
+    const link = new HostLink({
+      routes: () =>
+        offerSlow
+          ? [{ key: 'relay', relay: true, dial: primary.dial }, slowRoute]
+          : [{ key: 'relay', relay: true, dial: primary.dial }],
+      dial: primary.dial,
+      hostKey: hostKey.publicKey,
+      key: deviceKey,
+      hello: hello({ kind: 'ios', version: '1.0.0-test', platform: 'ios' }),
+      preferredRelay: () => 'relay',
+    })
+    link.start()
+    await expect.poll(() => link.state.kind).toBe('connected')
+
+    // Brief foreground wake with compare: false must not probe alternate routes.
+    offerSlow = true
+    link.reconnectNow({ compare: false })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(probeCalls).toBe(0)
+
+    // Full wake triggers route comparison; stop() aborts the in-flight probe dial signal.
+    link.reconnectNow({ compare: true })
+    await started
+    expect(probeCalls).toBe(1)
+    link.stop()
+    expect(probeAborted).toBe(true)
   })
 })

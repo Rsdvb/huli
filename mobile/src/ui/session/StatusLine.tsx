@@ -96,6 +96,8 @@ export function StatusLine(props: {
   hostName: string
   platform: string | null
   state: LinkState
+  /** Whether a reconnect has lasted past the silent grace window (from useLinkDown). */
+  down?: boolean
   folder: string | null
   /** Files changed in the folder, when known. */
   changed?: number
@@ -119,12 +121,9 @@ export function StatusLine(props: {
 }) {
   const { c, s } = useSessionTokens()
   const path = props.path ?? null
-  const dot =
-    props.state.kind === 'connected'
-      ? c.success
-      : props.state.kind === 'stopped'
-        ? c.danger
-        : c.warning
+  const quietReconnect = props.state.kind === 'reconnecting' && props.down === false
+  const steady = props.state.kind === 'connected' || quietReconnect
+  const dot = steady ? c.success : props.state.kind === 'stopped' ? c.danger : c.warning
   // Counts down while the line says when the window resets.
   const near = shownLimit(props.limits ?? [])
   const counting = !!near && inlineReset(near) !== null
@@ -146,14 +145,13 @@ export function StatusLine(props: {
     !!suffix &&
     (resetShown ? spare === null || spare >= 0.5 : spare !== null && spare >= resetWidth + 4)
   if (showReset !== resetShown && suffix && resetWidth > 0) setResetShown(showReset)
-  const connection =
-    props.state.kind === 'connected'
-      ? '已连接'
-      : props.state.kind === 'stopped'
-        ? '已断开'
-        : props.state.kind === 'reconnecting'
-          ? '重连中'
-          : '正在连接'
+  const connection = steady
+    ? '已连接'
+    : props.state.kind === 'stopped'
+      ? '已断开'
+      : props.state.kind === 'reconnecting'
+        ? '重连中'
+        : '正在连接'
   return (
     <View style={styles.row}>
       <View style={styles.host} accessibilityLabel={`${props.hostName}，${connection}`}>
@@ -162,7 +160,7 @@ export function StatusLine(props: {
           <View style={[styles.dot, { backgroundColor: dot, borderColor: c.bg }]} />
         </View>
         <Text style={[styles.text, styles.shrink, { color: c.textSecondary }]} numberOfLines={1}>
-          {props.state.kind === 'connected' ? props.hostName : connection}
+          {steady ? props.hostName : connection}
         </Text>
       </View>
       {props.folder !== null && (

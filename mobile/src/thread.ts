@@ -85,6 +85,11 @@ const APPLY_EVERY = 50
  * rather than once a batch.
  */
 const REQUESTS_AFTER = 250
+/**
+ * How long a session keeps its watch after moving to the background so brief app switches do not
+ * unwatch and re-open the thread on return. `sessions.show` still drops immediately for pushes.
+ */
+const WATCH_BACKGROUND_GRACE_MS = 25_000
 
 export function useThread(link: HostLink, sessionId: string, state: LinkState): ThreadView {
   const computer = useComputerId()
@@ -120,6 +125,8 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
   const pending = useRef<PatchBatch[] | null>(null)
   const generation = useRef(0)
   const live = useRef(false)
+  const inFrontRef = useRef(AppState.currentState !== 'background')
+  const needsOpen = useRef(false)
   /** Batches taken in but not yet applied, and the timer that applies them together. */
   const queued = useRef<PatchBatch[]>([])
   const applyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -259,6 +266,7 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
 
   const open = useCallback(async () => {
     const mine = ++generation.current
+    needsOpen.current = false
     if (retryTimer.current) clearTimeout(retryTimer.current)
     retryTimer.current = null
     // Batches taken in already count in `seq`, which the read names as held: they are applied
@@ -369,15 +377,16 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
       }
       if (batch.seq <= seq.current) return
       if ((batch.from ?? batch.seq) > seq.current + 1) {
-        // Patches went missing, as across a dropped connection: read the snapshot again.
-        void open()
+        // Patches went missing, as across a dropped connection: read the snapshot again once in front.
+        if (inFrontRef.current) void open()
+        else needsOpen.current = true
         return
       }
       seq.current = batch.seq
       // A patch applies to the computer's thread only, never to the cache's copy.
       if (!live.current) return
       queued.current.push(batch)
-      if (applyTimer.current) return
+      if (!inFrontRef.current || applyTimer.current) return
       // The first batch after a pause shows at once; the rest wait for the next slot.
       const wait = Math.max(0, appliedAt.current + APPLY_EVERY - Date.now())
       applyTimer.current = setTimeout(applyQueued, wait)
@@ -389,13 +398,19 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
     }
   }, [link, sessionId, open, applyQueued])
 
-  // In the background the session is let go, so a turn streaming meanwhile costs the phone no
-  // work and the computer counts it as not shown; back in front, it is read afresh. The watch is
-  // counted with any other screen on the session (sessionViews.ts), so only the last unwatches.
+  // Short background switches keep the watch warm (while `sessions.show` drops immediately so
+  // pushes and Live Activity stay accurate); longer stays release the watch so background turns
+  // cost the phone no work and re-read on return.
   const inFront = useInFront()
+  const { watchActive, longAway } = useWatchWindow(inFront)
+  const longAwayRef = useRef(longAway)
+  longAwayRef.current = longAway
+  const handledLongAway = useRef(0)
+
   useEffect(() => {
-    if (!hostSession || !inFront) return
+    if (!hostSession || !watchActive) return
     failures.current = 0
+    handledLongAway.current = longAwayRef.current
     // A counter, not a node: the cleanup moves on whatever value it holds by then.
     const generations = generation
     const letGo = viewsOf(link).holdWatch(sessionId)
@@ -406,7 +421,22 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
       retryTimer.current = null
       letGo()
     }
-  }, [hostSession, inFront, open, link, sessionId])
+  }, [hostSession, watchActive, open, link, sessionId])
+
+  useEffect(() => {
+    inFrontRef.current = inFront
+    if (!inFront) return
+    const staleReturn = longAway !== handledLongAway.current
+    if (staleReturn) handledLongAway.current = longAway
+    if ((needsOpen.current || staleReturn) && watchActive && hostSession) {
+      needsOpen.current = false
+      void openRef.current()
+      return
+    }
+    if (queued.current.length > 0 && !applyTimer.current) {
+      applyQueued()
+    }
+  }, [inFront, longAway, watchActive, hostSession, applyQueued])
 
   // Shown while this is the session screen focused last (sessionViews.ts) and the app is in front.
   const focused = useIsFocused()
@@ -423,7 +453,10 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
   useEffect(
     () =>
       link.onMessage((message) => {
-        if (message.type === 'resync' && live.current) void openRef.current()
+        if (message.type === 'resync' && live.current) {
+          if (inFrontRef.current) void openRef.current()
+          else needsOpen.current = true
+        }
       }),
     [link],
   )
@@ -510,6 +543,39 @@ function useInFront(): boolean {
     return () => subscription.remove()
   }, [])
   return inFront
+}
+
+/**
+ * Holds `watchActive` through brief background stays (up to `WATCH_BACKGROUND_GRACE_MS`). If iOS
+ * suspends timers past the grace window while away, `longAway` signals the foreground return to
+ * re-read even if `watchActive` stayed true.
+ */
+function useWatchWindow(inFront: boolean): { watchActive: boolean; longAway: number } {
+  const [watchActive, setWatchActive] = useState(inFront)
+  const [longAway, setLongAway] = useState(0)
+  const watchActiveRef = useRef(inFront)
+  const awayAt = useRef<number | null>(inFront ? null : Date.now())
+
+  useEffect(() => {
+    if (inFront) {
+      const elapsed = awayAt.current === null ? 0 : Date.now() - awayAt.current
+      awayAt.current = null
+      if (watchActiveRef.current && elapsed >= WATCH_BACKGROUND_GRACE_MS) {
+        setLongAway((n) => n + 1)
+      }
+      watchActiveRef.current = true
+      setWatchActive(true)
+      return
+    }
+    awayAt.current ??= Date.now()
+    const timer = setTimeout(() => {
+      watchActiveRef.current = false
+      setWatchActive(false)
+    }, WATCH_BACKGROUND_GRACE_MS)
+    return () => clearTimeout(timer)
+  }, [inFront])
+
+  return { watchActive, longAway }
 }
 
 /** Part of a session's thread: redraws only when it changes by `equal`, and not while `paused`. */

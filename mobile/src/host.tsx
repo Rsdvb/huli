@@ -511,6 +511,15 @@ export const UNREACHABLE_AFTER = 8000
 
 /** How long the link may be down before the app says it reconnects. */
 const DOWN_AFTER = 600
+/**
+ * How long a foreground return waits before showing "正在重新连接…", so a session resuming
+ * after a background switch settles silently instead of flashing a reconnect banner.
+ */
+const FOREGROUND_DOWN_AFTER = 1500
+/** Window after returning from background during which a delayed drop still gets foreground grace. */
+const WAKE_GRACE_WINDOW_MS = 5_000
+/** Short background pause on the same network: ping the live socket without probing all routes. */
+const BRIEF_BACKGROUND_MS = 15_000
 
 /**
  * How long a refresh of the lists may take. A request waits for the link to come back rather than
@@ -872,6 +881,31 @@ export function HostProvider(props: { children: ReactNode }) {
     [update, start],
   )
 
+  const [appState, setAppState] = useState(() => AppState.currentState)
+  const backgroundAt = useRef<number | null>(
+    AppState.currentState === 'background' ? Date.now() : null,
+  )
+  const wokeAt = useRef(0)
+  const lastAwayMs = useRef(0)
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (next) => {
+      const now = Date.now()
+      if (next === 'background') {
+        backgroundAt.current ??= now
+      } else if (next === 'active') {
+        if (backgroundAt.current !== null) {
+          lastAwayMs.current = now - backgroundAt.current
+          backgroundAt.current = null
+          wokeAt.current = now
+        } else {
+          lastAwayMs.current = 0
+        }
+      }
+      setAppState(next)
+    })
+    return () => subscription.remove()
+  }, [])
+
   // Not connected for a while: the screens say so plainly instead of waiting on a spinner.
   useEffect(() => {
     if (stateKind === 'connected') {
@@ -882,9 +916,10 @@ export function HostProvider(props: { children: ReactNode }) {
       setHost({ unreachable: true })
       return
     }
+    if (appState !== 'active') return
     const timer = setTimeout(() => setHost({ unreachable: true }), UNREACHABLE_AFTER)
     return () => clearTimeout(timer)
-  }, [stateKind, ready, attempt])
+  }, [stateKind, ready, attempt, appState])
 
   useEffect(() => {
     if (stateKind === 'connected') {
@@ -895,9 +930,15 @@ export function HostProvider(props: { children: ReactNode }) {
       setHost({ down: true })
       return
     }
-    const timer = setTimeout(() => setHost({ down: true }), DOWN_AFTER)
+    if (appState !== 'active') return
+    const recentWake = wokeAt.current > 0 && Date.now() - wokeAt.current < WAKE_GRACE_WINDOW_MS
+    const grace = recentWake && stateKind === 'reconnecting' ? FOREGROUND_DOWN_AFTER : DOWN_AFTER
+    if (recentWake && stateKind === 'reconnecting') {
+      setHost({ down: false })
+    }
+    const timer = setTimeout(() => setHost({ down: true }), grace)
     return () => clearTimeout(timer)
-  }, [stateKind, ready])
+  }, [stateKind, ready, appState])
 
   /** In development: what last set off a reconnect and when, for the time it took. */
   const reconnecting = useRef<{ reason: string; at: number } | null>(null)
@@ -913,7 +954,13 @@ export function HostProvider(props: { children: ReactNode }) {
     setAttempt((n) => n + 1)
     // A new network gives up the tries on the one that went, rather than only skipping the wait.
     if (reason === 'network') link.networkChanged()
-    else link.reconnectNow()
+    else if (
+      reason === 'foreground' &&
+      link.state.kind === 'connected' &&
+      lastAwayMs.current < BRIEF_BACKGROUND_MS
+    ) {
+      link.reconnectNow({ compare: false })
+    } else link.reconnectNow()
   }, [])
 
   const retry = useCallback(() => wake('retry'), [wake])

@@ -14,43 +14,120 @@ export interface AgentOptionsView {
   reload(): void
 }
 
-export function useAgentOptions(link: HostLink, enabled: boolean): AgentOptionsView {
-  const [options, setOptions] = useState<AgentOptions[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [round, setRound] = useState(0)
+interface OptionsCache {
+  value: AgentOptions[] | null
+  error: string | null
+  inFlight: Promise<AgentOptions[]> | null
+  session: number | null
+  listeners: Set<() => void>
+}
 
-  useEffect(() => {
-    if (!enabled) return
-    let live = true
-    setError(null)
-    call(link, 'agents.options', undefined).then(
-      (next) => live && setOptions(next),
-      (failed: unknown) => live && setError(errorText(failed, '没能读取 Agent 的选项。')),
-    )
-    return () => {
-      live = false
-    }
-  }, [link, enabled, round])
+const caches = new WeakMap<HostLink, OptionsCache>()
 
-  useEffect(() => {
-    if (!enabled) return
-    return link.onHostEvent((raw) => {
-      const event = raw as HostEvent
-      if (event.type === 'agent.options') {
-        const entry = event.options
-        setOptions((list) =>
-          list === null ? list : [...list.filter((o) => o.agentId !== entry.agentId), entry],
-        )
-      } else if (event.type === 'agent.removed') {
-        setOptions((list) =>
-          list?.some((o) => o.agentId === event.agentId)
-            ? list.filter((o) => o.agentId !== event.agentId)
-            : list,
-        )
+function publish(cache: OptionsCache): void {
+  for (const listener of cache.listeners) listener()
+}
+
+function cacheOf(link: HostLink): OptionsCache {
+  let cache = caches.get(link)
+  if (cache) return cache
+  cache = {
+    value: null,
+    error: null,
+    inFlight: null,
+    session: link.state.kind === 'connected' ? link.state.session : null,
+    listeners: new Set(),
+  }
+  const entry = cache
+  link.onState((state) => {
+    if (state.kind !== 'connected') return
+    if (entry.session !== null && entry.session !== state.session) {
+      entry.session = state.session
+      if (entry.listeners.size > 0 || entry.value !== null) {
+        void fetchOptions(link, entry, true)
       }
-    })
+      return
+    }
+    entry.session = state.session
+  })
+  link.onHostEvent((raw) => {
+    const event = raw as HostEvent
+    if (event.type === 'agent.options') {
+      if (entry.value === null) return
+      entry.value = [
+        ...entry.value.filter((o) => o.agentId !== event.options.agentId),
+        event.options,
+      ]
+      publish(entry)
+    } else if (event.type === 'agent.removed') {
+      if (!entry.value?.some((o) => o.agentId === event.agentId)) return
+      entry.value = entry.value.filter((o) => o.agentId !== event.agentId)
+      publish(entry)
+    }
+  })
+  caches.set(link, entry)
+  return entry
+}
+
+function fetchOptions(
+  link: HostLink,
+  cache: OptionsCache,
+  force: boolean,
+): Promise<AgentOptions[]> {
+  if (!force && cache.value !== null) return Promise.resolve(cache.value)
+  if (!force && cache.inFlight) return cache.inFlight
+  cache.error = null
+  const request = call(link, 'agents.options', undefined).then(
+    (next) => {
+      if (cache.inFlight === request) cache.inFlight = null
+      cache.value = next
+      cache.error = null
+      publish(cache)
+      return next
+    },
+    (failed: unknown) => {
+      if (cache.inFlight === request) cache.inFlight = null
+      cache.error = errorText(failed, '没能读取 Agent 的选项。')
+      publish(cache)
+      throw failed
+    },
+  )
+  cache.inFlight = request
+  return request
+}
+
+/** Prewarms `agents.options` in the shared per-link cache without blocking UI interaction. */
+export function preloadAgentOptions(link: HostLink): void {
+  const cache = cacheOf(link)
+  if (cache.value !== null || cache.inFlight !== null) return
+  void fetchOptions(link, cache, false).catch(() => {})
+}
+
+export function useAgentOptions(link: HostLink, enabled: boolean): AgentOptionsView {
+  const [state, setState] = useState<{ options: AgentOptions[] | null; error: string | null }>(
+    () => {
+      const cache = cacheOf(link)
+      return { options: cache.value, error: cache.error }
+    },
+  )
+
+  useEffect(() => {
+    const cache = cacheOf(link)
+    const sync = () => setState({ options: cache.value, error: cache.error })
+    sync()
+    cache.listeners.add(sync)
+    if (enabled && cache.value === null) {
+      void fetchOptions(link, cache, false).catch(() => {})
+    }
+    return () => {
+      cache.listeners.delete(sync)
+    }
   }, [link, enabled])
 
-  const reload = useCallback(() => setRound((n) => n + 1), [])
-  return { options, error, reload }
+  const reload = useCallback(() => {
+    const cache = cacheOf(link)
+    void fetchOptions(link, cache, true).catch(() => {})
+  }, [link])
+
+  return { options: state.options, error: state.error, reload }
 }

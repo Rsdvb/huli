@@ -339,6 +339,7 @@ export function rowBuilder(): (thread: ThreadState, live: boolean) => Row[] {
     seen = { order, byId, live }
     const kept = new Map<ThreadEntry, Turn>()
     const rows: Row[] = []
+    let shownByKey: Map<string, Row> | null = null
     let i = 0
     while (i < order.length) {
       const first = byId[order[i]!]
@@ -376,8 +377,16 @@ export function rowBuilder(): (thread: ThreadState, live: boolean) => Row[] {
         }
         const built = turnRows(entries, partsOf)
         // A turn not known by its first entry, as the first after an older page came in, may
-        // still hold rows shown before.
-        turn = { entries, rows: keepRows(known ? known.rows : shown, built) }
+        // still hold rows shown before; index `shown` at most once per rebuild so full swaps stay O(N).
+        if (known) {
+          turn = { entries, rows: keepRows(known.rows, built) }
+        } else {
+          if (shown.length > 0 && shownByKey === null) {
+            shownByKey = new Map<string, Row>()
+            for (const row of shown) shownByKey.set(row.key, row)
+          }
+          turn = { entries, rows: keepRowsFromMap(shownByKey, built) }
+        }
       }
       kept.set(first, turn)
       for (const row of turn.rows) rows.push(row)
@@ -403,6 +412,15 @@ export function rowBuilder(): (thread: ThreadState, live: boolean) => Row[] {
 // How far from the end the rows markLatest may mark lie, past the parts of the reply being
 // written: the latest run is the last row, and only plans and notices may follow that reply.
 const MARKED_FROM_END = 8
+
+function keepRowsFromMap(byKey: ReadonlyMap<string, Row> | null, next: Row[]): Row[] {
+  if (!byKey || byKey.size === 0) return next
+  for (let i = 0; i < next.length; i++) {
+    const old = byKey.get(next[i]!.key)
+    if (old && old !== next[i] && sameRow(old, next[i]!)) next[i] = old
+  }
+  return next
+}
 
 /** `next` with each row that draws as one of `before` does replaced by it; `before` if all were. */
 export function keepRows(before: readonly Row[], next: Row[]): Row[] {

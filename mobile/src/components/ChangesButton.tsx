@@ -18,11 +18,11 @@ export interface SessionChanges {
   open(): void
 }
 
-export function useSessionChanges(sessionId: string): SessionChanges {
+export function useSessionChanges(sessionId: string, enabled = true): SessionChanges {
   const link = useLink()
   const summary = useSession(sessionId)
   const folder = summary && !summary.scratch ? sessionFolder(summary) : null
-  const { status, files, error } = useChanges(link, folder)
+  const { status, files, error } = useChanges(link, folder, enabled)
   const branch =
     folder === null
       ? undefined
