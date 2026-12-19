@@ -3,7 +3,7 @@
 // registry; tokens of an account that was replaced reach nothing. Driven by the clients' own code
 // (RelayHost, dialRelay, HuliCloudApi) over real sockets.
 
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer as createNetServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -92,6 +92,52 @@ describe('the registry in the store', () => {
     expect(again.computers(owner.id)).toEqual([
       expect.objectContaining({ id, key, name: 'Studio', platform: 'win32', pairable: true }),
     ])
+  })
+
+  it('persists frequent heartbeats every ten minutes and immediately on disconnect', () => {
+    const family = familyOf(store.issue(owner.id, DESKTOP_CLIENT, PC)!.access_token)
+    const id = 'b'.repeat(26)
+    store.registerComputer(id, family, SIGN_KEY)
+    const saved = () => new Store(dir, now).computer(id)!.lastSeen
+    const start = clock
+    for (let beat = 1; beat <= 41; beat++) {
+      clock += 30_000
+      store.computerSeen(id)
+      expect(store.computer(id)!.lastSeen).toBe(clock)
+      expect(saved()).toBe(start + Math.floor(beat / 20) * 10 * 60_000)
+    }
+    clock += 1000
+    store.computerSeen(id, true)
+    expect(saved()).toBe(clock)
+  })
+
+  it('counts a full state write and a restart towards the next heartbeat interval', () => {
+    const family = familyOf(store.issue(owner.id, DESKTOP_CLIENT, PC)!.access_token)
+    const id = 'b'.repeat(26)
+    store.registerComputer(id, family, SIGN_KEY)
+    clock += 6 * 60_000
+    store.computerSeen(id)
+    store.bindPush('target', owner.id)
+    const saved = clock
+    clock += 4 * 60_000
+    store.computerSeen(id)
+    const restarted = new Store(dir, now)
+    expect(restarted.computer(id)!.lastSeen).toBe(saved)
+    restarted.computerSeen(id)
+    clock += 6 * 60_000
+    restarted.computerSeen(id)
+    expect(new Store(dir, now).computer(id)!.lastSeen).toBe(clock)
+  })
+
+  it('persists a frequently used push target once per day', () => {
+    store.bindPush('target', owner.id)
+    const start = clock
+    for (let hour = 1; hour <= 25; hour++) {
+      clock += 60 * 60_000
+      store.bindPush('target', owner.id)
+      const state = JSON.parse(readFileSync(path.join(dir, 'state.json'), 'utf8'))
+      expect(state.push[0].usedAt).toBe(start + Math.floor(hour / 24) * 24 * 60 * 60_000)
+    }
   })
 
   it('starts a computer over when the same id comes with another key', () => {

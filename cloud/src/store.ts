@@ -278,6 +278,7 @@ export type RedeemResult =
 export class Store {
   private state: State
   private readonly file: string
+  private readonly persistedActivity = new Map<Computer | PushTarget, number>()
 
   constructor(
     private readonly dataDir: string,
@@ -358,6 +359,17 @@ export class Store {
     const temp = `${this.file}.${process.pid}.tmp`
     writeFileSync(temp, JSON.stringify(this.state, null, 2), { mode: 0o600 })
     renameSync(temp, this.file)
+    // Every successful write includes every pending heartbeat and push.
+    this.persistedActivity.clear()
+  }
+
+  /** Capture the on-disk time before the first in-memory update since the last write. */
+  private lastPersisted(entry: Computer | PushTarget): number {
+    const saved = this.persistedActivity.get(entry)
+    if (saved !== undefined) return saved
+    const time = 'lastSeen' in entry ? entry.lastSeen : entry.usedAt
+    this.persistedActivity.set(entry, time)
+    return time
   }
 
   // ---- Accounts ---------------------------------------------------------------------------------
@@ -853,9 +865,9 @@ export class Store {
     const computer = this.computer(id)
     if (!computer) return
     const now = this.now()
-    const due = left || now - computer.lastSeen >= SEEN_WRITE_MS
+    const due = now - this.lastPersisted(computer) >= SEEN_WRITE_MS
     computer.lastSeen = now
-    if (due) this.write()
+    if (left || due) this.write()
   }
 
   /** Takes a computer off its account's list; it comes back when it signs in to the relay again. */
@@ -969,7 +981,7 @@ export class Store {
     const kept = this.state.push.find((t) => t.hash === hash)
     if (kept) {
       if (kept.account !== account) return
-      const due = now - kept.usedAt >= PUSH_WRITE_MS
+      const due = now - this.lastPersisted(kept) >= PUSH_WRITE_MS
       kept.usedAt = now
       if (due) this.write()
       return
