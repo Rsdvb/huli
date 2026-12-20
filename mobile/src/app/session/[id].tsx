@@ -27,6 +27,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Stack, router, useIsFocused, useLocalSearchParams } from 'expo-router'
 import type { AgentStatus, SessionSummary } from '@shared/agent-host'
+import { NETWORK_ANSWER_MS } from '@shared/remote/link'
 import { requestQueue, waitsBehind } from '@shared/permission-queue'
 import { limitsForModel } from '@shared/plan-limits'
 import { fallbackAgent, planQuota } from '@shared/plan-quota'
@@ -834,10 +835,12 @@ function Session() {
       session.status !== 'ready'
     )
       return
-    if ((agent?.harnessId ?? agentId) !== 'claude-code') return
     const now = Date.now()
     if (lastWarm.current?.id === id && now - lastWarm.current.at < 60000) return
     lastWarm.current = { id, at: now }
+    // Probe an idle socket while the user types, before the first send has to wait for it.
+    link.wake({ compare: false, answerMs: NETWORK_ANSWER_MS })
+    if ((agent?.harnessId ?? agentId) !== 'claude-code') return
     void link.request('sessions.attachEarly', { sessionId: id }).catch(() => {})
   }
   const send = async (content: UserContent[]) => {

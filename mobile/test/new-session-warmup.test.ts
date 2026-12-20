@@ -32,7 +32,8 @@ it('prepares once without the draft, and discards a late unused session', async 
         }),
     )
     .mockResolvedValue(null)
-  const warm = newSessionWarmup({ request })
+  const ready = vi.fn()
+  const warm = newSessionWarmup({ request }, ready)
   warm.type(params)
   warm.type(params)
   await vi.advanceTimersByTimeAsync(250)
@@ -42,6 +43,7 @@ it('prepares once without the draft, and discards a late unused session', async 
   done({ id: 'warm', prepared: {} })
   await vi.advanceTimersByTimeAsync(500)
   expect(request).toHaveBeenLastCalledWith('sessions.discard', { sessionId: 'warm' })
+  expect(ready).not.toHaveBeenCalled()
   expect(request).toHaveBeenCalledTimes(2)
 })
 

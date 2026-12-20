@@ -1,4 +1,4 @@
-import type { AgentOptions } from '@shared/agent-host'
+import type { AgentOptions, SessionSummary } from '@shared/agent-host'
 import { isStartMode } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import { configValueFor, isConfigValue, levelsFor, type ConfigOption } from '@shared/thread'
@@ -14,6 +14,35 @@ export function optionOf(
   category: ConfigOption['category'],
 ): SelectOption | undefined {
   return config.find((o): o is SelectOption => o.category === category && isSelect(o))
+}
+
+// An API profile has its own models. The host deliberately does not put those options
+// into the shared agent cache, but the prepared session reports them to its own caller.
+export function preparedOptions(
+  cached: AgentOptions | undefined,
+  live: Pick<SessionSummary, 'agentId' | 'prepared'> | undefined,
+  profileId: string | null | undefined,
+): AgentOptions | undefined {
+  const prepared = live?.prepared
+  if (!live || !prepared?.config.length) return cached
+  const model = optionOf(prepared.config, 'model')
+  const level = optionOf(prepared.config, 'thought_level')
+  const key = typeof model?.value === 'string' ? model.value : undefined
+  if (profileId || !cached || !optionOf(cached.config, 'model')) {
+    return {
+      agentId: live.agentId,
+      config: prepared.config,
+      levels: key && level ? { [key]: level } : {},
+      remembered: {},
+      observedAt: prepared.openedAt,
+    }
+  }
+  if (!level || !key || cached.levels[key]) return cached
+  return {
+    ...cached,
+    levels: { ...cached.levels, [key]: level },
+    noLevels: cached.noLevels?.filter((id) => id !== key),
+  }
 }
 
 // The categories whose last chosen values carry over to the next session, as the host keeps them.

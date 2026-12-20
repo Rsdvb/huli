@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Channel } from './channel'
 import { generateKeyPair, Handshake, type KeyPair } from './noise'
-import { hello, HostLink, type LinkState, type Opened } from './link'
+import { hello, HostLink, NETWORK_ANSWER_MS, type LinkState, type Opened } from './link'
+import { KEEPALIVE_VERSION, Keepalive } from './keepalive'
 import { BACKGROUND_PACE_MS, type Welcome } from './protocol'
 import type { Transport } from './transport'
 
@@ -310,7 +311,10 @@ describe('reconnecting a link at once', () => {
 
 describe('background resume and route stability', () => {
   /** In-memory loopback responder whose welcome/resume replies and received messages a test inspects. */
-  async function pairServer(hostKey: KeyPair, options: { resumeToken?: string } = {}) {
+  async function pairServer(
+    hostKey: KeyPair,
+    options: { resumeToken?: string; protocol?: number } = {},
+  ) {
     const received: unknown[] = []
     let sessions = 0
     const transports: { close(): void }[] = []
@@ -360,6 +364,7 @@ describe('background resume and route stability', () => {
                         : undefined
                     const welcome: Welcome = {
                       ...makeWelcome(),
+                      ...(options.protocol ? { protocol: options.protocol } : {}),
                       ...(options.resumeToken ? { resume: options.resumeToken } : {}),
                       ...(resumed ? { resumed } : {}),
                     }
@@ -458,6 +463,34 @@ describe('background resume and route stability', () => {
     server.dropLatest()
     await expect.poll(() => failedRoutes).toEqual(['hk'])
     link.stop()
+  })
+
+  it('checks a phone connection on typing and resume without waiting for a route switch', async () => {
+    const hostKey = await generateKeyPair()
+    const primary = await pairServer(hostKey, { protocol: KEEPALIVE_VERSION })
+    const link = new HostLink({
+      dial: primary.dial,
+      hostKey: hostKey.publicKey,
+      key: await generateKeyPair(),
+      hello: hello({ kind: 'ios', version: 'test', platform: 'ios' }),
+    })
+    const probe = vi.spyOn(Keepalive.prototype, 'pingNow')
+    try {
+      link.start()
+      await expect.poll(() => link.state.kind).toBe('connected')
+      link.wake({ compare: false, answerMs: NETWORK_ANSWER_MS })
+      expect(probe).toHaveBeenLastCalledWith(NETWORK_ANSWER_MS)
+      probe.mockClear()
+      link.reconnectNow({ compare: false, answerMs: NETWORK_ANSWER_MS })
+      expect(probe).toHaveBeenLastCalledWith(NETWORK_ANSWER_MS)
+      await expect
+        .poll(() => primary.received.some((m) => (m as { type: string }).type === 'ping'))
+        .toBe(true)
+      expect(link.state.kind).toBe('connected')
+    } finally {
+      link.stop()
+      probe.mockRestore()
+    }
   })
 
   it('aborts route.dial(signal) when stop() cancels an in-flight comparison probe and skips compare when disabled', async () => {

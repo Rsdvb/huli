@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentOptions } from '@shared/agent-host'
 import type { ConfigOption } from '@shared/thread'
-import { optionOf, startConfig, startValues } from '../src/startOptions'
+import { optionOf, preparedOptions, startConfig, startValues } from '../src/startOptions'
 
 function option(id: string, category: ConfigOption['category'], values: string[]): ConfigOption {
   return {
@@ -64,5 +64,40 @@ describe('new session effort on the phone', () => {
     expect(
       startValues({ ...entry, config: [effort], levels: {} }, { reasoning_effort: 'high' }),
     ).toEqual({ reasoning_effort: 'high' })
+  })
+})
+
+describe('live model options', () => {
+  const live = {
+    agentId: entry.agentId,
+    prepared: { config: [{ ...model, value: 'reason' }, limited], openedAt: 10, notices: [] },
+  }
+
+  it('uses the active profile rather than another profile’s cached effort range', () => {
+    const own = preparedOptions(entry, live, 'profile-b')!
+    expect(startValues(own, { reasoning_effort: 'xhigh' })).toEqual({ reasoning_effort: 'high' })
+    expect(entry.levels.reason).toBe(effort)
+  })
+
+  it('exposes the live effort when the agent has never been cached or it was marked absent', () => {
+    for (const stale of [undefined, { ...entry, levels: {}, noLevels: ['reason'] }]) {
+      const own = preparedOptions(stale, live, null)!
+      expect(optionOf(startConfig(own, { model: 'reason' }), 'thought_level')?.choices).toEqual(
+        limited.choices,
+      )
+    }
+  })
+
+  it('sends a toggle changed back to its original value after preparation', () => {
+    const toggle: ConfigOption = {
+      id: 'speed',
+      name: 'Speed',
+      category: 'model_config',
+      type: 'boolean',
+      value: false,
+    }
+    expect(startValues({ ...entry, config: [model, toggle] }, { speed: false })).toEqual({
+      speed: false,
+    })
   })
 })

@@ -4,7 +4,7 @@
 // picker, the branch it is on, and the agent's plan usage. Opened with `parent`, it starts a
 // sub-session of that session, in its project.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -13,6 +13,7 @@ import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import { limitsForModel } from '@shared/plan-limits'
 import { fallbackAgent, planQuota } from '@shared/plan-quota'
 import type { ConfigOption, UserContent } from '@shared/thread'
+import { preparedOptions } from '../startOptions'
 import { useAgentOptions } from '../agentOptions'
 import { useAttachPages } from '../components/AttachMenu'
 import { Composer, keyboardOverlap, type ComposerHandle } from '../components/Composer'
@@ -146,7 +147,21 @@ export default function NewSession() {
   }, [connected, readsLimits, agentId, link])
   const changes = useChanges(link, projectPath)
 
-  const entry = options.options?.find((o) => o.agentId === agentId)
+  const screenFocused = useIsFocused()
+  const hostSession = state.kind === 'connected' ? state.session : null
+  const context = useMemo(
+    () => ({ link, hostSession, agentId, projectPath, profileId, parentId, screenFocused }),
+    [link, hostSession, agentId, projectPath, profileId, parentId, screenFocused],
+  )
+  const [live, setLive] = useState<{ context: typeof context; summary: SessionSummary } | null>(
+    null,
+  )
+  const cached = options.options?.find((o) => o.agentId === agentId)
+  const entry = preparedOptions(
+    cached,
+    live?.context === context ? live.summary : undefined,
+    profileId,
+  )
   const config: ConfigOption[] = entry ? startConfig(entry, picks) : []
   const control: ConfigControl = {
     config,
@@ -229,20 +244,28 @@ export default function NewSession() {
     ) : null
   const notices = entry && agent ? startNotices(entry, picks, agent.name) : []
 
-  const screenFocused = useIsFocused()
-  const hostSession = state.kind === 'connected' ? state.session : null
   const warmup = useRef<ReturnType<typeof newSessionWarmup> | null>(null)
   useEffect(() => {
     if (!screenFocused || hostSession === null || !agentId || (parentId && !parent?.id)) return
-    const pending = newSessionWarmup(link)
+    const pending = newSessionWarmup(link, (summary) => setLive({ context, summary }))
     warmup.current = pending
     return () => {
       pending.dispose()
       warmup.current = null
     }
-  }, [link, screenFocused, hostSession, agentId, projectPath, profileId, parentId, parent?.id])
+  }, [
+    link,
+    screenFocused,
+    hostSession,
+    agentId,
+    projectPath,
+    profileId,
+    parentId,
+    parent?.id,
+    context,
+  ])
 
-  const warmAgent = () => {
+  const warmAgent = useCallback(() => {
     if (!agentId || !agent || unsendable || !loaded || link.state.kind !== 'connected') return
     warmup.current?.type(() => ({
       agentId: agent.id,
@@ -251,7 +274,13 @@ export default function NewSession() {
       ...(profileId !== undefined ? { profileId } : {}),
       ...(entry ? { options: startValues(entry, picks) } : {}),
     }))
-  }
+  }, [agentId, agent, unsendable, loaded, link, projectPath, parentId, profileId, entry, picks])
+
+  // A newly picked model may not yet have an effort entry, especially on first use.
+  const pickedModel = !!model && picks[model.option.id] !== undefined
+  useEffect(() => {
+    if ((pickedModel || chosenAgent || profilePick) && (!effort || profileId)) warmAgent()
+  }, [pickedModel, chosenAgent, profilePick, effort, profileId, warmAgent])
 
   const create = async (prompt: UserContent[]) => {
     if (!agentId) return
