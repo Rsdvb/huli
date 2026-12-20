@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { PassThrough } from 'node:stream'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { AgentAccount } from '@shared/agent-host'
 import type { ModelProvider, ProviderProtocol } from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
@@ -64,9 +64,22 @@ async function tempDir(): Promise<string> {
   return dir
 }
 
+beforeAll(async () => {
+  expect(ACP_PROVIDERS_DRIVER.load).toBeTypeOf('function')
+  await Promise.all([ACP_PROVIDERS_DRIVER.load?.(), ACP_FOLDERS_DRIVER.load?.()])
+})
+
 afterEach(async () => {
-  for (const connection of connections.splice(0)) connection.close()
-  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  const closed = connections.splice(0).map((connection) => {
+    connection.close()
+    return connection.closed.catch(() => {})
+  })
+  await Promise.all(closed)
+  await Promise.all(
+    dirs
+      .splice(0)
+      .map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })),
+  )
 })
 
 /** An ACP agent over a pair of streams, which answers what a session needs to open. */

@@ -424,6 +424,7 @@ function providerHooks(hooks: ConnectionHooks): ConnectionHooks {
  */
 export const ACP_PROVIDERS_DRIVER: HostedDriver = {
   kind: 'hosted',
+  load: code.load,
   restoreConfig,
   connect: (context) => {
     const platform: Platform = context.platform ?? (process.platform as Platform)

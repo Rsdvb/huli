@@ -527,6 +527,8 @@ describe('limits', () => {
     expect(state(manager, 'load')).toMatchObject({ state: 'idle', crashes: 1 })
   })
 
+  // Triggering the isolate's memory limit can take several GC cycles on a shared CI runner.
+  // Give the harness time to observe the crash without changing the plugin's own limits.
   it('stops an allocation loop at the memory limit without touching another plugin', async () => {
     const { manager, wake } = setup()
     await wake('hog', HELPERS)
@@ -542,7 +544,7 @@ describe('limits', () => {
       pong: 'still here',
     })
     expect(await manager.call('calm', 'fill', [], 'call')).toBe(100000)
-  })
+  }, 15_000)
 
   it('treats deep recursion as an error of the plugin, not a crash', async () => {
     const { manager, wake } = setup()

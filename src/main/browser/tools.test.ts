@@ -102,6 +102,7 @@ describe('BrowserTools screenshot forwarding', () => {
       allowTab: vi.fn(),
       userTabFor: () => null,
       setProject: vi.fn(),
+      setPlace: vi.fn(),
       setStrictOrigins: vi.fn(),
       setOriginWait: vi.fn(),
       setDriving: vi.fn(),

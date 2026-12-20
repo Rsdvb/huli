@@ -523,12 +523,15 @@ describe('describeDroidForm', () => {
 })
 
 describe('Factory Droid AskUser over ACP v1', () => {
-  it('advertises elicitation.form for droid and its added agents only', () => {
+  it('advertises elicitation.form for droid on v1/v2 and keeps v2 form elicitation scoped', () => {
     expect(v1ClientCapabilities('droid').elicitation).toEqual(DROID_ELICITATION)
     expect(v1ClientCapabilities('droid~work').elicitation).toEqual(DROID_ELICITATION)
     expect(v2ClientCapabilities('droid').elicitation).toEqual(DROID_ELICITATION)
     expect(v2ClientCapabilities('droid~work').elicitation).toEqual(DROID_ELICITATION)
-    expect(v1ClientCapabilities('gemini').elicitation).toEqual({ url: {} })
+    // Huli: ACP v1 advertises form + url elicitation for every harness so generic session forms
+    // and web pages render as cards (`elicitation.test.ts`, `sign-in.test.ts`); ACP v2 stays
+    // scoped to harnesses with explicit form elicitation support.
+    expect(v1ClientCapabilities('gemini').elicitation).toEqual({ form: {}, url: {} })
     expect(v2ClientCapabilities('gemini').elicitation).toEqual({ url: {} })
   })
 

@@ -27,6 +27,7 @@ import { startTestHost, testSettings, type TestHost, type TestPort } from './tes
 const hosts: TestHost[] = []
 
 afterEach(async () => {
+  vi.unstubAllEnvs()
   vi.restoreAllMocks()
   for (const host of hosts.splice(0)) await host.stop()
 })
@@ -36,7 +37,8 @@ describe('the way an agent suggests', () => {
     for (const id of ['claude-code', 'claude-code~work'] as const) {
       expect(suggestionRoute(id, { forkSession: true }, true)).toBe('claude')
     }
-    expect(suggestionRoute('codex', { forkSession: true }, false)).toBe('codex')
+    expect(suggestionRoute('codex', { forkSession: true }, false)).toBe('marker')
+    expect(suggestionRoute('codex', { forkSession: true }, false, undefined, 'fork')).toBe('codex')
     expect(suggestionRoute('fake-agent', { forkSession: true }, false)).toBe('fork')
     expect(suggestionRoute('fake-agent', { forkSession: false }, true)).toBe('tool')
   })
@@ -155,6 +157,7 @@ describe('Codex', () => {
       ).length
 
   it('forks no thread for a suggestion while the second switch is off', async () => {
+    vi.stubEnv('KETTU_CODEX_SUGGEST', 'fork')
     const { server, window, id } = await session(false)
     await prompt(window, id, 'first')
     // A fork asked once the turn ended would be opened before the fork of a side question after it.
@@ -222,7 +225,8 @@ describe('Antigravity suggestion route and KETTU_AGY_SUGGEST override', () => {
     expect(suggestionRoute('antigravity', null, true, 'off')).toBeNull()
 
     expect(suggestionRoute('claude-code', null, true, 'off')).toBe('claude')
-    expect(suggestionRoute('codex', null, true, 'off')).toBe('codex')
+    expect(suggestionRoute('codex', null, true, 'off')).toBe('marker')
+    expect(suggestionRoute('codex', null, true, 'off', 'fork')).toBe('codex')
     expect(suggestionRoute('opencode', { forkSession: true }, false, 'off')).toBe('fork')
     expect(suggestionRoute('pi', { forkSession: false }, true, 'off')).toBe('tool')
   })

@@ -78,14 +78,14 @@ it('names a turned-on agent’s sign-in methods and state without a session', as
   const listed = await window.request('agents.list', undefined)
   expect(listed.find((status) => status.id === MUSE)?.authMethods).toEqual([])
 
-  const turnedOn = Date.now()
+  const turnedOn = performance.now()
   await host.host.updateSettings({ ...settings, disabledAgents: [] })
   await window.until(() => {
     const status = museStatus(window)
     return status?.signIn === 'required' && status.readingSignIn !== true
   })
 
-  expect(Date.now() - turnedOn).toBeLessThan(5_000)
+  expect(performance.now() - turnedOn).toBeLessThan(5_000)
   expect(museStatus(window)?.authMethods.map((method) => method.id)).toContain('fake-login')
   // `initialize` named the methods and `auth/status` the state: no session was opened.
   expect(sent).toContain('initialize')
@@ -174,10 +174,10 @@ it('notices a sign-in finished in a terminal while it watches', async () => {
 
   // A terminal sign-in started: the agent writes its credentials, and nothing tells Kettu.
   await window.request('agents.readSignIn', { agentId: PI, watch: true })
-  const written = Date.now()
+  const written = performance.now()
   await writeFile(marker, '')
   await window.until(() => piStatus(window)?.signIn === 'signed-in', 5_000)
-  expect(Date.now() - written).toBeLessThan(2_000)
+  expect(performance.now() - written).toBeLessThan(2_000)
 
   // Signed in, the checks stop.
   const asked = sent.length
@@ -249,9 +249,9 @@ it('asks again at once when the agent says its sign-in page is done', async () =
   await window.request('agents.readSignIn', { agentId: PI })
   expect(piStatus(window)?.signIn).toBe('required')
 
-  const started = Date.now()
+  const started = performance.now()
   await window.request('agents.authenticate', { agentId: PI, methodId: 'fake-page-login' })
-  expect(Date.now() - started).toBeLessThan(5_000)
+  expect(performance.now() - started).toBeLessThan(5_000)
   expect(piStatus(window)?.signIn).toBe('signed-in')
 })
 

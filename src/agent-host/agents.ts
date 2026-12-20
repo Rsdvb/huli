@@ -12111,7 +12111,7 @@ export class AgentManager {
    */
   private watchSignIn(slot: Slot): void {
     if (slot.signIn === 'signed-in') return
-    slot.signInWatchUntil = Date.now() + this.timings.signInWatchMs
+    slot.signInWatchUntil = performance.now() + this.timings.signInWatchMs
     if (!slot.signInWatchTimer && !this.stopped) this.nextSignInCheck(slot)
   }
 
@@ -12155,7 +12155,7 @@ export class AgentManager {
       this.has(slot.id) &&
       !this.isDisabled(slot.id) &&
       !slot.resetHold &&
-      Date.now() < slot.signInWatchUntil
+      performance.now() < slot.signInWatchUntil
     )
   }
 

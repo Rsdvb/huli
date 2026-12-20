@@ -1685,17 +1685,17 @@ export class BrowserCdp {
   }
 
   private async settle(sessionId: string, page: PageState, stop?: () => boolean): Promise<void> {
-    const start = Date.now()
+    // The wall clock can jump while a computer resumes or syncs its time.
+    const start = performance.now()
     let idleSince: number | null = null
     for (;;) {
       await this.gate(sessionId)
       if (stop?.()) return
-      if (
-        hasSettled({ loading: page.loading, inFlight: page.inFlight.size, idleSince }, Date.now())
-      )
+      const now = performance.now()
+      if (hasSettled({ loading: page.loading, inFlight: page.inFlight.size, idleSince }, now))
         return
-      if (Date.now() - start >= SETTLE_MAX_MS) return
-      idleSince = page.loading || page.inFlight.size > 0 ? null : (idleSince ?? Date.now())
+      if (now - start >= SETTLE_MAX_MS) return
+      idleSince = page.loading || page.inFlight.size > 0 ? null : (idleSince ?? now)
       await sleep(POLL_MS)
     }
   }
