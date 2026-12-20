@@ -6448,11 +6448,11 @@ describe('Windows NVM for Windows 2.0 proxy install-source detection (#7858)', (
       await vi.waitFor(() => {
         expect(agents.status('opencode').cli?.update).toEqual({
           version: '2.6.5',
-          command: `npm install -g --prefix '${v24}' '@opencode/cli@latest'`,
+          command: `npm.cmd install -g --prefix '${v24}' '@opencode/cli@latest'`,
         })
         expect(agents.status('gemini').cli?.update).toEqual({
           version: '0.2.0',
-          command: `npm install -g --prefix '${v24}' '@google/gemini-cli@latest'`,
+          command: `npm.cmd install -g --prefix '${v24}' '@google/gemini-cli@latest'`,
         })
       })
 

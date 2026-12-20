@@ -400,7 +400,7 @@ describe('the store', () => {
       // Trimming follows the checkpoint.
       await new Promise((resolve) => setTimeout(resolve, 20))
     }
-    expect(await store.has(SESSION, 'e:1', [folder])).toBe(false)
+    await expect.poll(() => store.has(SESSION, 'e:1', [folder])).toBe(false)
     expect(await store.has(SESSION, 'e:3', [folder])).toBe(true)
     const objects = async (): Promise<string[]> =>
       (await storeFiles()).filter((file) => file.includes('/objects/'))

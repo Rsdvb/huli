@@ -1424,14 +1424,24 @@ describe('Huli: taking a sub-session out of its tree (单独拉出来)', () => {
     return sessions
   }
 
-  const canStart = (sessions: SessionManager, id: string) => {
+  const toolsOf = (sessions: SessionManager, id: string) => {
     const info = sessions.sessionInfo(id)!
     return sessionToolsForRole({
       origin: info.origin ?? 'user',
       isDerived: info.startedBy !== null,
+      isSubsession: info.parentId !== null,
     })
-      .map((tool) => tool.name)
-      .includes('start_session')
+  }
+
+  const canStart = (sessions: SessionManager, id: string) => {
+    const tools = toolsOf(sessions, id)
+    const start = tools.find((tool) => tool.name === 'start_session')
+    const required = Array.isArray(start?.inputSchema.required) ? start.inputSchema.required : []
+    return (
+      start !== undefined &&
+      !required.includes('detach') &&
+      tools.some((tool) => tool.name === 'send_message')
+    )
   }
 
   it('makes it top-level and no longer started, so its agent may start sessions', async () => {
@@ -1442,6 +1452,10 @@ describe('Huli: taking a sub-session out of its tree (单独拉出来)', () => {
     ])
     expect(sessions.summary('c')).toMatchObject({ parentId: 'p', derived: true, board: null })
     expect(canStart(sessions, 'c')).toBe(false)
+    expect(canStart(sessions, 'x')).toBe(false)
+    expect(
+      toolsOf(sessions, 'c').find((tool) => tool.name === 'start_session')?.inputSchema.required,
+    ).toContain('detach')
     await sessions.detach('c')
     await sessions.detach('x')
     expect(sessions.summary('c')).toMatchObject({
@@ -2084,10 +2098,17 @@ describe('storing a thread again', () => {
     db.close()
 
     const raw = new DatabaseSync(dbPath)
-    expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs WHERE session_id = ?').get('s1')).toEqual({
-      n: 1,
-    })
-    raw.close()
+    try {
+      expect(
+        raw.prepare('SELECT COUNT(*) AS n FROM session_media WHERE session_id = ?').get('s1'),
+      ).toEqual({ n: 1 })
+      expect(raw.prepare('SELECT COUNT(*) AS n FROM media').get()).toEqual({ n: 1 })
+      expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs WHERE session_id = ?').get('s1')).toEqual(
+        { n: 0 },
+      )
+    } finally {
+      raw.close()
+    }
   })
 
   it('writes again from the first entry of a failed write another went after', async () => {
@@ -15167,6 +15188,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
         kettuMcp?: boolean
         collaborationMode?: 'default' | 'plan'
         promptSuggestions?: boolean
+        otherAgentSuggestions?: boolean
         failResume?: () => boolean
         promptResults?: Array<{
           stopReason?: StopReason
@@ -15324,7 +15346,10 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
         diagLogs.push(message)
         origLog(level, message)
       }
-      const hostSettings = { promptSuggestions: options.promptSuggestions ?? true }
+      const hostSettings = {
+        promptSuggestions: options.promptSuggestions ?? true,
+        otherAgentSuggestions: options.otherAgentSuggestions ?? false,
+      }
       const { sessions, file } = manager(
         {},
         {
@@ -15369,7 +15394,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       prompt: [{ type: 'text', text: 'Implement feature' }],
     })
     await vi.waitFor(async () =>
-      expect((await markerRun.sessions.snapshot(created.id)).session.suggestion).toBe(
+      expect((await markerRun.sessions.snapshot(created.id)).session.suggestion?.text).toBe(
         secretSuggestion,
       ),
     )
@@ -15423,7 +15448,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       prompt: [{ type: 'text', text: 'No MCP turn' }],
     })
     await vi.waitFor(async () =>
-      expect((await noMcpRun.sessions.snapshot(noMcpSession.id)).session.suggestion).toBe(
+      expect((await noMcpRun.sessions.snapshot(noMcpSession.id)).session.suggestion?.text).toBe(
         'Run tests',
       ),
     )
@@ -15433,7 +15458,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
 
     // 3. KETTU_CODEX_SUGGEST=fork pins 'fork', omits marker prompt, and falls back to sampleNextMessage.
     process.env.KETTU_CODEX_SUGGEST = 'fork'
-    const forkRun = codexHarness()
+    const forkRun = codexHarness({ otherAgentSuggestions: true })
     await forkRun.sessions.load()
     const forkSession = await forkRun.sessions.create({
       agentId: 'codex',
@@ -15441,7 +15466,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       prompt: [{ type: 'text', text: 'Use fork fallback' }],
     })
     await vi.waitFor(async () =>
-      expect((await forkRun.sessions.snapshot(forkSession.id)).session.suggestion).toBe(
+      expect((await forkRun.sessions.snapshot(forkSession.id)).session.suggestion?.text).toBe(
         'Sample fallback suggestion',
       ),
     )
@@ -15535,6 +15560,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       close: async () => {},
     }
     const legacyRun = codexHarness({
+      otherAgentSuggestions: true,
       failResume: () => shouldFailResume,
       threads: legacyThreads,
       preSeed: [
@@ -15578,7 +15604,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     await renewedRun.sessions.load()
     await renewedRun.sessions.prompt('legacy-codex', [{ type: 'text', text: 'Renew legacy' }])
     await vi.waitFor(async () =>
-      expect((await renewedRun.sessions.snapshot('legacy-codex')).session.suggestion).toBe(
+      expect((await renewedRun.sessions.snapshot('legacy-codex')).session.suggestion?.text).toBe(
         'Run checks',
       ),
     )
@@ -22867,137 +22893,150 @@ describe('registerProject: false for Bot extra folders (#3472)', () => {
 })
 
 describe('implicit adoption of in-flight prepared sessions (#3736)', () => {
-  it.each([false, true])('adopts the matching in-flight session once with a changed model (profile and sandbox: %s)', async (custom) => {
-    const repo = path.join(dir, 'repo-adopt')
-    await mkdir(repo, { recursive: true })
+  it.each([false, true])(
+    'adopts the matching in-flight session once with a changed model (profile and sandbox: %s)',
+    async (custom) => {
+      const repo = path.join(dir, 'repo-adopt')
+      await mkdir(repo, { recursive: true })
 
-    let releaseNewSession: (() => void) | null = null
-    let sessionSeq = 0
-    const setConfigCalls: Array<{ id: string; value: string | boolean }> = []
-    const promptCalls: Array<{ sessionId: string; text: string }> = []
-    const baseConfig = [
-      {
-        id: 'model',
-        name: 'Model',
-        category: 'model' as const,
-        type: 'select' as const,
-        value: 'sonnet',
-        choices: [
-          { value: 'sonnet', name: 'Sonnet' },
-          { value: 'opus', name: 'Opus' },
-        ],
-      },
-      {
-        id: 'mode',
-        name: 'Mode',
-        category: 'mode' as const,
-        type: 'select' as const,
-        value: 'default',
-        choices: [
-          { value: 'default', name: 'Ask' },
-          { value: 'acceptEdits', name: 'Auto-edit' },
-        ],
-      },
-    ]
-    const newSession = vi.fn(async () => {
-      sessionSeq += 1
-      if (sessionSeq === 1) {
-        await new Promise<void>((resolve) => {
-          releaseNewSession = resolve
-        })
-      }
-      return { sessionId: `acp-prep-${sessionSeq}`, config: baseConfig }
-    })
-    const connection = {
-      isClosed: false,
-      closed: new Promise<void>(() => {}),
-      register: () => {},
-      unregister: () => {},
-      reopen: () => {},
-      newSession,
-      setConfigOption: vi.fn(async (_sid: string, id: string, value: string | boolean) => {
-        setConfigCalls.push({ id, value })
-        return baseConfig.map((opt) => (opt.id === id ? { ...opt, value: String(value) } : opt))
-      }),
-      prompt: vi.fn(async (sessionId: string, prompt: Array<{ type: string; text?: string }>) => {
-        const text = prompt
-          .filter((b) => b.type === 'text')
-          .map((b) => b.text ?? '')
-          .join('')
-        promptCalls.push({ sessionId, text })
-        return { stopReason: 'end_turn' as const }
-      }),
-      deleteSession: async () => {},
-    }
-    const runtime = {
-      agentId: 'claude-code' as const,
-      init: {
-        capabilities: {
-          deleteSession: true,
-          prompt: { image: false, audio: false, embeddedContext: false },
+      let releaseNewSession: (() => void) | null = null
+      let sessionSeq = 0
+      const setConfigCalls: Array<{ id: string; value: string | boolean }> = []
+      const promptCalls: Array<{ sessionId: string; text: string }> = []
+      const baseConfig = [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model' as const,
+          type: 'select' as const,
+          value: 'sonnet',
+          choices: [
+            { value: 'sonnet', name: 'Sonnet' },
+            { value: 'opus', name: 'Opus' },
+          ],
         },
-      },
-      connection,
-    }
-    const agents = {
-      name: () => 'Claude Code',
-      signedIn: () => {},
-      authRequired: () => {},
-      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
-      runtime: () => runtime,
-      ensureReady: async () => runtime,
-    }
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode' as const,
+          type: 'select' as const,
+          value: 'default',
+          choices: [
+            { value: 'default', name: 'Ask' },
+            { value: 'acceptEdits', name: 'Auto-edit' },
+          ],
+        },
+      ]
+      const newSession = vi.fn(async () => {
+        sessionSeq += 1
+        if (sessionSeq === 1) {
+          await new Promise<void>((resolve) => {
+            releaseNewSession = resolve
+          })
+        }
+        return { sessionId: `acp-prep-${sessionSeq}`, config: baseConfig }
+      })
+      const connection = {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        register: () => {},
+        unregister: () => {},
+        reopen: () => {},
+        newSession,
+        setConfigOption: vi.fn(async (_sid: string, id: string, value: string | boolean) => {
+          setConfigCalls.push({ id, value })
+          return baseConfig.map((opt) => (opt.id === id ? { ...opt, value: String(value) } : opt))
+        }),
+        prompt: vi.fn(async (sessionId: string, prompt: Array<{ type: string; text?: string }>) => {
+          const text = prompt
+            .filter((b) => b.type === 'text')
+            .map((b) => b.text ?? '')
+            .join('')
+          promptCalls.push({ sessionId, text })
+          return { stopReason: 'end_turn' as const }
+        }),
+        deleteSession: async () => {},
+      }
+      const runtime = {
+        agentId: 'claude-code' as const,
+        init: {
+          capabilities: {
+            deleteSession: true,
+            prompt: { image: false, audio: false, embeddedContext: false },
+          },
+        },
+        connection,
+      }
+      const agents = {
+        name: () => 'Claude Code',
+        signedIn: () => {},
+        authRequired: () => {},
+        status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+        runtime: () => runtime,
+        ensureReady: async () => runtime,
+      }
 
-    const { sessions } = manager({}, {
-      agents: {
-        ...agents,
-        sandboxSupport: () => agentSandboxSupport('claude-code', 'other', 'darwin'),
-      },
-      ...(custom ? {profiles: {
-        get: (_agent: string, id: string) => id === 'p1' ? ({ id } as never) : null,
-        defaultOf: () => 'p1',
-      }} : {}),
-    })
-    const sandbox = custom ? { tier: 'native' as const, network: 'none' as const } : undefined
-    await sessions.load()
+      const { sessions } = manager(
+        {},
+        {
+          agents: {
+            ...agents,
+            sandboxSupport: () => agentSandboxSupport('claude-code', 'other', 'darwin'),
+          },
+          ...(custom
+            ? {
+                profiles: {
+                  get: (_agent: string, id: string) => (id === 'p1' ? ({ id } as never) : null),
+                  defaultOf: () => 'p1',
+                },
+              }
+            : {}),
+        },
+      )
+      const sandbox = custom ? { tier: 'native' as const, network: 'none' as const } : undefined
+      await sessions.load()
 
-    // Start preparing in the background (still blocked inside newSession).
-    const preparePromise = sessions.prepare({ agentId: 'claude-code', projectPath: repo, sandbox }, 'win-1')
-    await waitFor(() => expect(releaseNewSession).not.toBeNull())
+      // Start preparing in the background (still blocked inside newSession).
+      const preparePromise = sessions.prepare(
+        { agentId: 'claude-code', projectPath: repo, sandbox },
+        'win-1',
+      )
+      await waitFor(() => expect(releaseNewSession).not.toBeNull())
 
-    // User clicks Send on the same port before prepare has answered (so preparedId is omitted),
-    // with a changed model option picked while the prepared session was opening.
-    const createPromise = sessions.create(
-      {
-        agentId: 'claude-code',
-        projectPath: repo,
-        sandbox,
-        options: { model: 'opus', mode: 'default' },
-        prompt: [{ type: 'text', text: 'First message' }],
-      },
-      'win-1',
-    )
+      // User clicks Send on the same port before prepare has answered (so preparedId is omitted),
+      // with a changed model option picked while the prepared session was opening.
+      const createPromise = sessions.create(
+        {
+          agentId: 'claude-code',
+          projectPath: repo,
+          sandbox,
+          options: { model: 'opus', mode: 'default' },
+          prompt: [{ type: 'text', text: 'First message' }],
+        },
+        'win-1',
+      )
 
-    releaseNewSession!()
-    const [preparedSummary, createdSummary] = await Promise.all([preparePromise, createPromise])
+      releaseNewSession!()
+      const [preparedSummary, createdSummary] = await Promise.all([preparePromise, createPromise])
 
-    // Only one ACP session was opened and adopted; only the changed option (model=opus) was applied.
-    expect(newSession).toHaveBeenCalledTimes(1)
-    expect(createdSummary.id).toBe(preparedSummary.id)
-    if (custom) {
-      expect(createdSummary.profileId).toBe('p1')
-      expect(createdSummary.sandbox).toEqual(sandbox)
-    }
-    expect(createdSummary.prepared).toBeUndefined()
-    expect(preparedSummary.prepared).toBeUndefined()
-    expect(setConfigCalls).toEqual([{ id: 'model', value: 'opus' }])
-    await waitFor(() =>
-      expect(promptCalls).toContainEqual({
-        sessionId: 'acp-prep-1',
-        text: 'First message',
-      }),
-    )
-  })
+      // Only one ACP session was opened and adopted; only the changed option (model=opus) was applied.
+      expect(newSession).toHaveBeenCalledTimes(1)
+      expect(createdSummary.id).toBe(preparedSummary.id)
+      if (custom) {
+        expect(createdSummary.profileId).toBe('p1')
+        expect(createdSummary.sandbox).toEqual(sandbox)
+      }
+      expect(createdSummary.prepared).toBeUndefined()
+      expect(preparedSummary.prepared).toBeUndefined()
+      expect(setConfigCalls).toEqual([{ id: 'model', value: 'opus' }])
+      await waitFor(() =>
+        expect(promptCalls).toContainEqual({
+          sessionId: 'acp-prep-1',
+          text: 'First message',
+        }),
+      )
+    },
+  )
 
   it('starts a fresh session when implicit adoption has incompatible fullAccess mode', async () => {
     const repo = path.join(dir, 'repo-full-access')

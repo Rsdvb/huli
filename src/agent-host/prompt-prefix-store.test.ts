@@ -949,6 +949,9 @@ describe('Bot frozen prompt prefix validation on upgrade and resume (#6863)', ()
         refreshLimits: async () => {},
       } as unknown as AgentManager,
       projects: {
+        sandbox: () => null,
+        presentFolders: () => [],
+        autoApprove: () => undefined,
         list: () => [{ path: repoDir, name: 'repo', addedAt: 1, lastOpenedAt: 1 }],
         find: (p: string) =>
           p === repoDir ? { path: repoDir, name: 'repo', addedAt: 1, lastOpenedAt: 1 } : undefined,
@@ -1137,6 +1140,9 @@ describe('Bot frozen prompt prefix validation on upgrade and resume (#6863)', ()
         refreshLimits: async () => {},
       } as unknown as AgentManager,
       projects: {
+        sandbox: () => null,
+        presentFolders: () => [],
+        autoApprove: () => undefined,
         list: () => [{ path: repoDir, name: 'repo', addedAt: 1, lastOpenedAt: 1 }],
         find: (p: string) =>
           p === repoDir ? { path: repoDir, name: 'repo', addedAt: 1, lastOpenedAt: 1 } : undefined,
@@ -1508,6 +1514,9 @@ describe('Bot frozen prompt prefix validation on upgrade and resume (#6863)', ()
         refreshLimits: async () => {},
       } as unknown as AgentManager,
       projects: {
+        sandbox: () => null,
+        presentFolders: () => [],
+        autoApprove: () => undefined,
         list: () => [{ path: repoDir, name: 'repo', addedAt: 1, lastOpenedAt: 1 }],
         find: (p: string) =>
           p === repoDir ? { path: repoDir, name: 'repo', addedAt: 1, lastOpenedAt: 1 } : undefined,

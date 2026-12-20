@@ -330,6 +330,9 @@ describe('Claude native side-chat boundary framing', () => {
         refreshLimits: async () => {},
       } as unknown as AgentManager,
       projects: {
+        sandbox: () => null,
+        presentFolders: () => [],
+        autoApprove: () => undefined,
         list: () => [],
         resolveDirectory: async (folder: string) => folder,
         add: async () => {},
@@ -554,6 +557,9 @@ describe('Claude native side-chat boundary framing', () => {
       } as unknown as AgentManager,
       agentProviders,
       projects: {
+        sandbox: () => null,
+        presentFolders: () => [],
+        autoApprove: () => undefined,
         list: () => [],
         resolveDirectory: async (folder: string) => folder,
         add: async () => {},

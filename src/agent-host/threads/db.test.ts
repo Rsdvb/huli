@@ -1558,13 +1558,20 @@ describe('the thread database', () => {
     db.close()
 
     const raw = new DatabaseSync(file)
-    expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs WHERE session_id = ?').get('s1')).toEqual({
-      n: 1,
-    })
-    expect(
-      raw.prepare('SELECT COUNT(*) AS n FROM outline_titles WHERE session_id = ?').get('s1'),
-    ).toEqual({ n: 0 })
-    raw.close()
+    try {
+      expect(
+        raw.prepare('SELECT COUNT(*) AS n FROM session_media WHERE session_id = ?').get('s1'),
+      ).toEqual({ n: 1 })
+      expect(raw.prepare('SELECT COUNT(*) AS n FROM media').get()).toEqual({ n: 1 })
+      expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs WHERE session_id = ?').get('s1')).toEqual(
+        { n: 0 },
+      )
+      expect(
+        raw.prepare('SELECT COUNT(*) AS n FROM outline_titles WHERE session_id = ?').get('s1'),
+      ).toEqual({ n: 0 })
+    } finally {
+      raw.close()
+    }
   })
 
   it('tells a write that finds no room apart, and keeps what was stored', () => {

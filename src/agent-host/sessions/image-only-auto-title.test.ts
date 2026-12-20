@@ -202,6 +202,9 @@ describe('image-only first message session auto-titling (#7728)', () => {
         refreshLimits: async () => {},
       } as unknown as AgentManager,
       projects: {
+        sandbox: () => null,
+        presentFolders: () => [],
+        autoApprove: () => undefined,
         list: () => [],
         resolveDirectory: async (folder: string) => folder,
         add: async () => {},

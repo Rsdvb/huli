@@ -380,7 +380,9 @@ describe('analyzeQuotaWindow', () => {
   })
 
   it('resets past-due windows to 0% idle', () => {
-    const past = analyze(makeLimit({ usedPercent: 100, state: 'reached', resetsAt: VIEW_NOW - MINUTE }))
+    const past = analyze(
+      makeLimit({ usedPercent: 100, state: 'reached', resetsAt: VIEW_NOW - MINUTE }),
+    )
     expect(past.reached).toBe(false)
     expect(past.idle).toBe(true)
     expect(past.tone).toBe('idle')
@@ -540,7 +542,9 @@ describe('sortQuotaCards and summarizeQuotaCards', () => {
 
   it('summarizes reached, pace-out, all-ok, loading, and empty states for the quota tile', () => {
     expect(summarizeQuotaCards([], VIEW_NOW)).toEqual({ kind: 'none' })
-    expect(summarizeQuotaCards([makeCard('r1', 'Work', [], { state: 'reading' })], VIEW_NOW)).toEqual({
+    expect(
+      summarizeQuotaCards([makeCard('r1', 'Work', [], { state: 'reading' })], VIEW_NOW),
+    ).toEqual({
       kind: 'loading',
       count: 1,
     })

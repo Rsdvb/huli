@@ -2796,7 +2796,11 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
     expect(observed.at(-1)).toEqual(scopeOf())
 
     const bRemoved = await memory.remove(scopeOf(), bCreated.entry.id, USER)
-    expect(bRemoved).toEqual({ undo: null, title: 'Builtin note' })
+    expect(bRemoved).toEqual({
+      undo: null,
+      title: 'Builtin note',
+      binId: expect.stringContaining('builtin-note.'),
+    })
     expect(await memory.get(scopeOf(), bCreated.entry.id)).toBeNull()
     expect(observed.at(-1)).toEqual(scopeOf())
 

@@ -495,6 +495,9 @@ describe('unified child session and delegation nesting rules (#6826)', () => {
         refreshLimits: async () => {},
       } as unknown as AgentManager,
       projects: {
+        sandbox: () => null,
+        presentFolders: () => [],
+        autoApprove: () => undefined,
         list: () => [],
         find: () => undefined,
         findPrimary: () => undefined,

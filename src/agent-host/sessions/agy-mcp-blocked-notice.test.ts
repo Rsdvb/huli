@@ -170,6 +170,9 @@ async function createHarness(options: {
     } as unknown as AgentManager,
     options: optionsStore,
     projects: {
+      sandbox: () => null,
+      presentFolders: () => [],
+      autoApprove: () => undefined,
       list: () => [],
       find: () => null,
       resolveDirectory: async (folder: string) => folder,
