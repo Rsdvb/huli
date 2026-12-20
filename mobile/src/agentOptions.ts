@@ -18,6 +18,7 @@ interface OptionsCache {
   value: AgentOptions[] | null
   error: string | null
   inFlight: Promise<AgentOptions[]> | null
+  changes: Map<string, AgentOptions | null>
   session: number | null
   listeners: Set<() => void>
 }
@@ -35,6 +36,7 @@ function cacheOf(link: HostLink): OptionsCache {
     value: null,
     error: null,
     inFlight: null,
+    changes: new Map(),
     session: link.state.kind === 'connected' ? link.state.session : null,
     listeners: new Set(),
   }
@@ -44,7 +46,7 @@ function cacheOf(link: HostLink): OptionsCache {
     if (entry.session !== null && entry.session !== state.session) {
       entry.session = state.session
       if (entry.listeners.size > 0 || entry.value !== null) {
-        void fetchOptions(link, entry, true)
+        void fetchOptions(link, entry, true).catch(() => {})
       }
       return
     }
@@ -53,6 +55,7 @@ function cacheOf(link: HostLink): OptionsCache {
   link.onHostEvent((raw) => {
     const event = raw as HostEvent
     if (event.type === 'agent.options') {
+      if (entry.inFlight) entry.changes.set(event.options.agentId, event.options)
       if (entry.value === null) return
       entry.value = [
         ...entry.value.filter((o) => o.agentId !== event.options.agentId),
@@ -60,6 +63,7 @@ function cacheOf(link: HostLink): OptionsCache {
       ]
       publish(entry)
     } else if (event.type === 'agent.removed') {
+      if (entry.inFlight) entry.changes.set(event.agentId, null)
       if (!entry.value?.some((o) => o.agentId === event.agentId)) return
       entry.value = entry.value.filter((o) => o.agentId !== event.agentId)
       publish(entry)
@@ -77,16 +81,29 @@ function fetchOptions(
   if (!force && cache.value !== null) return Promise.resolve(cache.value)
   if (!force && cache.inFlight) return cache.inFlight
   cache.error = null
+  // A warmup or reconnect can race agent.options. Only the newest request owns the
+  // snapshot, and events received during it take precedence over its older model list.
+  const changes = new Map<string, AgentOptions | null>()
+  cache.changes = changes
   const request = call(link, 'agents.options', undefined).then(
     (next) => {
-      if (cache.inFlight === request) cache.inFlight = null
-      cache.value = next
+      if (cache.inFlight !== request) return next
+      cache.inFlight = null
+      const agents = new Map<string, AgentOptions>(next.map((o) => [o.agentId, o]))
+      for (const [id, options] of changes) {
+        if (options) agents.set(id, options)
+        else agents.delete(id)
+      }
+      changes.clear()
+      cache.value = [...agents.values()]
       cache.error = null
       publish(cache)
       return next
     },
     (failed: unknown) => {
-      if (cache.inFlight === request) cache.inFlight = null
+      if (cache.inFlight !== request) throw failed
+      cache.inFlight = null
+      changes.clear()
       cache.error = errorText(failed, '没能读取 Agent 的选项。')
       publish(cache)
       throw failed

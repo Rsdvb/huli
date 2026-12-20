@@ -32,6 +32,7 @@ const KIND = {
   'mcp-server': 'MCP 服务器',
   workflow: '工作流',
   theme: '主题',
+  'avatar-pack': '头像包',
 }
 const VISIBILITY = { public: '所有人', private: '只有我', unlisted: '已下架' }
 const VISIBILITY_HINT = {

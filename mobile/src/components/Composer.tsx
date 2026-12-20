@@ -112,6 +112,8 @@ export interface ComposerProps {
   agentName: string | null
   /** Sends the message; the box empties at once and takes the message back if this fails. */
   onSend(content: UserContent[]): Promise<unknown>
+  /** Prepare only on real input, never on restoring an old draft. */
+  onTyping?: () => void
   /**
    * Keeps the message on the phone while the computer is out of reach, to go once it is back;
    * without it nothing can be sent until then.
@@ -294,6 +296,8 @@ export function Composer(props: ComposerProps) {
   const [mentions, setMentions] = useState<Mention[]>([])
   const [items, setItems] = useState<PendingAttachment[]>([])
   const [sending, setSending] = useState(false)
+  const sendingRef = useRef(false)
+  const [sendingPreview, setSendingPreview] = useState('')
   const [caret, setCaret] = useState<number | null>(null)
   const [focused, setFocused] = useState(false)
   const [opened, setOpened] = useState<string | null>(null)
@@ -815,6 +819,7 @@ export function Composer(props: ComposerProps) {
   }, [focused])
 
   const onChangeText = (after: string) => {
+    if (after && !sendingRef.current && connected && !disabled && !props.blocked) props.onTyping?.()
     const edit = editText(latestText.current, after, latestMentions.current)
     // A long paste goes as an attachment, as the desktop sends it, rather than as typed text.
     if (edit.inserted.length > PASTED_TEXT_CHARS) {
@@ -999,7 +1004,7 @@ export function Composer(props: ComposerProps) {
   openRef.current = () => (addBlocked ? Alert.alert(addBlocked) : openMenu())
 
   const send = async (now = false) => {
-    if (!canSend) return
+    if (!canSend || sendingRef.current) return
     // `canSend` is this render's: a second tap before the next render finds the box emptied by
     // the first, and must not send an empty message.
     const left = latestText.current.trim().length > 0 || latest.current.length > 0
@@ -1023,6 +1028,8 @@ export function Composer(props: ComposerProps) {
       announce('已存在手机上，连上电脑后发送')
       return
     }
+    sendingRef.current = true
+    setSendingPreview(taken.text.slice(0, 90).trim().replace(/\s+/g, ' '))
     setSending(true)
     try {
       await (now && props.onSendNow ? props.onSendNow(content) : onSend(content))
@@ -1033,7 +1040,11 @@ export function Composer(props: ComposerProps) {
         Alert.alert(failTitle, hostErrorText(error))
       }
     } finally {
-      if (mounted.current) setSending(false)
+      sendingRef.current = false
+      if (mounted.current) {
+        setSending(false)
+        setSendingPreview('')
+      }
     }
   }
 
@@ -1065,8 +1076,11 @@ export function Composer(props: ComposerProps) {
         : hostState.kind === 'stopped'
           ? '没有连上电脑，暂时不能发送。'
           : '正在连接电脑…连上后才能发送。'
-  const status =
-    offline && !queueing
+  const status = sending
+    ? [connected ? (allowEmpty ? '正在创建会话' : '正在发送') : '正在重新连接', sendingPreview]
+        .filter(Boolean)
+        .join(' · ')
+    : offline && !queueing
       ? offline
       : blocked && (holds || allowEmpty)
         ? blocked

@@ -118,6 +118,8 @@ export function blockedText(reason: BlockedReason, agentName: (id: string) => st
       return `${reason.host} 现在离线，连上后才能开始。`
     case 'host_unknown':
       return `找不到电脑 ${reason.host}，它可能还没配对。`
+    case 'project_unknown':
+      return `在电脑 ${reason.host} 上找不到项目 ${reason.project}，请检查项目路径。`
     case 'pool_unavailable':
       return reason.empty
         ? '自动选人的候选里没有 Agent。在电脑上加几个，或者固定一个。'

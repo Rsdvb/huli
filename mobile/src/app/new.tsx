@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { Stack, router, useLocalSearchParams } from 'expo-router'
+import { Stack, router, useIsFocused, useLocalSearchParams } from 'expo-router'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import { limitsForModel } from '@shared/plan-limits'
 import { fallbackAgent, planQuota } from '@shared/plan-quota'
@@ -68,6 +68,7 @@ import { NativeMenu } from '../ui/session/NativeMenu'
 import { StatusLine } from '../ui/session/StatusLine'
 import { requestOnce } from '../sendOnce'
 import { openSession } from '../openSession'
+import { newSessionWarmup } from '../newSessionWarmup'
 
 export default function NewSession() {
   const { c, s } = useSessionTokens()
@@ -85,6 +86,7 @@ export default function NewSession() {
   const composer = useRef<ComposerHandle>(null)
   const modeAnchor = useRef<ViewHandle>(null)
   const modelAnchor = useRef<ViewHandle>(null)
+  const effortAnchor = useRef<ViewHandle>(null)
   const folderAnchor = useRef<ViewHandle>(null)
   const options = useAgentOptions(link, state.kind === 'connected')
 
@@ -170,7 +172,10 @@ export default function NewSession() {
     setChosenAgent(next.id)
     const nextEntry = options.options?.find((o) => o.agentId === next.id)
     const modelId = nextEntry?.config.find((o) => o.category === 'model')?.id
-    setPicks(modelId && modelValue !== null ? { [modelId]: modelValue } : {})
+    setPicks((previous) => ({
+      ...(next.id === agentId ? previous : {}),
+      ...(modelId && modelValue !== null ? { [modelId]: modelValue } : {}),
+    }))
   }
 
   // Why Send does nothing now, said over the box rather than left to guess; the note over it leads
@@ -224,8 +229,33 @@ export default function NewSession() {
     ) : null
   const notices = entry && agent ? startNotices(entry, picks, agent.name) : []
 
+  const screenFocused = useIsFocused()
+  const hostSession = state.kind === 'connected' ? state.session : null
+  const warmup = useRef<ReturnType<typeof newSessionWarmup> | null>(null)
+  useEffect(() => {
+    if (!screenFocused || hostSession === null || !agentId || (parentId && !parent?.id)) return
+    const pending = newSessionWarmup(link)
+    warmup.current = pending
+    return () => {
+      pending.dispose()
+      warmup.current = null
+    }
+  }, [link, screenFocused, hostSession, agentId, projectPath, profileId, parentId, parent?.id])
+
+  const warmAgent = () => {
+    if (!agentId || !agent || unsendable || !loaded || link.state.kind !== 'connected') return
+    warmup.current?.type(() => ({
+      agentId: agent.id,
+      projectPath,
+      ...(parentId ? { parentId } : {}),
+      ...(profileId !== undefined ? { profileId } : {}),
+      ...(entry ? { options: startValues(entry, picks) } : {}),
+    }))
+  }
+
   const create = async (prompt: UserContent[]) => {
     if (!agentId) return
+    warmup.current?.cancelTimer()
     const values = entry ? startValues(entry, picks) : {}
     const summary = await requestOnce<SessionSummary>(link, 'sessions.create', {
       agentId,
@@ -324,6 +354,10 @@ export default function NewSession() {
         return attachPages.slash
       case 'mode':
         return modePage(control)
+      case 'effort': {
+        const page = effort && optionPage(control, effort.option.id)
+        return page ? { ...page, title: '思考档位' } : null
+      }
       case 'model':
         return (
           modelPage(control, {
@@ -475,6 +509,7 @@ export default function NewSession() {
             draft={parent ? `new:${parent.id}` : NEW_SESSION_DRAFT}
             agentName={agent?.name ?? null}
             placeholder={agent ? `想让 ${agent.name} 做什么？` : '想让 Agent 做什么？'}
+            onTyping={warmAgent}
             onSend={create}
             onQueue={queue}
             failTitle="没能新建会话"
@@ -540,7 +575,7 @@ export default function NewSession() {
                   mode={mode ? { ...mode, look: modeLook(String(mode.option.value)) } : null}
                   busy={false}
                   disabled={false}
-                  labelled
+                  labelled={!effort}
                   anchor={modeAnchor}
                   onPress={() =>
                     menu.open('mode', modeAnchor, { placement: 'above', align: 'start' })
@@ -550,24 +585,49 @@ export default function NewSession() {
             }
             right={
               agent ? (
-                <NativeMenu source={{ root: 'model', pages }} align="trailing">
-                  <ModelChip
-                    agentId={agent.id}
-                    harness={agent.harnessId}
-                    model={model?.name ?? agent.name}
-                    effort={effort?.name ?? null}
-                    busy={false}
-                    disabled={false}
-                    anchor={modelAnchor}
-                    onPress={() =>
-                      menu.open('model', modelAnchor, {
-                        placement: 'above',
-                        align: 'end',
-                        width: 340,
-                      })
-                    }
-                  />
-                </NativeMenu>
+                <>
+                  <View style={styles.modelMenu}>
+                    <NativeMenu source={{ root: 'model', pages }} align="trailing">
+                      <ModelChip
+                        agentId={agent.id}
+                        harness={agent.harnessId}
+                        model={model?.name ?? agent.name}
+                        effort={null}
+                        busy={false}
+                        disabled={false}
+                        anchor={modelAnchor}
+                        onPress={() =>
+                          menu.open('model', modelAnchor, {
+                            placement: 'above',
+                            align: 'end',
+                            width: 340,
+                          })
+                        }
+                      />
+                    </NativeMenu>
+                  </View>
+                  {effort && (
+                    <View ref={effortAnchor} collapsable={false} style={styles.effortMenu}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={'思考档位，' + effort.name}
+                        onPress={() =>
+                          menu.open('effort', effortAnchor, { placement: 'above', align: 'end' })
+                        }
+                        style={({ pressed }) => [
+                          styles.effortButton,
+                          { opacity: pressed ? 0.55 : 1 },
+                        ]}
+                      >
+                        <Icon icon={G.thought} size={16} color={c.textSecondary} />
+                        <Text style={[styles.effortName, { color: c.text }]} numberOfLines={1}>
+                          {effort.name}
+                        </Text>
+                        <Icon icon={G.upDown} size={10} color={c.textTertiary} />
+                      </Pressable>
+                    </View>
+                  )}
+                </>
               ) : null
             }
             footer={
@@ -646,6 +706,16 @@ function recentProjects(known: Project[], sessions: Map<string, SessionSummary>)
 }
 
 const styles = StyleSheet.create({
+  modelMenu: { minWidth: 0, flexShrink: 1, alignItems: 'flex-end', justifyContent: 'center' },
+  effortMenu: { maxWidth: '46%', justifyContent: 'center' },
+  effortButton: {
+    height: 44,
+    paddingHorizontal: 5,
+    gap: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  effortName: { fontSize: 14, fontWeight: '600', flexShrink: 1 },
   content: { paddingHorizontal: 22, paddingTop: 12, paddingBottom: 24 },
   hello: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   greeting: { fontSize: 24, lineHeight: 30, fontWeight: '700' },

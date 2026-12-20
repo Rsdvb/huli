@@ -704,15 +704,15 @@ export class HostLink {
   /**
    * Tries at once, as when the page comes to the front or the network changed; connected, it
    * pings the host, so a connection that went is noticed soon, and compares the routes again
-   * unless `compare` is false (e.g. a brief foreground return on the same network).
+   * unless compare is false. A foreground probe may set a shorter answer deadline.
    */
-  wake(options?: { compare?: boolean }): void {
+  wake(options?: { compare?: boolean; answerMs?: number }): void {
     this.p2pBackoff.reset()
     if (this.restartable()) return this.restart()
     if (this.stopped || this.connecting || this.taking) return
     const session = this.session
     if (session) {
-      session.keepalive?.pingNow()
+      session.keepalive?.pingNow(options?.answerMs)
       if (options?.compare !== false) this.compareSoon(0)
       return
     }
@@ -725,7 +725,7 @@ export class HostLink {
    * As `wake`, and the backoff starts over, as when the network changed or a phone came back to
    * the front: a try already under way that fails is followed at once by another.
    */
-  reconnectNow(options?: { compare?: boolean }): void {
+  reconnectNow(options?: { compare?: boolean; answerMs?: number }): void {
     if (this.stopped && !this.restartable()) return
     this.failures = 0
     if (!this.session && (this.connecting || this.taking)) this.hurry = true

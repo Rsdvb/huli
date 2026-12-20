@@ -29,7 +29,7 @@ import {
   type FeatureEntry,
   type FeatureSettings,
 } from '@shared/features'
-import type { HostLink, LinkState } from '@shared/remote/link'
+import { NETWORK_ANSWER_MS, type HostLink, type LinkState } from '@shared/remote/link'
 import {
   agentListParams,
   applyKnownItems,
@@ -954,12 +954,13 @@ export function HostProvider(props: { children: ReactNode }) {
     setAttempt((n) => n + 1)
     // A new network gives up the tries on the one that went, rather than only skipping the wait.
     if (reason === 'network') link.networkChanged()
-    else if (
-      reason === 'foreground' &&
-      link.state.kind === 'connected' &&
-      lastAwayMs.current < BRIEF_BACKGROUND_MS
-    ) {
-      link.reconnectNow({ compare: false })
+    else if (reason === 'foreground') {
+      // A socket can survive a short suspension locally after its peer has gone.
+      // Probe on the current route without interrupting a healthy connection.
+      link.reconnectNow({
+        compare: link.state.kind !== 'connected' || lastAwayMs.current >= BRIEF_BACKGROUND_MS,
+        answerMs: NETWORK_ANSWER_MS,
+      })
     } else link.reconnectNow()
   }, [])
 

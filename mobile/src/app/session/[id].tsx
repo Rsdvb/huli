@@ -823,6 +823,23 @@ function Session() {
 
   // A message that hands the session to another agent goes as that agent's first turn; any other
   // goes through the host's queue, which sends at once when the session is free.
+  const lastWarm = useRef<{ id: string; at: number } | null>(null)
+  const warmSession = () => {
+    if (
+      !screenFocused ||
+      !session ||
+      pendingSwitch ||
+      heldOutside ||
+      openOutside ||
+      session.status !== 'ready'
+    )
+      return
+    if ((agent?.harnessId ?? agentId) !== 'claude-code') return
+    const now = Date.now()
+    if (lastWarm.current?.id === id && now - lastWarm.current.at < 60000) return
+    lastWarm.current = { id, at: now }
+    void link.request('sessions.attachEarly', { sessionId: id }).catch(() => {})
+  }
   const send = async (content: UserContent[]) => {
     if (openOutside && !heldOutside && !outsideAgreed.has(id)) {
       const go = await new Promise<boolean>((resolve) =>
@@ -1445,6 +1462,7 @@ function Session() {
             draft={id}
             agentName={shownName}
             placeholder={placeholder}
+            onTyping={warmSession}
             onSend={send}
             {...(pendingSwitch ? {} : { onQueue: queue })}
             onSendNow={sendNow}
