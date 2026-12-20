@@ -1,0 +1,40 @@
+# Start with an empty draft. Wait for the fake agent to advertise real levels,
+# then change the selection after preparation and verify the adopted session.
+appId: io.github.rsdvb.huli
+---
+- launchApp:
+    stopApp: true
+    arguments:
+      huliNoAsk: 'YES'
+      huliReset: 'YES'
+- tapOn:
+    text: '允许'
+    optional: true
+- tapOn: '会话'
+- tapOn: '新会话'
+- waitForAnimationToEnd
+- tapOn:
+    text: '(想让|给) .*'
+- inputText: 'phone effort test'
+- extendedWaitUntil:
+    visible:
+      text: '思考档位，.*'
+    timeout: 120000
+- takeScreenshot: effort-start
+- tapOn: '思考档位，.*'
+- tapOn: '低'
+- assertVisible: '思考档位，低'
+- tapOn: '思考档位，低'
+- takeScreenshot: effort-choices
+- tapOn: '高'
+- assertVisible: '思考档位，高'
+- tapOn: '发送'
+- extendedWaitUntil:
+    visible:
+      text: '给 .* 发消息 回复.*'
+    timeout: 120000
+- extendedWaitUntil:
+    visible:
+      text: '模型：.*推理强度：高'
+    timeout: 30000
+- takeScreenshot: effort-sent
