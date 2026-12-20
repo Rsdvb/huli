@@ -80,8 +80,8 @@
     "toggleChats": "Show or hide {{count}} chats of {{name}}",
     "expandChats": "Show chats",
     "collapseChats": "Hide chats",
-    "moreChats_one": "+{{count}} more chat…",
-    "moreChats_other": "+{{count}} more chats…",
+    "moreChats_one": "{{count}} more · see all on the Bot page",
+    "moreChats_other": "{{count}} more · see all on the Bot page",
     "line": {
       "needsYou": "Needs you",
       "failed": "Failed",
@@ -96,7 +96,7 @@
       "offline": "{{host}} offline",
       "private": "Private · only you",
       "roleTag": "Role",
-      "emptyHint": "@{{handle}} · Ready to chat",
+      "readyHint": "· Ready to chat",
       "idle": "Idle"
     }
   },
@@ -406,10 +406,14 @@
   },
   "avatar": {
     "title": "Avatar",
-    "subtitle": "Origami character, monogram badge, or custom square image",
-    "tabPresets": "Origami",
+    "subtitle": "Origami, installed packs, monogram, or upload",
+    "tabPresets": "Presets",
     "tabMonogram": "Monogram",
     "tabUpload": "Upload",
+    "builtinOrigami": "Built-in origami",
+    "packStatesCount": "{{count}} states",
+    "browsePacks": "Browse packs in Marketplace",
+    "packsHint": "Installed avatar packs stack here.",
     "monogramLabel": "1–2 letters or symbol",
     "paletteLabel": "Color palette",
     "uploadTitle": "Upload custom square avatar",

@@ -29,6 +29,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { SettingSwitch } from '@renderer/features/settings/controls'
+import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -48,7 +49,7 @@ import { builtinSkillItemKey, homeShort, keptItemKey, matchesText } from './mode
 import { usePluginItemOff } from './plugin-hooks'
 import { isPluginItem } from './plugin-model'
 import { FromPlugin } from './plugin-ui'
-import { PublishFolderDialog } from './publish-dialogs'
+import { openPublishFolder } from './publish-flow'
 import type { FolderChoice } from './published-hooks'
 import { SkeletonRows } from './rows'
 import { skillSubject } from './tile-art'
@@ -98,11 +99,13 @@ function ManagedSkillRow({
   const communityStanding = useCommunityLine(skill.id, skill.version)
   const updateInfo = scope.useMarketplaceStore((s) => s.skillUpdates[skill.id])
   const busy = useBusy(busyKey('skill', skill.id))
+  const cloudOff = useCloudOffHere()
   const fromPlugin = isPluginItem(skill.id)
   const pluginOff = usePluginItemOff(skill.id)
   const canPublish =
     COMMUNITY_PUBLISHING &&
     !isWeb &&
+    !cloudOff &&
     !fromPlugin &&
     skill.source === 'local' &&
     Boolean(skill.origin)
@@ -380,7 +383,6 @@ export function SkillsLibrary({
   const [syncBusy, setSyncBusy] = useState<Record<string, boolean>>({})
   const [conflict, setConflict] = useState<SkillConflictState | null>(null)
   const [conflictFolder, setConflictFolder] = useState<string | null>(null)
-  const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
 
   useEffect(() => {
     const store = scope.useMarketplaceStore.getState()
@@ -490,7 +492,7 @@ export function SkillsLibrary({
         )}
         <div className="k-v2-mgmt-list">
           {filteredKept.map((skill) => (
-            <ManagedSkillRow key={skill.id} skill={skill} onPublish={setPublishChoice} />
+            <ManagedSkillRow key={skill.id} skill={skill} onPublish={openPublishFolder} />
           ))}
           {filteredBuiltIn.map((skill) => (
             <BuiltinSkillRow key={`builtin:${skill.name}`} skill={skill} />
@@ -623,7 +625,6 @@ export function SkillsLibrary({
           })
         }}
       />
-      <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
     </>
   )
 }

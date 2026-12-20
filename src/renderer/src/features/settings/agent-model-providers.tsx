@@ -31,6 +31,12 @@ import {
   type DiscoveredConfigProvider,
 } from '@shared/agent-providers'
 import { createAndBindAgentProvider } from '@shared/provider-agent-bind'
+import {
+  applyProviderModelDelete,
+  applyProviderModelToggle,
+  applyProviderModelUpsert,
+  applyProviderModelsBatchSet,
+} from '@shared/provider-mutation-queue'
 import type {
   ModelProvider,
   ProviderModel,
@@ -54,13 +60,17 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import {
+  AGENT_OFFICIAL_ROW_ID,
+  bindAgentProvidersSelection,
   getAgentProviderConfig,
+  patchAgentProviderBinding,
   refreshHostProviderModels,
   reloadAgentProviderConfig,
   reloadHostProvidersList,
   setAgentOfficialDisabled,
-  setAgentProviderConfig,
+  toggleAgentProvider,
   useAgentProviderConfig,
+  useAgentProviderPendingRows,
 } from '@renderer/stores/agent-providers'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ensureProtocolBridge } from '@renderer/stores/protocol-bridge'
@@ -69,6 +79,7 @@ import {
   useHostProviders,
   useProvidersActions,
 } from '@renderer/stores/providers'
+import { VENDORS } from './agent-helpers'
 import { ProtocolBridgeRowStatus } from './agent-protocol-bridge-status'
 import { ControlError, Pill, SetButton, SettingSelect, SettingSwitch } from './controls'
 import { openHostSettingsItem } from './host-sections'
@@ -88,6 +99,7 @@ import {
   UpdateKeyDialog,
 } from './providers/provider-detail-dialogs'
 import { ProviderStatusDot } from './providers/providers-rows'
+import { GroupLabel } from './rows'
 import {
   DIALOG_FIELD,
   SettingsDialogBody,
@@ -99,7 +111,6 @@ import {
 
 const FOLLOW_SESSION = '__follow_session__'
 const CONTEXT_AUTO = '__context_auto__'
-const OFFICIAL_ROW_ID = '__official__'
 
 function protocolDisplayName(protocol: ProviderProtocol): string {
   switch (protocol) {
@@ -140,10 +151,31 @@ function selectableModelsFor(provider: ModelProvider, currentModel?: string | nu
   return list
 }
 
+/** The line in place of the card for a harness that cannot take a model API, with its reason. */
+function ModelApiReasonLine({ status }: { status: AgentStatus }) {
+  const { t } = useTranslation('settings')
+  if (!status.modelApiReason) return null
+  return (
+    <section className="k-group" aria-label={t('agents.modelProviders.title')}>
+      <GroupLabel group={{ id: 'model-api', label: t('agents.modelProviders.title') }} />
+      <p className="k-reading">
+        {t(
+          `agents.modelApiReasons.${status.modelApiReason}` as 'agents.modelApiReasons.vendor-gateway',
+          {
+            name: status.name,
+            vendor: VENDORS[status.harnessId] ?? status.harnessName,
+          },
+        )}
+      </p>
+    </section>
+  )
+}
+
 export function AgentModelProvidersSection({ status }: { status: AgentStatus }) {
   const { t } = useTranslation('settings')
   const { hostId, request } = useHostScope()
   const { providers, config } = useAgentProviderConfig(hostId, status.id)
+  const pendingRows = useAgentProviderPendingRows(hostId, status.id)
   const libraryState = useHostProviders(hostId)
   const providerActions = useProvidersActions()
 
@@ -168,8 +200,9 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
     error: string | null
   } | null>(null)
   const [retryingId, setRetryingId] = useState<string | null>(null)
-  const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  const isRowBusy = (rowId: string) => (pendingRows[rowId] ?? 0) > 0
 
   const supported = supportsModelProviders(status.harnessId)
 
@@ -248,59 +281,20 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
 
   const toggleOfficial = async (nextOn: boolean) => {
     setError(null)
-    setBusyId(OFFICIAL_ROW_ID)
     try {
-      await setAgentOfficialDisabled(hostId, status.id, !nextOn)
+      await setAgentOfficialDisabled(hostId, status.id, !nextOn, request)
     } catch (e: unknown) {
       setError(errorMessage(e))
-    } finally {
-      setBusyId(null)
     }
   }
 
   const toggleProvider = async (provider: ModelProvider, nextOn: boolean) => {
     setError(null)
-    setBusyId(provider.id)
     try {
-      if (nextOn) {
-        const already = config.bindings.some((b) => b.providerId === provider.id)
-        if (already) {
-          const next = await request('agentProviders.updateBinding', {
-            agentId: status.id,
-            binding: { providerId: provider.id, convert: true },
-          })
-          setAgentProviderConfig(hostId, status.id, next)
-          ensureBridgeFor(provider, next)
-        } else {
-          const selections = [
-            ...config.bindings.map((b) => ({
-              providerId: b.providerId,
-              ...(b.mainModel ? { mainModel: b.mainModel } : {}),
-              fastModel: b.fastModel ?? null,
-              subagentModel: b.subagentModel ?? null,
-              contextWindow: b.contextWindow ?? null,
-              ...(b.convert !== undefined ? { convert: b.convert } : {}),
-            })),
-            { providerId: provider.id },
-          ]
-          const next = await request('agentProviders.setSelected', {
-            agentId: status.id,
-            selections,
-          })
-          setAgentProviderConfig(hostId, status.id, next)
-          ensureBridgeFor(provider, next)
-        }
-      } else {
-        const next = await request('agentProviders.disconnect', {
-          agentId: status.id,
-          providerId: provider.id,
-        })
-        setAgentProviderConfig(hostId, status.id, next)
-      }
+      const next = await toggleAgentProvider(hostId, status.id, provider.id, nextOn, request)
+      if (nextOn) ensureBridgeFor(provider, next)
     } catch (e: unknown) {
       setError(errorMessage(e))
-    } finally {
-      setBusyId(null)
     }
   }
 
@@ -315,21 +309,11 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
     },
   ) => {
     setError(null)
-    setBusyId(provider.id)
     try {
-      const next = await request('agentProviders.updateBinding', {
-        agentId: status.id,
-        binding: {
-          providerId: provider.id,
-          ...patch,
-        },
-      })
-      setAgentProviderConfig(hostId, status.id, next)
+      const next = await patchAgentProviderBinding(hostId, status.id, provider.id, patch, request)
       if (patch.convert === true) ensureBridgeFor(provider, next)
     } catch (e: unknown) {
       setError(errorMessage(e))
-    } finally {
-      setBusyId(null)
     }
   }
 
@@ -361,12 +345,12 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
 
   const toggleProviderModel = (provider: ModelProvider, modelId: string, enabled: boolean) => {
     setError(null)
-    const nextModels = provider.models.map((m) =>
-      m.id === modelId ? { ...m, enabled, isNew: undefined, userModified: true } : m,
-    )
     void providerActions
-      .updateProvider(provider.id, { models: nextModels })
-      .then(() => reloadHostProvidersList(hostId))
+      .updateProviderModels(
+        provider.id,
+        (models) => applyProviderModelToggle(models, modelId, enabled),
+        provider,
+      )
       .catch((e: unknown) => setError(errorMessage(e)))
   }
 
@@ -376,29 +360,29 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
     enabled: boolean,
   ) => {
     setError(null)
-    const target = new Set(modelIds)
-    const nextModels = provider.models.map((m) =>
-      target.has(m.id) ? { ...m, enabled, isNew: undefined, userModified: true } : m,
-    )
     void providerActions
-      .updateProvider(provider.id, { models: nextModels })
-      .then(() => reloadHostProvidersList(hostId))
+      .updateProviderModels(
+        provider.id,
+        (models) => applyProviderModelsBatchSet(models, modelIds, enabled),
+        provider,
+      )
       .catch((e: unknown) => setError(errorMessage(e)))
   }
 
   const upsertProviderModel = async (provider: ModelProvider, nextModel: ProviderModel) => {
-    const exists = provider.models.some((m) => m.id === nextModel.id)
-    const nextModels = exists
-      ? provider.models.map((m) => (m.id === nextModel.id ? nextModel : m))
-      : [...provider.models, nextModel]
-    await providerActions.updateProvider(provider.id, { models: nextModels })
-    await reloadHostProvidersList(hostId)
+    await providerActions.updateProviderModels(
+      provider.id,
+      (models) => applyProviderModelUpsert(models, nextModel),
+      provider,
+    )
   }
 
   const deleteProviderModel = async (provider: ModelProvider, modelId: string) => {
-    const nextModels = provider.models.filter((m) => m.id !== modelId)
-    await providerActions.updateProvider(provider.id, { models: nextModels })
-    await reloadHostProvidersList(hostId)
+    await providerActions.updateProviderModels(
+      provider.id,
+      (models) => applyProviderModelDelete(models, modelId),
+      provider,
+    )
   }
 
   const anyNeedsConversion = useMemo(
@@ -417,12 +401,12 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
   const agentNativeProtocols = supportedProtocolsForHarness(status.harnessId)
   const agentNativeLabel = formatNameList(agentNativeProtocols.map(protocolDisplayName))
 
-  if (!supported) return null
+  if (!supported) return status.modelApiReason ? <ModelApiReasonLine status={status} /> : null
 
   const showFastModel = status.harnessId === 'claude-code'
   const terminalWrite = supportsTerminalProviderConfig(status.harnessId)
   const officialDisabled = config.officialDisabled === true
-  const isOfficialOpen = expandedId === OFFICIAL_ROW_ID
+  const isOfficialOpen = expandedId === AGENT_OFFICIAL_ROW_ID
   const isNativeProviders = usesModelProviders(status)
   const accountLabel =
     status.account && status.account.kind !== 'none' ? status.account.label.trim() : ''
@@ -465,7 +449,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
 
   const officialRow = (
     <div
-      key={OFFICIAL_ROW_ID}
+      key={AGENT_OFFICIAL_ROW_ID}
       className="kmp-arow"
       data-open={isOfficialOpen ? '' : undefined}
       data-off={officialDisabled ? '' : undefined}
@@ -475,11 +459,13 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
         role="button"
         tabIndex={0}
         aria-expanded={isOfficialOpen}
-        onClick={() => setExpandedId((cur) => (cur === OFFICIAL_ROW_ID ? null : OFFICIAL_ROW_ID))}
+        onClick={() =>
+          setExpandedId((cur) => (cur === AGENT_OFFICIAL_ROW_ID ? null : AGENT_OFFICIAL_ROW_ID))
+        }
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault()
-            setExpandedId((cur) => (cur === OFFICIAL_ROW_ID ? null : OFFICIAL_ROW_ID))
+            setExpandedId((cur) => (cur === AGENT_OFFICIAL_ROW_ID ? null : AGENT_OFFICIAL_ROW_ID))
           }
         }}
       >
@@ -501,7 +487,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
           <SettingSwitch
             label={officialTitle}
             checked={!officialDisabled}
-            disabled={busyId === OFFICIAL_ROW_ID}
+            disabled={isRowBusy(AGENT_OFFICIAL_ROW_ID)}
             onChange={(next) => void toggleOfficial(next)}
           />
         </span>
@@ -793,7 +779,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                         <SettingSwitch
                           label={provider.name}
                           checked={isEnabled}
-                          disabled={busyId === provider.id || isUnavailable}
+                          disabled={isRowBusy(provider.id) || isUnavailable}
                           onChange={(next) => void toggleProvider(provider, next)}
                         />
                       </span>
@@ -868,7 +854,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                                 label={t('agents.modelProviders.fastModel')}
                                 value={binding?.fastModel || FOLLOW_SESSION}
                                 fullWidth
-                                disabled={busyId === provider.id}
+                                disabled={isRowBusy(provider.id)}
                                 options={modelOptions}
                                 onChange={(val) =>
                                   void patchBinding(provider, {
@@ -883,7 +869,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                               label={t('agents.modelProviders.subagentModel')}
                               value={binding?.subagentModel || FOLLOW_SESSION}
                               fullWidth
-                              disabled={busyId === provider.id}
+                              disabled={isRowBusy(provider.id)}
                               options={modelOptions}
                               onChange={(val) =>
                                 void patchBinding(provider, {
@@ -901,7 +887,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                                   : CONTEXT_AUTO
                               }
                               fullWidth
-                              disabled={busyId === provider.id}
+                              disabled={isRowBusy(provider.id)}
                               options={contextOptions}
                               onChange={(val) =>
                                 void patchBinding(provider, {
@@ -917,7 +903,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                             <SettingSwitch
                               label={t('agents.modelProviders.convertToggleLabel')}
                               checked={convertEnabled}
-                              disabled={busyId === provider.id}
+                              disabled={isRowBusy(provider.id)}
                               onChange={(next) => void patchBinding(provider, { convert: next })}
                             />
                             <span>
@@ -938,7 +924,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                             <SettingSwitch
                               label={t('agents.modelProviders.terminalWriteLabel')}
                               checked={binding?.terminal?.enabled === true}
-                              disabled={busyId === provider.id || !binding}
+                              disabled={isRowBusy(provider.id) || !binding}
                               onChange={(next) =>
                                 void patchBinding(provider, { terminal: { enabled: next } })
                               }
@@ -1036,13 +1022,10 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
               reloadProviders: () => reloadHostProvidersList(hostId),
               getBindings: () => getAgentProviderConfig(hostId, status.id).bindings,
               setSelected: (selections) =>
-                request('agentProviders.setSelected', {
-                  agentId: status.id,
-                  selections,
-                }),
-              applyAgentConfig: (nextCfg) => setAgentProviderConfig(hostId, status.id, nextCfg),
+                bindAgentProvidersSelection(hostId, status.id, selections, request),
+              applyAgentConfig: () => {},
               ensureBridge: ensureBridgeFor,
-              disableOfficial: () => setAgentOfficialDisabled(hostId, status.id, true),
+              disableOfficial: () => setAgentOfficialDisabled(hostId, status.id, true, request),
               reloadAgentConfig: () => reloadAgentProviderConfig(hostId, status.id),
             },
             {

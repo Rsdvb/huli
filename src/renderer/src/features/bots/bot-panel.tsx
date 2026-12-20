@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -43,6 +44,7 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { BotDelivery, BotDeliveryAction } from '@shared/bot-delivery'
+import { effectiveBotRequestLevel } from '@shared/bot-grants'
 import { aggregateBotNeedsYou, type BotNeedsYouAggregation } from '@shared/bot-needs-you'
 import { resolveBotPanelStatus, resolveBotTasksEmptyState } from '@shared/bot-sidebar-state'
 import {
@@ -151,6 +153,7 @@ import {
 } from './bot-tasks'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
 import { revealBotRequest } from './reveal-request'
+import { useBotMemoryAccess } from './use-bot-memory-access'
 
 type T = TFunction<'bots'>
 
@@ -163,19 +166,40 @@ function focusPage(focus: BotTaskFocus | null): TasksPage | null {
     : { kind: 'workflow', id: focus.id }
 }
 
-function focusSpaceEntry(botId: string, focus: BotSpaceFileFocus | null): BotWorkspaceEntry | null {
+interface BotPreviewTarget {
+  entry: BotWorkspaceEntry
+  root?: string
+  sessionId?: string
+}
+
+function focusSpaceEntry(botId: string, focus: BotSpaceFileFocus | null): BotPreviewTarget | null {
   if (!focus) return null
+  if (focus.root) {
+    return {
+      entry: {
+        name: basename(focus.path) || focus.path,
+        path: focus.path,
+        kind: 'file',
+        size: 0,
+        updatedAt: 0,
+      },
+      root: focus.root,
+      ...(focus.sessionId && { sessionId: focus.sessionId }),
+    }
+  }
   const list = useSpaceStore.getState().lists[botId]
   const existing = list
     ? [...list.notes, ...list.inbox, ...list.temp].find((entry) => entry.path === focus.path)
     : undefined
-  if (existing && existing.kind === 'file') return existing
+  if (existing && existing.kind === 'file') return { entry: existing }
   return {
-    name: basename(focus.path) || focus.path,
-    path: focus.path,
-    kind: 'file',
-    size: 0,
-    updatedAt: 0,
+    entry: {
+      name: basename(focus.path) || focus.path,
+      path: focus.path,
+      kind: 'file',
+      size: 0,
+      updatedAt: 0,
+    },
   }
 }
 
@@ -242,7 +266,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   )
   const [spaceFolder, setSpaceFolder] = useState<string | null>(() => folderFocus?.path ?? null)
   const [spaceRefreshSeq, setSpaceRefreshSeq] = useState(0)
-  const [previewFile, setPreviewFile] = useState<BotWorkspaceEntry | null>(() =>
+  const [previewFile, setPreviewFile] = useState<BotPreviewTarget | null>(() =>
     focusSpaceEntry(bot.id, fileFocus),
   )
   const [seenFileFocus, setSeenFileFocus] = useState(fileFocus)
@@ -265,16 +289,20 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   useEffect(() => {
     if (folderFocus) takeBotFolderFocus()
   }, [folderFocus])
-  const [scrolled, setScrolled] = useState(false)
+  const [compact, setCompact] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const [copy, setCopy] = useState<BotRequest | null>(null)
   const [todayOpen, setTodayOpen] = useState(true)
   const [dockOpen, setDockOpen] = useState(false)
 
+  const miniRef = useRef<HTMLDivElement>(null)
+  const segRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const idRef = useRef<HTMLDivElement>(null)
+  const scrollFrame = useRef(0)
 
-  const home = useBotsStore((s) => s.homes?.[bot.id] ?? null)
+  const memoryAccess = useBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+  const home = memoryAccess.homeHostId
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const proposals = useBotsStore((s) => s.memoryProposals[bot.id])
   const addToSpace = useBotsStore((s) => s.addToSpace)
@@ -297,9 +325,10 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   )
 
   useEffect(() => {
+    if (!memoryAccess.canAccessHost) return
     // 仅预热轻量记忆列表（命中同版本缓存时零 RPC）；记忆提案由 BotWorkbench 统一拉取，工作区文件清单延迟至切入「文件」Tab 后按需扫描。
     void refreshBotMemory(bot.id, { home }).catch(() => {})
-  }, [bot.id, home])
+  }, [bot.id, home, memoryAccess.canAccessHost])
 
   const actions = useTaskActions(bot, setCopy)
 
@@ -311,18 +340,46 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const totalWaiting = waitingTasks + waitingMemory
   const isSubpage =
     (view === 'tasks' && tasksPage.kind !== 'list') || (view === 'space' && previewFile !== null)
-  const isScrolled = !isSubpage && scrolled
 
-  const syncScrolled = useCallback(() => {
+  // The collapsing header follows the scroll through CSS variables only: a class toggled at the
+  // threshold that changed the switcher's padding moved everything below it by 4px each time the
+  // scroll crossed it, and the profile showed through the bar while it faded in.
+  const syncScroll = useCallback(() => {
+    scrollFrame.current = 0
     const el = scrollRef.current
     const idEl = idRef.current
     if (!el || !idEl) {
-      setScrolled(false)
+      setCompact(false)
       return
     }
+    const y = el.scrollTop
     const threshold = Math.max(40, idEl.offsetHeight - 52)
-    setScrolled(el.scrollTop >= threshold)
+    // Set on the two small elements that read them, not the list's ancestor, so a scroll frame
+    // never restyles every row.
+    for (const node of [miniRef.current, segRef.current]) {
+      node?.style.setProperty('--kbp-y', String(y))
+      node?.style.setProperty('--kbp-th', String(threshold))
+    }
+    setCompact((was) => (was ? y > threshold - 8 : y >= threshold))
   }, [])
+
+  const onListScroll = useCallback(() => {
+    if (!scrollFrame.current) scrollFrame.current = requestAnimationFrame(syncScroll)
+  }, [syncScroll])
+
+  useEffect(() => () => cancelAnimationFrame(scrollFrame.current), [])
+
+  // The list remounts after a subpage at the top; the profile's height changes with its role line
+  // and the column's width.
+  useLayoutEffect(() => {
+    if (isSubpage) return
+    syncScroll()
+    const idEl = idRef.current
+    if (!idEl) return
+    const observer = new ResizeObserver(() => syncScroll())
+    observer.observe(idEl)
+    return () => observer.disconnect()
+  }, [isSubpage, syncScroll])
 
   const handleViewChange = (next: BotPanelView) => {
     setBotPanelView(bot.id, next)
@@ -332,7 +389,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
       setSpaceFolder(null)
     }
     if (scrollRef.current) scrollRef.current.scrollTop = 0
-    setScrolled(false)
+    syncScroll()
   }
 
   const openSettings = () => {
@@ -563,7 +620,9 @@ export const BotProfileColumn = memo(function BotProfileColumn({
         <div className="kbp-body">
           <BotSpacePreview
             bot={bot}
-            entry={previewFile}
+            entry={previewFile.entry}
+            root={previewFile.root}
+            sessionId={previewFile.sessionId}
             currentFolder={spaceFolder}
             onBack={() => setPreviewFile(null)}
           />
@@ -572,9 +631,10 @@ export const BotProfileColumn = memo(function BotProfileColumn({
       ) : (
         <div className="kbp-body" data-sheet={sheetOpen ? 'open' : 'closed'}>
           <div
+            ref={miniRef}
             className="kbp-mini"
-            data-shown={isScrolled ? '' : undefined}
-            aria-hidden={!isScrolled}
+            data-shown={compact ? '' : undefined}
+            aria-hidden={!compact}
           >
             <BotAvatar
               avatar={bot.avatar}
@@ -588,7 +648,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
           </div>
 
           <div className="kbp-main-area">
-            <div ref={scrollRef} className="kbp-scroll-main" onScroll={syncScrolled}>
+            <div ref={scrollRef} className="kbp-scroll-main" onScroll={onListScroll}>
               <div ref={idRef} className="kbp-id">
                 <BotAvatar
                   avatar={bot.avatar}
@@ -606,7 +666,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                 {roleLine && <div className="kbp-id__role">{roleLine}</div>}
               </div>
 
-              <div className={cn('kbp-seg', isScrolled && 'kbp-seg--sticky')}>
+              <div ref={segRef} className="kbp-seg">
                 <SegmentedControl
                   variant="tray"
                   size="lg"
@@ -656,14 +716,18 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                     actions={actions}
                   />
                 ) : view === 'memory' ? (
-                  <BotMemorySection bot={bot} proposals={proposals ?? []} />
+                  <BotMemorySection
+                    bot={bot}
+                    proposals={proposals ?? []}
+                    offlineHost={offlineHost}
+                  />
                 ) : (
                   <BotSpaceSection
                     bot={bot}
                     currentFolder={spaceFolder}
                     refreshKey={spaceRefreshSeq}
                     onOpenFolder={setSpaceFolder}
-                    onSelectFile={setPreviewFile}
+                    onSelectFile={(entry) => setPreviewFile({ entry })}
                   />
                 )}
               </div>
@@ -1075,7 +1139,7 @@ function minutesSince(from: number, now: number, t: T): string {
 }
 
 function levelLabel(request: BotRequest, t: T): string | null {
-  return request.level ? t(`grants.levels.${request.level}`) : null
+  return request.level ? t(`grants.levels.${effectiveBotRequestLevel(request)}`) : null
 }
 
 function ThanLastRun({

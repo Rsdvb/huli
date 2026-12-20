@@ -2,8 +2,7 @@ import { binChanged } from '@renderer/features/recycle-bin/events'
 import type { HostEvent } from '@shared/agent-host'
 import { followScreenshots } from '@renderer/features/session/composer/screenshots'
 import { hasValidAgentId, type AgentId } from '@shared/agents'
-import { botChats } from '@shared/bots'
-import { FrontSessionsTracker } from '@shared/front-sessions'
+import { FrontBotTracker, FrontSessionsTracker } from '@shared/front-sessions'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import {
   closeUnlistedPanes,
@@ -51,6 +50,9 @@ import {
 } from '@renderer/lib/page-visibility'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
+import { toast } from '@renderer/components/ui/toast'
+import { identityOf } from '@renderer/features/account/model'
+import { i18n } from '@renderer/lib/i18n'
 import { receiveAgentNetwork } from '@renderer/stores/agent-network'
 import { receiveWebReader } from '@renderer/stores/web-reader'
 import { initConfigSync } from '@renderer/stores/config-sync'
@@ -141,7 +143,13 @@ import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
 import { sessionFolder } from '@renderer/lib/session-folder'
-import { botsHostClosed, botsHostOpened, followBotHosts, useBotsStore } from '@renderer/stores/bots'
+import {
+  botsHostClosed,
+  botsHostOpened,
+  followBotHosts,
+  resolveShownBotChatSession,
+  useBotsStore,
+} from '@renderer/stores/bots'
 import { routinesHostClosed, routinesHostOpened, useRoutinesStore } from '@renderer/stores/routines'
 import { useIdleReleaseStore } from '@renderer/stores/idle-release'
 import { useProtocolBridgeStore } from '@renderer/stores/protocol-bridge'
@@ -524,9 +532,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
         void useMarketplaceStore.getState().loadSkillTerminal()
       break
     case 'market.mcpCheckChanged':
-      useMarketplaceStore.setState((state) => ({
-        mcpChecks: { ...state.mcpChecks, [event.serverId]: event.check },
-      }))
+      useMarketplaceStore.getState().mcpCheckChanged(event.serverId, event.check)
       break
     case 'market.mcpToolsChanged':
       useMarketplaceStore.getState().mcpToolsChanged(event.serverId, event.changes)
@@ -555,7 +561,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
 let routinesWaiting = false
 
 /** Huli: routines are read only while their feature is on, or once it is (Settings > Features). */
-function loadRoutines(): Promise<void> | undefined {
+function loadRoutines(): Promise<unknown> | undefined {
   if (entryShown('page.routines')) return useRoutinesStore.getState().load()
   if (routinesWaiting) return
   routinesWaiting = true
@@ -745,15 +751,11 @@ function finishLaunch(): void {
 }
 
 const frontSessions = new FrontSessionsTracker()
-let shownBot: string | null | undefined = undefined
-/** The chat session told last as the shown Bot's, null being its main chat. */
-let shownBotChat: string | null = null
-/** The host told last which of its Bots is shown, null being this computer. */
-let shownBotHost: string | null = null
-// 主窗口处于隐藏、最小化或应用隐藏态时页面仍保活，但不上报前台查看的会话，直到恢复可见。
+const frontBot = new FrontBotTracker()
+// Keep main-window hidden state so minimized/hidden windows do not report foreground sessions.
 let windowHidden = false
 
-/** 同步主窗口的隐藏/恢复可见状态，刷新当前前台会话上报。 */
+/** Syncs main-window hidden/visible state and refreshes foreground session reporting. */
 export function setWindowHidden(hidden: boolean): void {
   if (windowHidden === hidden) return
   windowHidden = hidden
@@ -766,12 +768,7 @@ function visibleFrontSessionIds(): string[] {
   const activeBotId = shownBotId(state)
   const botsState = useBotsStore.getState()
   const activeBot = activeBotId ? botsState.byId[activeBotId] : undefined
-  const shownChat = activeBot
-    ? botChats(activeBot).find(
-        (chat) => !chat.archived && chat.id === botsState.chatShown?.[activeBot.id],
-      )
-    : undefined
-  const botMainSessionId = (shownChat ? shownChat.sessionId : activeBot?.mainSessionId) ?? null
+  const botMainSessionId = resolveShownBotChatSession(activeBot, botsState.chatShown)
   const layoutShown = shownLayoutSessions(state)
   return botMainSessionId && !layoutShown.includes(botMainSessionId)
     ? [...layoutShown, botMainSessionId]
@@ -788,15 +785,10 @@ function showFront(again = false): void {
   const activeBotId = windowHidden ? null : shownBotId(state)
   const botsState = useBotsStore.getState()
   const activeBot = activeBotId ? botsState.byId[activeBotId] : undefined
-  // The Bot's page shows one of its chats, the main one unless another was picked.
-  const shownChat = activeBot
-    ? botChats(activeBot).find(
-        (chat) => !chat.archived && chat.id === botsState.chatShown?.[activeBot.id],
-      )
-    : undefined
-  const botMainSessionId = (shownChat ? shownChat.sessionId : activeBot?.mainSessionId) ?? null
+  // The Bot's page shows one of its chats, matching BotWorkbench's open-chat fallback.
+  const botMainSessionId = resolveShownBotChatSession(activeBot, botsState.chatShown)
   const botHome =
-    activeBotId === null ? shownBotHost : (botsState.homes?.[activeBotId] ?? botHost(activeBotId))
+    activeBotId === null ? null : (botsState.homes?.[activeBotId] ?? botHost(activeBotId))
   if (
     activeBotId !== null &&
     botMainSessionId !== null &&
@@ -848,40 +840,27 @@ function showFront(again = false): void {
     },
   })
   const botUnreadWhileShown = activeBotId !== null && activeBot?.unread === true
-  if (
-    activeBotId !== shownBot ||
-    botHome !== shownBotHost ||
-    botMainSessionId !== shownBotChat ||
-    botUnreadWhileShown ||
-    shownChatUnread ||
-    again
-  ) {
-    shownBot = activeBotId
-    shownBotChat = botMainSessionId
-    if (activeBotId !== null) {
-      botsState.clearUnreadLocal(activeBotId)
-    }
-    // 同步乐观清除当前已打开 Bot 对话会话的本地未读态，避免往返主机期间蓝点闪烁或残留。
-    if (activeBotId !== null && botMainSessionId !== null) {
-      clearPendingSummaryUnread(botMainSessionId)
-      const currentSummary = useSessionsStore.getState().byId[botMainSessionId]
-      if (currentSummary?.attention === 'unread') {
-        useSessionsStore.getState().upsert({ ...currentSummary, attention: 'none' })
+  frontBot.sync({
+    hostId: botHome,
+    botId: activeBotId,
+    chatSessionId: botMainSessionId,
+    unread: botUnreadWhileShown || shownChatUnread,
+    force: again,
+    send: (targetHost, params) => hostAt(targetHost, 'bots.show', params),
+    onClearUnread: () => {
+      if (activeBotId !== null) {
+        botsState.clearUnreadLocal(activeBotId)
       }
-    }
-    // The Bot's home host hears it is shown; the one that showed another hears none is now.
-    if (botHome !== shownBotHost) {
-      void hostAt(shownBotHost, 'bots.show', { botId: null }).catch(() => {})
-    }
-    shownBotHost = botHome
-    void hostAt(
-      botHome,
-      'bots.show',
-      activeBotId !== null && botMainSessionId !== null
-        ? { botId: activeBotId, chatSessionId: botMainSessionId }
-        : { botId: activeBotId },
-    ).catch(() => {})
-  }
+      // 同步乐观清除当前已打开 Bot 对话会话的本地未读态，避免往返主机期间蓝点闪烁或残留。
+      if (activeBotId !== null && botMainSessionId !== null) {
+        clearPendingSummaryUnread(botMainSessionId)
+        const currentSummary = useSessionsStore.getState().byId[botMainSessionId]
+        if (currentSummary?.attention === 'unread') {
+          useSessionsStore.getState().upsert({ ...currentSummary, attention: 'none' })
+        }
+      }
+    },
+  })
 }
 
 function remoteHostNamesKey(hosts: readonly HostStatus[] | null): string {
@@ -932,7 +911,10 @@ export function bootstrap(): Promise<unknown> {
       clearHostPluginProjectAdds(null)
       return
     }
-    if (!wasDisconnected) return
+    if (!wasDisconnected) {
+      showFront()
+      return
+    }
     wasDisconnected = false
     hostBrowserTabsOpened(null)
     // A host that stopped before it recorded the removal runs it now; one that did does nothing.
@@ -968,6 +950,7 @@ export function bootstrap(): Promise<unknown> {
     const prevBot = prev.byId[activeBotId]
     if (
       nextBot?.mainSessionId !== prevBot?.mainSessionId ||
+      nextBot?.defaultChatId !== prevBot?.defaultChatId ||
       nextBot?.chats !== prevBot?.chats ||
       state.chatShown?.[activeBotId] !== prev.chatShown?.[activeBotId] ||
       state.homes?.[activeBotId] !== prev.homes?.[activeBotId] ||
@@ -981,8 +964,20 @@ export function bootstrap(): Promise<unknown> {
     clearArtifactViewerState(hidden)
   })
   let seenAccountId: string | null | undefined = undefined
+  let seenAccountState: string | null = null
   useAccountStore.subscribe((state) => {
     if (state.status === null) return
+    const prevState = seenAccountState
+    seenAccountState = state.status.state
+    if (prevState === 'signing-in' && state.status.state === 'signed-in') {
+      const hidden = useSettingsStore.getState().settings.privacy.hideAccount
+      const displayName = hidden ? '•'.repeat(8) : identityOf(state.status).name
+      if (displayName) {
+        toast(i18n.t('sidebar:account.signedInToast', { name: displayName }), undefined, {
+          tone: 'success',
+        })
+      }
+    }
     const next = state.status.state === 'signed-in' ? state.status.account.id : null
     if (seenAccountId === undefined) {
       seenAccountId = next

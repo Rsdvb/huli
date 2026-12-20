@@ -5,6 +5,7 @@ import type { DiscoveredTarget } from '@shared/remote/desktop-control'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import { countHostWorkingSessions } from '@shared/bots'
 import {
+  resolveRemoteHostTargetProjects,
   resolveToolAgentStatus,
   type HostBridgeAnswer,
   type HostBridgeCall,
@@ -152,6 +153,7 @@ export async function listBridgeTargets(params: {
           load: null,
         }
       }
+      const startedAt = Date.now()
       const [projRes, agentRes, sessRes] = await settleWithinTimeout(
         [
           () => callHost(host.id, 'projects.list', undefined) as Promise<Project[]>,
@@ -176,12 +178,18 @@ export async function listBridgeTargets(params: {
           load: null,
         }
       }
-      const projects =
+      const rawProjects =
         projRes.status === 'fulfilled' && Array.isArray(projRes.value)
-          ? projRes.value
-              .filter((project) => !project.missing && !project.archivedAt)
-              .map((project) => ({ path: project.path, name: project.name }))
+          ? projRes.value.filter((project) => !project.missing && !project.archivedAt)
           : []
+      const remainingTimeoutMs = Math.max(0, perHostTimeoutMs - (Date.now() - startedAt))
+      const projects = await resolveRemoteHostTargetProjects({
+        hostId: host.id,
+        platform: host.platform,
+        projects: rawProjects,
+        callHost,
+        timeoutMs: remainingTimeoutMs,
+      })
       const agents: HostTargetAgent[] =
         agentRes.status === 'fulfilled' && Array.isArray(agentRes.value)
           ? agentRes.value.flatMap((agent) => {

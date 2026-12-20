@@ -98,12 +98,23 @@ describe('host-admin-cloud', () => {
       const afterOn = await admin.answer(DEVICE_ID, 'settings.get', undefined)
       expect('result' in afterOn && (afterOn.result as HostSettingsPart).cloud).toEqual({
         enabled: true,
+        marketplaceCatalog: false,
       })
 
       settings.update({ cloud: { enabled: false } })
       const afterOff = await admin.answer(DEVICE_ID, 'settings.get', undefined)
       expect('result' in afterOff && (afterOff.result as HostSettingsPart).cloud).toEqual({
         enabled: false,
+        marketplaceCatalog: false,
+      })
+
+      settings.update({ cloud: { marketplaceCatalog: true } })
+      const afterCatalogOn = await admin.answer(DEVICE_ID, 'settings.get', undefined)
+      expect(
+        'result' in afterCatalogOn && (afterCatalogOn.result as HostSettingsPart).cloud,
+      ).toEqual({
+        enabled: false,
+        marketplaceCatalog: true,
       })
     })
 
@@ -117,7 +128,10 @@ describe('host-admin-cloud', () => {
       expect(events[0]?.deviceId).toBeNull()
       expect(events[0]?.event.type).toBe('settings.changed')
       if (events[0]?.event.type === 'settings.changed') {
-        expect(events[0].event.settings.cloud).toEqual({ enabled: false })
+        expect(events[0].event.settings.cloud).toEqual({
+          enabled: false,
+          marketplaceCatalog: false,
+        })
       }
 
       // Re-notifying with the same state does not emit a duplicate broadcast.
@@ -127,7 +141,10 @@ describe('host-admin-cloud', () => {
       settings.update({ cloud: { enabled: true } })
       expect(events).toHaveLength(2)
       if (events[1]?.event.type === 'settings.changed') {
-        expect(events[1].event.settings.cloud).toEqual({ enabled: true })
+        expect(events[1].event.settings.cloud).toEqual({
+          enabled: true,
+          marketplaceCatalog: false,
+        })
       }
     })
 
@@ -148,6 +165,12 @@ describe('host-admin-cloud', () => {
       })
       expect(settings.get().cloud.enabled).toBe(DEFAULT_SETTINGS.cloud.enabled)
 
+      const catalogPatch = await admin.answer(DEVICE_ID, 'settings.update', {
+        patch: { cloud: { marketplaceCatalog: true } },
+      })
+      expect(catalogPatch).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(settings.get().cloud.marketplaceCatalog).toBe(false)
+
       const mixed = await admin.answer(DEVICE_ID, 'settings.update', {
         patch: { git: { backgroundFetch: true }, cloud: { enabled: flipped } },
       })
@@ -164,6 +187,7 @@ describe('host-admin-cloud', () => {
       const answer = await admin.answer(DEVICE_ID, 'settings.get', undefined)
       expect('result' in answer && (answer.result as HostSettingsPart).cloud).toEqual({
         enabled: true,
+        marketplaceCatalog: false,
       })
 
       // Toggling the unused file key on a cloudAlwaysOn host does not flip what devices read.
@@ -1263,7 +1287,23 @@ describe('host-admin-remote', () => {
       }
       const scan = vi.fn(async () => scanResult)
       const clean = vi.fn(async () => cleanResult)
-      const { admin } = createAdmin(settings, {}, { storage: { scan, clean } })
+      const pruneResult = {
+        prunedAt: 1_700_000_002_000,
+        retentionDays: 14,
+        prunedSessionIds: ['bw-old'],
+        prunedThreadCount: 2,
+        reclaimedPages: 4,
+        beforeThreadsBytes: 1024,
+        afterThreadsBytes: 512,
+        freedBytes: 512,
+        scan: { ...scanResult, protectedBytes: 512, totalBytes: 1536 },
+      }
+      const pruneArchivedBotWork = vi.fn(async () => pruneResult)
+      const { admin } = createAdmin(
+        settings,
+        {},
+        { storage: { scan, clean, pruneArchivedBotWork } },
+      )
 
       const scanned = await admin.answer(CALLER_ID, 'storage.scan', undefined)
       expect(scanned).toEqual({ result: scanResult })
@@ -1287,6 +1327,28 @@ describe('host-admin-remote', () => {
       }
       expect(clean).toHaveBeenCalledTimes(1)
 
+      expect(await admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork', undefined)).toEqual({
+        result: pruneResult,
+      })
+      expect(pruneArchivedBotWork).toHaveBeenLastCalledWith(undefined)
+      expect(
+        await admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork', { retentionDays: 30 }),
+      ).toEqual({ result: pruneResult })
+      expect(pruneArchivedBotWork).toHaveBeenLastCalledWith({ retentionDays: 30 })
+      for (const bad of [
+        { retentionDays: 0 },
+        { retentionDays: -1 },
+        { retentionDays: 366 },
+        { retentionDays: 14.5 },
+        { retentionDays: '14' },
+        'bad',
+      ]) {
+        expect(await admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork', bad)).toMatchObject({
+          error: { code: 'invalid_params' },
+        })
+      }
+      expect(pruneArchivedBotWork).toHaveBeenCalledTimes(2)
+
       const withoutStorage = createAdmin(settings, {}, { storage: null })
       expect(await withoutStorage.admin.answer(CALLER_ID, 'storage.scan', undefined)).toMatchObject(
         {
@@ -1297,6 +1359,9 @@ describe('host-admin-remote', () => {
         await withoutStorage.admin.answer(CALLER_ID, 'storage.clean', {
           categories: ['rotatedLogs'],
         }),
+      ).toMatchObject({ error: { code: 'unavailable' } })
+      expect(
+        await withoutStorage.admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork', undefined),
       ).toMatchObject({ error: { code: 'unavailable' } })
     })
 
@@ -1666,6 +1731,37 @@ describe('host-admin-remote', () => {
       expect(malformed).toMatchObject({ error: { code: 'invalid_params' } })
     })
 
+    it('returns unavailable when SSH secret writes fail against a read-only SshSecretsStore', async () => {
+      const settings = await SettingsStore.load(dir)
+      const secretsPath = sshSecretsFile(dir)
+      await writeFile(
+        secretsPath,
+        JSON.stringify({ version: 2, encrypted: true, plainText: false, payload: 'eA==' }),
+      )
+      const secrets = await SshSecretsStore.load({
+        file: secretsPath,
+        cipher: null,
+        changed: () => {},
+        log: createLogger('host-admin-ssh-ro'),
+      })
+      const sshVault = await SshVault.load({
+        file: sshVaultFile(dir),
+        secrets,
+        changed: () => {},
+        log: createLogger('host-admin-ssh-vault-ro'),
+      })
+      const { admin } = createAdmin(settings, {}, { sshVault })
+
+      const res = await admin.answer(CALLER_ID, 'sshVault.upsertCredential', {
+        input: {
+          name: 'ops-pw',
+          authType: 'managed_password',
+          password: 'secret-value',
+        },
+      })
+      expect(res).toMatchObject({ error: { code: 'unavailable' } })
+    })
+
     it('returns invalid_params instead of internal error for invalid marketplace.setAgentEnv params', async () => {
       const settings = await SettingsStore.load(dir)
       const setAgentEnv = vi.fn(async () => {})
@@ -1794,6 +1890,18 @@ describe('host-admin-remote', () => {
       expect(startRemoteDownload).toHaveBeenCalledWith(
         expect.objectContaining({ kind: 'remote', deviceId: OTHER_ID }),
       )
+    })
+
+    it('rejects setting a binary path for retired harness harn (#7461)', async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin } = createAdmin(settings)
+
+      const rejected = await admin.answer(CALLER_ID, 'settings.setAgentBinary', {
+        harnessId: 'harn',
+        path: '/usr/local/bin/harn',
+      })
+      expect(rejected).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(settings.get().agents.harn).toBeUndefined()
     })
   })
 })

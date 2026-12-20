@@ -3,6 +3,7 @@
 // removing them, per-theme sources, plugin themes, and sync reads/writes.
 
 import { createHash, randomUUID } from 'node:crypto'
+import { constants as fsConstants } from 'node:fs'
 import {
   lstat,
   mkdir,
@@ -34,12 +35,14 @@ import { PLUGIN_THEMES_VERSION, pluginOfTheme, type PluginThemeEntry } from '@sh
 import { PLUGIN_ID } from '@shared/plugins'
 import type { HostThemes } from '@shared/remote/host-admin'
 import {
+  collectThemeCssSvgFilterRefs,
   normalizePackageAssetPath,
   safeThemePackagePath,
   validateThemeCss,
   type ThemeAssetKind,
 } from '@shared/theme-css'
 import {
+  inspectSvgAsset,
   validateThemeAssetBytes,
   validateThemePackage,
   type ThemePackageFile,
@@ -195,21 +198,124 @@ export async function zipThemePackageFiles(files: readonly ThemePackageFile[]): 
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
 }
 
-/** The file's bytes, or null when it holds more than `max`. */
-async function readCapped(path: string, max: number): Promise<Buffer | null> {
-  const handle = await open(path, 'r')
-  try {
-    const buffer = Buffer.alloc(max + 1)
-    let length = 0
-    while (length < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length)
+const READ_CAPPED_CHUNK_BYTES = 64 * 1024
+const THEME_SCAN_PARALLEL = 4
+const O_NOFOLLOW_FLAG =
+  process.platform !== 'win32' && typeof fsConstants.O_NOFOLLOW === 'number'
+    ? fsConstants.O_NOFOLLOW
+    : 0
+
+export interface CappedReadHandle {
+  stat(): Promise<{ isFile(): boolean; size: number }>
+  read(
+    buffer: Uint8Array,
+    offset: number,
+    length: number,
+    position: number,
+  ): Promise<{ bytesRead: number }>
+}
+
+/**
+ * Reads up to `max` bytes from an open file handle without over-allocating or retaining a larger
+ * backing `ArrayBuffer`. Returns `null` when the file holds more than `max` bytes.
+ */
+export async function readCappedHandle(
+  handle: CappedReadHandle,
+  max: number,
+): Promise<Buffer | null> {
+  if (!Number.isFinite(max) || max < 0) return null
+  const limit = Math.floor(max)
+  const info = await handle.stat()
+  if (!info.isFile()) {
+    throw Object.assign(new Error('Not a regular file'), { code: 'EINVAL' })
+  }
+  if (!Number.isSafeInteger(info.size) || info.size < 0 || info.size > limit) return null
+
+  const expected = info.size
+  let initial: Buffer | null = null
+  let length = 0
+  if (expected > 0) {
+    initial = Buffer.alloc(expected)
+    while (length < expected) {
+      const { bytesRead } = await handle.read(initial, length, expected - length, length)
       if (bytesRead === 0) break
       length += bytesRead
     }
-    return length > max ? null : buffer.subarray(0, length)
+    if (length < expected) {
+      if (length === 0) return Buffer.alloc(0)
+      // File shrank since stat(); copy into an exact-sized Buffer so excess memory is released.
+      const compact = Buffer.alloc(length)
+      initial.copy(compact, 0, 0, length)
+      return compact
+    }
+  }
+
+  // Probe 1 byte past the stat'd EOF to detect files that grew during the read.
+  const probe = Buffer.alloc(1)
+  const { bytesRead: extra } = await handle.read(probe, 0, 1, length)
+  if (extra === 0) {
+    return initial ?? Buffer.alloc(0)
+  }
+
+  let total = length + extra
+  if (total > limit) return null
+
+  // File grew while still within `limit`: finish reading in bounded chunks.
+  const chunks: Buffer[] = []
+  if (initial) chunks.push(initial)
+  chunks.push(probe)
+  while (total <= limit) {
+    const toRead = Math.min(READ_CAPPED_CHUNK_BYTES, limit + 1 - total)
+    const chunk = Buffer.alloc(toRead)
+    let chunkLen = 0
+    while (chunkLen < toRead) {
+      const { bytesRead } = await handle.read(chunk, chunkLen, toRead - chunkLen, total)
+      if (bytesRead === 0) break
+      chunkLen += bytesRead
+      total += bytesRead
+      if (total > limit) return null
+    }
+    if (chunkLen === 0) break
+    chunks.push(chunkLen === toRead ? chunk : chunk.subarray(0, chunkLen))
+    if (chunkLen < toRead) break
+  }
+
+  const out = Buffer.alloc(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    chunk.copy(out, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}
+
+/** The file's bytes, or null when it holds more than `max`. */
+export async function readCapped(path: string, max: number): Promise<Buffer | null> {
+  if (!Number.isFinite(max) || max < 0) return null
+  const handle = await open(path, fsConstants.O_RDONLY | O_NOFOLLOW_FLAG)
+  try {
+    return await readCappedHandle(handle, max)
   } finally {
     await handle.close()
   }
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let next = 0
+  const run = async (): Promise<void> => {
+    while (next < items.length) {
+      const index = next++
+      results[index] = await worker(items[index]!, index)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
+  return results
 }
 
 function classifyAssetKind(relativePath: string): ThemeAssetKind | null {
@@ -780,27 +886,38 @@ export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
   }
 
   const list = [...candidates.entries()]
-  const results = await Promise.all(
-    list.map(([, item]) =>
-      item.kind === 'package'
-        ? readThemePackageFolder(item.fullPath)
-        : readSingleJsonTheme(item.fullPath),
-    ),
+  const summaries = await mapWithConcurrency(
+    list,
+    THEME_SCAN_PARALLEL,
+    async ([id, item]): Promise<
+      { ok: true; installed: InstalledTheme } | { ok: false; failure: ThemeLoadFailure }
+    > => {
+      const result =
+        item.kind === 'package'
+          ? await readThemePackageFolder(item.fullPath)
+          : await readSingleJsonTheme(item.fullPath)
+      if (result.ok) {
+        // Drop `result.payload` immediately so scanning many themes does not retain every
+        // package's file buffers in memory until the whole folder finishes.
+        return { ok: true, installed: toInstalled(id, result) }
+      }
+      const failure: ThemeLoadFailure =
+        result.error.code === 'unreadable'
+          ? { code: 'unreadable' }
+          : { code: 'invalid', error: result.error }
+      return { ok: false, failure }
+    },
   )
   list.forEach(([id, item], i) => {
     layouts.set(id, item.kind)
-    const result = results[i]!
-    if (result.ok) {
+    const summary = summaries[i]!
+    if (summary.ok) {
       if (item.kind === 'package') packageRoots.set(id, item.fullPath)
-      folder.installed.push(toInstalled(id, result))
+      folder.installed.push(summary.installed)
       return
     }
-    const failure: ThemeLoadFailure =
-      result.error.code === 'unreadable'
-        ? { code: 'unreadable' }
-        : { code: 'invalid', error: result.error }
-    folder.failed.set(id, failure)
-    log.warn(`Skipped themes/${item.label}: ${describeFailure(failure)}`)
+    folder.failed.set(id, summary.failure)
+    log.warn(`Skipped themes/${item.label}: ${describeFailure(summary.failure)}`)
   })
   folder.installed.sort(
     (a, b) => a.theme.name.localeCompare(b.theme.name) || a.id.localeCompare(b.id),
@@ -836,9 +953,45 @@ function safeTweakAssetFileName(rawName: string): string {
   return `${cleanStem || 'asset'}-${suffix}${ext}`
 }
 
+async function loadSvgFilterIds(
+  cssText: string,
+  availableAssets: ReadonlyMap<string, ThemeAssetKind>,
+  readSvgBytes: (assetPath: string) => Promise<Uint8Array | null>,
+  options: { requireAllBaseAssets?: boolean } = {},
+): Promise<Map<string, ReadonlySet<string>> | undefined> {
+  let refs
+  try {
+    refs = collectThemeCssSvgFilterRefs(cssText)
+  } catch {
+    return undefined
+  }
+  if (refs.length === 0) return undefined
+  if (
+    options.requireAllBaseAssets === false &&
+    refs.some((ref) => !isThemeTweakAssetPath(ref.asset))
+  ) {
+    return undefined
+  }
+  const uniqueAssets = [...new Set(refs.map((ref) => ref.asset))]
+  const filterIds = new Map<string, ReadonlySet<string>>()
+  await Promise.all(
+    uniqueAssets.map(async (assetPath) => {
+      if (availableAssets.get(assetPath) !== 'svg') return
+      const bytes = await readSvgBytes(assetPath)
+      if (!bytes || bytes.byteLength > THEME_ASSET_MAX_BYTES.svg) return
+      const inspected = inspectSvgAsset(assetPath, bytes, { availableAssets })
+      if (inspected.ok && inspected.info.filterIds.size > 0) {
+        filterIds.set(assetPath, inspected.info.filterIds)
+      }
+    }),
+  )
+  return filterIds
+}
+
 async function readThemeTweakEntry(
   dir: string,
   baseTheme?: InstalledTheme | null,
+  baseRoot?: string | null,
 ): Promise<LoadedThemeTweak | null> {
   try {
     const info = await lstat(dir)
@@ -854,6 +1007,7 @@ async function readThemeTweakEntry(
     css: null,
   }
   const assets = new Map<string, ThemeAssetKind>()
+  const tweakSvgBytes = new Map<string, Uint8Array>()
 
   const walk = async (currentDir: string, prefix: string, depth: number): Promise<boolean> => {
     if (depth > MAX_FOLDER_DEPTH) return false
@@ -906,6 +1060,7 @@ async function readThemeTweakEntry(
         totalBytes += bytes.byteLength
         fileCount += 1
         assets.set(relative, checked.kind)
+        if (checked.kind === 'svg') tweakSvgBytes.set(relative, bytes)
         continue
       }
       return false
@@ -932,12 +1087,31 @@ async function readThemeTweakEntry(
 
   const rawCss = textFiles.css
   const manifestSource = textFiles.tweakJson ?? `${JSON.stringify(emptyThemeTweak())}\n`
+  const svgFilterIds =
+    rawCss && rawCss.trim().length > 0
+      ? await loadSvgFilterIds(
+          rawCss,
+          availableAssets,
+          async (assetPath) => {
+            if (isThemeTweakAssetPath(assetPath)) return tweakSvgBytes.get(assetPath) ?? null
+            if (!baseRoot) return null
+            const resolved = await resolveSafeFileInRoot(baseRoot, assetPath)
+            if (!resolved) return null
+            return readCapped(resolved, THEME_ASSET_MAX_BYTES.svg).catch(() => null)
+          },
+          { requireAllBaseAssets: baseTheme === null || Boolean(baseRoot) },
+        )
+      : undefined
   const validateOpts =
     baseTheme !== undefined
       ? { baseTheme: baseTheme?.theme ?? null, availableAssets }
       : { tweakAssets: assets }
 
-  const validatedWithCss = validateThemeTweak(manifestSource, { ...validateOpts, cssText: rawCss })
+  const validatedWithCss = validateThemeTweak(manifestSource, {
+    ...validateOpts,
+    cssText: rawCss,
+    ...(svgFilterIds !== undefined ? { svgFilterIds } : {}),
+  })
   if (validatedWithCss.ok) {
     const cleanCss = rawCss && rawCss.trim().length > 0 ? rawCss : null
     if (isEmptyThemeTweak(validatedWithCss.tweak) && cleanCss === null && assets.size === 0) {
@@ -976,6 +1150,7 @@ async function readThemeTweakEntry(
 export async function readThemeTweaksFolder(
   tweaksDir: string,
   baseLookup?: (id: string) => InstalledTheme | null,
+  baseRootLookup?: (id: string) => string | null,
 ): Promise<ThemeTweaksFolder> {
   const map: ThemeTweaksFolder = new Map()
   let entries
@@ -998,13 +1173,12 @@ export async function readThemeTweaksFolder(
     dirs.push({ id: entry.name, fullPath: join(tweaksDir, entry.name) })
   }
 
-  const results = await Promise.all(
-    dirs.map(({ id, fullPath }) => {
-      if (id === BUILTIN_THEME_ID) return readThemeTweakEntry(fullPath, null)
-      const base = baseLookup ? baseLookup(id) : undefined
-      return readThemeTweakEntry(fullPath, base ?? undefined)
-    }),
-  )
+  const results = await mapWithConcurrency(dirs, THEME_SCAN_PARALLEL, ({ id, fullPath }) => {
+    if (id === BUILTIN_THEME_ID) return readThemeTweakEntry(fullPath, null, null)
+    const base = baseLookup ? baseLookup(id) : undefined
+    const baseRoot = baseRootLookup ? baseRootLookup(id) : undefined
+    return readThemeTweakEntry(fullPath, base ?? undefined, baseRoot)
+  })
   dirs.forEach(({ id }, i) => {
     const loaded = results[i]
     if (loaded) map.set(id, loaded)
@@ -1071,28 +1245,39 @@ export async function readPluginThemes(
   const entries = pluginThemeEntries(read.value, platform)
   const isPackageEntry = (file: string): boolean =>
     basename(file) === 'theme.json' && basename(dirname(file)) !== 'themes'
-  const results = await Promise.all(
-    entries.map((entry) =>
-      isPackageEntry(entry.file)
-        ? readThemePackageFolder(dirname(entry.file))
-        : readSingleJsonTheme(entry.file),
-    ),
+  const summaries = await mapWithConcurrency(
+    entries,
+    THEME_SCAN_PARALLEL,
+    async (
+      entry,
+    ): Promise<
+      { ok: true; installed: InstalledTheme } | { ok: false; failure: ThemeLoadFailure }
+    > => {
+      const result = isPackageEntry(entry.file)
+        ? await readThemePackageFolder(dirname(entry.file))
+        : await readSingleJsonTheme(entry.file)
+      const plugin = { id: entry.pluginId, title: entry.plugin }
+      if (result.ok) {
+        return { ok: true, installed: { ...toInstalled(entry.id, result), plugin } }
+      }
+      const failure: ThemeLoadFailure =
+        result.error.code === 'unreadable'
+          ? { code: 'unreadable' }
+          : { code: 'invalid', error: result.error }
+      return { ok: false, failure }
+    },
   )
   entries.forEach((entry, i) => {
-    const result = results[i]!
+    const summary = summaries[i]!
     const plugin = { id: entry.pluginId, title: entry.plugin }
-    if (result.ok) {
+    if (summary.ok) {
       if (isPackageEntry(entry.file)) packageRoots.set(entry.id, dirname(entry.file))
-      folder.installed.push({ ...toInstalled(entry.id, result), plugin })
+      folder.installed.push(summary.installed)
       return
     }
-    const failure: ThemeLoadFailure =
-      result.error.code === 'unreadable'
-        ? { code: 'unreadable' }
-        : { code: 'invalid', error: result.error }
-    folder.failed.set(entry.id, failure)
-    failedPlugins.push({ id: entry.id, plugin, failure })
-    log.warn(`Skipped the plugin theme ${entry.id}: ${describeFailure(failure)}`)
+    folder.failed.set(entry.id, summary.failure)
+    failedPlugins.push({ id: entry.id, plugin, failure: summary.failure })
+    log.warn(`Skipped the plugin theme ${entry.id}: ${describeFailure(summary.failure)}`)
   })
   folder.installed.sort(
     (a, b) => a.theme.name.localeCompare(b.theme.name) || a.id.localeCompare(b.id),
@@ -1475,7 +1660,15 @@ export class ThemeStore {
         const kind = classifyAssetKind(asset)
         if (kind) assetsMap.set(asset, kind)
       }
-      const checked = validateThemeCss(cssText, assetsMap, { file: 'theme.css' })
+      const svgFilterIds = await loadSvgFilterIds(cssText, assetsMap, async (assetPath) => {
+        const resolved = await resolveSafeFileInRoot(root, assetPath)
+        if (!resolved) return null
+        return readCapped(resolved, THEME_ASSET_MAX_BYTES.svg).catch(() => null)
+      })
+      const checked = validateThemeCss(cssText, assetsMap, {
+        file: 'theme.css',
+        ...(svgFilterIds !== undefined ? { svgFilterIds } : {}),
+      })
       return checked.ok ? cssText : null
     } catch {
       return null
@@ -1493,7 +1686,16 @@ export class ThemeStore {
       const data = await readCapped(cssPath, THEME_ASSET_MAX_BYTES.css)
       if (!data) return ''
       const cssText = UTF8.decode(data)
-      const checked = validateThemeCss(cssText, this.availableAssetsMap(id), { file: 'theme.css' })
+      const assetsMap = this.availableAssetsMap(id)
+      const svgFilterIds = await loadSvgFilterIds(cssText, assetsMap, async (assetPath) => {
+        const resolved = await this.resolvePackageAssetPath(id, assetPath)
+        if (!resolved) return null
+        return readCapped(resolved, THEME_ASSET_MAX_BYTES.svg).catch(() => null)
+      })
+      const checked = validateThemeCss(cssText, assetsMap, {
+        file: 'theme.css',
+        ...(svgFilterIds !== undefined ? { svgFilterIds } : {}),
+      })
       return checked.ok ? cssText : ''
     } catch {
       return ''
@@ -1593,7 +1795,9 @@ export class ThemeStore {
       folder.installed.find((item) => item.id === id) ??
       plugin.installed.find((item) => item.id === id) ??
       null
-    const tweaks = await readThemeTweaksFolder(this.tweaksDir, baseLookup)
+    const baseRootLookup = (id: string): string | null =>
+      folder.packageRoots?.get(id) ?? plugin.packageRoots?.get(id) ?? null
+    const tweaks = await readThemeTweaksFolder(this.tweaksDir, baseLookup, baseRootLookup)
     this.folder = folder
     this.plugin = plugin
     this.tweaks = tweaks
@@ -1987,11 +2191,19 @@ export class ThemeStore {
           entry.input.cssText === undefined ? effectiveCss : (entry.input.cssText ?? null)
         const normalizedCss = nextCss && nextCss.trim().length > 0 ? nextCss : null
 
+        const svgFilterIds = normalizedCss
+          ? await loadSvgFilterIds(normalizedCss, availableAssets, async (assetPath) => {
+              const resolved = await this.resolvePackageAssetPath(id, assetPath)
+              if (!resolved) return null
+              return readCapped(resolved, THEME_ASSET_MAX_BYTES.svg).catch(() => null)
+            })
+          : undefined
         const checked = validateThemeTweak(entry.input.tweak, {
           file: 'tweak.json',
           baseTheme: baseInstalled?.theme ?? null,
           availableAssets,
           cssText: normalizedCss,
+          ...(svgFilterIds !== undefined ? { svgFilterIds } : {}),
         })
         if (!checked.ok) {
           entry.resolve(checked)
@@ -2040,7 +2252,7 @@ export class ThemeStore {
         } else {
           await rm(cssFilePath, { force: true }).catch(() => {})
         }
-        const reloaded = await readThemeTweakEntry(dir, baseInstalled)
+        const reloaded = await readThemeTweakEntry(dir, baseInstalled, this.packageRootOf(id))
         if (reloaded) this.tweaks.set(id, reloaded)
         else this.tweaks.delete(id)
       }
@@ -2109,7 +2321,7 @@ export class ThemeStore {
         )
       }
       const baseInstalled = id === BUILTIN_THEME_ID ? null : (this.shown(id) ?? null)
-      const reloaded = await readThemeTweakEntry(dir, baseInstalled)
+      const reloaded = await readThemeTweakEntry(dir, baseInstalled, this.packageRootOf(id))
       if (reloaded) this.tweaks.set(id, reloaded)
       this.publish()
       return { status: 'added', asset: assetPath, state: this.state() }
@@ -2131,7 +2343,7 @@ export class ThemeStore {
         await rm(resolved, { force: true })
       }
       const baseInstalled = id === BUILTIN_THEME_ID ? null : (this.shown(id) ?? null)
-      const reloaded = await readThemeTweakEntry(dir, baseInstalled)
+      const reloaded = await readThemeTweakEntry(dir, baseInstalled, this.packageRootOf(id))
       if (
         reloaded &&
         (!isEmptyThemeTweak(reloaded.tweak) ||
@@ -2296,11 +2508,30 @@ export class ThemeStore {
     }
     const normalizedCss =
       typeof item.cssText === 'string' && item.cssText.trim().length > 0 ? item.cssText : null
+    const syncedAssetBytes = new Map<string, Buffer>(
+      checkedAssets.map((asset) => [asset.path, asset.data]),
+    )
+    const baseRoot = item.themeId === BUILTIN_THEME_ID ? null : this.packageRootOf(item.themeId)
+    const svgFilterIds = normalizedCss
+      ? await loadSvgFilterIds(
+          normalizedCss,
+          availableAssets ?? tweakAssetsMap,
+          async (assetPath) => {
+            if (isThemeTweakAssetPath(assetPath)) return syncedAssetBytes.get(assetPath) ?? null
+            if (!baseRoot) return null
+            const resolved = await resolveSafeFileInRoot(baseRoot, assetPath)
+            if (!resolved) return null
+            return readCapped(resolved, THEME_ASSET_MAX_BYTES.svg).catch(() => null)
+          },
+          { requireAllBaseAssets: enforceExactAssets },
+        )
+      : undefined
     const checked = validateThemeTweak(item.tweak, {
       file: 'tweak.json',
       baseTheme: baseInstalled?.theme ?? null,
       ...(availableAssets ? { availableAssets } : { tweakAssets: tweakAssetsMap }),
       cssText: normalizedCss,
+      ...(svgFilterIds !== undefined ? { svgFilterIds } : {}),
     })
     if (!checked.ok) return { applied: false, reason: checked.error.code }
 
@@ -2343,7 +2574,7 @@ export class ThemeStore {
         await rm(staging, { recursive: true, force: true }).catch(() => {})
         throw error
       }
-      const reloaded = await readThemeTweakEntry(targetDir, baseInstalled)
+      const reloaded = await readThemeTweakEntry(targetDir, baseInstalled, baseRoot)
       if (reloaded) this.tweaks.set(item.themeId, reloaded)
       else this.tweaks.delete(item.themeId)
     })

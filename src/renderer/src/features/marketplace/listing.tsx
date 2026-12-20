@@ -16,7 +16,10 @@ import {
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { formatCatalogPublisher } from '@shared/marketplace-discover'
+import { cleanItemCopy } from '@shared/marketplace-item'
 import { specInputs, specRuns, type MarketServer, type McpSpec } from '@shared/marketplace'
+import { thingKey } from '@shared/marketplace-computers'
 import { backTo } from '@renderer/app/history'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -25,6 +28,7 @@ import { SettingSwitch } from '@renderer/features/settings/controls'
 import { mediumAgo } from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
 import { scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
+import { COMMUNITY_PUBLISHING } from '@renderer/stores/marketplace'
 import {
   openMarketplace,
   openSession,
@@ -37,17 +41,25 @@ import { CommunityListingPage, CommunityPreviewPage } from './community'
 import { AgentsDialog, KeysDialog, UninstallDialog } from './dialogs'
 import { useConnectFlow, useConnectionText, useInstalling, useMatchedServer } from './hooks'
 import { McpInstallDialog } from './install-dialogs'
-import { backLabelForTab, mcpNeedsFromSpec, mcpRunsSummary } from './item-page-model'
+import { DiscoverEntryItem } from './discover-views'
+import {
+  backLabelForTab,
+  mcpExamplePrompts,
+  mcpNeedsFromSpec,
+  mcpRunsSummary,
+  mcpSignInFactText,
+} from './item-page-model'
 import {
   BeforeYouInstallBox,
   ItemFactsStrip,
   ItemHero,
-  ItemHostsSection,
   PublisherBox,
+  SingleColumnMoreSection,
+  TryAskingSection,
   WorksWithValue,
 } from './item-page-parts'
-import { McpDiscoverCard } from './market-card'
 import { runBatchHostInstall, useMarketplaceScopeInfo, useMultiHostMcpStatus } from './multi-host'
+import { ComputerRail } from './computer-rail'
 import { MultiHostInstallAction } from './multi-host-ui'
 import { requestQuickAgents } from './quick-agents'
 import {
@@ -68,9 +80,16 @@ import { FromPlugin } from './plugin-ui'
 import { PluginHome } from './plugin-home'
 import { usePluginItemOff, usePluginOfListing } from './plugin-hooks'
 import { isPluginItem } from './plugin-model'
+import { PublishReviewPage } from './publish-review'
 import { PublishedListingPage } from './published-listing'
 import { PublisherPage } from './publisher-page'
-import { KETTU_ITEM, previewIdOf, publishedIdOf, publisherHandleOf } from './published-keys'
+import {
+  KETTU_ITEM,
+  previewIdOf,
+  publishIdOf,
+  publishedIdOf,
+  publisherHandleOf,
+} from './published-keys'
 import { SkillListing } from './skills'
 import { ThemeHome } from './theme-home'
 import { useListingWorkflow } from './workflow-actions'
@@ -78,9 +97,9 @@ import { WorkflowListing } from './workflow-listing'
 import { serverSubject } from './tile-art'
 import { ItemTile } from './tiles'
 
-/** Who publishes it: the catalog's maker, the user for a server added by hand, else unknown. */
+/** Who publishes it: the catalog's maker (formatted cleanly), the user for a manual server, else null. */
 function publisherOf(listing: Listing): string | null {
-  if (listing.publisher) return listing.publisher
+  if (listing.publisher) return formatCatalogPublisher(listing.publisher)
   return listing.source === 'manual' ? i18n.t('marketplace:listing.addedByYou') : null
 }
 
@@ -126,14 +145,18 @@ export function ListingPage({
   const ref = parseItem(item)
   const back = () => leave(tab, subtab)
   if (item === KETTU_ITEM) return <BuiltinServerPage tab={tab} back={back} />
-  const publishedId = publishedIdOf(item)
-  if (publishedId) return <PublishedListingPage id={publishedId} back={back} />
-  const previewId = previewIdOf(item)
-  if (previewId) return <CommunityPreviewPage id={previewId} tab={tab} />
+  if (COMMUNITY_PUBLISHING) {
+    const publishedId = publishedIdOf(item)
+    if (publishedId) return <PublishedListingPage id={publishedId} back={back} />
+    const publishId = publishIdOf(item)
+    if (publishId) return <PublishReviewPage id={publishId} back={back} />
+    const previewId = previewIdOf(item)
+    if (previewId) return <CommunityPreviewPage id={previewId} tab={tab} />
+  }
   const pubHandle = publisherHandleOf(item)
   if (pubHandle) return <PublisherPage handle={pubHandle} tab={tab} back={back} />
   const nativeId = parseNativePluginItemKey(item)
-  if (nativeId) return <NativePluginHome id={nativeId} back={back} />
+  if (nativeId) return <NativePluginHome id={nativeId} tab={tab} back={back} />
   if (ref?.kind === 'plugin') {
     return from ? (
       <PluginHome
@@ -187,9 +210,10 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
   const busy = useInstalling(id)
   const showMultiHost = isMultiHost && Boolean(entry)
   const multi = useMultiHostMcpStatus(id, entry?.spec, showMultiHost)
-  const [dialogTarget, setDialogTarget] = useState<{ open: boolean; hostId?: string | null }>({
-    open: false,
-  })
+  const [dialogTarget, setDialogTarget] = useState<{
+    open: boolean
+    hostIds: (string | null)[]
+  }>({ open: false, hostIds: [] })
   const backLabel = backLabelForTab(tab, t)
 
   if (!listing) {
@@ -203,7 +227,7 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
   const isInstalled = Boolean(server && !installing?.fresh)
   if (isInstalled && server && !showMultiHost) {
     return (
-      <ListingFrame back={back} label={backLabel} rise>
+      <ListingFrame back={back} label={backLabel} crumb={listing.title} rise>
         <McpInstalledPage server={server} listing={listing} back={back} />
       </ListingFrame>
     )
@@ -215,24 +239,44 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
   const publisherName = publisherOf(listing) ?? t('listing.registry')
   const facts = [
     { label: t('listing.facts.worksWith'), value: <WorksWithValue /> },
-    { label: t('redesign.item.runs'), value: mcpRunsSummary(listing.spec, t) },
+    { label: t('redesign.item.runs'), value: mcpRunsSummary(listing.spec, t, publisherName) },
+    {
+      label: t('itemPage.facts.signIn'),
+      value: mcpSignInFactText(listing.spec, listing.title, t, showMultiHost),
+    },
     ...(listing.version
       ? [
           {
             label: t('listing.facts.version'),
-            value: <span className="mx-mono">{listing.version}</span>,
+            value: listing.version,
           },
         ]
       : []),
     ...(!Number.isNaN(updated)
-      ? [{ label: t('listing.facts.updated'), value: mediumAgo(updated) }]
+      ? [
+          {
+            label: t('listing.facts.updated'),
+            value: (() => {
+              const label = mediumAgo(updated)
+              return label ? label.charAt(0).toUpperCase() + label.slice(1) : label
+            })(),
+          },
+        ]
       : []),
   ]
+  const prompts = mcpExamplePrompts(listing.id, listing.title, t)
+  const aboutText = cleanItemCopy(listing.description)
+  const sectionLabel = related.sectionId
+    ? t(`sections.${related.sectionId as 'development'}`).toLowerCase()
+    : null
+  const moreHeading = sectionLabel
+    ? t('itemPage.moreFor', { category: sectionLabel })
+    : t('itemPage.moreLikeThis')
 
   const installOnHost = (targetHostId: string | null) => {
     if (!entry) return
     if (needsDialog) {
-      setDialogTarget({ open: true, hostId: targetHostId })
+      setDialogTarget({ open: true, hostIds: [targetHostId] })
       return
     }
     void installServer(
@@ -248,8 +292,27 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
 
   const installAllOnline = (hostIds: (string | null)[]) => {
     if (!entry) return
-    void runBatchHostInstall(listing.title, targetHosts, hostIds, (targetScope) =>
-      installServer(targetScope, entry, 'all', {}, { silentToast: true, silentError: true }),
+    if (needsDialog) {
+      setDialogTarget({ open: true, hostIds })
+      return
+    }
+    void runBatchHostInstall(
+      listing.title,
+      targetHosts,
+      hostIds,
+      (targetScope, _host, fail) =>
+        installServer(
+          targetScope,
+          entry,
+          'all',
+          {},
+          {
+            silentToast: true,
+            silentError: true,
+            onError: fail,
+          },
+        ),
+      { key: thingKey('mcp', entry.id), kind: 'mcp' },
     )
   }
 
@@ -266,7 +329,7 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
   ]
 
   return (
-    <ListingFrame back={back} label={backLabel} rise>
+    <ListingFrame back={back} label={backLabel} crumb={listing.title} rise>
       <ItemHero
         tile={<ItemTile subject={serverSubject(listing)} size="big" />}
         name={listing.title}
@@ -280,12 +343,10 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
               (showMultiHost ? (
                 <MultiHostInstallAction
                   itemName={listing.title}
-                  hosts={targetHosts}
                   summary={multi.summary}
                   busy={multi.busy}
                   size="md"
                   heroPrimary
-                  allowInstallAllOnline={!needsDialog}
                   onInstallHost={installOnHost}
                   onInstallAllOnline={installAllOnline}
                 />
@@ -318,70 +379,93 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
         }
       />
 
-      {showMultiHost && (
-        <ItemHostsSection
-          hosts={targetHosts}
-          isHostInstalled={multi.isHostInstalled}
-          isHostBusy={multi.isHostBusy}
-          onInstallHost={installOnHost}
-          onManageHost={(targetHostId) => {
-            const matchedId = multi.matchedIdForHost(targetHostId)
-            if (matchedId) {
-              openMarketplace({
-                item: keptItemKey('mcp', matchedId),
-                tab,
-                hostId: targetHostId,
-              })
-            }
-          }}
-        />
-      )}
-
       <ItemFactsStrip facts={facts} />
 
       <div className="mx-cols">
         <div className="mx-main">
-          {listing.description && (
-            <>
+          <TryAskingSection prompts={prompts} />
+
+          {aboutText && (
+            <section>
               <h2>{t('redesign.item.about')}</h2>
-              <p className="mx-prose">{listing.description}</p>
-            </>
+              <div className="mx-prose">
+                {aboutText.split(/\n{2,}/).map((paragraph, idx) => (
+                  <p key={idx}>{paragraph}</p>
+                ))}
+              </div>
+            </section>
           )}
-          <div style={{ marginTop: listing.description ? 24 : 0 }}>
-            <Runs spec={listing.spec} serverId={null} service={listing.title} />
-          </div>
+
+          {listing.source === 'manual' && (
+            <section>
+              <Runs spec={listing.spec} serverId={null} service={listing.title} />
+            </section>
+          )}
+
+          {related.items.length > 0 && (
+            <SingleColumnMoreSection heading={moreHeading}>
+              {related.items.map((item, idx) => (
+                <DiscoverEntryItem
+                  key={item.id}
+                  entry={{
+                    kind: 'mcp',
+                    key: `mcp:${item.id}`,
+                    title: item.title,
+                    subject: serverSubject(item),
+                    server: item,
+                  }}
+                  tab={tab}
+                  variant="row"
+                  first={idx === 0}
+                />
+              ))}
+            </SingleColumnMoreSection>
+          )}
         </div>
 
         <aside className="mx-side">
-          <BeforeYouInstallBox items={mcpNeedsFromSpec(listing.spec, listing.title, t)} />
+          {showMultiHost && (
+            <ComputerRail
+              itemKey={thingKey('mcp', listing.id)}
+              facts={{}}
+              installedKey={(hostId) => {
+                const matched = multi.matchedIdForHost(hostId)
+                return matched ? thingKey('mcp', matched) : null
+              }}
+              isBusy={multi.isHostBusy}
+              onInstall={installOnHost}
+              onManage={(hostId) => {
+                const matched = multi.matchedIdForHost(hostId)
+                if (matched) {
+                  openMarketplace({ item: keptItemKey('mcp', matched), tab, hostId })
+                }
+              }}
+            />
+          )}
+          <BeforeYouInstallBox
+            items={mcpNeedsFromSpec(listing.spec, listing.title, t, showMultiHost)}
+          />
           <PublisherBox
             name={publisherName}
             verified={listing.official}
-            subtitle={listing.source === 'registry' ? listing.id : null}
+            avatar={<ItemTile subject={serverSubject(listing)} />}
+            subtitle={
+              listing.official
+                ? t('itemPage.verifiedPublisher')
+                : listing.source === 'registry'
+                  ? listing.id
+                  : null
+            }
             website={listing.website}
             repository={listing.repository}
           />
         </aside>
       </div>
 
-      {related.items.length > 0 && (
-        <section className="mx-sec">
-          <div className="mx-sec__head">
-            <h2>{t('redesign.item.oftenInstalled')}</h2>
-          </div>
-          <div className="mx-grid">
-            {related.items.map((item) => (
-              <McpDiscoverCard key={item.id} server={item} tab={tab} />
-            ))}
-          </div>
-        </section>
-      )}
-
       {entry && needsDialog && (
         <McpInstallDialog
-          key={dialogTarget.hostId ?? 'local'}
           server={entry}
-          initialHostId={dialogTarget.hostId}
+          initialHostIds={dialogTarget.hostIds}
           open={dialogTarget.open}
           onOpenChange={(openNext) => setDialogTarget((prev) => ({ ...prev, open: openNext }))}
         />

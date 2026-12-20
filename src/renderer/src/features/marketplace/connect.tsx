@@ -126,7 +126,7 @@ function ConnectPanel({
               : t('connect.browserFallbackOnHost', { host: hostLabel })}
         </small>
         <div className="k-mkt-connect__actions">
-          {onHost && openedOnHost && (
+          {(!onHost || openedOnHost) && (
             <Button
               size="sm"
               variant="secondary"
@@ -153,14 +153,18 @@ function ConnectPanel({
           {userCode}
         </code>
         <div className="k-mkt-connect__actions">
-          <CopyButton text={userCode} label={t('connect.copyCode')} />
           <Button
             size="sm"
+            variant="primary"
             icon={<Icon icon={Link04Icon} size={14} />}
-            onClick={() => openPage(verificationUri)}
+            onClick={() => {
+              void navigator.clipboard.writeText(userCode).catch(() => {})
+              openPage(verificationUri)
+            }}
           >
-            {t('connect.openService', { service: name })}
+            {t('connect.stage.copyAndOpen', { service: name })}
           </Button>
+          <CopyButton text={userCode} label={t('connect.copyCode')} />
         </div>
         <span className="k-mkt-connect__wait">
           <span className="ui-as-spinner" aria-hidden />
@@ -275,11 +279,13 @@ export function ConnectButton({
   kept = null,
   big = false,
   label,
+  variant,
 }: {
   server: CatalogServer | MarketServer
   kept?: MarketServer | null
   big?: boolean
   label?: string
+  variant?: 'primary' | 'secondary'
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -301,7 +307,7 @@ export function ConnectButton({
       <>
         <Button
           size={big ? 'md' : 'sm'}
-          variant={big ? 'primary' : 'secondary'}
+          variant={variant ?? (big ? 'primary' : 'secondary')}
           onClick={() => setOpen(true)}
         >
           {busy ? t('row.connecting') : (label ?? t('row.connect'))}
@@ -324,7 +330,7 @@ export function ConnectButton({
       <ConnectPopover server={server} kept={kept} open={open} setOpen={setOpen}>
         <Button
           size={big ? 'md' : 'sm'}
-          variant={big ? 'primary' : 'secondary'}
+          variant={variant ?? (big ? 'primary' : 'secondary')}
           aria-label={t('row.action', { action: t('row.connect'), name: server.title })}
           aria-expanded={open}
           icon={busy ? <span className="ui-as-spinner" aria-hidden /> : undefined}

@@ -58,7 +58,10 @@ import {
 } from '@shared/config-sync'
 import { parseBotTakeoverFallback, parseTakeoverBotId } from './sync/ipc'
 import {
+  parseArchivedBotWorkRetentionDays,
   parseCleanableCategories,
+  type ArchivedBotWorkPruneOptions,
+  type ArchivedBotWorkPruneResult,
   type CleanableStorageCategoryId,
   type StorageCleanResult,
   type StorageScanResult,
@@ -88,6 +91,7 @@ import {
   type ThemeInstallResult,
   type ThemeMarketplaceInstallResult,
 } from '@shared/themes'
+import { isRetiredHarness } from '@shared/agents'
 import { isHarnessId } from '@shared/thread'
 import type {
   SshAuditQuery,
@@ -121,6 +125,7 @@ import { isExecutableFile } from './executable'
 import { t } from './i18n'
 import { createLogger } from './log'
 import { MarketKeysError } from './market-keys'
+import { SshSecretsError } from './ssh-secrets'
 import type { SettingsStore } from './settings'
 import { assertSafeScratchRootOnDisk, SettingsError } from './settings-schema'
 import {
@@ -356,6 +361,7 @@ export interface AdminDiagnostics {
 export interface AdminStorage {
   scan(): Promise<StorageScanResult>
   clean(categories: readonly CleanableStorageCategoryId[]): Promise<StorageCleanResult>
+  pruneArchivedBotWork?(options?: ArchivedBotWorkPruneOptions): Promise<ArchivedBotWorkPruneResult>
 }
 
 export interface HostAdminDeps {
@@ -496,6 +502,9 @@ export class HostAdmin {
       if (error instanceof MarketKeysError) {
         return { error: { code: error.code, message: error.message } }
       }
+      if (error instanceof SshSecretsError) {
+        return { error: { code: error.code, message: error.message } }
+      }
       return { error: { code: 'internal', message: (error as Error)?.message ?? String(error) } }
     }
   }
@@ -547,14 +556,25 @@ export class HostAdmin {
         }
       }
     }
+    const prevOnline = this.online
     this.online = onlineSet
-    const pendingConfirmation = this.deps.updates?.getStatus().confirmation
+    const updateStatus = this.deps.updates?.getStatus()
+    const pendingConfirmation = updateStatus?.confirmation
+    const updateOwner = pendingConfirmation?.initiator ?? updateStatus?.initiator ?? null
     if (
+      updateOwner?.kind === 'remote' &&
+      updateOwner.deviceId &&
+      !this.hasUpdatePermission(updateOwner.deviceId, status)
+    ) {
+      this.deps.updates?.revokeRemoteDevice?.(updateOwner.deviceId)
+    } else if (
       pendingConfirmation?.initiator.kind === 'remote' &&
       pendingConfirmation.initiator.deviceId &&
-      !this.hasUpdatePermission(pendingConfirmation.initiator.deviceId, status)
+      (!onlineSet.has(pendingConfirmation.initiator.deviceId) ||
+        prevOnline.has(pendingConfirmation.initiator.deviceId) !==
+          onlineSet.has(pendingConfirmation.initiator.deviceId))
     ) {
-      this.deps.updates?.revokeRemoteDevice?.(pendingConfirmation.initiator.deviceId)
+      void this.deps.updates?.refreshConfirmation?.()
     }
     const sent = JSON.stringify(status)
     if (sent === this.sentRemote) return
@@ -664,7 +684,7 @@ export class HostAdmin {
     // The file keeps the desktop app's default, which a host that always serves never reads.
     if (this.deps.remoteAlwaysOn) part.remote.enabled = true
     if (!this.deps.allowWebRemoteAdmin) part.remote.webRemoteAdmin = false
-    if (this.deps.cloudAlwaysOn) part.cloud = { enabled: true }
+    if (this.deps.cloudAlwaysOn) part.cloud = { enabled: true, marketplaceCatalog: false }
     if (!this.deps.computerStatus) delete part.computerUse
     if (this.deps.remoteDesktopSupported === false) delete part.remoteDesktop
     return part
@@ -841,7 +861,8 @@ export class HostAdmin {
       }
       case 'settings.setAgentBinary': {
         const { harnessId, path: file } = fields(params)
-        if (!isHarnessId(harnessId)) throw invalid(`Unknown harness "${String(harnessId)}"`)
+        if (!isHarnessId(harnessId) || isRetiredHarness(harnessId))
+          throw invalid(`Unknown harness "${String(harnessId)}"`)
         const program = await runnableProgram(typedPath(file, 'path', platform), platform)
         settings.setAgentBinary(harnessId, program)
         return this.hostPart()
@@ -1661,6 +1682,7 @@ export class HostAdmin {
         try {
           return await this.deps.sshVault.upsertCredential(input as SshCredentialUpsertInput)
         } catch (error) {
+          if (error instanceof SshSecretsError) throw error
           throw invalid(error instanceof Error ? error.message : String(error))
         }
       }
@@ -1847,6 +1869,23 @@ export class HostAdmin {
           throw invalid('categories must be a non-empty list of cleanable storage categories')
         }
         return this.deps.storage.clean(categories)
+      }
+      case 'storage.pruneArchivedBotWork': {
+        if (!this.deps.storage?.pruneArchivedBotWork) {
+          throw new AdminError('unavailable', t('hostAdmin.noStorage'))
+        }
+        let options: ArchivedBotWorkPruneOptions | undefined
+        if (params !== undefined) {
+          const obj = fields(params)
+          if (obj.retentionDays !== undefined) {
+            const days = parseArchivedBotWorkRetentionDays(obj.retentionDays)
+            if (days === null) {
+              throw invalid('retentionDays must be an integer between 1 and 365')
+            }
+            options = { retentionDays: days }
+          }
+        }
+        return this.deps.storage.pruneArchivedBotWork(options)
       }
     }
   }

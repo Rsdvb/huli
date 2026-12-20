@@ -313,6 +313,8 @@ const api: KettuApi = {
     getInfo: () => invoke('app:get-info'),
     defaultBrowser: () => invoke('app:default-browser'),
     caretBlink: () => invoke('app:caret-blink'),
+    dockIconStatus: () => invoke('app:dock-icon-status'),
+    bundleIconStatus: () => invoke('app:bundle-icon-status'),
     captureRect: (rect) => invoke('app:capture-rect', rect),
     respondQuit: (id, answer) => invoke('app:respond-quit', id, answer),
     onConfirmQuit: (listener) => {
@@ -490,6 +492,13 @@ const api: KettuApi = {
     stopForward: (id, port, sessionId) => invoke('hosts:stop-forward', id, port, sessionId),
     forwards: () => invoke('hosts:forwards'),
     onForwards: onHostForwards,
+    wslDistros: () => invoke('hosts:wsl-distros'),
+    addWsl: (distro, startup) => invoke('hosts:add-wsl', distro, startup ?? 'on_launch'),
+    updateWsl: (id) => invoke('hosts:update-wsl', id),
+    wakeWsl: (id) => invoke('hosts:wake-wsl', id),
+    disconnectWsl: (id) => invoke('hosts:disconnect-wsl', id),
+    setWslStartup: (id, startup) => invoke('hosts:set-wsl-startup', id, startup),
+    uninstallWsl: (id, data) => invoke('hosts:uninstall-wsl', id, data),
     onChanged: onHostsChanged,
     onPairing: onHostPairing,
     request: (hostId, method, params, options) =>
@@ -649,8 +658,8 @@ const api: KettuApi = {
   },
   shell: {
     showDataFolder: () => invoke('shell:show-data-folder'),
-    showItem: (path) => invoke('shell:show-item', path),
-    openFile: (path) => invoke('shell:open-file', path),
+    showItem: (path, withinRoot) => invoke('shell:show-item', path, withinRoot),
+    openFile: (path, withinRoot) => invoke('shell:open-file', path, withinRoot),
   },
   editors: {
     list: () => invoke('editors:list'),

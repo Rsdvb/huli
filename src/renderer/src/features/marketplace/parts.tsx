@@ -1,4 +1,4 @@
-// The parts every listing shares: its frame with Back, links, and its loading and missing states.
+// The parts every listing shares: its frame with Back/breadcrumb, links, and loading/missing states.
 
 import type { ReactNode } from 'react'
 import { ArrowLeft01Icon, LinkSquare02Icon } from '@hugeicons/core-free-icons'
@@ -9,6 +9,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useHostAway } from '@renderer/stores/window-host'
+import { MarketRailToggleButton } from './market-rail'
 
 /**
  * What the page shows of its host, greyed and out of reach while that host is offline, under the
@@ -28,22 +29,36 @@ export function MarketAway({ children }: { children: ReactNode }) {
   )
 }
 
-/** A listing's frame: the column, and Back to the directory, or to `label` when given. */
+/** A listing's frame: the column and breadcrumb (< Plugins / Telegram Bot), or a custom banner. */
 export function ListingFrame({
   back,
   label,
+  crumb,
+  onCrumb,
   rise,
   banner,
+  preserveLabel = false,
   children,
 }: {
   back: () => void
   label?: string
+  /** Optional item name segment shown after `/` in the breadcrumb (e.g. "Telegram Bot", "GitHub"). */
+  crumb?: string | null
+  /** Clicking the trailing segment when navigable. */
+  onCrumb?: () => void
   rise?: boolean
-  /** Shown in place of Back, with its own way out. */
+  /** Shown in place of the breadcrumb, with its own way out. */
   banner?: ReactNode
+  /** Keep explicit `label` even if a search query is active in the rail. */
+  preserveLabel?: boolean
   children: ReactNode
 }) {
   const { t } = useTranslation('marketplace')
+  const { useMarketplaceStore } = useHostScope()
+  const searching = useMarketplaceStore((s) => s.query.trim().length > 0)
+  const resolvedLabel =
+    searching && !preserveLabel ? t('rail.searchPlaceholder') : (label ?? t('listing.back'))
+
   return (
     <div
       className={
@@ -53,10 +68,29 @@ export function ListingFrame({
       }
     >
       {banner ?? (
-        <button type="button" className="mx-back" onClick={back}>
-          <Icon icon={ArrowLeft01Icon} size={14} />
-          {label ?? t('listing.back')}
-        </button>
+        <div className="mx-crumb-row">
+          <MarketRailToggleButton />
+          <nav className="mx-crumb" aria-label={t('listing.breadcrumb')}>
+            <button type="button" className="mx-crumb__btn mx-crumb__btn--back" onClick={back}>
+              <Icon icon={ArrowLeft01Icon} size={14} />
+              <span>{resolvedLabel}</span>
+            </button>
+            {crumb && (
+              <>
+                <span className="mx-crumb__sep" aria-hidden="true">
+                  /
+                </span>
+                {onCrumb ? (
+                  <button type="button" className="mx-crumb__btn" onClick={onCrumb}>
+                    {crumb}
+                  </button>
+                ) : (
+                  <span className="mx-crumb__label">{crumb}</span>
+                )}
+              </>
+            )}
+          </nav>
+        </div>
       )}
       <MarketAway>{children}</MarketAway>
     </div>

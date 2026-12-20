@@ -5,8 +5,8 @@
 // Ported from cc-switch, https://github.com/farion1231/cc-switch/blob/7da2553/src-tauri/src/services/session_usage.rs
 // Copyright (c) 2025 Jason Young. MIT License.
 
-import type { Dirent } from 'node:fs'
-import { readdir, stat } from 'node:fs/promises'
+import { existsSync, type Dirent } from 'node:fs'
+import { readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
@@ -225,10 +225,16 @@ function text(value: unknown): string | null {
 }
 
 /** cc-switch's choice among a message's lines: one with a stop_reason, then the most output. */
-function replaces(known: Message | undefined, stopped: boolean, output: number): boolean {
+function replaces(
+  known: Message | undefined,
+  stopped: boolean,
+  output: number,
+  cacheWrite1h: number,
+): boolean {
   if (!known) return true
   if (stopped !== known.stopped) return stopped
-  return output > known.row.output
+  if (output !== known.row.output) return output > known.row.output
+  return cacheWrite1h > known.row.cacheWrite1h
 }
 
 function readLine(
@@ -262,7 +268,8 @@ function readLine(
   const stopped = typeof message.stop_reason === 'string'
   const output = count(usage.output_tokens)
   const known = messages.get(id)
-  if (!replaces(known, stopped, output)) return
+  const cacheWrite1h = count(usage.cache_creation?.ephemeral_1h_input_tokens)
+  if (!replaces(known, stopped, output, cacheWrite1h)) return
   // The images as the message's first line found them, which its request carried.
   const images = known ? (known.row.images ?? 0) : main ? held.count : 0
   const imageBytes = known ? (known.row.imageBytes ?? 0) : main ? held.bytes : 0
@@ -283,7 +290,7 @@ function readLine(
       cacheRead: count(usage.cache_read_input_tokens),
       cacheWrite: count(usage.cache_creation_input_tokens),
       // Read apart only here; the total still includes it.
-      cacheWrite1h: count(usage.cache_creation?.ephemeral_1h_input_tokens),
+      cacheWrite1h,
       turn: 0,
       ...(images > 0 ? { images, imageBytes } : {}),
     },
@@ -328,20 +335,55 @@ export async function readLog(
   }
 }
 
+function resolveExtraClaudeRoot(raw: string, home: string, platform: Platform): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const resolved = p.resolve(home, trimmed)
+  if (p.basename(resolved) === 'projects') return resolved
+  const nested = p.join(resolved, 'projects')
+  return existsSync(nested) ? nested : resolved
+}
+
 export function createClaudeReader(agentId: AgentId = AGENT_ID): LogReader {
   return {
     agentId,
 
-    locations: (env, home, platform = process.platform) => [projectsFolder(env, home, platform)],
+    locations(env, home, platform = process.platform, extraPaths) {
+      const roots = [projectsFolder(env, home, platform)]
+      for (const extra of extraPaths ?? []) {
+        const resolved = resolveExtraClaudeRoot(extra, home, platform)
+        if (resolved && !roots.includes(resolved)) roots.push(resolved)
+      }
+      return roots
+    },
 
     forAgent: (id) => createClaudeReader(id),
 
     async scan(context) {
-      const files = await listLogs(
-        projectsFolder(context.env, context.home, context.platform),
-        context.log,
-      )
-      if (!files) return false
+      const roots = [projectsFolder(context.env, context.home, context.platform)]
+      for (const extra of context.extraPaths ?? []) {
+        const resolved = resolveExtraClaudeRoot(extra, context.home, context.platform)
+        if (resolved && !roots.includes(resolved)) roots.push(resolved)
+      }
+      let foundAny = false
+      const seenFiles = new Set<string>()
+      const files: string[] = []
+      const keyOf = (file: string): string =>
+        context.platform === 'win32' ? file.toLowerCase() : file
+      for (const root of roots) {
+        const listed = await listLogs(root, context.log)
+        if (!listed) continue
+        foundAny = true
+        for (const file of listed) {
+          const real = await realpath(file).catch(() => path.resolve(file))
+          const key = keyOf(real)
+          if (seenFiles.has(key)) continue
+          seenFiles.add(key)
+          files.push(file)
+        }
+      }
+      if (!foundAny) return false
       const pending = await changedLogs(files, context, agentId)
       context.plan(
         pending.length,

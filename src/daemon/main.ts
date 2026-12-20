@@ -37,7 +37,9 @@ import { nodeSystemReleaseForRun } from '../main/system-name'
 import { accountLine, login, logout, passwordLogin } from './account'
 import { demoCode, DemoFailure, demoRegister, demoReset, readLines } from './demo-cli'
 import { PasswordSignInError } from './password-sign-in'
+import { runAgentsCli } from './agents-cli'
 import { HELP, parseCommand, PROXY_HELP, type Command } from './args'
+import { isWslLinux, runLoopbackBridge } from './bridge'
 import {
   callControl,
   connectControl,
@@ -1022,7 +1024,10 @@ async function proxyCli(socket: string, data: string, command: ProxyCliCommand):
 }
 
 async function run(
-  command: Exclude<Command, { kind: 'help' | 'proxy-help' | 'version' | 'usage' | 'mcp' }>,
+  command: Exclude<
+    Command,
+    { kind: 'help' | 'proxy-help' | 'version' | 'usage' | 'mcp' | 'bridge' | 'agents' }
+  >,
 ) {
   const home = os.homedir()
   const cwd = process.cwd()
@@ -1062,8 +1067,10 @@ async function run(
       env: process.env,
       debug: command.debug,
     })
-    await new Promise<void>((resolve) => {
-      const stop = (): void => void daemon.stop().then(resolve)
+    await new Promise<void>((resolve, reject) => {
+      const stop = (): void => {
+        void daemon.stop().then(resolve, reject)
+      }
       process.on('SIGTERM', stop)
       process.on('SIGINT', stop)
       process.on('SIGHUP', stop)
@@ -1094,10 +1101,11 @@ async function run(
       )
     }
     await prepareDataFolder(installData)
+    const program = await realpath(process.execPath).catch(() => process.execPath)
     const script = await realpath(process.argv[1]!)
     const installed = await installService(
       service,
-      serviceCommand(process.execPath, script, process.env, SERVICE_ENV),
+      serviceCommand(program, script, process.env, SERVICE_ENV),
       installData,
     )
     const started = await until(async () => {
@@ -1119,6 +1127,16 @@ async function run(
     out(
       `Installed ${installed.file}\nThe daemon is running (pid ${started.pid}); its log: ${logs}\n`,
     )
+    if (process.platform === 'linux') {
+      const procVersion = await readFile('/proc/version', 'utf8').catch(() => undefined)
+      if (isWslLinux(process.platform, process.env, procVersion)) {
+        out(
+          'Note: WSL 2 may stop idle distributions once all Windows WSL terminals close. ' +
+            'Add this distribution in Kettu for Windows (Add computer › WSL) for automatic wake ' +
+            'and keepalive, or set vmIdleTimeout=-1 in %USERPROFILE%\\.wslconfig for standalone headless use.\n',
+        )
+      }
+    }
     if (installed.warning) {
       process.stderr.write(`kettu: ${installed.warning}\n`)
       return 1
@@ -1449,6 +1467,52 @@ async function main(argv: string[]): Promise<number> {
     return 2
   }
   if (command.kind === 'mcp') return mcpBridge(command.args)
+  if (command.kind === 'bridge') return runLoopbackBridge(command.port)
+  if (command.kind === 'agents') {
+    const stop = new AbortController()
+    const onSigint = (): void => stop.abort()
+    process.once('SIGINT', onSigint)
+    try {
+      return await runAgentsCli(command.args, {
+        signal: stop.signal,
+        ...(SUPPORTED.includes(process.platform)
+          ? {
+              toggleDaemonCliAgents: async (enabled: boolean) => {
+                const home = os.homedir()
+                const cwd = process.cwd()
+                const uid = process.getuid?.() ?? os.userInfo().uid
+                const daemonTarget = await resolveCliDaemonTarget({
+                  platform: process.platform,
+                  home,
+                  env: process.env,
+                  cwd,
+                  uid,
+                  probeControl: statusOf,
+                })
+                if (!daemonTarget.controlSocket) {
+                  throw new Failure(
+                    `The data folder's path is too long for a socket; set a shorter ${DATA_ENV}`,
+                  )
+                }
+                try {
+                  return await callControl(daemonTarget.controlSocket, 'agents.cli.set', {
+                    enabled,
+                  })
+                } catch (error) {
+                  if (error instanceof NotRunning) {
+                    throw new Failure(error.message, NOT_RUNNING)
+                  }
+                  if (error instanceof ControlError) throw new Failure(error.message)
+                  throw error
+                }
+              },
+            }
+          : {}),
+      })
+    } finally {
+      process.off('SIGINT', onSigint)
+    }
+  }
   if (!SUPPORTED.includes(process.platform)) {
     process.stderr.write('kettu: the daemon runs on macOS and Linux\n')
     return 1

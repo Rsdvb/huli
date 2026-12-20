@@ -100,7 +100,7 @@ import {
 } from './harness-section'
 import { ArchivedSection } from './archived-section'
 import { BinKeepDays, RecycleBinPage } from './recycle-bin-section'
-import { CloudSwitchRow, OtherConnections } from './cloud-section'
+import { CloudSwitchRow, MarketplaceCatalogRow, OtherConnections } from './cloud-section'
 import { useCloudOffHere } from './use-cloud-off-here'
 import { FontFamily, FontsCard } from './font-family'
 import { ConsentRow, ConsentsState } from './artifacts-section'
@@ -176,6 +176,7 @@ import {
   RunningSend,
   SendKey,
   ShellPicker,
+  SidebarActivityTime,
   SidebarAutoFollow,
   SidebarHover,
   SidebarQuickAllow,
@@ -205,6 +206,8 @@ import {
   TokenUnitChoice,
   UsageIndicatorsChoice,
 } from './usage-section'
+import { WebLockAutoLockRow, WebLockPasswordRow } from './web-lock-section'
+import { useWebLockStore } from '@renderer/stores/web-lock'
 
 // The sections of the Settings page as data, so search and the match counts read the same rows
 // the page draws.
@@ -246,6 +249,10 @@ export function useGeneralSection(): SectionDef {
   const cloud = group('cloud', t('general.groups.cloud'), {
     note: <GroupNote>{t('general.cloud.note')}</GroupNote>,
   })
+  const cloudOn = useSettingsStore((s) => s.settings.cloud.enabled)
+  const security = group('security', t('general.groups.security'))
+  const webLockAvailable = useWebLockStore((s) => s.available)
+  const webLockEnabled = useWebLockStore((s) => s.enabled)
   const loginItem = useLoginItemStatus()
   const agentHistory = useAgentHistoryRow()
   // Huli: 会话整理's rules, while Settings > Features has it on.
@@ -264,6 +271,26 @@ export function useGeneralSection(): SectionDef {
     description: t('pages.general'),
     icon: Settings02Icon,
     rows: [
+      ...(isWeb && webLockAvailable
+        ? ([
+            {
+              id: 'web-lock',
+              setting: 'general.web-lock',
+              group: security,
+              render: () => <WebLockPasswordRow />,
+            },
+            ...(webLockEnabled
+              ? ([
+                  {
+                    id: 'web-lock-timeout',
+                    setting: 'general.web-lock-timeout',
+                    group: security,
+                    render: () => <WebLockAutoLockRow />,
+                  },
+                ] satisfies RowDef[])
+              : []),
+          ] satisfies RowDef[])
+        : []),
       {
         id: 'language',
         setting: 'general.language',
@@ -415,6 +442,17 @@ export function useGeneralSection(): SectionDef {
         layout: 'custom',
         render: () => <CloudSwitchRow />,
       },
+      ...(!cloudOn
+        ? ([
+            {
+              id: 'marketplace-catalog',
+              setting: 'general.marketplace-catalog',
+              group: cloud,
+              layout: 'custom',
+              render: () => <MarketplaceCatalogRow />,
+            },
+          ] as const)
+        : []),
       {
         id: 'other-connections',
         setting: 'general.other-connections',
@@ -707,6 +745,12 @@ export function useAppearanceSection(): SectionDef {
         setting: 'appearance.sidebar-auto-follow',
         group: sidebar,
         render: () => <SidebarAutoFollow label={t('appearance.sidebarAutoFollow.name')} />,
+      },
+      {
+        id: 'sidebar-activity-time',
+        setting: 'appearance.sidebar-activity-time',
+        group: sidebar,
+        render: () => <SidebarActivityTime label={t('appearance.sidebarActivityTime.name')} />,
       },
       {
         id: 'close-side-panel-with-last-tab',

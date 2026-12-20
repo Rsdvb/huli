@@ -1,4 +1,4 @@
-import { isPointWithinSortableDropBounds } from '@shared/sidebar-sortable'
+import { isPointWithinSortableDropBounds, isSortableGroupLifted } from '@shared/sidebar-sortable'
 import {
   createContext,
   useContext,
@@ -162,7 +162,7 @@ export function SortableGroup({
 }) {
   const type = useContext(ListType)
   const data = useMemo(() => ({ chip }), [chip])
-  const { ref, handleRef, isDragging } = useSortable({
+  const { ref, handleRef, isDragging, isDropping } = useSortable({
     id,
     index,
     disabled,
@@ -172,12 +172,13 @@ export function SortableGroup({
     group: type,
     sensors: tabSensors,
   })
+  const lifted = isSortableGroupLifted({ isDragging, isDropping })
   return (
     <Tag
       ref={ref}
       aria-label={label}
       className={className ?? 'kettu-side-sortable'}
-      data-dragging={isDragging || undefined}
+      data-dragging={lifted || undefined}
     >
       {children(handleRef)}
     </Tag>

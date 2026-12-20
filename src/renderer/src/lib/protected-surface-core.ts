@@ -17,6 +17,8 @@ export type ProtectedSurfaceScope = 'plain' | 'thread' | 'settings' | 'device'
 export const PROTECTED_ROOT_CLASS = 'kettu-protected-root'
 export const PROTECTED_TOP_LAYER_CLASS = 'kettu-protected-top-layer'
 export const PROTECTED_SLOT_FRAME_CLASS = 'kettu-protected-slot-frame'
+// Marks an elevated surface's frame while it renders in its flow slot instead of the Top Layer.
+export const PROTECTED_DOCKED_ATTR = 'data-docked'
 
 // Only color mode and non-theme accessibility/layout flags cross into protected surfaces.
 export const PROTECTED_MIRRORED_ATTRS = [
@@ -371,6 +373,11 @@ export const PROTECTED_SURFACE_BASE_CSS = `
   will-change: transform;
 }
 
+.${PROTECTED_SLOT_FRAME_CLASS}[${PROTECTED_DOCKED_ATTR}] {
+  position: relative;
+  will-change: auto;
+}
+
 .${PROTECTED_SLOT_FRAME_CLASS} .k-notice {
   background-color: var(--bg-surface);
   background-image: linear-gradient(var(--frame), var(--frame));
@@ -529,6 +536,19 @@ export interface TopLayerEntrySpec<T = unknown> {
   tier: TopLayerTier
   /** Owning modal entry id when an inline surface or popover belongs inside a modal dialog. */
   ownerId?: string | null
+  /** Moves an already-active entry to the front of its tier (e.g. reopen or replacement request). */
+  bringToFront?: boolean
+}
+
+export function shouldBringModalToFront(
+  open: boolean,
+  wasOpen: boolean,
+  activationKey: string | number | null | undefined,
+  prevActivationKey: string | number | null | undefined,
+): boolean {
+  if (!open) return false
+  if (!wasOpen) return true
+  return activationKey != null && activationKey !== prevActivationKey
 }
 
 interface ActiveTopLayerEntry<T> {
@@ -682,7 +702,8 @@ export function createTopLayerCoordinator<T>(adapter: TopLayerAdapter<T>): TopLa
           existing.handle !== spec.handle ||
           existing.tier !== spec.tier ||
           existing.ownerId !== ownerId
-        if (changed) {
+        const promoted = Boolean(spec.bringToFront) && existing.order !== nextOrder - 1
+        if (changed || promoted) {
           if (existing.handle !== spec.handle && adapter.isOpen(existing.handle)) {
             adapter.hide(existing.handle)
           }
@@ -692,7 +713,7 @@ export function createTopLayerCoordinator<T>(adapter: TopLayerAdapter<T>): TopLa
           existing.order = nextOrder++
         }
         reconcile()
-        if (changed) notify()
+        if (changed || promoted) notify()
         return
       }
       entries.set(spec.id, {

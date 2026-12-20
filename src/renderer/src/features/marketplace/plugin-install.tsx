@@ -2,29 +2,36 @@
 // connects and what its script may do; the card of an update that asks for more; and the dialog
 // that adds a plugin from a GitHub address. Nothing is installed or run before the user agrees.
 
-import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
   AtIcon,
+  Cancel01Icon,
   CloudUploadIcon,
   GlobeIcon,
   InformationCircleIcon,
   LayoutLeftIcon,
   Link01Icon,
-  LockIcon,
   Message01Icon,
   Notification01Icon,
   PlugSocketIcon,
   Search01Icon,
   Settings01Icon,
   Shield01Icon,
+  ViewIcon,
   Wrench01Icon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import {
+  resolveComputerChoices,
+  shouldLandAfterPluginInstall,
+  type PluginInstallStay,
+} from '@shared/marketplace-computers'
+import {
+  sameConsent,
   settingTitle,
   type InstalledKettuPlugin,
   type PluginContents,
@@ -48,11 +55,28 @@ import {
 } from '@renderer/features/settings/settings-dialog'
 import { errorCode, errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
-import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
+import { scopeOfHost, useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { resolveHostLabel } from '@renderer/stores/hosts'
 import { toast } from '@renderer/components/ui/toast'
 import { setMarketplaceTab } from '@renderer/stores/view'
-import { applyHeldUpdate, declineHeldUpdate, discardPlan, installPlan } from './plugin-actions'
+import { useInstallFailures } from './computer-failures'
+import {
+  applyHeldUpdate,
+  declineHeldUpdate,
+  discardPlan,
+  inspectPlugin,
+  installPlan,
+} from './plugin-actions'
+import { pluginKeyOf } from './computer-things'
+import { usePickedComputers } from './computer-picks'
+import { SheetComputers } from './install-picker'
+import {
+  formatHostList,
+  showBatchInstallToast,
+  useComputerFacts,
+  useMarketplaceScopeInfo,
+  useMultiHostPluginStatus,
+} from './multi-host'
 import { landOnPlugin } from './plugin-landing'
 import { ConversionLines } from './plugin-conversion'
 import { MarketplacePick } from './plugin-directory'
@@ -82,7 +106,11 @@ export interface PluginInstall {
     source: PluginSource,
     options?: {
       scope?: HostScope
+      /** Other computers the one consent also covers; each reads the package again first. */
+      others?: readonly HostScope[]
       meta?: PluginMeta
+      /** Keeps the current page open instead of opening the plugin's page after installing. */
+      stay?: PluginInstallStay
       onInstalled?: (plugin: InstalledKettuPlugin) => void
       /** Huli: a plugin of the Plugins tab's directory, which the host reads as it says. */
       catalog?: CatalogPluginRef
@@ -103,26 +131,28 @@ export function Line({
   icon: IconSvgElement
   title: ReactNode
   note?: ReactNode
-  risk?: 'high'
+  risk?: 'high' | 'caution'
   tag?: ReactNode
   end?: ReactNode
 }) {
   return (
-    <div className="k-mkt-item k-plug-line" data-risk={risk}>
-      <Icon icon={icon} size={15} />
-      <span>
-        <b>
-          {title}
-          {tag}
-        </b>
-        {note && <small>{note}</small>}
+    <div className="mx-sheet-li" data-risk={risk}>
+      <span className="mx-sheet-li__ic" aria-hidden="true">
+        <Icon icon={icon} size={15} />
       </span>
+      <div>
+        <div className="mx-sheet-li__t">
+          <span>{title}</span>
+          {tag}
+        </div>
+        {note && <div className="mx-sheet-li__s">{note}</div>}
+      </div>
       {end && <span className="k-plug-line__end">{end}</span>}
     </div>
   )
 }
 
-/** A titled list of lines on the card's ground. */
+/** A titled list of lines on the sheet's soft panel. */
 export function Group({
   heading,
   icon,
@@ -133,34 +163,59 @@ export function Group({
   children: ReactNode
 }) {
   return (
-    <section className="k-plug-group">
-      <h3>
-        {icon && <Icon icon={icon} size={13} />}
-        {heading}
-      </h3>
-      <div className="k-mkt-list">{children}</div>
+    <section className="mx-sheet-sec">
+      <div className="mx-sheet-lbl">
+        <span>
+          {icon && <Icon icon={icon} size={13} />}
+          {heading}
+        </span>
+      </div>
+      <div className="mx-sheet-list">{children}</div>
     </section>
   )
 }
 
-/** A permission as the card lists it; the high ones in red with their tag. */
+/** A permission as the consent sheet lists it; caution and high risk carry inline risk labels. */
 export function PermissionLine({ row }: { row: PermissionRow }) {
   const { t } = useTranslation('marketplace')
   const high = row.risk === 'high'
+  const caution = row.risk === 'caution'
+  const icon = row.domain
+    ? GlobeIcon
+    : row.permission.includes('session') || row.permission.includes('read')
+      ? ViewIcon
+      : high
+        ? Shield01Icon
+        : InformationCircleIcon
   return (
     <Line
-      icon={row.domain ? GlobeIcon : high ? Shield01Icon : InformationCircleIcon}
-      risk={high ? 'high' : undefined}
+      icon={icon}
+      risk={high ? 'high' : caution ? 'caution' : undefined}
       title={
-        <>
-          {t(row.nameKey as 'plugin.permission.tools.name')}
-          {row.domain && <span className="k-plug-domain">{row.domain}</span>}
-        </>
+        row.domain
+          ? t('installSheet.plugin.connectDomainTitle', { domain: row.domain })
+          : t(row.nameKey as 'plugin.permission.tools.name')
       }
-      tag={high ? <span className="k-plug-high">{t('plugin.risk.high')}</span> : undefined}
-      note={t(row.descriptionKey as 'plugin.permission.tools.description', {
-        domain: row.domain ?? undefined,
-      })}
+      tag={
+        high ? (
+          <span className="mx-risk">
+            <Icon icon={Alert02Icon} size={12} />
+            <span>{t('plugin.risk.high')}</span>
+          </span>
+        ) : caution ? (
+          <span className="mx-risk" data-tone="warn">
+            <Icon icon={Alert02Icon} size={12} />
+            <span>{t('plugin.risk.caution')}</span>
+          </span>
+        ) : undefined
+      }
+      note={
+        row.domain
+          ? t('installSheet.plugin.connectDomainDetail')
+          : t(row.descriptionKey as 'plugin.permission.tools.description', {
+              domain: row.domain ?? undefined,
+            })
+      }
     />
   )
 }
@@ -331,7 +386,7 @@ function AddsLines({ contents }: { contents: PluginContents }) {
       />,
     )
   }
-  return lines.length > 0 ? <Group heading={t('plugin.holds.heading')}>{lines}</Group> : null
+  return lines.length > 0 ? <Group heading={t('installSheet.plugin.itAdds')}>{lines}</Group> : null
 }
 
 /** Where its MCP servers connect, or what they run. */
@@ -360,7 +415,7 @@ function ConnectsLines({ contents }: { contents: PluginContents }) {
 }
 
 /** The words the card's header gives under the plugin's name. */
-function useByline(plan: PluginPlan, meta: PluginMeta, remoteHost: string | null): string {
+function useByline(plan: PluginPlan, meta: PluginMeta, where: string | null): string {
   const { t } = useTranslation('marketplace')
   const { source, contents } = plan
   const from =
@@ -371,9 +426,10 @@ function useByline(plan: PluginPlan, meta: PluginMeta, remoteHost: string | null
         : t('plugin.install.fromFolder')
   return [
     from,
+    t('kind.plugin'),
     contents.version,
     source.kind === 'local' ? t('plugin.install.dev') : null,
-    remoteHost,
+    where,
   ]
     .filter(Boolean)
     .join(' · ')
@@ -384,12 +440,40 @@ function ConsentHeader({
   meta,
   title,
   line,
+  onClose,
 }: {
   contents: PluginContents
   meta: PluginMeta
   title: string
   line: string
+  onClose?: () => void
 }) {
+  const { t } = useTranslation('common')
+  if (onClose) {
+    return (
+      <header className="mx-sheet-head">
+        <ItemTile
+          subject={kettuPluginSubject({
+            name: contents.name,
+            official: meta.official,
+            icon: contents.icon,
+          })}
+        />
+        <div className="mx-sheet-head__text">
+          <h2 className="mx-sheet-head__title">{title}</h2>
+          {line && <p className="mx-sheet-head__sub">{line}</p>}
+        </div>
+        <button
+          type="button"
+          className="mx-sheet-head__close"
+          aria-label={t('actions.close')}
+          onClick={onClose}
+        >
+          <Icon icon={Cancel01Icon} size={16} />
+        </button>
+      </header>
+    )
+  }
   return (
     <SettingsDialogHeader
       title={
@@ -415,11 +499,20 @@ function ConsentHeader({
 export function PluginConsent({
   plan,
   meta,
+  others,
+  stay,
+  retry,
   onInstalled,
   onClose,
 }: {
   plan: PluginPlan
   meta: PluginMeta
+  /** Other computers the same consent covers; the card lists them to pick from. */
+  others?: readonly HostScope[]
+  /** Keeps the current page open instead of opening the plugin's page after installing. */
+  stay?: PluginInstallStay
+  /** Starts the install again on one computer, for a failure the card leaves behind. */
+  retry?: (scope: HostScope) => void
   onInstalled?: (plugin: InstalledKettuPlugin) => void
   onClose: () => void
 }) {
@@ -430,8 +523,33 @@ export function PluginConsent({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const done = useRef(false)
+  const stayRef = useRef(stay)
+  useEffect(() => {
+    stayRef.current = stay
+  }, [stay])
   const rows = permissionRows(contents.permissions)
-  const remoteHost = scope.hostId !== null ? resolveHostLabel(scope.hostId) : null
+  // Several computers: the card lists them, and installs on the ones picked.
+  const several = (others?.length ?? 0) > 0
+  const { isMultiHost } = useMarketplaceScopeInfo()
+  const computers = useComputerFacts()
+  const listingId = plan.source.kind === 'kettu' ? plan.source.id : null
+  const status = useMultiHostPluginStatus(listingId, several && isMultiHost)
+  const choices = resolveComputerChoices(computers, {}, new Set(status.summary.installedHostIds))
+  const { picked, toggle, pickAll, pickableCount } = usePickedComputers(
+    choices,
+    several ? [scope.hostId, ...(others ?? []).map((other) => other.hostId)] : undefined,
+  )
+  const targets: HostScope[] = several
+    ? computers
+        .filter((computer) => picked.has(computer.id))
+        .map((computer) => scopeOfHost(computer.id))
+    : [scope]
+  const remoteHost =
+    several && targets.length > 0
+      ? formatHostList(targets.map((target) => resolveHostLabel(target.hostId)))
+      : scope.hostId !== null
+        ? resolveHostLabel(scope.hostId)
+        : null
   const byline = useByline(plan, meta, remoteHost)
 
   const close = () => {
@@ -439,20 +557,76 @@ export function PluginConsent({
     if (!done.current) discardPlan(scope, plan.token)
     onClose()
   }
+  // One consent for every computer picked: each reads the package again, and installs it only
+  // when it asks for exactly what was shown.
+  const installOnPicked = async () => {
+    const key = pluginKeyOf(plan.source)
+    const results = await Promise.all(
+      targets.map(async (target) => {
+        const hostName = resolveHostLabel(target.hostId)
+        try {
+          if (target.hostId === scope.hostId) {
+            await installPlan(target, plan)
+          } else {
+            const other = await inspectPlugin(target, plan.source)
+            if (other.blocked || !sameConsent(plan, other)) {
+              discardPlan(target, other.token)
+              throw new Error(other.blocked ?? t('computers.sheet.packageChanged'))
+            }
+            await installPlan(target, other)
+          }
+          useInstallFailures.getState().clear(target.hostId, key)
+          return { hostId: target.hostId, hostName, ok: true }
+        } catch (e) {
+          const reason = errorMessage(e)
+          useInstallFailures.getState().record({
+            hostId: target.hostId,
+            key,
+            kind: 'plugins',
+            name,
+            meta: '',
+            reason,
+            at: Date.now(),
+            retry: () => retry?.(target),
+          })
+          return { hostId: target.hostId, hostName, ok: false, error: reason }
+        }
+      }),
+    )
+    if (!targets.some((target) => target.hostId === scope.hostId)) discardPlan(scope, plan.token)
+    if (results.every((result) => !result.ok)) {
+      setError(results.find((result) => result.error)?.error ?? '')
+      return
+    }
+    done.current = true
+    onClose()
+    showBatchInstallToast(name, results)
+  }
   const install = async () => {
+    if (several && targets.length === 0) {
+      setError(t('computers.sheet.pickOne'))
+      return
+    }
     setBusy(true)
     setError(null)
     try {
+      if (several && !(targets.length === 1 && targets[0]?.hostId === scope.hostId)) {
+        await installOnPicked()
+        return
+      }
       const plugin = await installPlan(scope, plan)
       done.current = true
+      const land = shouldLandAfterPluginInstall(stayRef.current)
       onInstalled?.(plugin)
       onClose()
       if (remoteHost) {
         toast(t('multiHost.toast.pluginInstalledOn', { name, host: remoteHost }), undefined, {
           tone: 'success',
         })
+      } else if (!land) {
+        toast(t('plugin.toast.installed', { name }), undefined, { tone: 'success' })
       }
-      landOnPlugin(plugin, scope.hostId)
+      if (land) landOnPlugin(plugin, scope.hostId)
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -468,7 +642,7 @@ export function PluginConsent({
         if (!open && !busy) close()
       }}
     >
-      <SettingsDialogContent>
+      <SettingsDialogContent className="mx-sheet-dialog">
         <ConsentHeader
           contents={contents}
           meta={meta}
@@ -476,13 +650,29 @@ export function PluginConsent({
             name,
           })}
           line={byline}
+          onClose={() => !busy && close()}
         />
-        <SettingsDialogBody className="k-plug-body">
+        <div className="mx-sheet-body">
+          {several && (
+            <SheetComputers
+              computers={computers}
+              choices={choices}
+              picked={picked}
+              pickableCount={pickableCount}
+              onToggle={toggle}
+              onPickAll={pickAll}
+            />
+          )}
           {plan.blocked && (
-            <p className="k-plug-problem" role="alert" data-selectable="">
-              <Icon icon={Alert02Icon} size={14} />
-              {plan.blocked}
-            </p>
+            <div className="mx-errbox" role="alert">
+              <span className="mx-errbox__ic" aria-hidden="true">
+                <Icon icon={Alert02Icon} size={16} />
+              </span>
+              <div className="mx-errbox__body">
+                <b>{t('installSheet.plugin.blockedTitle', { name })}</b>
+                <p data-selectable="">{plan.blocked}</p>
+              </div>
+            </div>
           )}
           <AddsLines contents={contents} />
           {plan.skipped?.map((skill) => (
@@ -494,7 +684,7 @@ export function PluginConsent({
           <ConnectsLines contents={contents} />
           {plan.conversion && <ConversionLines conversion={plan.conversion} />}
           {contents.script && (
-            <Group heading={t('plugin.script.heading')} icon={SCRIPT_ICON}>
+            <Group heading={t('installSheet.plugin.itsScriptCan')}>
               {rows.length > 0 ? (
                 rows.map((row) => <PermissionLine key={row.permission} row={row} />)
               ) : (
@@ -514,40 +704,47 @@ export function PluginConsent({
               {t('plugin.note.warnings', { list: contents.warnings.slice(0, 3).join('; ') })}
             </p>
           )}
-          <div className="k-plug-note">
-            <Icon icon={contents.script ? LockIcon : InformationCircleIcon} size={15} />
+          {error && (
+            <div className="mx-errbox" role="alert">
+              <span className="mx-errbox__ic" aria-hidden="true">
+                <Icon icon={Alert02Icon} size={16} />
+              </span>
+              <div className="mx-errbox__body">
+                <b>{t('installSheet.plugin.failedTitle', { name })}</b>
+                <p data-selectable="">{error}</p>
+              </div>
+            </div>
+          )}
+        </div>
+        <div className="mx-sheet-foot">
+          <span className="mx-sheet-foot__note">
+            <Icon icon={contents.script ? Shield01Icon : InformationCircleIcon} size={14} />
             <span>
               {t(
                 contents.script
-                  ? 'plugin.note.script'
+                  ? 'installSheet.plugin.runsInSandbox'
                   : // Huli: its MCP servers' programs run once an agent uses them.
                     contents.servers.some((server) => server.type === 'stdio')
                     ? 'plugin.note.runsServers'
-                    : 'plugin.note.noScript',
+                    : 'installSheet.plugin.noScriptRuns',
               )}
             </span>
+          </span>
+          <div className="mx-sheet-foot__acts">
+            <SetButton size="md" variant="ghost" disabled={busy} onClick={close}>
+              {t('common:actions.cancel')}
+            </SetButton>
+            <SetButton
+              size="md"
+              variant="primary"
+              loading={busy}
+              disabled={plan.blocked !== null}
+              onClick={() => void install()}
+            >
+              {t('install.submit')}
+            </SetButton>
           </div>
-          {error && (
-            <p className="k-plug-problem" role="alert" data-selectable="">
-              <Icon icon={Alert02Icon} size={14} />
-              {t('plugin.install.failed', { error })}
-            </p>
-          )}
-        </SettingsDialogBody>
-        <SettingsDialogFooter>
-          <SetButton size="md" variant="ghost" disabled={busy} onClick={close}>
-            {t('common:actions.cancel')}
-          </SetButton>
-          <SetButton
-            size="md"
-            variant="primary"
-            loading={busy}
-            disabled={plan.blocked !== null}
-            onClick={() => void install()}
-          >
-            {t('install.submit')}
-          </SetButton>
-        </SettingsDialogFooter>
+        </div>
       </SettingsDialogContent>
     </Dialog>
   )

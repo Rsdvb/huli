@@ -10,20 +10,22 @@ import {
   type SyntheticEvent,
 } from 'react'
 import {
+  Archive01Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
   MoreHorizontalIcon,
   NotificationOff03Icon,
   PinIcon,
   PinOffIcon,
-  RoboticIcon,
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import { botSessionTitle } from '@shared/bots'
+import { botSessionTitle, isActiveBotRequest } from '@shared/bots'
+import { canArchiveSession } from '@shared/session-archive'
 import { subagentRunning } from '@shared/session-groups'
 import { sessionPinScope, supportsProjectPin } from '@shared/session-pin'
+import { shouldShowSessionRowTime } from '@shared/sidebar-activity-time'
 import { resolveParentRowExpansion } from '@shared/sidebar-collapsed'
 import {
   INDENT_PAD,
@@ -41,12 +43,16 @@ import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { DropdownMenu, DropdownMenuContent } from '@renderer/components/ui/dropdown-menu'
 import { HoverCard, HoverCardContent } from '@renderer/components/ui/hover-card'
+import { RingSpinner } from '@renderer/components/ui/spinner'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { backTime } from '@renderer/lib/format'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { SwarmSidebarMemberRows } from '@renderer/features/swarm/swarm-sidebar-rows'
 import { useSwarmSidebarMembers } from '@renderer/features/swarm/use-swarm-sidebar-members'
+import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
+import { compactAgo } from '@renderer/lib/format'
 import { isMac, isMod } from '@renderer/lib/platform'
+import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { awayHosts, isAway, sidebarHosts, useOtherHost } from '@renderer/stores/hosts'
 import { sessionDirectoryTag } from '@renderer/stores/project-repos'
@@ -74,10 +80,12 @@ import { allPanes, type Layout } from '@renderer/features/split/layout'
 import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { openSession, useViewStore } from '@renderer/stores/view'
-import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
+import { openNewSubSession, openSession, useViewStore } from '@renderer/stores/view'
+import { newSessionDraftId, useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { firstWaiting } from '@renderer/features/session/waiting-card'
 import { shownBotChatSessionId } from './activity-sessions'
+import { useArchivePending } from './archive-confirm-model'
+import { quickArchiveSession } from './archive-with-undo'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
 import { RenameHints } from './rename-hints'
@@ -157,6 +165,17 @@ function visibleSessions(layout: Layout, panes: readonly string[]): ReadonlySet<
   visible = { layout, panes, sessions }
   return sessions
 }
+
+// Isolated leaf component so the shared 30 s clock tick never re-renders the whole session row.
+export const SessionRowTime = memo(function SessionRowTime({ updatedAt }: { updatedAt: number }) {
+  useTranslation('common')
+  const now = useNow()
+  return (
+    <span data-session-row-time="" className="kettu-row-time">
+      {compactAgo(updatedAt, now)}
+    </span>
+  )
+})
 
 interface SessionRowProps {
   node: SessionNode
@@ -548,14 +567,12 @@ export const SessionRow = memo(function SessionRow({
   // Huli: 一键允许 (quick-allow.tsx) for what waits here or, on a parent, in its sub-sessions.
   // Only such a row mounts it, so an idle row reads and subscribes to nothing for it.
   const allowing = !away && node.permissionCount > 0
-  const showBotBadge = !context && !asBot && summary.origin === 'bot_work'
-  const botOwner = useBotsStore((s) =>
-    summary.bot && (asBot || showBotBadge) ? s.byId[summary.bot.botId] : undefined,
+  // A Bot's work session that stands alone in a project, not under its Bot's folded row, leads with
+  // the Bot's avatar, as it does in Needs you; under that row the agent's mark does.
+  const soloBotWork = !context && !asBot && !branch && summary.origin === 'bot_work'
+  const owner = useBotsStore((s) =>
+    summary.bot && (asBot || soloBotWork) ? s.byId[summary.bot.botId] : undefined,
   )
-  const owner = asBot ? botOwner : undefined
-  const botBadgeLabel = showBotBadge
-    ? botOwner?.name?.trim() || summary.bot?.botName?.trim() || t('row.botBadgeFallback')
-    : null
   const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[summary.id]))
   const stepTitleParts = useStepTitleParts({
     density: 'flat',
@@ -601,7 +618,12 @@ export const SessionRow = memo(function SessionRow({
   const projectPinned = pinScope === 'project'
   const projectPinnable = supportsProjectPin(summary)
   const showProjectPinMark = Boolean(indent) && !context && !branch && projectPinned
-  const hasDraft = useDraftedSelector(
+  const subDraftKey = newSessionDraftId({ parentId: summary.id })
+  const hasSubDraft = useDraftedSelector(
+    (ids) => summary.archivedAt == null && ids.has(subDraftKey),
+    false,
+  )
+  const hasSessionDraft = useDraftedSelector(
     (ids) =>
       summary.archivedAt == null &&
       (ids.has(summary.id) ||
@@ -610,14 +632,34 @@ export const SessionRow = memo(function SessionRow({
           children.some((child) => child.summary.archivedAt == null && ids.has(child.summary.id)))),
     false,
   )
+  const hasDraft = hasSessionDraft || hasSubDraft
+  const showSidebarActivityTime = useSettingsStore((s) => s.settings.appearance.sidebarActivityTime)
+  const archivePending = useArchivePending(summary.id)
+  // The Archive tool shows where the menu's Archive acts: not on a Bot's running work, which it greys.
+  const botWorkActive = useBotsStore((s) =>
+    summary.origin === 'bot_work'
+      ? isActiveBotRequest(findBotWorkRequest(s.requestsById, summary))
+      : false,
+  )
+  const canQuickArchive = canArchiveSession(
+    botWorkActive ? { ...summary, activeBotRequest: true } : summary,
+  )
+  const hasIndicator = !away && hasSessionIndicator(status, expiring)
+  const showActivityTime = shouldShowSessionRowTime({
+    enabled: showSidebarActivityTime,
+    away,
+    hasIndicator: hasIndicator || archivePending,
+    updatedAt: summary.updatedAt,
+  })
   const hasEndContent =
     Boolean(summary.snooze) ||
     hasDraft ||
-    Boolean(botBadgeLabel) ||
     Boolean(dirTag) ||
     Boolean(remoteHostPill) ||
     showProjectPinMark ||
-    (!away && hasSessionIndicator(status, expiring))
+    archivePending ||
+    hasIndicator ||
+    showActivityTime
 
   // Mod-click and Shift-click pick rows for a menu that acts on all of them; a plain click opens
   // the session and lets go of the picked ones.
@@ -815,19 +857,6 @@ export const SessionRow = memo(function SessionRow({
             {backTime(summary.snooze.until)}
           </span>
         )}
-        {botBadgeLabel && (
-          <span
-            data-session-bot-tag=""
-            title={t('row.botWorkTooltip', { bot: botBadgeLabel })}
-            className={cn(
-              'kettu-bot-tag inline-flex h-4.25 max-w-20 shrink-0 items-center gap-0.75 rounded px-1.25 text-caption leading-none text-tertiary',
-              current ? 'bg-surface' : 'bg-subtle',
-            )}
-          >
-            <Glyph icon={RoboticIcon} size={10} className="shrink-0 opacity-75" />
-            <span className="truncate">{botBadgeLabel}</span>
-          </span>
-        )}
         {dirTag && (
           <span
             data-session-dir-tag=""
@@ -840,18 +869,40 @@ export const SessionRow = memo(function SessionRow({
             <span className="truncate">{dirTag.label}</span>
           </span>
         )}
-        {hasDraft && (
-          <span
-            data-session-draft-tag=""
-            title={t('row.draftTooltip')}
-            className={cn(
-              'kettu-draft-tag inline-flex h-4.25 shrink-0 items-center rounded px-1.25 text-caption leading-none text-tertiary',
-              current ? 'bg-surface' : 'bg-subtle',
-            )}
-          >
-            {t('row.draft')}
-          </span>
-        )}
+        {hasDraft &&
+          (hasSubDraft && !away ? (
+            <span
+              role="button"
+              tabIndex={-1}
+              data-session-draft-tag=""
+              data-sub-session-draft-cue=""
+              data-surface={current ? '' : undefined}
+              aria-label={`${t('row.newSubSession')} — ${t('row.draftTooltip')}`}
+              title={t('row.draftTooltip')}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.stopPropagation()
+                outputsPrefetch.cancel()
+                cancelCardTimers()
+                setCardOpen(false)
+                openNewSubSession(summary, summary.agentId)
+              }}
+              onDoubleClick={(event) => event.stopPropagation()}
+              className="kettu-draft-tag kettu-draft-tag--interactive"
+            >
+              {t('row.draft')}
+            </span>
+          ) : (
+            <span
+              data-session-draft-tag=""
+              data-sub-session-draft-cue={hasSubDraft ? '' : undefined}
+              data-surface={current ? '' : undefined}
+              title={t('row.draftTooltip')}
+              className="kettu-draft-tag"
+            >
+              {t('row.draft')}
+            </span>
+          ))}
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
         {showProjectPinMark && (
           <span
@@ -864,7 +915,15 @@ export const SessionRow = memo(function SessionRow({
             <Glyph icon={PinIcon} size={11.5} />
           </span>
         )}
-        {!away && (
+        {archivePending ? (
+          <span
+            data-archive-pending=""
+            className="ml-auto grid size-4 shrink-0 place-items-center"
+            title={t('row.archive')}
+          >
+            <RingSpinner />
+          </span>
+        ) : hasIndicator ? (
           <SessionIndicator
             status={status}
             expiring={expiring}
@@ -877,7 +936,9 @@ export const SessionRow = memo(function SessionRow({
             }
             collapseEmpty
           />
-        )}
+        ) : showActivityTime ? (
+          <SessionRowTime updatedAt={summary.updatedAt} />
+        ) : null}
       </RowEnd>
     </RowBody>
   )
@@ -1115,6 +1176,7 @@ export const SessionRow = memo(function SessionRow({
     !cardMounted &&
     !badgeOpen &&
     !deleting &&
+    !archivePending &&
     !rename.renaming &&
     !armed &&
     !current &&
@@ -1150,7 +1212,13 @@ export const SessionRow = memo(function SessionRow({
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || (allowing && allowOpen) || undefined}
         data-quick-allow={(allowing && allowRoom) || undefined}
-        data-has-tools={!rename.renaming ? (canPin ? '2' : '1') : undefined}
+        data-has-tools={
+          !rename.renaming
+            ? 1 +
+              Number(canQuickArchive) +
+              Number(waiting || (canPin && !(allowing && allowRoom === 'all')))
+            : undefined
+        }
         data-has-badges={hasBadges || inlineChildToggle ? '' : undefined}
         data-badge-open={badgeOpen ? '' : undefined}
       >
@@ -1249,7 +1317,7 @@ export const SessionRow = memo(function SessionRow({
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
-            {/* App Shell's row tools: the More menu and the pin, shown on hover. */}
+            {/* App Shell's row tools: the More menu, Archive and the pin, shown on hover. */}
             <span className="ui-as-chat-row__tools">
               {allowing && (
                 <QuickAllowTools
@@ -1285,7 +1353,11 @@ export const SessionRow = memo(function SessionRow({
                   setMoreOpen(true)
                 }}
               >
-                <Glyph icon={MoreHorizontalIcon} size={15} />
+                {archivePending && !canQuickArchive ? (
+                  <RingSpinner aria-hidden />
+                ) : (
+                  <Glyph icon={MoreHorizontalIcon} size={15} />
+                )}
               </button>
               {moreMounted && (
                 <DropdownMenu
@@ -1308,6 +1380,28 @@ export const SessionRow = memo(function SessionRow({
                     {menuItems}
                   </DropdownMenuContent>
                 </DropdownMenu>
+              )}
+              {canQuickArchive && (
+                <button
+                  type="button"
+                  // One stop per row for the keyboard: archiving is also in the More menu.
+                  tabIndex={-1}
+                  aria-label={t('row.archive')}
+                  title={t('row.archive')}
+                  onClick={() => {
+                    outputsPrefetch.cancel()
+                    cancelCardTimers()
+                    setCardOpen(false)
+                    quickArchiveSession(summary)
+                  }}
+                  className="ui-as-chat-row__tool ui-as-chat-row__archive"
+                >
+                  {archivePending ? (
+                    <RingSpinner aria-hidden />
+                  ) : (
+                    <Glyph icon={Archive01Icon} size={14} />
+                  )}
+                </button>
               )}
               {/* Pinning is also in the More menu, so the wait takes the pin's place, and so
                   does a parent's 全部允许 for its sub-sessions. */}

@@ -2,6 +2,7 @@
 // the host's key and the settings, starts the hosts and stops them in order. It alone writes the
 // settings, so a change from the CLI comes through the control socket and applies at once.
 
+import { resolveCliAgentsSettings } from '@shared/cli-agents'
 import {
   isOwnRelaySyncBackendId,
   parseOwnRelaySyncBackendId,
@@ -54,12 +55,17 @@ import {
   type OwnRelayInput,
   type UpdateOwnRelayInput,
 } from '@shared/remote/own-relay'
-import { orderedEnabledOwnRelays, type OwnRelayConfig } from '@shared/settings'
+import { guardKettuFetch } from '@shared/kettu-hosts'
+import {
+  marketplaceCatalogEnabled,
+  orderedEnabledOwnRelays,
+  type OwnRelayConfig,
+} from '@shared/settings'
 import { BUILTIN_THEME_ID } from '@shared/themes'
 import { addOwnRelay, removeOwnRelay, updateOwnRelay, useOwnRelay } from '../main/own-relay'
-import { deleteAccessKeyFor, loadAccessKeys, setAccessKeyFor } from '../main/remote-identity'
+import { OwnRelayAccessKeysStore } from '../main/remote-identity'
 import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
-import type { HostAdmin } from '../main/host-admin'
+import type { AdminStorage, HostAdmin } from '../main/host-admin'
 import { Account } from '../main/account'
 import { accountBaseUrl, AccountApi, clientInfo, DAEMON_CLIENT } from '../main/account/service'
 import { accountFile, loadAccountDeviceId } from '../main/account/store'
@@ -78,6 +84,7 @@ import {
 } from './demo'
 import { seedDemoOnce } from './demo-seeding'
 import { runPublicMarketCall } from '../main/market-api'
+import { EXIT_FLUSH_OPTIONS, flushBeforeExit } from '../main/json-file'
 import { locale as currentLocale, setLocale, t } from '../main/i18n'
 import { createLogger } from '../main/log'
 import { MarketKeys, marketKeysFile } from '../main/market-keys'
@@ -92,7 +99,7 @@ import { findAccounts } from '../main/sharing/cloudflare'
 import { SharingStore } from '../main/sharing/store'
 import { KettuCloudSyncBackend } from '../main/sync/cloud-backend'
 import { DesktopLocalSyncAdapter } from '../main/sync/local-adapter'
-import { PluginSyncStorageBackend } from '../main/sync/plugin-backend'
+import { createInstalledPluginSyncBackend } from '../main/sync/plugin-backend'
 import { ConfigSyncService, resolveOwnRelaySyncConfigs } from '../main/sync/service'
 import {
   readPluginThemes,
@@ -149,7 +156,8 @@ import { clearReports, daemonReport, reportsFolder, submitBundle } from './probl
 import { RESUME_CACHE_DIR_NAME } from './package-download'
 import { DaemonUpdater, detectContainerEnvironment } from './remote-updater'
 import { readSshPort, writeSshPort } from './ssh-port'
-import { createStorageCleanupService } from '../main/storage-cleanup'
+import { installedVersions } from './update'
+import { createStorageCleanupService, type StorageCleanupOptions } from '../main/storage-cleanup'
 
 const log = createLogger('daemon')
 
@@ -204,6 +212,47 @@ export interface RunningDaemon {
   stop(): Promise<void>
   /** 无头守护进程托管的 Tier 3 原生插件运行时（自动屏蔽桌面专属插件）。 */
   readonly nativePlugins: DaemonNativePlugins
+}
+
+export interface DaemonStorageCleanupOptions {
+  dataPath: string
+  version: string
+  bundleDir: string
+  isUpdateBusy: () => boolean
+  rebuildSearchIndex: () => Promise<void>
+  pruneArchivedBotWork?: StorageCleanupOptions['pruneArchivedBotWork']
+  logsDir?: () => string | null
+  platform?: StorageCleanupOptions['platform']
+  daemonTmpDir?: string | null
+  daemonStaleAgeMs?: number
+  now?: () => number
+  log?: StorageCleanupOptions['log']
+}
+
+/**
+ * Builds the headless daemon's storage cleanup service, resolving `versions` from an installed
+ * `<installRoot>/versions/<version>/daemon` bundle directory so stale `.install.*` directories
+ * are scanned and cleaned while non-installed layouts remain skipped.
+ */
+export function createDaemonStorageCleanup(options: DaemonStorageCleanupOptions): AdminStorage {
+  return createStorageCleanupService({
+    userDataPath: options.dataPath,
+    logsDir: options.logsDir ?? (() => logFolder()),
+    platform: options.platform ?? process.platform,
+    currentVersion: options.version,
+    updaterCacheDir: null,
+    dmgFolder: null,
+    daemonTmpDir: options.daemonTmpDir === undefined ? os.tmpdir() : options.daemonTmpDir,
+    daemonVersionsDir: installedVersions(options.bundleDir),
+    ...(options.daemonStaleAgeMs !== undefined
+      ? { daemonStaleAgeMs: options.daemonStaleAgeMs }
+      : {}),
+    ...(options.now ? { now: options.now } : {}),
+    isUpdateBusy: options.isUpdateBusy,
+    rebuildSearchIndex: options.rebuildSearchIndex,
+    ...(options.pruneArchivedBotWork ? { pruneArchivedBotWork: options.pruneArchivedBotWork } : {}),
+    log: options.log ?? createLogger('storage-cleanup'),
+  })
 }
 
 function debugFile(): string | null {
@@ -680,6 +729,16 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       if (!status) throw new ControlError('unavailable', 'Agent host is not ready yet')
       return status
     },
+    'agents.cli.get': async () => {
+      starting()
+      return resolveCliAgentsSettings(settings.get().cli?.agents)
+    },
+    'agents.cli.set': async ({ enabled }) => {
+      starting()
+      changeSettings({ cli: { agents: { enabled } } })
+      await settings.flush()
+      return resolveCliAgentsSettings(settings.get().cli?.agents)
+    },
     'sync.status': () => runSyncAction((service) => service.getState()),
     'sync.init': () => runSyncAction((service) => service.enableFresh()),
     'sync.restore': ({ recoveryCode }) =>
@@ -884,14 +943,15 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     }
     const devicePlatform = await nodeSystemNameForRun().catch(() => process.platform)
     // Per-ID self-hosted relay access keys, in a 0600 file only the user can read.
-    let accessKeys: Record<string, string> = await loadAccessKeys(
+    const accessKeyStore = await OwnRelayAccessKeysStore.load(
       options.dataPath,
       NO_SYSTEM_ENCRYPTION,
-    ).catch((error: unknown) => {
-      log.error(`The own relay access keys cannot be read: ${(error as Error).message}`)
-      return {}
-    })
+      (error: unknown) => {
+        log.error(`The own relay access keys cannot be read: ${(error as Error).message}`)
+      },
+    )
     const primaryAccessKey = (): string | null => {
+      const accessKeys = accessKeyStore.current()
       const remote = settings.get().remote
       for (const entry of orderedEnabledOwnRelays(remote)) {
         if (accessKeys[entry.id]) return accessKeys[entry.id]!
@@ -1068,6 +1128,20 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         return undefined
       }
     })()
+    const daemonCloudOn = (): boolean => settings.get().cloud.enabled
+    const daemonMarketCatalogOn = (): boolean => marketplaceCatalogEnabled(settings.get().cloud)
+    const daemonMarketRawFetch = proxiedFetch(
+      () => settings.get().proxy,
+      options.env,
+      () => ownRelayBypassUrls(settings.get()),
+    )
+    const daemonMarketOrigins = accountBase ? [accountBase] : []
+    const daemonMarketPublicFetch = guardKettuFetch(
+      daemonMarketRawFetch,
+      daemonCloudOn,
+      daemonMarketOrigins,
+      { publicMarketplace: daemonMarketCatalogOn },
+    )
     const daemonMarketCall = (call: MarketCall) => {
       if (demo) {
         return Promise.resolve({
@@ -1075,14 +1149,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         })
       }
       // Huli: Kettu's public Marketplace, read with no account; Kite Cloud's token never goes there.
-      return runPublicMarketCall(
-        call,
-        proxiedFetch(
-          () => settings.get().proxy,
-          options.env,
-          () => ownRelayBypassUrls(settings.get()),
-        ),
-      )
+      return runPublicMarketCall(call, daemonMarketPublicFetch)
     }
     let themesRef: ThemeStore | null = null
     const running = new Hosts({
@@ -1150,7 +1217,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       newIdentity: async () => (await newHostKey(options.dataPath)).privateKey,
       relayKey: relayKey?.privateKey ?? null,
       accessKey: primaryAccessKey,
-      accessKeys: () => accessKeys,
+      accessKeys: () => accessKeyStore.current(),
       relayGroups: () => account?.knownRelayGroups() ?? undefined,
       newRelayKey: async () => (await newRelayHostKey(options.dataPath)).privateKey,
       relayUrl,
@@ -1241,17 +1308,18 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     }
     const multiOwnDeps = () => ({
       list: () => settings.get().remote.ownRelays,
-      keyOf: (id: string) => accessKeys[id] ?? null,
+      keyOf: (id: string) => accessKeyStore.current()[id] ?? null,
       saveKeyFor: async (id: string, key: string) => {
-        accessKeys = await setAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, id, key)
+        await accessKeyStore.set(id, key)
       },
       deleteKeyFor: async (id: string) => {
-        accessKeys = await deleteAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, id)
+        await accessKeyStore.delete(id)
       },
       add: (entry: Parameters<typeof settings.addOwnRelay>[0]) => settings.addOwnRelay(entry),
       update: (patch: Parameters<typeof settings.updateOwnRelay>[0]) =>
         settings.updateOwnRelay(patch),
       remove: (id: string) => settings.removeOwnRelay(id),
+      flush: () => settings.flush(),
       changed: () => running.relayChanged(),
       check: async (opts: Parameters<typeof checkRelayHere>[0]) => {
         const checked = await checkRelayHere(opts)
@@ -1270,10 +1338,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         return fallback?.id ?? 'default'
       }
       return useOwnRelay(input, {
-        key: () => accessKeys[resolveTargetId()] ?? primaryAccessKey(),
+        key: () => accessKeyStore.current()[resolveTargetId()] ?? primaryAccessKey(),
         saveKey: async (key) => {
           const targetId = resolveTargetId()
-          accessKeys = await setAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, targetId, key)
+          await accessKeyStore.set(targetId, key)
         },
         current: () => settings.get().remote.ownRelay,
         apply: (own) => settings.useOwnRelay(own),
@@ -1308,6 +1376,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         daemonThemeFolder.installed.find((item) => item.id === id) ??
         daemonPluginThemes.installed.find((item) => item.id === id) ??
         null,
+      (id) =>
+        daemonThemeFolder.packageRoots?.get(id) ?? daemonPluginThemes.packageRoots?.get(id) ?? null,
     )
     const themes = new ThemeStore(
       daemonThemeFolder,
@@ -1322,7 +1392,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         pluginFile: pluginThemesFile,
         market: {
           call: daemonMarketCall,
-          cloudEnabled: () => settings.get().cloud.enabled,
+          cloudEnabled: daemonMarketCatalogOn,
           // Huli: Marketplace sign-in is Kettu's alone, never Kite Cloud's (`marketAccount()` is null).
           signedIn: () => marketAccount() !== null,
         },
@@ -1353,7 +1423,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       const remote = settings.get().remote
       return resolveOwnRelaySyncConfigs({
         ownRelays: orderedEnabledOwnRelays(remote),
-        accessKeys,
+        accessKeys: accessKeyStore.current(),
         featuresFor: (relay) => running.ownRelayFeatures(relay.url, relay.pin),
         createFetch: createPinnedRelayFetch,
       })
@@ -1393,20 +1463,18 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         marketKeys,
         sshSecrets,
         ownRelayKeys: {
-          read: async () => ({ ...accessKeys }),
+          read: () =>
+            accessKeyStore.readForSync((reloaded) => {
+              if (Object.keys(reloaded).length > 0) running.relayChanged()
+            }),
           set: async (id, key) => {
             const normalized = key.trim()
             if (!normalized) return
-            accessKeys = await setAccessKeyFor(
-              options.dataPath,
-              NO_SYSTEM_ENCRYPTION,
-              id,
-              normalized,
-            )
+            await accessKeyStore.set(id, normalized)
             running.relayChanged()
           },
           delete: async (id) => {
-            accessKeys = await deleteAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, id)
+            await accessKeyStore.delete(id)
             running.relayChanged()
           },
         },
@@ -1440,10 +1508,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
                 ? accounts.find((acc) => acc.id === stored.accountId && acc.subdomain !== null)
                 : undefined) ?? accounts.find((acc) => acc.subdomain !== null)
             if (!preferred?.subdomain) {
-              configSyncLog.warn(
+              throw new Error(
                 'Synced Cloudflare token matched no account with a workers.dev subdomain',
               )
-              return
             }
             await sharingStore.connect(preferred.id, preferred.subdomain, trimmed, true)
             await sharingStore.flush()
@@ -1526,8 +1593,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           })
         }
         if (parsePluginSyncBackendId(backendId)) {
-          return new PluginSyncStorageBackend({
+          return createInstalledPluginSyncBackend({
             backendId,
+            availableBackends: running.listPluginSyncBackends(),
             invoke: (call) => running.invokePluginSyncBackend(call),
           })
         }
@@ -1573,19 +1641,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     updaterRef = updater
     running.onBusyChanged(() => updater.notifyBusyChanged())
     running.onRemoteChanged(() => updater.notifyRemoteChanged())
-    const daemonVersionsDir =
-      path.basename(path.dirname(options.bundleDir)) === 'versions'
-        ? path.dirname(options.bundleDir)
-        : null
-    const storageCleanup = createStorageCleanupService({
-      userDataPath: options.dataPath,
-      logsDir: () => logFolder(),
-      platform: process.platform,
-      currentVersion: options.version,
-      updaterCacheDir: null,
-      dmgFolder: null,
-      daemonTmpDir: os.tmpdir(),
-      daemonVersionsDir,
+    const storageCleanup = createDaemonStorageCleanup({
+      dataPath: options.dataPath,
+      version: options.version,
+      bundleDir: options.bundleDir,
       isUpdateBusy: () => {
         const status = updater.getStatus()
         return (
@@ -1603,7 +1662,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         )
       },
       rebuildSearchIndex: () => running.rebuildSearchIndex(),
-      log: createLogger('storage-cleanup'),
+      pruneArchivedBotWork: (pruneOptions) => running.pruneArchivedBotWork(pruneOptions),
     })
     admin = await startDaemonAdmin({
       dataPath: options.dataPath,
@@ -1765,7 +1824,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         existing &&
         existing.enabled &&
         existing.pin === parsed.pin &&
-        accessKeys[existing.id] === parsed.key
+        accessKeyStore.current()[existing.id] === parsed.key
       ) {
         return
       }
@@ -1790,7 +1849,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           if (
             existing.enabled &&
             existing.pin === parsed.pin &&
-            accessKeys[existing.id] === parsed.key
+            accessKeyStore.current()[existing.id] === parsed.key
           ) {
             continue
           }
@@ -1837,14 +1896,20 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           demoSignIn?.stop()
           account?.stop()
           await Promise.all([nativePlugins.dispose(), running.stop()])
-          await Promise.all([
-            settings.flush(),
-            marketKeys.flush(),
-            sshAudit.flush(),
-            sharingStore.flush(),
-          ])
-          // Held until now, so a daemon that starts meanwhile cannot run hosts beside these.
-          await release(claimed, runtimeRecordPath)
+          try {
+            await flushBeforeExit(
+              [
+                { name: 'settings', flush: () => settings.flush(EXIT_FLUSH_OPTIONS) },
+                { name: 'market-keys', flush: () => marketKeys.flush() },
+                { name: 'ssh-audit', flush: () => sshAudit.flush() },
+                { name: 'sharing', flush: () => sharingStore.flush(EXIT_FLUSH_OPTIONS) },
+              ],
+              log,
+            )
+          } finally {
+            // Held until now, so a daemon that starts meanwhile cannot run hosts beside these.
+            await release(claimed, runtimeRecordPath)
+          }
           log.info('Stopped')
         })()
         return stopped

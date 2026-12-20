@@ -153,6 +153,7 @@ class FakeRuns {
 
 function setup(overrides?: {
   file?: JsonFile<RoutinesFile>
+  threads?: ThreadStore | null
   initialRoutines?: Routine[]
   now?: number
   timeZone?: () => string
@@ -164,6 +165,7 @@ function setup(overrides?: {
   isOfficialDisabled?: (agentId: string) => boolean
   readLimits?: (agentId: string) => Promise<void>
   onCancel?: (sessionId: string, manager: RoutinesManager) => Promise<void> | void
+  onDeleteSession?: (sessionId: string) => Promise<void> | void
   summaryOf?: (sessionId: string) => SessionSummary | null
   sessionSummary?: (
     params: Parameters<RoutineSessions['createRun']>[0],
@@ -187,6 +189,7 @@ function setup(overrides?: {
   // What a client shows, fed by the events alone.
   const shown = new Map<string, RoutineView>()
   const events: string[] = []
+  const runEvents: RoutineRun[] = []
   const attention: string[] = []
   const paused: { agentId: string; title: string; body: string }[] = []
   const live = new Set<string>()
@@ -198,6 +201,7 @@ function setup(overrides?: {
   let timer: (() => void) | null = null
   const createdRuns: Parameters<RoutineSessions['createRun']>[0][] = []
   const cancelledSessions: string[] = []
+  const deletedSessions: string[] = []
   const sessions: RoutineSessions = {
     // A session starts after its folder is resolved, as the sessions manager starts one.
     createRun: async (params) => {
@@ -218,6 +222,11 @@ function setup(overrides?: {
     // A deleted session leaves the index before the delete settles.
     delete: async (sessionId, group) => {
       deletedWith.set(sessionId, group)
+      deletedSessions.push(sessionId)
+      if (overrides?.onDeleteSession) {
+        await overrides.onDeleteSession(sessionId)
+        return
+      }
       live.delete(sessionId)
       manager.hooks.sessionGone(sessionId)
     },
@@ -227,7 +236,10 @@ function setup(overrides?: {
   const manager: RoutinesManager = new RoutinesManager({
     userDataPath: '/data',
     file,
-    threads: store as unknown as ThreadStore,
+    threads:
+      overrides && 'threads' in overrides
+        ? (overrides.threads ?? null)
+        : (store as unknown as ThreadStore),
     sessions,
     agents: {
       limits: () => overrides?.limits?.() ?? [],
@@ -256,7 +268,7 @@ function setup(overrides?: {
         events.push(`removed ${routineId}`)
         shown.delete(routineId)
       },
-      run: () => {},
+      run: (run) => runEvents.push(run),
       working: () => {},
       attention: (kind, sessionId) => attention.push(`${kind} ${sessionId}`),
       paused: (agentId, title, body) => paused.push({ agentId, title, body }),
@@ -319,12 +331,14 @@ function setup(overrides?: {
     saved,
     shown,
     events,
+    runEvents,
     paused,
     attention,
     live,
     deletedWith,
     createdRuns,
     cancelledSessions,
+    deletedSessions,
     holdProject,
     holdCreate,
     advance,
@@ -1618,5 +1632,513 @@ describe('RoutinesManager', () => {
     const unbound = await h.manager.update(routineA.id, { botId: null })
     expect(unbound.botId).toBeUndefined()
     expect(unbound.inheritBotAgent).toBeUndefined()
+  })
+
+  it('does not finish a run twice when sessions.cancel rejects after turnEnded in cancelRun or reachLimit (#6889)', async () => {
+    const botRoutine: Routine = { ...ROUTINE, botId: 'bot-1', timeLimitMinutes: 15 }
+    const makeBot = (ended: RoutineRun[]): RoutineBotBridge => ({
+      prepareRun: async (_botId, routine) => ({
+        ok: true,
+        scope: routine.scope,
+        prompt: routine.prompt,
+        agentId: routine.agentId,
+        worktree: false,
+        bot: {
+          botId: 'bot-1',
+          role: 'work',
+          requestId: 'req-1',
+          homeHostId: null,
+          botName: 'Ops',
+          botHandle: 'ops',
+          sourceKind: 'routine',
+        },
+      }),
+      recordRun: async () => {},
+      notifyRunEnded: async (_botId, _routine, run) => {
+        ended.push(run)
+      },
+    })
+
+    // 1) cancelRun: turnEnded settles the run as succeeded while sessions.cancel is pending, then cancel rejects.
+    const cancelEnded: RoutineRun[] = []
+    let rejectCancel!: (error: Error) => void
+    const hCancel = setup({
+      initialRoutines: [botRoutine],
+      bots: makeBot(cancelEnded),
+      onCancel: () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectCancel = reject
+        }),
+    })
+    const cancelSession = await hCancel.running()
+    const cancelRunId = hCancel.shown.get(ID)!.activeRun!.id
+    const cancelling = hCancel.manager.cancelRun(cancelRunId)
+    await vi.waitFor(() => expect(hCancel.cancelledSessions).toEqual([cancelSession]), {
+      timeout: 5_000,
+    })
+
+    hCancel.manager.hooks.turnEnded(cancelSession, ENDED)
+    await settle()
+    rejectCancel(new Error('turn already ended'))
+    await cancelling
+    await settle()
+
+    expect(hCancel.store.runs.get(cancelRunId)?.status).toBe('succeeded')
+    expect(hCancel.store.runs.get(cancelRunId)?.output).toBe('Done')
+    expect(
+      hCancel.runEvents.filter((r) => r.id === cancelRunId && !ACTIVE.has(r.status)),
+    ).toHaveLength(1)
+    expect(hCancel.attention).toHaveLength(1)
+    expect(cancelEnded).toHaveLength(1)
+
+    // 2) reachLimit: turnEnded settles the timed-out run with output while cancel is pending, then cancel rejects.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const limitEnded: RoutineRun[] = []
+      let rejectLimitCancel!: (error: Error) => void
+      const hLimit = setup({
+        initialRoutines: [botRoutine],
+        bots: makeBot(limitEnded),
+        timings: { minuteMs: 2 },
+        onCancel: () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectLimitCancel = reject
+          }),
+      })
+      const limitSession = await hLimit.running()
+      const limitRunId = hLimit.shown.get(ID)!.activeRun!.id
+
+      await vi.advanceTimersByTimeAsync(15 * 2)
+      await vi.waitFor(() => expect(hLimit.cancelledSessions).toEqual([limitSession]), {
+        timeout: 5_000,
+      })
+
+      hLimit.manager.hooks.turnEnded(limitSession, { ...ENDED, output: 'Partial work' })
+      await settle()
+      rejectLimitCancel(new Error('transport closed'))
+      await settle()
+
+      expect(hLimit.store.runs.get(limitRunId)?.status).toBe('timed_out')
+      expect(hLimit.store.runs.get(limitRunId)?.output).toBe('Partial work')
+      expect(
+        hLimit.runEvents.filter((r) => r.id === limitRunId && !ACTIVE.has(r.status)),
+      ).toHaveLength(1)
+      expect(hLimit.attention).toHaveLength(1)
+      expect(limitEnded).toHaveLength(1)
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not resurrect runs or leak timers when delete, shutdown, turnEnded, or cancel races with botRecordPromise, and cancels post-shutdown createRun (#6889)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const botRoutine: Routine = { ...ROUTINE, botId: 'bot-1', timeLimitMinutes: 15 }
+      const makeBotWithGate = (gate: Promise<void>): RoutineBotBridge => ({
+        prepareRun: async (_botId, routine) => ({
+          ok: true,
+          scope: routine.scope,
+          prompt: routine.prompt,
+          agentId: routine.agentId,
+          worktree: false,
+          bot: {
+            botId: 'bot-1',
+            role: 'work',
+            requestId: 'req-1',
+            homeHostId: null,
+            botName: 'Ops',
+            botHandle: 'ops',
+            sourceKind: 'routine',
+          },
+        }),
+        recordRun: async () => {
+          await gate
+        },
+        notifyRunEnded: async () => {},
+      })
+
+      // 1) delete() while awaiting botRecordPromise must not resurrect the run or arm an orphan timer.
+      const deleteGate = deferred()
+      const hDelete = setup({
+        initialRoutines: [botRoutine],
+        bots: makeBotWithGate(deleteGate.promise),
+        timings: { minuteMs: 2 },
+      })
+      await hDelete.manager.load()
+      await hDelete.manager.runNow(ID)
+      await settle()
+      await hDelete.manager.delete(ID)
+      // Huli: delete() moves the routine to the recycle bin and keeps its pre-delete run record untouched.
+      const runsAfterDelete = [...hDelete.store.runs.values()].map((r) => ({ ...r }))
+      const eventsAfterDelete = hDelete.runEvents.length
+      deleteGate.resolve()
+      await settle()
+      await vi.advanceTimersByTimeAsync(15 * 2 + 10)
+      await settle()
+
+      expect((await hDelete.manager.list()).routines).toEqual([])
+      expect(hDelete.manager.binnedRoutines().map((r) => r.id)).toEqual([ID])
+      await expect(hDelete.manager.runNow(ID)).rejects.toMatchObject({ code: 'not_found' })
+      expect([...hDelete.store.runs.values()]).toEqual(runsAfterDelete)
+      expect(runsAfterDelete.every((r) => r.status === 'starting' && r.endedAt === null)).toBe(true)
+      expect(hDelete.live.size).toBe(0)
+      expect(hDelete.deletedWith.get('s-1')).toBe(`routine:${ID}`)
+      const deleteInternals = hDelete.manager as unknown as {
+        runs: Map<string, unknown>
+        bySession: Map<string, string>
+      }
+      expect(deleteInternals.runs.size).toBe(0)
+      expect(deleteInternals.bySession.size).toBe(0)
+      expect(hDelete.runEvents.slice(eventsAfterDelete)).toEqual([])
+      expect(hDelete.cancelledSessions).toEqual([])
+      // Purging from the recycle bin removes the kept run record permanently.
+      await hDelete.manager.purge([ID])
+      expect(hDelete.store.runs.size).toBe(0)
+      expect(hDelete.manager.binnedRoutines()).toEqual([])
+
+      // 2) shutdown() while awaiting botRecordPromise must keep interrupted status and arm no orphan timer.
+      const shutdownGate = deferred()
+      const hShutdown = setup({
+        initialRoutines: [botRoutine],
+        bots: makeBotWithGate(shutdownGate.promise),
+        timings: { minuteMs: 2 },
+      })
+      await hShutdown.manager.load()
+      const shutdownRun = await hShutdown.manager.runNow(ID)
+      await settle()
+      await hShutdown.manager.shutdown()
+      expect(hShutdown.store.runs.get(shutdownRun.id)?.status).toBe('interrupted')
+      shutdownGate.resolve()
+      await settle()
+      const cancelsAfterResolve = hShutdown.cancelledSessions.length
+      await vi.advanceTimersByTimeAsync(15 * 2 + 10)
+      await settle()
+
+      expect(hShutdown.store.runs.get(shutdownRun.id)?.status).toBe('interrupted')
+      expect(hShutdown.cancelledSessions.length).toBe(cancelsAfterResolve)
+
+      // 3) turnEnded while awaiting botRecordPromise must not overwrite succeeded status or arm a timer.
+      const endedGate = deferred()
+      const hEnded = setup({
+        initialRoutines: [botRoutine],
+        bots: makeBotWithGate(endedGate.promise),
+        timings: { minuteMs: 2 },
+      })
+      await hEnded.manager.load()
+      const endedRun = await hEnded.manager.runNow(ID)
+      await settle()
+      const endedSession = [...hEnded.live][0]!
+      hEnded.manager.hooks.turnEnded(endedSession, ENDED)
+      await settle()
+      expect(hEnded.store.runs.get(endedRun.id)?.status).toBe('succeeded')
+      endedGate.resolve()
+      await settle()
+      await vi.advanceTimersByTimeAsync(15 * 2 + 10)
+      await settle()
+
+      expect(hEnded.store.runs.get(endedRun.id)?.status).toBe('succeeded')
+      expect(hEnded.cancelledSessions).toEqual([])
+
+      // 4) cancelRun while awaiting botRecordPromise must not move the run back to running or arm a timer.
+      const cancelGate = deferred()
+      const cancelPending = deferred()
+      const hCancelling = setup({
+        initialRoutines: [botRoutine],
+        bots: makeBotWithGate(cancelGate.promise),
+        timings: { minuteMs: 2 },
+        onCancel: () => cancelPending.promise,
+      })
+      await hCancelling.manager.load()
+      const cancelRun = await hCancelling.manager.runNow(ID)
+      await settle()
+      const cancelPromise = hCancelling.manager.cancelRun(cancelRun.id)
+      await settle()
+      const runningEventsBefore = hCancelling.runEvents.filter((r) => r.status === 'running').length
+      cancelGate.resolve()
+      await settle()
+      await vi.advanceTimersByTimeAsync(15 * 2 + 10)
+      await settle()
+
+      expect(hCancelling.runEvents.filter((r) => r.status === 'running').length).toBe(
+        runningEventsBefore,
+      )
+      expect(hCancelling.store.runs.get(cancelRun.id)?.status).not.toBe('running')
+      expect(hCancelling.cancelledSessions).toHaveLength(1)
+      cancelPending.resolve()
+      await cancelPromise
+      await settle()
+
+      // 5) createRun resolving after shutdown() must asynchronously cancel the newly created session.
+      const hPostShutdown = setup({ initialRoutines: [ROUTINE] })
+      await hPostShutdown.manager.load()
+      const create = hPostShutdown.holdCreate()
+      const postRun = await hPostShutdown.manager.runNow(ID)
+      await settle()
+      await hPostShutdown.manager.shutdown()
+      create.release()
+      await settle()
+
+      expect(hPostShutdown.cancelledSessions).toEqual(['s-1'])
+      expect(hPostShutdown.store.runs.get(postRun.id)?.status).toBe('interrupted')
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
+  })
+
+  it('deduplicates concurrent delete() calls and cleans bySession mappings and timers in delete() and syncDeleteTemplate() (#6889)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      // 1) Concurrent delete(ID) calls reuse the in-flight Promise and keep deleting guard active until completion.
+      const hConcurrent = setup({
+        initialRoutines: [{ ...ROUTINE, timeLimitMinutes: 15 }],
+        timings: { minuteMs: 2 },
+      })
+      await hConcurrent.running()
+      // Huli: delete() moves to the recycle bin instead of calling remove; pause on its runSessions page query.
+      const releasePage = hConcurrent.store.hold('page')
+      const d1 = hConcurrent.manager.delete(ID)
+      const d2 = hConcurrent.manager.delete(ID)
+      await settle()
+      expect(hConcurrent.store.waiting('page')).toBe(1)
+      const d3 = hConcurrent.manager.delete(ID)
+      await settle()
+      expect(hConcurrent.store.waiting('page')).toBe(1)
+      await expect(hConcurrent.manager.runNow(ID)).rejects.toMatchObject({ code: 'not_found' })
+      releasePage()
+      await Promise.all([d1, d2, d3])
+      await settle()
+
+      expect(hConcurrent.deletedSessions).toEqual(['s-1'])
+      expect(hConcurrent.deletedWith.get('s-1')).toBe(`routine:${ID}`)
+      expect(hConcurrent.events.filter((e) => e === `removed ${ID}`)).toHaveLength(1)
+      expect((await hConcurrent.manager.list()).routines).toEqual([])
+      expect(hConcurrent.manager.binnedRoutines().map((r) => r.id)).toEqual([ID])
+      await expect(hConcurrent.manager.runNow(ID)).rejects.toMatchObject({ code: 'not_found' })
+      await expect(hConcurrent.manager.delete(ID)).rejects.toMatchObject({ code: 'not_found' })
+
+      // Advancing past timeLimitMinutes must not fire a leaked timer cleared during sessionGone/delete.
+      await vi.advanceTimersByTimeAsync(15 * 2 + 10)
+      await settle()
+      expect(hConcurrent.cancelledSessions).toEqual([])
+
+      // 2) delete() cleans bySession even when sessions.delete rejects without invoking sessionGone.
+      const hFailedSessionDelete = setup({
+        initialRoutines: [ROUTINE],
+        onDeleteSession: async () => {
+          throw new Error('session store unavailable')
+        },
+      })
+      const stuckSession = await hFailedSessionDelete.running()
+      await hFailedSessionDelete.manager.delete(ID)
+      const bySessionAfterDelete = (
+        hFailedSessionDelete.manager as unknown as { bySession: Map<string, string> }
+      ).bySession
+      expect(bySessionAfterDelete.has(stuckSession)).toBe(false)
+      expect(bySessionAfterDelete.size).toBe(0)
+
+      // 3) syncDeleteTemplate() without threadDb cleans bySession and clears timers.
+      const hSyncDelete = setup({
+        initialRoutines: [{ ...ROUTINE, timeLimitMinutes: 15 }],
+        threads: null,
+        timings: { minuteMs: 2 },
+      })
+      await hSyncDelete.manager.load()
+      await hSyncDelete.manager.runNow(ID)
+      await settle()
+      const syncSession = [...hSyncDelete.live][0]!
+      hSyncDelete.manager.hooks.turnStarted(syncSession)
+      await settle()
+
+      const removed = await hSyncDelete.manager.syncDeleteTemplate(ID)
+      expect(removed).toBe(true)
+      const bySessionAfterSync = (
+        hSyncDelete.manager as unknown as { bySession: Map<string, string> }
+      ).bySession
+      expect(bySessionAfterSync.has(syncSession)).toBe(false)
+      expect(bySessionAfterSync.size).toBe(0)
+      await vi.advanceTimersByTimeAsync(15 * 2 + 10)
+      await settle()
+      expect(hSyncDelete.cancelledSessions).toEqual([])
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
+  })
+
+  it('memoizes in-flight load() so concurrent startup calls cannot overwrite newer routines and retries after failure (#6889)', async () => {
+    // 1) Concurrent startup calls share one file.load() and never overwrite subsequent writes.
+    let loadCalls = 0
+    const loadGate = deferred()
+    const file = {
+      status: 'ok' as const,
+      backupPath: null,
+      load: async () => {
+        loadCalls++
+        await loadGate.promise
+        return { version: 1 as const, routines: [{ ...ROUTINE }] }
+      },
+      save: () => {},
+      flush: async () => {},
+    } as unknown as JsonFile<RoutinesFile>
+    const h = setup({ file })
+
+    const listPromise = h.manager.list()
+    const upsertPromise = h.manager.syncUpsertTemplate({
+      kind: 'routine',
+      id: ID,
+      name: 'Synced name',
+      prompt: ROUTINE.prompt,
+      agentId: 'claude-code',
+      projectName: null,
+      options: [],
+      trigger: ROUTINE.trigger,
+      scope: ROUTINE.scope,
+      timeLimitMinutes: ROUTINE.timeLimitMinutes,
+      keptRunSessions: ROUTINE.keptRunSessions,
+      enabled: false,
+    })
+    const createPromise = h.manager.create({
+      name: 'Created during load',
+      prompt: 'Check health',
+      agentId: 'claude-code',
+      projectPath: null,
+      options: [],
+      trigger: ROUTINE.trigger,
+      scope: ROUTINE.scope,
+      timeLimitMinutes: 60,
+      onLimit: 'wait',
+      keptRunSessions: 100,
+    })
+
+    await settle()
+    expect(loadCalls).toBe(1)
+    loadGate.resolve()
+
+    const [, upsertResult, createdView] = await Promise.all([
+      listPromise,
+      upsertPromise,
+      createPromise,
+    ])
+    expect(loadCalls).toBe(1)
+    expect(upsertResult.status).toBe('updated')
+
+    const listed = (await h.manager.list()).routines
+    expect(listed.find((r) => r.id === ID)?.name).toBe('Synced name')
+    expect(listed.find((r) => r.id === createdView.id)?.name).toBe('Created during load')
+
+    // Calling load() again after completion must not reload stale data from disk.
+    await h.manager.load()
+    expect(loadCalls).toBe(1)
+    expect((await h.manager.list()).routines.find((r) => r.id === ID)?.name).toBe('Synced name')
+
+    // 2) Failed load() clears the in-flight promise so a subsequent retry succeeds.
+    let attempt = 0
+    const retryFile = {
+      status: 'ok' as const,
+      backupPath: null,
+      load: async () => {
+        attempt++
+        if (attempt === 1) throw new Error('disk read failed')
+        return { version: 1 as const, routines: [{ ...ROUTINE }] }
+      },
+      save: () => {},
+      flush: async () => {},
+    } as unknown as JsonFile<RoutinesFile>
+    const hRetry = setup({ file: retryFile })
+
+    const results = await Promise.allSettled([hRetry.manager.load(), hRetry.manager.list()])
+    expect(results[0]?.status).toBe('rejected')
+    expect(results[1]?.status).toBe('rejected')
+    expect(attempt).toBe(1)
+
+    await hRetry.manager.load()
+    expect(attempt).toBe(2)
+    expect((await hRetry.manager.list()).routines).toHaveLength(1)
+  })
+
+  it('persists, updates, resolves, and syncs per-routine reportPolicy (#7835)', async () => {
+    const h = setup()
+
+    // 1. Default omitted reportPolicy resolves to 'always' and unknown IDs return null.
+    const defaultCreated = await h.manager.create({
+      name: 'Default report',
+      prompt: 'Check health',
+      agentId: 'claude-code',
+      projectPath: null,
+      options: [],
+      trigger: ROUTINE.trigger,
+      scope: ROUTINE.scope,
+      timeLimitMinutes: 60,
+      onLimit: 'wait',
+      keptRunSessions: 100,
+    })
+    expect(defaultCreated.reportPolicy).toBeUndefined()
+    expect(h.manager.reportPolicyOf(defaultCreated.id)).toBe('always')
+    expect(h.manager.reportPolicyOf('r-ffffffffffff')).toBeNull()
+
+    // 2. Non-default policies persist on create and update; resetting to 'always' clears stored field.
+    const silentCreated = await h.manager.create({
+      name: 'Silent report',
+      prompt: 'Update notes',
+      agentId: 'claude-code',
+      projectPath: null,
+      options: [],
+      trigger: ROUTINE.trigger,
+      scope: ROUTINE.scope,
+      reportPolicy: 'never',
+      timeLimitMinutes: 60,
+      onLimit: 'wait',
+      keptRunSessions: 100,
+    })
+    expect(silentCreated.reportPolicy).toBe('never')
+    expect(h.manager.reportPolicyOf(silentCreated.id)).toBe('never')
+
+    const onErrorUpdated = await h.manager.update(silentCreated.id, { reportPolicy: 'on_error' })
+    expect(onErrorUpdated.reportPolicy).toBe('on_error')
+    expect(h.manager.reportPolicyOf(silentCreated.id)).toBe('on_error')
+
+    const resetAlways = await h.manager.update(silentCreated.id, { reportPolicy: 'always' })
+    expect(resetAlways.reportPolicy).toBeUndefined()
+    expect(h.manager.reportPolicyOf(silentCreated.id)).toBe('always')
+
+    // 3. Config sync upsert preserves non-default reportPolicy and clears default 'always'.
+    const syncedId = 'r-1234567890ab'
+    await h.manager.syncUpsertTemplate({
+      kind: 'routine',
+      id: syncedId,
+      name: 'Synced quiet',
+      prompt: 'Write daily log',
+      agentId: 'claude-code',
+      projectName: null,
+      options: [],
+      trigger: ROUTINE.trigger,
+      scope: ROUTINE.scope,
+      reportPolicy: 'on_error',
+      timeLimitMinutes: 60,
+      keptRunSessions: 100,
+      enabled: false,
+    })
+    expect(h.manager.reportPolicyOf(syncedId)).toBe('on_error')
+
+    await h.manager.syncUpsertTemplate({
+      kind: 'routine',
+      id: syncedId,
+      name: 'Synced default',
+      prompt: 'Write daily log',
+      agentId: 'claude-code',
+      projectName: null,
+      options: [],
+      trigger: ROUTINE.trigger,
+      scope: ROUTINE.scope,
+      reportPolicy: 'always',
+      timeLimitMinutes: 60,
+      keptRunSessions: 100,
+      enabled: false,
+    })
+    expect(h.manager.reportPolicyOf(syncedId)).toBe('always')
+    const listed = (await h.manager.list()).routines.find((r) => r.id === syncedId)
+    expect(listed?.reportPolicy).toBeUndefined()
   })
 })

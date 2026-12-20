@@ -13,6 +13,21 @@ export type ConfigFormat = 'json' | 'yaml' | 'toml'
 /** A key's place in the file, one segment per level, so a segment may hold dots or slashes. */
 export type KeyPath = readonly string[]
 
+// Keep integers past Number.MAX_SAFE_INTEGER as bigints so rewriting never rounds them.
+export const YAML_PARSE_OPTIONS = { intAsBigInt: true } as const
+
+/** Compares parsed config values while treating equal integer numbers and bigints as unchanged. */
+export function sameConfigValue(current: unknown, next: unknown): boolean {
+  if (current === next) return true
+  if (typeof current === 'bigint' && typeof next === 'number' && Number.isInteger(next)) {
+    return current === BigInt(next)
+  }
+  if (typeof current === 'number' && typeof next === 'bigint' && Number.isInteger(current)) {
+    return BigInt(current) === next
+  }
+  return false
+}
+
 async function readText(file: string): Promise<string> {
   try {
     return await readFile(file, 'utf8')
@@ -44,7 +59,7 @@ async function parseText(
     parsed = (await jsoncParser()).parse(text, errors, { allowTrailingComma: true })
     if (errors.length > 0) throw unreadable(file, format)
   } else if (format === 'yaml') {
-    const doc = parseDocument(text)
+    const doc = parseDocument(text, YAML_PARSE_OPTIONS)
     if (doc.errors.length > 0) throw unreadable(file, format)
     parsed = doc.toJS() ?? {}
   } else {
@@ -112,8 +127,7 @@ export async function setConfigValue(
     const config = await parseText(file, format, text)
     checkParents(file, config, key)
     const current = valueAt(config, key)
-    if (current === value) return false
-    if (value === undefined && current === undefined) return false
+    if (sameConfigValue(current, value)) return false
     const removed = value === undefined ? key.slice(0, emptiedParents(config, key)) : key
     let next: string
     if (format === 'json') {
@@ -124,7 +138,7 @@ export async function setConfigValue(
       next = applyEdits(text, edits)
       if (!next.endsWith('\n')) next += '\n'
     } else if (format === 'yaml') {
-      const doc = text.trim() === '' ? new Document({}) : parseDocument(text)
+      const doc = text.trim() === '' ? new Document({}) : parseDocument(text, YAML_PARSE_OPTIONS)
       if (!isMap(doc.contents) && doc.contents !== null) throw unreadable(file, format)
       if (value === undefined) doc.deleteIn(removed)
       else doc.setIn(removed, value)

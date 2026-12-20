@@ -532,9 +532,9 @@ export function ReportLine({
   const display = sessionReportDisplay(first, displayTitle, today)
   return (
     <div className={cn('flex flex-col', className)} data-selectable="">
-      <div className="flex min-h-6 min-w-0 items-center gap-2 text-ui text-muted-foreground">
+      <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-ui text-muted-foreground">
         <ReportIcon state={state} />
-        <span className="min-w-0 truncate">
+        <span className="min-w-0 truncate" title={!many ? display.retryTime?.title : undefined}>
           {many ? (
             t('sessionReport.many', { count: turns.length })
           ) : (

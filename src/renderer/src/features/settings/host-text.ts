@@ -99,11 +99,12 @@ export function hostChainItemLabel(t: TFunction<'settings'>, item: HostRelayChai
  */
 export function routeText(
   t: TFunction<'settings'>,
-  host: Pick<HostStatus, 'connection' | 'ssh' | 'relay' | 'relayRoute'>,
+  host: Pick<HostStatus, 'connection' | 'ssh' | 'wsl' | 'relay' | 'relayRoute'>,
   mainRelayUrl?: string | null,
   relayNodes?: ClientRelayNodes | null,
 ): string {
   if (host.ssh) return t('hosts.via.sshAt', { target: host.ssh.target })
+  if (host.wsl) return t('hosts.via.wslAt', { distro: host.wsl.distro })
   const { connection } = host
   if (connection.state !== 'online') {
     const chain = buildHostRelayChain(host, relayNodes, mainRelayUrl)
@@ -153,9 +154,10 @@ export function routeWay(host: Pick<HostStatus, 'ssh' | 'connection'>): RouteWay
 /** The route alone, as the sidebar and the composer's host name it beside a host online. */
 export function routeName(
   t: TFunction<'settings'>,
-  host: Pick<HostStatus, 'ssh' | 'connection' | 'relay' | 'relayRoute'>,
+  host: Pick<HostStatus, 'ssh' | 'wsl' | 'connection' | 'relay' | 'relayRoute'>,
   relayNodes?: ClientRelayNodes | null,
 ): string {
+  if (host.wsl) return t('hosts.via.wsl')
   const way = routeWay(host)
   if (way === 'p2p') return t('hosts.via.p2p')
   // A relay of the signed list's community pool is named as such; Kite Cloud's stays 中转.
@@ -203,12 +205,13 @@ export interface HostRouteBadgeInfo {
  */
 export function hostRouteBadge(
   t: TFunction<'settings'>,
-  host: Pick<HostStatus, 'ssh' | 'connection' | 'relay' | 'relayRoute'>,
+  host: Pick<HostStatus, 'ssh' | 'wsl' | 'connection' | 'relay' | 'relayRoute'>,
   relayNodes?: ClientRelayNodes | null,
 ): HostRouteBadgeInfo | null {
   const { connection } = host
   if (connection.state !== 'online') return null
   if (host.ssh) return { label: t('hosts.via.ssh'), tone: 'success', rtt: null }
+  if (host.wsl) return { label: t('hosts.via.wsl'), tone: 'success', rtt: null }
   if ('peer' in connection) {
     return { label: t('hosts.via.p2p'), tone: 'success', rtt: null }
   }
@@ -391,6 +394,7 @@ export function hostRowLine(
     | 'version'
     | 'connection'
     | 'ssh'
+    | 'wsl'
     | 'relay'
     | 'relayRoute'
   >,
@@ -439,6 +443,9 @@ export function connectionText(
     case 'connecting':
       return t('hosts.state.connecting')
     case 'offline':
+      if (connection.wslPaused) {
+        return t(`hosts.state.wsl.${connection.wslPaused}`)
+      }
       // Every relay saying the host is not signed in is as offline as no answer at all, and so
       // is any relay reason while this computer keeps off Kettu's cloud.
       if (connection.relay && connection.relay !== 'host_offline' && !cloudOff()) {

@@ -35,7 +35,7 @@ import type {
 import type { RiskSubject } from './risk/classify'
 import type { SessionSandbox } from './sandbox/native'
 import type { Shell } from './command-safety'
-import type { AgySuggestMode } from './next-message'
+import type { AgySuggestMode, CodexSuggestMode } from './next-message'
 import type { MarkerSuggestStatus } from './next-message-marker'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
 import type { MapperContext, MapperOutput } from './session-updates'
@@ -814,6 +814,13 @@ export interface SessionOptions {
   fullAccess?: boolean
   /** Antigravity next-message suggestion route chosen for this attach, persisted on `session/new`. */
   agySuggestRoute?: AgySuggestMode
+  /** Codex next-message suggestion route chosen for this attach, persisted on `session/new`. */
+  codexSuggestRoute?: CodexSuggestMode
+  /**
+   * Standalone hidden-marker prompt instruction for agents that take developer instructions
+   * directly (e.g. Codex) when Kettu's own MCP server guide is not attached.
+   */
+  suggestMarkerPrompt?: string
   /** The session already has a fixed title, so the agent does not need to generate one. */
   titled?: boolean
   /** Native branch leaf id to restore when reopening or reconnecting the session (Pi). */
@@ -832,6 +839,12 @@ export interface SessionOptions {
    * scope check.
    */
   enforcedPermissionMode?: WorkflowPermissionMode
+  /**
+   * Allows fine-grained per-session grants (`mcp_tool`, `write_dir`, `command_prefix`) inside the
+   * adapter's permission gate for user-owned enforced sessions without an outer `routineScope`
+   * (such as delegated Pi user sub-sessions). Omitted for `routine` and `bot_work` sessions.
+   */
+  enforcedSessionGrants?: boolean
   /**
    * Set when attaching after Kettu's own clean idle release (with no local turns, commands, or
    * subagents running) so adapters can distinguish an expected idle recycle from a crash.
@@ -936,6 +949,11 @@ export interface AgentConnection {
   takesFolders?(sessionId: string): boolean
   /** Whether the agent starts a turn of its own to report once its background work ends. */
   readonly reportsBack?: boolean
+  /**
+   * Explicitly reports whether this live connection supports native `/compact` (false overrides
+   * version-based assumptions when a runtime rejects the underlying RPC method).
+   */
+  readonly supportsCompact?: boolean
   readonly isClosed: boolean
   close(): void
 
@@ -951,6 +969,12 @@ export interface AgentConnection {
   defaultMode?(cwd: string): Promise<string>
   /** Whether this live connection currently supports Full access mode. */
   offersFullAccess?(): boolean
+  /**
+   * How an open session titles itself, when a specific session differs from the connection-wide
+   * `capabilities.ownTitles` (for example, a Claude Code session on a custom gateway whose model
+   * cannot run `generate_session_title`). Returns `undefined` when the session is not open.
+   */
+  ownTitlesFor?(sessionId: string): OwnTitles | null | undefined
 
   newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession>
   /** Opens a session again, replaying its history to its target. */

@@ -1,3 +1,4 @@
+import type { AvatarPackProblem, InstalledAvatarPack } from './avatar-packs'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { DeviceGuest } from './remote/device'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
@@ -10,6 +11,7 @@ import type {
   McpTerminalRow,
   McpTerminalTarget,
 } from './mcp-terminal'
+import type { SessionFailureReason } from './session-failure'
 import type { SkillTerminalRow } from './skill-terminal'
 // The contract between the renderer and the agent host, over the agent host port.
 
@@ -44,6 +46,7 @@ import type {
   SshAccessLease,
   SshLeaseDurationMinutes,
   SshPortForward,
+  SshRevokeLeaseParams,
   SshTestResult,
 } from './ssh-vault'
 import type {
@@ -101,6 +104,7 @@ import type { SheetResults } from './artifact-sheet'
 import type { BotDeliveryAction } from './bot-delivery'
 import type {
   BotAvatarMimeType,
+  BotAvatarPalette,
   BotChannelBindingPatch,
   BotChannelConfig,
   BotChannelView,
@@ -228,6 +232,7 @@ import type {
   MarketSkill,
   MarketSkillRepository,
   MarketSkills,
+  MarketSkillUsageResult,
   McpOAuth,
   SkillFilesResult,
   SkillSource,
@@ -263,6 +268,7 @@ import type {
   MarketVersionFiles,
   MineListing,
   PublishDraft,
+  PublishListingText,
   PublishResult,
   PublishVisibility,
   PublishableKind,
@@ -321,12 +327,14 @@ import type {
   MemoryListResult,
   MemoryOverview,
   MemoryProvidersConfig,
+  MemoryProvidersUpdate,
   MemoryScope,
 } from './memory'
 import type {
   BranchGraphPage,
   BranchList,
   ChangedFile,
+  ChangeSelection,
   CommitDetails,
   FileDiff,
   GitOperation,
@@ -566,6 +574,23 @@ export type LimitsReason =
   // Signed in with an API key or a cloud project, whose use the provider's console shows.
   | 'console-managed'
 
+/** Why a harness cannot run on a model API of the user's own, for the line on its page. */
+export type ModelApiReason =
+  // Only the vendor's own models run on it.
+  | 'vendor-models-only'
+  // Custom models are open to partners the vendor approved.
+  | 'approved-partners'
+  // Every request goes through the vendor's cloud and the account connected to it.
+  | 'vendor-cloud'
+  // Every request goes to the vendor's own gateway.
+  | 'vendor-gateway'
+  // Own keys are set on the vendor's account and run by its servers.
+  | 'vendor-account'
+  // A key the vendor's own sign-in stored is used ahead of any endpoint it is given.
+  | 'stored-key-first'
+  // A custom endpoint is reached only through a switch the vendor keeps for testing.
+  | 'test-switch-only'
+
 /** Structured recovery details paired with a failed plan limits read. */
 export interface LimitsErrorAction {
   kind: 'verify-account'
@@ -581,6 +606,8 @@ export interface ProviderBalance {
   currency: string
   /** Of `amount`, what the vendor granted rather than the user paid, as DeepSeek tells it. */
   granted?: number
+  /** Optional expiry timestamp in epoch ms when expiring credits or funds run out. */
+  expiresAt?: number | null
 }
 
 export interface AgentProvider {
@@ -976,6 +1003,7 @@ export interface AgyIsolationInfo {
 export type AgentProtocol =
   | 'acp'
   | 'acp-folders'
+  | 'acp-providers'
   | 'claude-sdk'
   | 'cline-sdk'
   | 'codex-app-server'
@@ -1065,6 +1093,8 @@ export interface AgentStatus {
   /** Huli: `balances` are an earlier run's, not read again since. */
   balancesStale?: true
   limitsReason?: LimitsReason
+  /** Why the harness cannot take a model API; set only for one that cannot. */
+  modelApiReason?: ModelApiReason
   /** Legacy flag sent by older hosts when per-agent Antigravity plan-limit reading was turned off. */
   limitsOff?: boolean
   /** True when the agent's official/native source is disabled in Model Providers settings. */
@@ -1419,6 +1449,8 @@ export interface McpToolSummary {
  */
 export interface PublishPlan {
   ask: MarketPublishAsk | null
+  /** The longer text the folder gave for the listing's about, when its one line is shorter. */
+  about?: string
   problems: MarketProblem[]
   /** The folder is a plugin of this harness, which converts into a Kettu plugin. */
   convertible?: ConvertFrom
@@ -1614,6 +1646,8 @@ export interface Project {
   scripts?: ProjectScript[]
   /** Project-level override for new sessions' default workspace; omitted when inheriting global. */
   worktreeDefault?: 'local' | 'worktree'
+  /** Project-level default repositories for multi-repo worktrees; omitted when using the default <= 8 rule. */
+  worktreeRepositories?: 'all' | string[]
 }
 
 /** One external folder suggested by a `.code-workspace` file in the project folder. */
@@ -2010,6 +2044,10 @@ export interface LastTurn {
   exitCode?: number
   /** The error's first line, for `failed` and `limit`. */
   error?: string
+  /** Allowlisted structured failure category when the turn failed, if reliably classified. */
+  failureReason?: SessionFailureReason
+  /** Explicit-source epoch ms when retrying is expected to succeed, for classified failures. */
+  retryAt?: number
   /** The window that stopped it, for `limit`. */
   limit?: LastTurnLimit
   /**
@@ -2659,6 +2697,10 @@ export interface HostContract {
   }
   // 批量检查已安装托管技能（catalog / github / kettu）的上游更新。
   'market.checkSkillUpdates': { params: { ids?: string[] }; result: SkillUpdatesResult }
+  // Returns tracked Skill last-used timestamps and recent 7-day rollbackable Skill updates.
+  'market.skillUsage': { params: void; result: MarketSkillUsageResult }
+  // Rolls back a recently updated Skill to its previous version on disk.
+  'market.rollBackSkill': { params: { id: string }; result: MarketSkill }
   // 读取 Kettu 内置 kettu-* 技能列表、启停状态及文件内容。
   'market.builtinSkills': { params: void; result: BuiltinSkillsResult }
   // 列出当前主机各 Agent 终端 CLI 目录的受管 Skills 软链同步状态。
@@ -2809,6 +2851,8 @@ export interface HostContract {
       visibility?: PublishVisibility
       notes?: string
       handle?: string
+      // A first publish's name, one line and about, as the review page's form changed them.
+      listing?: PublishListingText
     }
     // `held` is the version the service holds for review, which it lists only after it.
     result: PublishResult
@@ -3060,6 +3104,11 @@ export interface HostContract {
   'bots.resetMain': { params: { botId: string }; result: BotView }
   /** Opens a new chat beside the main one, or the empty one already open. */
   'bots.newChat': { params: { botId: string }; result: { chatId: string; bot: BotView } }
+  /** Lists agent slash commands and skills available to a blank Bot chat before its first turn. */
+  'bots.listCommands': {
+    params: { botId: string; agentId?: AgentId; model?: string | null }
+    result: { commands: SlashCommand[] }
+  }
   /** Sends the user's message into one of a Bot's chats; the first one can pick its agent. */
   'bots.sendChat': {
     params: {
@@ -3157,7 +3206,39 @@ export interface HostContract {
     }
     result: BotView
   }
-  'bots.readAvatar': { params: { botId: string }; result: { dataUrl: string } | null }
+  'bots.applyPackAvatar': {
+    params: {
+      botId: string
+      packId: string
+      avatarId: string
+      palette?: BotAvatarPalette
+    }
+    result: BotView
+  }
+  'bots.readAvatar': {
+    params: { botId: string; file?: string }
+    result: { dataUrl: string } | null
+  }
+  'avatarPacks.list': {
+    params: undefined
+    result: { packs: InstalledAvatarPack[] }
+  }
+  'avatarPacks.installFolder': {
+    params: { path: string }
+    result: { ok: true; pack: InstalledAvatarPack } | { ok: false; problems: AvatarPackProblem[] }
+  }
+  'avatarPacks.installMarketplace': {
+    params: { id: string }
+    result: { pack: InstalledAvatarPack }
+  }
+  'avatarPacks.remove': {
+    params: { id: string }
+    result: void
+  }
+  'avatarPacks.asset': {
+    params: { packId: string; path: string }
+    result: { dataUrl: string } | null
+  }
   'bots.listTargets': {
     params: { botId?: string; force?: boolean } | void
     result: { targets: BotHostTarget[] }
@@ -3172,6 +3253,7 @@ export interface HostContract {
       botId: string
       sessionId: string
       text: string
+      content?: UserContent[]
       contextSummary?: string
     }
     result: { botSessionId: string; entryId: string }
@@ -4364,7 +4446,13 @@ export interface HostContract {
     result: GitOperation
   }
   // Puts the files back as HEAD has them; an untracked or added file is removed.
-  'git.discardChanges': { params: { projectPath: string; paths: string[] }; result: GitOperation }
+  // `entries` identifies exact `(path, status)` records so same-path entries such as a staged
+  // deletion paired with an untracked file are never confused; `paths` alone is refused when
+  // ambiguous.
+  'git.discardChanges': {
+    params: { projectPath: string; paths?: string[]; entries?: ChangeSelection[] }
+    result: GitOperation
+  }
   // Lists stash entries, newest first (`stash@{0}` first).
   'git.stashes': { params: { projectPath: string }; result: StashEntry[] }
   // Saves working tree changes onto the stash stack.
@@ -4481,12 +4569,19 @@ export interface HostContract {
   'files.watch': { params: { projectPath: string }; result: void }
   'files.unwatch': { params: { projectPath: string }; result: void }
   // A folder's direct children, for an ignored folder that `files.list` leaves unread.
-  'files.listFolder': { params: { projectPath: string; path: string }; result: FolderList }
+  // Optional `sessionId` allows read-only access inside directories granted to that session's Bot.
+  'files.listFolder': {
+    params: { projectPath: string; path: string; sessionId?: string }
+    result: FolderList
+  }
   // Lightweight existence and kind check for a relative path strictly inside the project root.
-  'files.stat': { params: { projectPath: string; path: string }; result: ProjectPathStat | null }
+  'files.stat': {
+    params: { projectPath: string; path: string; sessionId?: string }
+    result: ProjectPathStat | null
+  }
   // `asText` reads a media file as any other file, as an SVG's source.
   'files.read': {
-    params: { projectPath: string; path: string; asText?: boolean }
+    params: { projectPath: string; path: string; asText?: boolean; sessionId?: string }
     result: FileContent
     deviceResult: DeviceFileContent
   }
@@ -4566,9 +4661,10 @@ export interface HostContract {
   }
   // The same file and check for a paired device's remote host, which streams it from the real
   // path in the answer; main is granted nothing, and a window is refused. Without `sessionId`,
-  // only a file in the project is let through, as for `files.read`.
+  // only a file in the project is let through, as for `files.read`. Optional `grantSessionId`
+  // authorizes reading from a directory granted to that session's Bot without weakening containment.
   'media.authorize': {
-    params: { projectPath: string; path: string; sessionId?: string }
+    params: { projectPath: string; path: string; sessionId?: string; grantSessionId?: string }
     result: MediaAuthorization
   }
   // `dayStarts`: the periods to sum, local days or a day's hours, as n + 1 ascending boundaries.
@@ -5018,8 +5114,9 @@ export interface HostContract {
   // Off: no index and no memory tools, and each harness keeps its own memory as it had it.
   'memory.setEnabled': { params: { enabled: boolean }; result: void }
   'memory.setBotEnabled': { params: { enabled: boolean }; result: void }
-  // Updates per-layer memory backend routing (`defaultBackend` + optional `layerOverrides`).
-  'memory.setProviders': { params: MemoryProvidersConfig; result: MemoryProvidersConfig }
+  // Updates per-layer memory backend routing (`defaultBackend` + optional `layerOverrides`),
+  // supporting either full replacement config or a backward-compatible incremental `patch`.
+  'memory.setProviders': { params: MemoryProvidersUpdate; result: MemoryProvidersConfig }
   // Probes live health, counts, and quota for `'builtin'` or an installed memory backend plugin.
   'memory.backendStatus': {
     params: { backendId: MemoryBackendId }
@@ -5281,7 +5378,7 @@ export interface HostContract {
     result: SshAccessLease[]
   }
   'ssh.revokeLease': {
-    params: { leaseId?: string; all?: boolean }
+    params: SshRevokeLeaseParams
     result: { revoked: number }
   }
   'ssh.listForwards': {
@@ -5511,6 +5608,8 @@ export const HOST_METHODS = [
   'market.previewLocalSkill',
   'market.importExternalSkill',
   'market.checkSkillUpdates',
+  'market.skillUsage',
+  'market.rollBackSkill',
   'market.builtinSkills',
   'market.skillTerminal',
   'market.setSkillTerminal',
@@ -5758,6 +5857,7 @@ export const HOST_METHODS = [
   'bots.sendMain',
   'bots.resetMain',
   'bots.newChat',
+  'bots.listCommands',
   'bots.sendChat',
   'bots.archiveChat',
   'bots.deleteChat',
@@ -5781,7 +5881,13 @@ export const HOST_METHODS = [
   'bots.answerChange',
   'bots.dismissIdle',
   'bots.uploadAvatar',
+  'bots.applyPackAvatar',
   'bots.readAvatar',
+  'avatarPacks.list',
+  'avatarPacks.installFolder',
+  'avatarPacks.installMarketplace',
+  'avatarPacks.remove',
+  'avatarPacks.asset',
   'bots.listTargets',
   'bots.checkFolder',
   'bots.handoff',

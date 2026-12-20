@@ -16,7 +16,7 @@ import { themeVariant, type Theme } from '@shared/themes'
 import { mayOpenWindow } from './artifacts/guards'
 import { currentWindowIcon } from './app-icon'
 import { attachContextMenu } from './context-menu'
-import { JsonFileWriter, readJsonFile } from './json-file'
+import { JsonFileWriter, readJsonFile, type JsonFileFlushOptions } from './json-file'
 import { createLogger } from './log'
 import type { StartMode } from './login-item'
 import { revivePage, watchPage } from './page-recovery'
@@ -43,7 +43,12 @@ import {
   type TitleBarOverlayOptions,
 } from './window-controls'
 import { attachWindowHistoryNavigation, type HistoryDirection } from './window-navigation'
-import { setWindowChildFocusHooks, WindowFocusTracker, type FocusableWindow } from './window-focus'
+import {
+  isWindowFocusActive,
+  setWindowChildFocusHooks,
+  WindowFocusTracker,
+  type FocusableWindow,
+} from './window-focus'
 import {
   attachAppVisibilityListeners,
   WindowVisibilityTracker,
@@ -569,11 +574,11 @@ export class WindowStateStore {
     })
   }
 
-  flush(): Promise<void> {
+  flush(options?: JsonFileFlushOptions): Promise<void> {
     for (const window of Array.from(this.pendingCapture.keys())) {
       this.capture(window)
     }
-    return this.writer.flush()
+    return this.writer.flush(options)
   }
 }
 
@@ -858,6 +863,7 @@ const visibilityTracker = new WindowVisibilityTracker<BrowserWindow>({
   getWindows: appWindows,
   isHiddenOnClose,
   isAppHidden: () => appHiddenReader(),
+  isWindowFocused: (window) => isWindowFocusActive(window),
   sendCommand: (window, kind) => tell(window, { kind }),
   onVisibilityChanged: () => visibilityChangedListener?.(),
 })
@@ -872,8 +878,14 @@ const focusTracker = new WindowFocusTracker<BrowserWindow>({
 })
 
 setWindowChildFocusHooks({
-  onChildFocus: (window: FocusableWindow) => focusTracker.onChildViewFocus(window as BrowserWindow),
-  onChildBlur: (window: FocusableWindow) => focusTracker.onChildViewBlur(window as BrowserWindow),
+  onChildFocus: (window: FocusableWindow) => {
+    visibilityTracker.onChildViewFocus(window as BrowserWindow)
+    focusTracker.onChildViewFocus(window as BrowserWindow)
+  },
+  onChildBlur: (window: FocusableWindow) => {
+    visibilityTracker.onChildViewBlur(window as BrowserWindow)
+    focusTracker.onChildViewBlur(window as BrowserWindow)
+  },
 })
 
 /** 当前应用是否处于整体隐藏态（例如 macOS ⌘+H 或「隐藏其他」）。 */

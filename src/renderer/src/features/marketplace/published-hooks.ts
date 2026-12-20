@@ -21,6 +21,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { COMMUNITY_PUBLISHING } from '@renderer/stores/marketplace'
 import { publishedStore, type PublishedStoreHook } from '@renderer/stores/market-published'
 import { openMarketplace } from '@renderer/stores/view'
 import type { ListingDialog } from './publish-dialogs'
@@ -47,9 +48,10 @@ export function useShowsPublished(): boolean {
   const store = usePublishedStore()
   const account = store((s) => s.account)
   useEffect(() => {
+    if (!COMMUNITY_PUBLISHING) return
     if (store.getState().account === undefined) void store.getState().loadAccount()
   }, [store])
-  return !!account
+  return COMMUNITY_PUBLISHING && !!account
 }
 
 /** Whether this host can open the publish wizard right away (signed in with cloud services on). */
@@ -59,6 +61,7 @@ export function useCanPublishNow(): boolean {
   const cloudOff = useCloudOffHere()
   const store = usePublishedStore()
   const hostAccount = store((s) => s.account)
+  if (!COMMUNITY_PUBLISHING) return false
   const isLocalHost = hostId === null
   const localSignedIn = isLocalHost && accountStatus?.state === 'signed-in' && !cloudOff
   return localSignedIn || Boolean(hostAccount)

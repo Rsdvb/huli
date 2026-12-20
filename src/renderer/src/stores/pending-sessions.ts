@@ -1,8 +1,22 @@
 import { create } from 'zustand'
+import type { HostParams } from '@shared/agent-host'
 import type { SandboxChoice } from '@shared/sandbox'
 import type { AgentId, SessionProviderView, UserContent } from '@shared/thread'
 import type { OptionValues } from '@renderer/stores/agent-options'
 import { findPane, type Layout } from '@renderer/features/split/layout'
+
+export type PendingSessionWorktree = NonNullable<HostParams<'sessions.create'>['worktree']>
+
+export function clonePendingWorktree(
+  worktree: PendingSessionWorktree | null | undefined,
+): PendingSessionWorktree | null {
+  if (!worktree) return null
+  return {
+    base: worktree.base,
+    ...(worktree.branch !== undefined ? { branch: worktree.branch } : {}),
+    ...(worktree.repositories !== undefined ? { repositories: [...worktree.repositories] } : {}),
+  }
+}
 
 export interface SubmittedNewSessionDraft {
   /** 提交首条消息时对应的新建会话草稿键。 */
@@ -33,6 +47,8 @@ export interface PendingSession {
   profileId?: string | null
   /** Huli: the sandbox New session chose; absent for the host's own default. */
   sandbox?: SandboxChoice
+  /** Selected worktree options when starting the session in an isolated worktree. */
+  worktree?: PendingSessionWorktree | null
   /** 新建会话页选中的角色引用。 */
   role?: string
   /** 发起创建时捕获的草稿元信息，供重试或失败回填草稿使用。 */
@@ -101,7 +117,11 @@ export function addPendingSession(entry: Omit<PendingSession, 'id'>): string {
       }
       byPane[entry.paneId] = id
     }
-    byId[id] = { ...entry, id }
+    byId[id] = {
+      ...entry,
+      ...(entry.worktree !== undefined ? { worktree: clonePendingWorktree(entry.worktree) } : {}),
+      id,
+    }
     return { byId, byPane }
   })
   return id

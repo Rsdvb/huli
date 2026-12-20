@@ -1,7 +1,9 @@
 import { EventEmitter } from 'node:events'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MainToRemoteHost, RemoteHostToMain } from '@shared/remote/desktop-control'
+import { deviceId } from '@shared/remote/device'
 import type { ClientRelayNodes } from '@shared/remote/hosts'
+import { importKeyPair } from '@shared/remote/noise'
 import type { UtilityHostConfig } from './utility-host'
 
 const fakeHosts = vi.hoisted(() => ({
@@ -903,6 +905,196 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
       })
     }
     await expect(probe).resolves.toBe('directory')
+    await host.stop()
+  })
+
+  it('rejects listClientTunnels and closeClientTunnel on IPC failure instead of returning empty snapshots (#6914)', async () => {
+    const host = new RemoteHost({
+      userDataPath: '/tmp/kettu-test',
+      appVersion: '0.1.83',
+      relayUrl: 'https://relay.kettu.test',
+      pushUrl: 'https://push.kettu.test',
+      identity: vi.fn(async () => ({ privateKey: 'host-key', plainText: false })),
+      newIdentity: vi.fn(async () => {}),
+      relayKey: vi.fn(async () => ({ privateKey: 'relay-key', plainText: false })),
+      newRelayKey: vi.fn(async () => {}),
+      deviceKey: vi.fn(async () => ({
+        privateKey: Buffer.alloc(32, 7).toString('base64'),
+        plainText: false,
+      })),
+      devicePlatform: vi.fn(async () => 'macOS 27.0'),
+      hostsKnown: vi.fn(async () => false),
+      hostName: () => 'Test Host',
+      devices: vi.fn(async () => ({
+        list: () => [],
+        remove: async () => false,
+        rename: async () => false,
+        activity: () => [],
+        flush: async () => {},
+      })),
+      direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
+      terminal: () => true,
+      relay: () => ({ enabled: true, own: null }) as never,
+      useOwnRelay: vi.fn(),
+      discoverable: () => false,
+      openPort: () => null,
+      openTerminalPort: () => null,
+    })
+
+    // When remote-host is not running, no client tunnels can exist.
+    await expect(host.listClientTunnels('h1')).resolves.toEqual([])
+    await expect(host.closeClientTunnel('t1')).resolves.toBeUndefined()
+
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+
+    // Normal list reply returns the host's tunnels.
+    const sampleTunnel = {
+      id: 't1',
+      hostId: 'h1',
+      localHost: '127.0.0.1' as const,
+      localPort: 41001,
+      remoteHost: '127.0.0.1',
+      remotePort: 3000,
+      via: 'direct' as const,
+      createdAt: 100,
+    }
+    const listOk = host.listClientTunnels('h1')
+    const listReq = child.posted.find((m) => m.type === 'remote-host:client-tunnel-list')
+    expect(listReq).toMatchObject({ type: 'remote-host:client-tunnel-list', hostId: 'h1' })
+    if (listReq?.type === 'remote-host:client-tunnel-list') {
+      child.emit({
+        type: 'remote-host:client-tunnels-list',
+        requestId: listReq.requestId,
+        tunnels: [sampleTunnel],
+      })
+    }
+    await expect(listOk).resolves.toEqual([sampleTunnel])
+
+    // Failed IPC delivery/timeout rejects instead of fabricating an empty tunnel list.
+    child.nextPostResult = false
+    await expect(host.listClientTunnels('h1')).rejects.toThrow('Timed out listing port tunnels')
+
+    // Failed IPC delivery/timeout on close rejects instead of silently claiming success.
+    child.nextPostResult = false
+    await expect(host.closeClientTunnel('t1')).rejects.toThrow('Timed out closing port tunnel')
+
+    // Explicit error reply on close propagates the remote-host error message.
+    const closeErr = host.closeClientTunnel('t1')
+    const closeReq = child.posted.find((m) => m.type === 'remote-host:client-tunnel-close')
+    if (closeReq?.type === 'remote-host:client-tunnel-close') {
+      child.emit({
+        type: 'remote-host:client-tunnel-result',
+        requestId: closeReq.requestId,
+        ok: false,
+        error: 'Tunnel still busy',
+      })
+    }
+    await expect(closeErr).rejects.toThrow('Tunnel still busy')
+
+    await host.stop()
+  })
+
+  it('derives and exposes hostId while remote access is enabled and clears it when disabled or reset (#7686)', async () => {
+    const keyA = Buffer.alloc(32, 11)
+    const keyB = Buffer.alloc(32, 22)
+    const expectedA = await deviceId((await importKeyPair(keyA)).publicKey)
+    const expectedB = await deviceId((await importKeyPair(keyB)).publicKey)
+    let activeKey = keyA.toString('base64')
+    const hostsChanged = vi.fn()
+
+    const host = new RemoteHost({
+      userDataPath: '/tmp/kettu-test',
+      appVersion: '0.1.86',
+      relayUrl: 'https://relay.kettu.test',
+      pushUrl: 'https://push.kettu.test',
+      identity: vi.fn(async () => ({ privateKey: activeKey, plainText: false })),
+      newIdentity: vi.fn(async () => {
+        activeKey = keyB.toString('base64')
+      }),
+      relayKey: vi.fn(async () => ({ privateKey: 'relay-key', plainText: false })),
+      newRelayKey: vi.fn(async () => {}),
+      deviceKey: vi.fn(async () => ({
+        privateKey: Buffer.alloc(32, 7).toString('base64'),
+        plainText: false,
+      })),
+      devicePlatform: vi.fn(async () => 'macOS 27.0'),
+      hostsKnown: vi.fn(async () => true),
+      hostName: () => 'Test Host',
+      devices: vi.fn(async () => ({
+        list: () => [],
+        remove: async () => false,
+        rename: async () => false,
+        activity: () => [],
+        flush: async () => {},
+      })),
+      direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
+      terminal: () => true,
+      relay: () => ({ enabled: true, own: null }) as never,
+      useOwnRelay: vi.fn(),
+      discoverable: () => false,
+      openPort: () => null,
+      openTerminalPort: () => null,
+      hostsChanged,
+    })
+
+    expect(host.hostId).toBeNull()
+
+    await host.setEnabled(true)
+    expect(host.hostId).toBe(expectedA)
+    expect(host.deviceId).not.toBe(expectedA)
+    expect(hostsChanged).toHaveBeenCalled()
+
+    // Turning Remote access off immediately clears hostId and notifies hostsChanged.
+    hostsChanged.mockClear()
+    const disablePromise = host.setEnabled(false)
+    await vi.waitFor(() => {
+      const child = fakeHosts.instances[0]!
+      const stopReq = child.posted.find((m) => m.type === 'remote-host:stop-serving')
+      expect(stopReq).toBeDefined()
+      if (stopReq?.type === 'remote-host:stop-serving') {
+        child.emit({ type: 'remote-host:stop-serving', requestId: stopReq.requestId })
+      }
+    })
+    await disablePromise
+    expect(host.hostId).toBeNull()
+    expect(hostsChanged).toHaveBeenCalled()
+
+    // Re-enabling restores hostId; resetting identity rotates it to the new key's id.
+    await host.setEnabled(true)
+    expect(host.hostId).toBe(expectedA)
+    const child = fakeHosts.instances[0]!
+    child.emit({
+      type: 'remote-host:status',
+      status: {
+        publicKey: Buffer.from((await importKeyPair(keyA)).publicKey).toString('base64'),
+        plainTextKey: false,
+        devices: [],
+        online: [],
+        refused: 0,
+        direct: { state: 'off' },
+        relays: [],
+      },
+    })
+    const resetPromise = host.reset()
+    await vi.waitFor(() => {
+      const resetReq = child.posted.find((m) => m.type === 'remote-host:reset')
+      expect(resetReq).toBeDefined()
+      if (resetReq?.type === 'remote-host:reset') {
+        child.emit({ type: 'remote-host:reset', requestId: resetReq.requestId })
+      }
+    })
+    await vi.waitFor(() => {
+      const stopReqs = child.posted.filter((m) => m.type === 'remote-host:stop-serving')
+      expect(stopReqs.length).toBeGreaterThanOrEqual(2)
+      const latestStop = stopReqs[stopReqs.length - 1]!
+      if (latestStop.type === 'remote-host:stop-serving') {
+        child.emit({ type: 'remote-host:stop-serving', requestId: latestStop.requestId })
+      }
+    })
+    await resetPromise
+    expect(host.hostId).toBe(expectedB)
+
     await host.stop()
   })
 })

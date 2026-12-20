@@ -18,14 +18,12 @@ import {
   MoreHorizontalIcon,
   PinIcon,
   PinOffIcon,
-  RoboticIcon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence, motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionPullRequest, SessionSummary } from '@shared/agent-host'
-import { resolveTaskBotOwner } from '@shared/bot-sidebar-state'
 import { nodeHasDraft } from '@shared/sidebar-drafts'
 import type { TaskSummary, TaskView } from '@shared/workflow'
 import { allTaskStepSessionIds } from '@shared/workflow-step-rows'
@@ -69,7 +67,6 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
-import { useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle, useSessionsStore, type SessionNode } from '@renderer/stores/sessions'
 import { startedSteps, type StepRow } from '@renderer/stores/tasks'
 import { openSession, openTask, useViewStore } from '@renderer/stores/view'
@@ -211,21 +208,6 @@ export const TaskRow = memo(function TaskRow({
   const { prs, sessionByUrl } = useMemo(() => pullRequestsOf(sessions), [sessions])
   const hasBadges = prs.length > 0
   const activeBadgeOpen = hasBadges && badgeOpen
-  const fromSessionId = !context ? (task.from?.sessionId ?? null) : null
-  const fromSessionBot = useSessionsStore((s) =>
-    fromSessionId ? s.byId[fromSessionId]?.bot : undefined,
-  )
-  const botBadgeLabel = useBotsStore((s) => {
-    if (!fromSessionId) return null
-    const owner = resolveTaskBotOwner(
-      task,
-      fromSessionBot ? { [fromSessionId]: { bot: fromSessionBot } as SessionSummary } : {},
-      s.byId,
-      s.requestsById,
-    )
-    if (!owner) return null
-    return owner.botName || t('sidebar:row.botBadgeFallback')
-  })
   const folded = hasSteps && !expanded
   const hasDraft = useDraftedSelector(
     (ids) =>
@@ -236,10 +218,7 @@ export const TaskRow = memo(function TaskRow({
     false,
   )
   const hasEndContent =
-    hasDraft ||
-    Boolean(botBadgeLabel) ||
-    Boolean(remoteHostPill) ||
-    (!away && hasSessionIndicator(status, null))
+    hasDraft || Boolean(remoteHostPill) || (!away && hasSessionIndicator(status, null))
   const stepCount = steps.length + (originId !== undefined ? 1 : 0)
   const progress =
     folded && task.status === 'running' && task.at !== null
@@ -323,27 +302,12 @@ export const TaskRow = memo(function TaskRow({
         )
       )}
       <RowEnd empty={!hasEndContent}>
-        {botBadgeLabel && (
-          <span
-            data-task-bot-tag=""
-            title={t('sidebar:row.botWorkTooltip', { bot: botBadgeLabel })}
-            className={cn(
-              'kettu-bot-tag inline-flex h-4.25 max-w-20 shrink-0 items-center gap-0.75 rounded px-1.25 text-caption leading-none text-tertiary',
-              current ? 'bg-surface' : 'bg-subtle',
-            )}
-          >
-            <Glyph icon={RoboticIcon} size={10} className="shrink-0 opacity-75" />
-            <span className="truncate">{botBadgeLabel}</span>
-          </span>
-        )}
         {hasDraft && (
           <span
             data-session-draft-tag=""
+            data-surface={current ? '' : undefined}
             title={t('sidebar:row.draftTooltip')}
-            className={cn(
-              'kettu-draft-tag inline-flex h-4.25 shrink-0 items-center rounded px-1.25 text-caption leading-none text-tertiary',
-              current ? 'bg-surface' : 'bg-subtle',
-            )}
+            className="kettu-draft-tag"
           >
             {t('sidebar:row.draft')}
           </span>
@@ -679,11 +643,9 @@ const OriginRowItem = memo(function OriginRowItem({
                 {hasDraft && (
                   <span
                     data-session-draft-tag=""
+                    data-surface={current ? '' : undefined}
                     title={t('sidebar:row.draftTooltip')}
-                    className={cn(
-                      'kettu-draft-tag inline-flex h-4.25 shrink-0 items-center rounded px-1.25 text-caption leading-none text-tertiary',
-                      current ? 'bg-surface' : 'bg-subtle',
-                    )}
+                    className="kettu-draft-tag"
                   >
                     {t('sidebar:row.draft')}
                   </span>
@@ -881,11 +843,9 @@ const StepRowItem = memo(function StepRowItem({
                 {hasDraft && (
                   <span
                     data-session-draft-tag=""
+                    data-surface={current ? '' : undefined}
                     title={t('sidebar:row.draftTooltip')}
-                    className={cn(
-                      'kettu-draft-tag inline-flex h-4.25 shrink-0 items-center rounded px-1.25 text-caption leading-none text-tertiary',
-                      current ? 'bg-surface' : 'bg-subtle',
-                    )}
+                    className="kettu-draft-tag"
                   >
                     {t('sidebar:row.draft')}
                   </span>

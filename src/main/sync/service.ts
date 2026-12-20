@@ -13,10 +13,13 @@ import {
   CONFIG_SYNC_CORE_DOMAINS,
   CONFIG_SYNC_OPTIONAL_KEYS,
   isOwnRelaySyncBackendId,
+  LOCAL_SYNC_ACCOUNT_ID,
   OFFICIAL_SYNC_BACKEND_ID,
   OWN_RELAY_SYNC_BACKEND_ID,
   ownRelaySyncBackendId,
   parseOwnRelaySyncBackendId,
+  SYNC_MASTER_KEY_EXISTS_CODE,
+  SYNC_MASTER_KEY_EXISTS_MESSAGE,
   SYNC_MAX_BACKUPS,
   type ConfigSyncBackendOption,
   type ConfigSyncBotTakeoverFallback,
@@ -33,6 +36,7 @@ import {
   type ConfigSyncState,
   type ConfigSyncTakeoverBotResult,
   type SyncBackendUnavailableReason,
+  type SyncBackupSnapshot,
   type SyncConflictCopy,
   type SyncOptionalDomains,
   type SyncPeerChangeNotification,
@@ -66,7 +70,7 @@ const OFFICIAL_BACKEND_ID = OFFICIAL_SYNC_BACKEND_ID
 const FREE_DEFAULT_QUOTA_BYTES = 1 * 1024 * 1024 * 1024
 const PRO_DEFAULT_QUOTA_BYTES = 20 * 1024 * 1024 * 1024
 const HANDOFF_TTL_MS = 60_000
-const LOCAL_ACCOUNT_FALLBACK = '__local__'
+const LOCAL_ACCOUNT_FALLBACK = LOCAL_SYNC_ACCOUNT_ID
 
 const DEFAULT_CORE_DOMAINS: Record<ConfigSyncCoreDomain, boolean> = {
   settings: true,
@@ -374,7 +378,7 @@ function conflictTitleOf(conflict: SyncConflictCopy): string {
   return conflict.itemId
 }
 
-export type ConfigSyncServiceErrorCode = 'master_key_exists'
+export type ConfigSyncServiceErrorCode = typeof SYNC_MASTER_KEY_EXISTS_CODE
 
 export class ConfigSyncServiceError extends Error {
   readonly code: ConfigSyncServiceErrorCode
@@ -386,8 +390,7 @@ export class ConfigSyncServiceError extends Error {
   }
 }
 
-const MASTER_KEY_EXISTS_MESSAGE =
-  'A sync master key is already initialized on this computer. Re-enable sync or reset the cloud vault before creating a new master key.'
+const MASTER_KEY_EXISTS_MESSAGE = SYNC_MASTER_KEY_EXISTS_MESSAGE
 
 /**
  * 配置 E2EE 云同步主进程编排服务。
@@ -493,12 +496,21 @@ export class ConfigSyncService {
   async onPluginBackendsChanged(): Promise<void> {
     if (this.stopped) return
     await this.ensureLoaded()
+    await this.reconcileManager()
     await this.emitChanged()
   }
 
   /** 接收来自 remote-host 的在线热推变更通知并触发本地同步合并。 */
   handleIncomingPeerNotification(wire: RemoteSyncPeerNotificationWire): void {
-    if (this.stopped || !this.config.enabled || !this.config.relayPushEnabled) return
+    if (
+      this.stopped ||
+      !this.config.enabled ||
+      !this.config.relayPushEnabled ||
+      !this.manager ||
+      this.resolveConfiguredBackendUnavailableError() !== null
+    ) {
+      return
+    }
     const notification: SyncPeerChangeNotification = {
       accountId: wire.accountId,
       sourceDeviceId: wire.sourceDeviceId,
@@ -714,6 +726,9 @@ export class ConfigSyncService {
       this.config.enabled = true
       this.config.lastKeyVerifiedAt = verifiedAt
       this.lastError = null
+      if (this.activeHandoff?.direction === 'outgoing') {
+        this.activeHandoff = null
+      }
       this.reconcilePeerListening(manager)
       await this.saveConfig()
 
@@ -742,6 +757,9 @@ export class ConfigSyncService {
     this.config.enabled = true
     this.config.lastKeyVerifiedAt = this.now()
     this.lastError = null
+    if (this.activeHandoff?.direction === 'outgoing') {
+      this.activeHandoff = null
+    }
     this.reconcilePeerListening(manager)
     await this.saveConfig()
 
@@ -778,6 +796,10 @@ export class ConfigSyncService {
     const accountId = this.storageAccountId()
     if (this.config.backendId === OFFICIAL_BACKEND_ID && accountId === LOCAL_ACCOUNT_FALLBACK) {
       throw new Error('Sign in to your Kettu account before requesting a key handoff')
+    }
+    const unavailable = this.resolveConfiguredBackendUnavailableError()
+    if (unavailable) {
+      throw new Error(unavailable)
     }
     const peers = this.deps.listOnlinePeers?.() ?? []
     const chosen = targetHostId ? peers.find((p) => p.hostId === targetHostId) : peers[0]
@@ -895,6 +917,12 @@ export class ConfigSyncService {
   /** 切换配置云同步总开关。 */
   async setEnabled(enabled: boolean): Promise<ConfigSyncState> {
     await this.ensureLoaded()
+    if (enabled) {
+      const unavailable = this.resolveConfiguredBackendUnavailableError()
+      if (unavailable) {
+        throw new Error(unavailable)
+      }
+    }
     this.config.enabled = enabled
     if (!enabled) {
       this.lastError = null
@@ -1060,6 +1088,7 @@ export class ConfigSyncService {
       throw new Error(unavailableBackendErrorMessage(target))
     }
     this.config.backendId = resolvedId
+    this.lastError = null
     await this.saveConfig()
     await this.reconcileManager(true)
     return this.emitChanged()
@@ -1354,6 +1383,37 @@ export class ConfigSyncService {
     })
   }
 
+  private resolveConfiguredBackendUnavailableError(
+    availableBackends?: readonly ConfigSyncBackendOption[],
+  ): string | null {
+    const backendId = this.config.backendId
+    if (backendId === OFFICIAL_BACKEND_ID) return null
+    if (isOwnRelaySyncBackendId(backendId)) {
+      if (!this.deps.listOwnRelaySyncConfigs && !this.deps.getOwnRelaySyncConfig) {
+        return null
+      }
+      const ownRelay = this.resolveOwnRelayForBackend(backendId)
+      if (ownRelay?.supportsSync) return null
+      const backends = availableBackends ?? this.listAvailableBackends()
+      const option =
+        backends.find((item) => item.id === backendId && item.kind === 'own-relay') ??
+        (backendId === OWN_RELAY_SYNC_BACKEND_ID
+          ? backends.find((item) => item.kind === 'own-relay')
+          : undefined)
+      if (option) return unavailableBackendErrorMessage(option)
+      return 'Self-hosted relay sync backend is not available or lacks sync support'
+    }
+    const backends = availableBackends ?? this.deps.listPluginBackends?.() ?? []
+    const pluginOption = backends.find((item) => item.id === backendId && item.kind === 'plugin')
+    if (!pluginOption) {
+      return `Sync backend plugin "${backendId}" is not installed or enabled`
+    }
+    if (pluginOption.disabled) {
+      return unavailableBackendErrorMessage(pluginOption)
+    }
+    return null
+  }
+
   private reconcileManager(forceRebuild = false): Promise<ConfigSyncManager | null> {
     return this.runReconcile(async () => {
       if (this.stopped) {
@@ -1367,14 +1427,11 @@ export class ConfigSyncService {
       const backendId = this.config.backendId
       const targetsOwnRelay = isOwnRelaySyncBackendId(backendId)
       const ownRelay = targetsOwnRelay ? this.resolveOwnRelayForBackend(backendId) : null
-      if (
-        targetsOwnRelay &&
-        (this.deps.listOwnRelaySyncConfigs || this.deps.getOwnRelaySyncConfig) &&
-        !ownRelay?.supportsSync
-      ) {
+      if (this.resolveConfiguredBackendUnavailableError() !== null) {
         const prev = this.manager
         this.manager = null
         this.managerKey = null
+        this.lastError = null
         await prev?.dispose()
         return null
       }
@@ -1462,6 +1519,7 @@ export class ConfigSyncService {
         isSyncEnabled: () => !this.stopped && this.config.enabled,
         maxBackups: SYNC_MAX_BACKUPS,
         now: this.now,
+        ...(this.deps.log ? { log: this.deps.log } : {}),
       })
 
       this.reconcilePeerListening(nextManager)
@@ -1500,7 +1558,11 @@ export class ConfigSyncService {
 
   private async requireManager(): Promise<ConfigSyncManager> {
     const manager = await this.reconcileManager()
-    if (!manager) throw new Error('Config sync manager is unavailable')
+    if (!manager) {
+      throw new Error(
+        this.resolveConfiguredBackendUnavailableError() ?? 'Config sync manager is unavailable',
+      )
+    }
     return manager
   }
 
@@ -1545,7 +1607,15 @@ export class ConfigSyncService {
       : { objectCount: 0, syncedDomainCount: 0 }
     const pendingApprovals = manager ? await manager.listPendingApprovals() : []
     const rawConflicts = manager ? await manager.listConflicts() : []
-    const snapshots = manager ? await manager.listBackups() : []
+    let snapshots: SyncBackupSnapshot[] = []
+    let backupListError: string | null = null
+    if (manager) {
+      try {
+        snapshots = await manager.listBackups()
+      } catch (error) {
+        backupListError = error instanceof Error ? error.message : String(error)
+      }
+    }
     const remoteBotBackups = manager ? await manager.listRemoteBotBackups() : []
     const localDeviceName = this.deps.getDeviceName()
 
@@ -1580,20 +1650,26 @@ export class ConfigSyncService {
         ? accountStatus.manageUrl
         : `${(this.deps.accountBaseUrl ?? ACCOUNT_URL).replace(/\/+$/, '')}/account/`
 
-    const derivedStatus = this.syncing
-      ? 'syncing'
-      : !this.config.enabled
-        ? 'disabled'
-        : !keyInitialized
-          ? 'locked'
-          : (summary?.state ?? 'idle')
+    const availableBackends = this.listAvailableBackends()
+    const backendUnavailableError = this.resolveConfiguredBackendUnavailableError(availableBackends)
+    const effectiveEnabled = this.config.enabled && backendUnavailableError === null
+    const derivedStatus =
+      this.config.enabled && backendUnavailableError !== null
+        ? 'error'
+        : this.syncing
+          ? 'syncing'
+          : !this.config.enabled
+            ? 'disabled'
+            : !keyInitialized
+              ? 'locked'
+              : (summary?.state ?? 'idle')
 
     const enabledCoreCount = CONFIG_SYNC_CORE_DOMAINS.filter(
       (d) => this.config.coreDomains[d],
     ).length
 
     return {
-      enabled: this.config.enabled,
+      enabled: effectiveEnabled,
       status: derivedStatus,
       plan,
       cloudOff: !cloudEnabled,
@@ -1611,7 +1687,7 @@ export class ConfigSyncService {
       botPersonasBackupOnly: this.config.botPersonasBackupOnly,
       remoteBotBackups,
       backendId: this.config.backendId,
-      availableBackends: this.listAvailableBackends(),
+      availableBackends,
       relayPushEnabled: this.config.relayPushEnabled,
       autoTrustPairedKeyHandoff: this.config.autoTrustPairedKeyHandoff,
       requireExecutableGate: this.config.requireExecutableGate,
@@ -1622,7 +1698,12 @@ export class ConfigSyncService {
       handoff: this.activeHandoff ? { ...this.activeHandoff } : null,
       onlinePeers: this.deps.listOnlinePeers?.() ?? [],
       managePlanUrl,
-      error: this.lastError ?? summary?.error ?? null,
+      error:
+        (this.config.enabled ? backendUnavailableError : null) ??
+        this.lastError ??
+        summary?.error ??
+        backupListError ??
+        null,
     }
   }
 

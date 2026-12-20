@@ -716,6 +716,7 @@ export function duplicateRoutineDraft(routine: Routine): RoutineDraft {
     ...(routine.allowSubsessions !== undefined
       ? { allowSubsessions: routine.allowSubsessions }
       : {}),
+    ...(routine.reportPolicy !== undefined ? { reportPolicy: routine.reportPolicy } : {}),
     timeLimitMinutes: routine.timeLimitMinutes,
     keptRunSessions: routine.keptRunSessions,
     onLimit: routine.onLimit,

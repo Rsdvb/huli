@@ -5,6 +5,7 @@
 import path from 'node:path'
 import type { DiscoveredTarget } from '@shared/remote/desktop-control'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
+import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import {
   botProjectBasename,
   checkBotExtraFolderSafety,
@@ -14,6 +15,7 @@ import {
   lastTurnError,
   type BotAccountContextData,
   type BotCheckFolderResult,
+  type BotGrantLevel,
   type BotHostTarget,
   type BotRemoteAnswer,
   type BotRemoteCall,
@@ -24,10 +26,12 @@ import {
   botWorktreeForLevel,
   grantLevelOfScope,
   grantLevelOfWorkflowPermission,
-  scopeOfLevel,
+  minGrantLevel,
+  requestedModeGrantLevel,
+  scopeLevelOf,
+  workflowPermissionOfGrantLevel,
 } from '@shared/bot-grants'
-import { resolveToolAgentStatus } from '@shared/host-dispatch'
-import { isReadOnlyModeValue } from '@shared/permission-modes'
+import { resolveRemoteHostTargetProjects, resolveToolAgentStatus } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
@@ -134,6 +138,7 @@ export async function listRemoteBotTargets(params: {
           load: null,
         }
       }
+      const startedAt = Date.now()
       const [projRes, agentRes, sessRes] = await settleWithinTimeout(
         [
           () => callHost(h.id, 'projects.list', undefined) as Promise<Project[]>,
@@ -158,12 +163,18 @@ export async function listRemoteBotTargets(params: {
           load: null,
         }
       }
-      const projects =
+      const rawProjects =
         projRes.status === 'fulfilled' && Array.isArray(projRes.value)
-          ? projRes.value
-              .filter((p) => !p.missing && !p.archivedAt)
-              .map((p) => ({ path: p.path, name: p.name }))
+          ? projRes.value.filter((p) => !p.missing && !p.archivedAt)
           : []
+      const remainingTimeoutMs = Math.max(0, perHostTimeoutMs - (Date.now() - startedAt))
+      const projects = await resolveRemoteHostTargetProjects({
+        hostId: h.id,
+        platform: h.platform,
+        projects: rawProjects,
+        callHost,
+        timeoutMs: remainingTimeoutMs,
+      })
       const agents =
         agentRes.status === 'fulfilled' && Array.isArray(agentRes.value)
           ? agentRes.value
@@ -207,6 +218,7 @@ function remoteDispatchResult(created: SessionSummary): {
   sessionId: string
   branch: string | null
   worktree?: boolean
+  baseBranch?: string | null
 } {
   const wt = created.worktree
   const worktree =
@@ -215,10 +227,12 @@ function remoteDispatchResult(created: SessionSummary): {
       : 'origin' in created
         ? false
         : undefined
+  const baseBranch = wt ? normalizeWorktreeBaseBranch(wt.base) : undefined
   return {
     sessionId: created.id,
     branch: created.branch,
     ...(worktree !== undefined ? { worktree } : {}),
+    ...(baseBranch !== undefined && baseBranch !== null ? { baseBranch } : {}),
   }
 }
 
@@ -235,17 +249,38 @@ export async function dispatchRemoteBotSession(params: {
   const { call, host, callHost } = params
   const hostLabel = host ? hostDisplayName(host) : call.hostId
 
-  const explicitReadOnly =
-    (call.bot.sourceKind === 'main' || call.bot.sourceKind === 'handoff') &&
-    isReadOnlyModeValue(call.mode)
-  const ownerTier = explicitReadOnly
+  const modeLevel =
+    call.bot.sourceKind === 'main' || call.bot.sourceKind === 'handoff'
+      ? requestedModeGrantLevel(call.agentId, call.mode)
+      : null
+  const explicitReadOnly = modeLevel === 'read'
+  const rawOwnerTier = explicitReadOnly
     ? null
     : call.bot.sourceKind === 'main'
       ? (call.permissionMode ?? null)
       : call.bot.sourceKind === 'handoff' && call.permissionMode === 'full-access'
         ? 'full-access'
         : null
-  const effectiveScope = explicitReadOnly ? scopeOfLevel('read') : call.scope
+  const ownerTier =
+    rawOwnerTier !== null && modeLevel !== null
+      ? workflowPermissionOfGrantLevel(
+          minGrantLevel(grantLevelOfWorkflowPermission(rawOwnerTier), modeLevel),
+        )
+      : rawOwnerTier
+  const narrowedScopeLevel =
+    modeLevel !== null
+      ? minGrantLevel(
+          grantLevelOfScope(call.scope.level),
+          modeLevel === 'full' ? 'commands' : modeLevel,
+        )
+      : null
+  const effectiveScope =
+    narrowedScopeLevel !== null
+      ? {
+          level: scopeLevelOf(narrowedScopeLevel as Exclude<BotGrantLevel, 'full'>),
+          web: explicitReadOnly ? true : call.scope.web,
+        }
+      : call.scope
   const needsScopeGuard = ownerTier !== 'full-access' && isRestrictedBotScope(effectiveScope)
   if (needsScopeGuard && !remoteHostSupportsSessionScope(host)) {
     return {
@@ -295,7 +330,7 @@ export async function dispatchRemoteBotSession(params: {
     ...(useWorktree
       ? {
           worktree: {
-            base: 'HEAD',
+            base: call.baseBranch ?? 'HEAD',
             ...(resolvedRepositories ? { repositories: resolvedRepositories } : {}),
           },
         }
@@ -333,7 +368,9 @@ export async function dispatchRemoteBotSession(params: {
       isPortError(error) &&
       error.code === 'invalid_params' &&
       isRestrictedBotScope(call.scope) &&
-      !/worktree|repositor|role|工作树|仓库|角色/i.test(error.message)
+      !/worktree|repositor|role|base|branch|ref|commit|工作树|仓库|角色|基准|分支|提交/i.test(
+        error.message,
+      )
     ) {
       return {
         ok: false,

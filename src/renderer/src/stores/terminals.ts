@@ -589,7 +589,7 @@ export function initTerminals(): void {
 }
 
 // Coalesce overlapping `terminals.list` polls per project while switching panes/tabs rapidly.
-const inFlightTerminalLoads = new Map<string, Promise<void>>()
+const inFlightTerminalLoads = new Map<string, Promise<boolean>>()
 
 /**
  * Lists a project's terminals, for example after a reload of the window. False when the list
@@ -600,7 +600,9 @@ export async function loadTerminals(projectPath: string, panel?: string): Promis
   if (!pending) {
     pending = terminals('terminals.list', { projectPath })
       .then((list) => {
+        if (!Array.isArray(list)) return false
         upsertMany(list)
+        return true
       })
       .finally(() => {
         if (inFlightTerminalLoads.get(projectPath) === pending) {
@@ -610,8 +612,7 @@ export async function loadTerminals(projectPath: string, panel?: string): Promis
     inFlightTerminalLoads.set(projectPath, pending)
   }
   try {
-    await pending
-    return true
+    return await pending
   } catch (error) {
     if (panel !== undefined) setError([panel], error)
     return false
@@ -714,9 +715,10 @@ export function isRunningTerminal(t: Pick<TerminalState, 'busy' | 'exitCode' | '
 /** The terminals of these sessions with a command running, as their store last heard. */
 export function busyTerminalsOf(sessionIds: readonly string[]): TerminalState[] {
   const sessions = new Set(sessionIds)
-  return Object.values(useTerminalsStore.getState().byId).filter(
-    (t) => t.sessionId !== null && sessions.has(t.sessionId) && isRunningTerminal(t),
-  )
+  return Object.values(useTerminalsStore.getState().byId).filter((t) => {
+    const sid = t.sessionId ?? t.owner?.sessionId ?? null
+    return sid !== null && sessions.has(sid) && isRunningTerminal(t)
+  })
 }
 
 /**

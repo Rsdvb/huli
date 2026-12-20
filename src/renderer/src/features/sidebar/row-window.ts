@@ -41,6 +41,7 @@ export function rowHolds(row: SidebarRow, id: string | null): boolean {
   const node = (n: SessionNode): boolean =>
     n.summary.id === id || n.children.some((child) => child.summary.id === id)
   if (row.kind === 'session') return node(row.node)
+  if (row.kind === 'bot-work') return row.nodes.some(node)
   return (
     (row.origin !== undefined && node(row.origin)) ||
     row.task.steps.some((step) => step.sessionId === id)

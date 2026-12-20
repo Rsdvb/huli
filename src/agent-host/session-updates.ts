@@ -88,6 +88,8 @@ export type SubagentState =
       stopReason: string | null
       error: { message: string; detail?: string } | null
       tokens: TokenTotals | null
+      /** Model used for the completed subagent turn when the harness reports it. */
+      model?: string | null
     }
   | { kind: 'unknown' }
   | { kind: 'cleared' }
@@ -128,6 +130,9 @@ export type MapperEffect =
   | { kind: 'title'; title: string | null }
   // Huli: a review the agent's own review mode ended, as it renders it; the host reads its findings.
   | { kind: 'review'; text: string }
+  // The adapter's native session title generator failed or cannot run for this session, so the
+  // host may fall back to its own lightweight title writer.
+  | { kind: 'titleFallback' }
   | { kind: 'ignored'; variant: string; detail: string }
   | {
       kind: 'tool'

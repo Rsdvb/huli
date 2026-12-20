@@ -115,6 +115,8 @@ export async function addCommunityWorkflow(
     approve?: boolean
     silentSuccess?: boolean
     silentError?: boolean
+    /** Told why an install failed, whether or not a toast says so. */
+    onError?: (message: string) => void
   } = {},
 ): Promise<Extract<BatchUpdateOutcome, 'updated' | 'failed' | 'skipped'>> {
   const busy = busyKey('community', listing.id)
@@ -153,6 +155,23 @@ export async function addCommunityWorkflow(
     )
     if (!how.silentSuccess) {
       const remoteHost = scope.hostId !== null ? resolveHostLabel(scope.hostId) : null
+      const undoAction = !how.update
+        ? {
+            label: tm('redesign.toast.undo'),
+            onClick: () => {
+              void scope
+                .request('workflows.remove', { workflowId: entry.id })
+                .then(async () => {
+                  await retryWorkflows(scope)
+                  void market.getState().loadCommunityInstalled(true)
+                  toast(tm('toast.uninstalled', { name: displayName }), undefined, {
+                    tone: 'success',
+                  })
+                })
+                .catch(() => {})
+            },
+          }
+        : undefined
       toast(
         how.update
           ? tm('toast.workflowUpdated', { name: displayName, version })
@@ -163,7 +182,7 @@ export async function addCommunityWorkflow(
             : remoteHost
               ? tm('multiHost.toast.workflowAddedOn', { name: displayName, host: remoteHost })
               : tm('toast.workflowAdded', { name: displayName }),
-        undefined,
+        undoAction,
         { tone: 'success' },
       )
     }
@@ -176,6 +195,7 @@ export async function addCommunityWorkflow(
     }
     return 'updated'
   } catch (error) {
+    how.onError?.(errorMessage(error))
     if (!how.silentError) {
       const retryHow = how.silentSuccess ? { ...how, silentSuccess: false } : how
       toast(

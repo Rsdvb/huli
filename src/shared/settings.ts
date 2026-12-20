@@ -7,6 +7,7 @@ import {
   type RemoteDesktopQuality,
   type RemoteDesktopSettings,
 } from './remote-desktop'
+import { DEFAULT_CLI_SETTINGS, type CliAgentsSettings, type CliSettings } from './cli-agents'
 import { DEFAULT_EXTERNAL_MCP_SETTINGS, type ExternalMcpSettings } from './external-mcp'
 import { AUTOFIX_MAX_FAILURES } from './autofix'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
@@ -328,6 +329,8 @@ export interface SettingsFile {
     colorTheme: string // an installed theme's id, or BUILTIN_THEME_ID
     themeMix: ThemeMix // replaced whole; absent part follows the chosen theme
     appIcon: AppIcon // the app's icon in the Dock, taskbar, windows and in-app brand marks
+    /** macOS opt-in: also write custom app icon metadata to the signed .app bundle (off by default). */
+    macSyncAppBundleIcon: boolean
     trayIconStyle: TrayIconStyle | null // null resolves per platform: brand on Windows, auto on macOS/Linux
     trayIconColor: string // #RRGGBB hex tint used when trayIconStyle is 'color'
     effortStyle: EffortStyle // how the model picker draws adjustable effort levels
@@ -342,6 +345,7 @@ export interface SettingsFile {
     alwaysOnTop: boolean // 主窗口是否始终置顶于其他应用窗口之上
     sidebarHover: boolean // pointing at the toggle of a collapsed sidebar shows it over the page
     sidebarAutoFollow: boolean // reveal and scroll to the active session in the sidebar on navigation
+    sidebarActivityTime: boolean // show compact last-activity time on idle session rows
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
     // Huli: a waiting row of the sidebar offers 允许 and a parent's row 全部允许 (一键允许)
     sidebarQuickAllow: boolean
@@ -432,6 +436,8 @@ export interface SettingsFile {
       disabledTools?: string[]
     }
   }
+  /** Local CLI opt-in settings (independent of external MCP; off by default). */
+  cli: CliSettings
   // What the Marketplace installed that Kettu keeps and hands to agents; keys live apart.
   // disabledBuiltinSkills 记录用户主动关闭的内置 kettu-* 技能名，关闭后不注入 Agent。
   marketplace: { mcp: MarketServer[]; skills: MarketSkill[]; disabledBuiltinSkills?: string[] }
@@ -479,6 +485,8 @@ export interface SettingsFile {
   diagnostics: { verboseUntil: number | null }
   usage: {
     fromComputer: boolean // read the agents' own logs
+    disabledLogAgents?: AgentId[] // agents whose local log scanning is turned off
+    customLogPaths?: Partial<Record<AgentId, string[]>> // extra local log folders/files per agent
     sidebar: 'today' | 'cost' | 'limit' | 'off' // what the sidebar's Usage row shows at its end
     limits: 'used' | 'left' // plan limits as the share used or the share left
     tokenUnit: TokenUnit // how compact token and usage counts are abbreviated
@@ -543,8 +551,9 @@ export interface SettingsFile {
   // Local/client customizable shortcut overrides and desktop global toggle-window shortcut (off by default).
   shortcuts: { overrides: CustomShortcutOverrides; toggleWindow: string }
   // Kettu's own services: the account, relay, push, sharing to Kettu and problem reports. Off is
-  // the self-hosted mode, in which no process of this computer reaches them.
-  cloud: { enabled: boolean }
+  // the self-hosted mode, in which no process of this computer reaches them unless
+  // `marketplaceCatalog` opts in to anonymous read-only reads of the public Marketplace catalog.
+  cloud: { enabled: boolean; marketplaceCatalog: boolean }
   onboarding: OnboardingState
   // Huli: the daily backup of this computer's data folder; see tools/huli/README.md.
   backup: BackupSettings
@@ -1280,6 +1289,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     colorTheme: BUILTIN_THEME_ID,
     themeMix: {},
     appIcon: 'kettu',
+    macSyncAppBundleIcon: false,
     trayIconStyle: null,
     trayIconColor: DEFAULT_TRAY_ICON_COLOR,
     effortStyle: 'morph',
@@ -1295,6 +1305,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     alwaysOnTop: false,
     sidebarHover: true,
     sidebarAutoFollow: true,
+    sidebarActivityTime: true,
     closeSidePanelWithLastTab: true,
     sidebarQuickAllow: true,
     sidebarPins: 'byHost',
@@ -1339,6 +1350,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     autoFixMaxFailures: AUTOFIX_MAX_FAILURES,
   },
   mcp: { kettu: { off: [], external: { ...DEFAULT_EXTERNAL_MCP_SETTINGS } } },
+  cli: { agents: { ...DEFAULT_CLI_SETTINGS.agents } },
   marketplace: { mcp: [], skills: [] },
   startModes: {},
   idleSessions: { release: 'auto', outOfView: 5, inView: 30, limit: null },
@@ -1410,7 +1422,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   agentNetwork: DEFAULT_AGENT_NETWORK,
   // Personal fork: the self-hosted mode, in which nothing reaches Kettu's services; paired devices
   // connect directly over the network or a VPN such as Tailscale.
-  cloud: { enabled: false },
+  cloud: { enabled: false, marketplaceCatalog: false },
   shortcuts: { overrides: {}, toggleWindow: '' },
   onboarding: { done: false, step: 'welcome' },
   backup: { enabled: true, time: '03:00', keep: 7, folder: null },
@@ -1496,6 +1508,9 @@ export interface SettingsPatch {
       disabledTools?: string[]
     }
   } // off / disabledGroups / disabledTools 按需替换，external 按字段合并，未传入的字段保留现有值
+  cli?: {
+    agents?: Partial<CliAgentsSettings>
+  }
   // Each list is replaced whole, then its edit is applied; an edit is for a client that must not
   // overwrite what another changed meanwhile.
   marketplace?: {
@@ -1599,6 +1614,7 @@ export interface HostSettings {
   agentProxies?: SettingsFile['agentProxies']
   git: SettingsFile['git']
   mcp: SettingsFile['mcp']
+  cli?: CliSettings
   marketplace: SettingsFile['marketplace']
   startModes: SettingsFile['startModes']
   idleSessions: SettingsFile['idleSessions']
@@ -1613,7 +1629,12 @@ export interface HostSettings {
   workflow: SettingsFile['workflow']
   startedSessions: SettingsFile['startedSessions']
   bots?: BotGlobalSettings
-  usage: { fromComputer: boolean; limits?: SettingsFile['usage']['limits'] }
+  usage: {
+    fromComputer: boolean
+    limits?: SettingsFile['usage']['limits']
+    disabledLogAgents?: AgentId[]
+    customLogPaths?: Partial<Record<AgentId, string[]>>
+  }
   sessionTitles: boolean // write a title for a session its agent leaves untitled
   claudeTestEntrypoint: string | null
   claudeRuns: SettingsFile['general']['claudeRuns']
@@ -1660,8 +1681,24 @@ export interface HostSettings {
   sandbox?: SandboxSettings
   // Huli: which optional features are on; absent from a parent older than it, which has all on.
   features?: FeatureSettings
+  /**
+   * Whether the public read-only Kettu Marketplace catalog may be queried from this host
+   * (`cloud.enabled || cloud.marketplaceCatalog`). Defaults to true when omitted.
+   */
+  marketplaceCatalog?: boolean
   /** Automatically apply low-risk Marketplace extension updates; defaults to true when omitted. */
   autoUpdateSafeExtensions?: boolean
+}
+
+/**
+ * Whether this computer may read the public Kettu Marketplace catalog: always when Kettu cloud
+ * is on, or in Local mode when the user turned on the anonymous read-only catalog switch.
+ */
+export function marketplaceCatalogEnabled(
+  cloud: Partial<SettingsFile['cloud']> | undefined,
+): boolean {
+  if (!cloud) return true
+  return cloud.enabled !== false || cloud.marketplaceCatalog === true
 }
 
 /** Whether Kettu injects its managed permission modes into interactive Pi sessions (off by default). */

@@ -8,6 +8,7 @@ import type {
   HarnessReason,
   InstalledCli,
   LimitsReason,
+  ModelApiReason,
   UnusedProgramReason,
 } from '@shared/agent-host'
 import type { NodeRuntime } from '@shared/host-control'
@@ -43,7 +44,6 @@ import { GEMINI } from './agents/gemini'
 import { GLM } from './agents/glm'
 import { GOOSE } from './agents/goose'
 import { GROK } from './agents/grok'
-import { HARN } from './agents/harn'
 import { HERMES } from './agents/hermes'
 import { FX } from './agents/fx'
 import { KILO } from './agents/kilo'
@@ -215,6 +215,8 @@ export interface AgentDefinition {
    */
   movedAccounts?: MovedAccounts
   limitsReason?: LimitsReason
+  /** Why no model API of the user's own runs on it, for its page; absent when one can. */
+  modelApi?: { unsupported: ModelApiReason }
   /**
    * Its agent sign-in methods that send their page as a URL elicitation, which opens on the client
    * that asked, so a paired device may run them.
@@ -380,7 +382,6 @@ export {
   GLM,
   GOOSE,
   GROK,
-  HARN,
   HERMES,
   FX,
   KILO,
@@ -448,7 +449,6 @@ export function buildCatalog(fakeAgentPath: string | null, demo = false): AgentD
     HERMES,
     MUSE,
     CODEWHALE,
-    HARN,
     KIMCHI,
     DEVIN,
     CORTEX_CODE,

@@ -18,8 +18,11 @@ import {
 import {
   DEFAULT_KEPT_RUN_SESSIONS,
   DEFAULT_ON_LIMIT,
+  DEFAULT_ROUTINE_REPORT_POLICY,
   DEFAULT_SCOPE,
   DEFAULT_TIME_LIMIT,
+  effectiveRoutineReportPolicy,
+  isRoutineReportPolicy,
   isTimeLimit,
   PROMPT_CHARS,
   ROUTINE_HARNESSES as SHARED_ROUTINE_HARNESSES,
@@ -28,6 +31,7 @@ import {
   ROUTINE_NAME_FROM_PROMPT,
   ROUTINE_PATH_CHARS,
   ROUTINE_READ_ROOTS_LIMIT,
+  ROUTINE_REPORT_POLICIES,
   TIME_LIMITS,
   WORKING_RUNS,
   type PermissionScope,
@@ -35,6 +39,7 @@ import {
   type RoutineChanges,
   type RoutineDraft,
   type RoutineOption,
+  type RoutineReportPolicy,
   type RoutineRun,
   type RoutineTrigger,
   type RoutineView,
@@ -193,6 +198,14 @@ const SETTINGS: Record<string, object> = {
     description:
       'Whether runs of this Routine may call start_session to spawn sub-sessions (false by default). ' +
       'When true, sub-sessions are capped to this Routine permission ceiling.',
+  },
+  reportPolicy: {
+    type: 'string',
+    enum: [...ROUTINE_REPORT_POLICIES],
+    description:
+      'When a Bot-bound Routine wakes the owning Bot main chat upon completion: always (default), ' +
+      'on_error (only on failure/expiry), or never (silent completion; run history, results, and ' +
+      'interactive permission prompts are always preserved).',
   },
   timeLimitMinutes: {
     type: 'integer',
@@ -638,6 +651,12 @@ function allowSubsessionsOf(value: unknown): boolean | undefined {
   return value
 }
 
+function reportPolicyOf(value: unknown): RoutineReportPolicy | undefined {
+  if (value === undefined || value === null) return undefined
+  if (isRoutineReportPolicy(value)) return value
+  throw new Refusal(`reportPolicy must be ${ROUTINE_REPORT_POLICIES.join(', ')}.`)
+}
+
 function timeLimitOf(value: unknown): Routine['timeLimitMinutes'] {
   if (!isTimeLimit(value)) {
     throw new Refusal(`timeLimitMinutes must be one of ${TIME_LIMITS.join(', ')}.`)
@@ -805,12 +824,14 @@ export class RoutineTools {
         (run.startedAt !== null ? ` at ${localTime(run.startedAt)}` : '') +
         (run.error ? ` (${run.error.message})` : '')
       : 'no runs yet'
+    const reportPolicy = effectiveRoutineReportPolicy(view.reportPolicy)
     const permissionExtra =
       (view.readRoots && view.readRoots.length > 0
         ? `, read roots ${view.readRoots.join(', ')}`
         : '') +
       (view.permissionMode ? `, mode ${view.permissionMode}` : '') +
-      (view.allowSubsessions ? ', sub-sessions allowed' : '')
+      (view.allowSubsessions ? ', sub-sessions allowed' : '') +
+      (reportPolicy !== DEFAULT_ROUTINE_REPORT_POLICY ? `, report ${reportPolicy}` : '')
     const botPrefix = view.botId
       ? bot
         ? `bot ${bot.name} (@${bot.handle}, id=${bot.id}); `
@@ -851,6 +872,7 @@ export class RoutineTools {
         web: view.scope.web,
         permissionMode: view.permissionMode ?? null,
         allowSubsessions: view.allowSubsessions === true,
+        reportPolicy,
         timeLimitMinutes: view.timeLimitMinutes,
         activeRun: view.activeRun ? runData(view.activeRun) : null,
         lastRun: view.lastRun ? runData(view.lastRun) : null,
@@ -1040,6 +1062,7 @@ export class RoutineTools {
       ...(routine.allowSubsessions !== undefined
         ? { allowSubsessions: routine.allowSubsessions }
         : {}),
+      ...(routine.reportPolicy !== undefined ? { reportPolicy: routine.reportPolicy } : {}),
       timeLimitMinutes: routine.timeLimitMinutes,
       enabled: routine.enabled,
     }
@@ -1168,6 +1191,7 @@ export class RoutineTools {
     }
     const permissionMode = permissionModeOf(o.permissionMode)
     const allowSubsessions = allowSubsessionsOf(o.allowSubsessions)
+    const reportPolicy = reportPolicyOf(o.reportPolicy)
     const draft: RoutineDraft = {
       name,
       prompt,
@@ -1181,6 +1205,7 @@ export class RoutineTools {
       scope,
       ...(permissionMode !== undefined ? { permissionMode } : {}),
       ...(allowSubsessions !== undefined ? { allowSubsessions } : {}),
+      ...(reportPolicy !== undefined ? { reportPolicy } : {}),
       timeLimitMinutes:
         o.timeLimitMinutes === undefined || o.timeLimitMinutes === null
           ? DEFAULT_TIME_LIMIT
@@ -1208,6 +1233,7 @@ export class RoutineTools {
             bot: targetBot
               ? { id: targetBot.id, handle: targetBot.handle, name: targetBot.name }
               : null,
+            reportPolicy: effectiveRoutineReportPolicy(view.reportPolicy),
             nextRun: view.nextRunAt === null ? null : localTime(view.nextRunAt),
           },
         }
@@ -1323,6 +1349,15 @@ export class RoutineTools {
         changes.allowSubsessions = nextAllow
       }
     }
+    if (o.reportPolicy !== undefined && o.reportPolicy !== null) {
+      const nextReportPolicy = reportPolicyOf(o.reportPolicy)
+      if (
+        nextReportPolicy !== undefined &&
+        nextReportPolicy !== effectiveRoutineReportPolicy(view.reportPolicy)
+      ) {
+        changes.reportPolicy = nextReportPolicy
+      }
+    }
     if (o.timeLimitMinutes !== undefined && o.timeLimitMinutes !== null) {
       const limit = timeLimitOf(o.timeLimitMinutes)
       if (limit !== view.timeLimitMinutes) changes.timeLimitMinutes = limit
@@ -1388,7 +1423,12 @@ export class RoutineTools {
         return {
           routineId: next.id,
           text: `The user pressed Change. Routine ${next.id} "${next.name}" is changed: ${changed.join(', ')}.${when}`,
-          data: { routine: next.id, changed, botId: next.botId ?? null },
+          data: {
+            routine: next.id,
+            changed,
+            botId: next.botId ?? null,
+            reportPolicy: effectiveRoutineReportPolicy(next.reportPolicy),
+          },
         }
       },
     }

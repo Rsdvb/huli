@@ -48,7 +48,10 @@ import { useHostHasBin } from '@renderer/features/recycle-bin/support'
 
 import { IconAction, SettingSwitch } from '@renderer/features/settings/controls'
 import { PlaceAction } from '@renderer/features/settings/places'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import {
+  useCloudOffHere,
+  useMarketplaceCatalogOffHere,
+} from '@renderer/features/settings/use-cloud-off-here'
 import { splitName } from '@renderer/features/session/composer/levels'
 import { Diff } from '@renderer/features/session/markdown'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
@@ -69,13 +72,15 @@ import {
   openWorkflowEditor,
   type MarketplaceTab,
 } from '@renderer/stores/view'
+import { cleanItemCopy } from '@shared/marketplace-item'
 import { ConfirmDialog } from './dialogs'
 import { checkCommunityListingUpdate } from './detail-update-check'
 import { useChoosableAgents } from './hooks'
+import { backLabelForTab } from './item-page-model'
 import { catalogServers, homeShort, itemKey, parentPath } from './model'
 import { ExternalLink, ListingFrame, ListingSkeleton } from './parts'
-import { PublishFolderDialog } from './publish-dialogs'
-import type { FolderChoice } from './published-hooks'
+import { PublisherField } from './market-card'
+import { openPublishFolder } from './publish-flow'
 import { ReportDialog } from './report-dialog'
 import { KettuMark, KindTag } from './rows'
 import {
@@ -132,9 +137,11 @@ export function WorkflowListing({
   const [duplicating, setDuplicating] = useState(false)
   const [toggling, setToggling] = useState(false)
 
+  const backLabel = backLabelForTab(tab, t)
+
   if (!entry) {
     return (
-      <ListingFrame back={back}>
+      <ListingFrame back={back} label={backLabel}>
         {!loaded ? (
           <ListingSkeleton />
         ) : (
@@ -163,12 +170,12 @@ export function WorkflowListing({
   const listed = listingOrigin(entry)
   const kettu = kettuPublisher(entry)
   const name = workflowName(entry, locale)
-  const description = workflowDescription(entry, locale)
+  const description = cleanItemCopy(workflowDescription(entry, locale))
   const related = entries
     .filter((e) => e.id !== entry.id && workflowGroup(e) === workflowGroup(entry))
     .slice(0, RELATED)
   return (
-    <ListingFrame back={back} rise>
+    <ListingFrame back={back} label={backLabel} crumb={name} rise>
       <header className="k-mkt-head">
         <ItemTile subject={workflowSubject(entry)} size="big" />
         <span className="k-mkt-head__title">
@@ -178,16 +185,9 @@ export function WorkflowListing({
           </span>
           <span className="k-mkt-head__pub">
             {kettu ? (
-              <>
-                {kettu}
-                <KettuMark />
-                <span className="k-mkt-head__trust">{t('listing.official')}</span>
-              </>
+              <PublisherField name="Kettu" verified size={14} />
             ) : listed ? (
-              <>
-                {listed.handle}
-                <span className="k-mkt-head__trust">{t('community.trust')}</span>
-              </>
+              <PublisherField name={`@${listed.handle}`} verified={false} size={14} />
             ) : (
               <>
                 {t('workflow.yours')}
@@ -311,15 +311,19 @@ function WorkflowMenu({
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const cloudOff = useCloudOffHere()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const [removing, setRemoving] = useState(false)
   const [checking, setChecking] = useState(false)
-  const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
   // An older host's own workflows are neither removed nor updated.
   if (entry.source === LEGACY_OFFICIAL) return null
   // A plugin's workflow leaves with the plugin; the host refuses to remove it alone.
   if (entry.origin?.kind === 'plugin') return <FromPluginOrigin origin={entry.origin} />
   const canPublish =
-    COMMUNITY_PUBLISHING && !isWeb && Boolean(entry.file) && entry.origin?.kind !== 'community'
+    COMMUNITY_PUBLISHING &&
+    !isWeb &&
+    !cloudOff &&
+    Boolean(entry.file) &&
+    entry.origin?.kind !== 'community'
   const check = async () => {
     if (checking) return
     if (entry.origin?.kind === 'community') {
@@ -330,7 +334,7 @@ function WorkflowMenu({
           listingId: entry.origin.listingId,
           installedVersion: entry.origin.version,
           name,
-          cloudOff,
+          cloudOff: catalogOff,
         })
       } finally {
         setChecking(false)
@@ -373,7 +377,7 @@ function WorkflowMenu({
                   label: t('v2.publishHere'),
                   icon: Upload04Icon,
                   onSelect: () =>
-                    setPublishChoice({ path: parentPath(entry.file!), draftId: null }),
+                    openPublishFolder({ path: parentPath(entry.file!), draftId: null }),
                 },
               ]
             : []),
@@ -405,7 +409,6 @@ function WorkflowMenu({
         onOpenChange={setRemoving}
         onRemoved={onRemoved}
       />
-      <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
     </>
   )
 }
@@ -906,7 +909,7 @@ function Facts({ entry }: { entry: WireWorkflowEntry }) {
       {origin?.kind === 'community' && (
         <span>
           <small>{t('listing.facts.version')}</small>
-          <b className="k-mkt-mono">{origin.version}</b>
+          <b>{origin.version}</b>
         </span>
       )}
       {entry.addedAt !== null && (

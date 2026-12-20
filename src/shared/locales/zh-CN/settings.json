@@ -262,13 +262,18 @@
       "keywords": "Kettu 云服务 账号 登录 中继 推送 通知 网页版 分享 发布 问题报告 本地 自建 kettu cloud account relay push web sharing local self-hosted",
       "signedIn": "已登录 {{email}}。",
       "signedOut": "还没登录。",
-      "off": "已关闭：不连 Kettu 的服务器，设备经你自己的网络连这台电脑，产物发布到你自己的 Cloudflare。",
+      "off": "已关闭：除非在下方另行允许，否则不连 Kettu 的服务器。设备经你自己的网络连这台电脑，产物发布到你自己的 Cloudflare。",
       "offTitle": "关闭 Kettu 云服务？",
       "offBody": "这台电脑上的功能都照常。",
       "offSignOut": "会在这台电脑上退出 {{email}}。",
       "offDevices": "设备只能经你自己的网络连这台电脑：Wi-Fi、Tailscale 或 SSH。",
       "offSharing": "新的产物不再发布到 Kettu，已经发布的页面留在线上，到 kettu.sh 取消发布。",
       "offConfirm": "关闭"
+    },
+    "marketplaceCatalog": {
+      "name": "市场目录",
+      "description": "无需登录即可浏览和安装 Kettu 上发布的项目。请求不携带账号，也不包含这台电脑的任何标识。关闭后，市场仅显示 GitHub 和 MCP Registry。",
+      "keywords": "市场目录 本地模式 匿名 公开 只读 浏览 安装 工作流 主题 头像包 marketplace catalog"
     },
     "others": {
       "name": "其他连接",
@@ -293,7 +298,18 @@
         }
       }
     },
+    "webLock": {
+      "name": "锁屏密码",
+      "description": "在手动锁定、无操作超时或关闭标签页重开时，需输入密码才能继续使用此浏览器。仅在本浏览器本地加密保存，不影响主机和其他设备。",
+      "keywords": "锁屏 密码 锁定 离席 安全 隐私 网页 中继 lock password passcode security"
+    },
+    "webLockTimeout": {
+      "name": "无操作自动锁定",
+      "description": "超过设定时长无操作后，自动断开连接并锁定此浏览器。",
+      "keywords": "自动锁定 空闲 超时 离席 安全 auto lock idle timeout"
+    },
     "groups": {
+      "security": "锁屏密码",
       "input": "语言与输入",
       "sessions": "会话",
       "thread": "对话",
@@ -391,8 +407,8 @@
     },
     "autoSwitchAccountOnLimit": {
       "name": "遇限额自动切换同模型备用账号",
-      "description": "默认关闭。触发套餐限额时，仅限同 Harness 且支持相同模型 ID 的就绪备用账号自动接力，并在对话中写入系统提示。",
-      "keywords": "套餐 限额 备用账号 自动切换 自动接力 多账号 同模型 重试 plan limit quota backup account auto switch handoff relay"
+      "description": "默认关闭。发送前或触发套餐限额时，若当前账号已知额度耗尽、已停用或凭据失效，仅限同 Harness 且支持相同模型 ID 的就绪备用账号自动接力，并在对话中写入系统提示。",
+      "keywords": "套餐 限额 备用账号 自动切换 自动接力 多账号 同模型 重试 停用 凭据失效 plan limit quota backup account auto switch handoff relay"
     },
     "autoArchiveFinishedBotWork": {
       "name": "自动归档已完成的 Bot 工作会话",
@@ -488,9 +504,19 @@
     },
     "appIcon": {
       "name": "应用图标",
-      "description": "显示在程序坞和 Kettu 应用内。",
+      "description": "显示在程序坞和 Kettu 应用内。默认不修改 .app 应用包以保持严格签名完整，可按需开启下方访达同步。",
       "descriptionWindows": "显示在任务栏、窗口和 Kettu 应用内。",
       "descriptionLinux": "显示在任务栏、窗口和 Kettu 应用内。",
+      "syncBundleTitle": "同时同步到访达与应用中心",
+      "syncBundleDescription": "向 Kettu.app 写入自定义图标元数据，使访达、应用中心和聚焦搜索也显示所选图标。会影响严格签名校验（codesign --strict），自动更新后将在下次启动时自动补刷；关闭或切回默认图标时还原。系统图标缓存可能略有延迟。",
+      "syncBundleKeywords": "访达 应用中心 启动台 应用程序 安装包 图标 同步 finder applications launchpad spotlight app bundle icon",
+      "bundleUnwritableTitle": "无法写入应用包图标，当前仅在程序坞生效",
+      "bundleUnwritableHint": "Kettu.app 所在目录没有写入权限或位于只读卷（如直接从磁盘映像启动）。请将 Kettu 移至可写的「应用程序」目录后重试。",
+      "bundleFailedTitle": "未能更新应用包图标，当前仅在程序坞生效",
+      "bundleFailedHint": "系统未接受本次应用包图标写入，可尝试重新切换开关或重启 Kettu 后再试。",
+      "legacyDockPinTitle": "退出后若恢复默认图标，请重新固定到程序坞",
+      "legacyDockPinHint": "当前程序坞固定项来自旧版本，系统未启用图标插件。右键程序坞中的 Kettu → 选项 → 取消勾选「在程序坞中保留」，再重新固定即可生效。",
+      "recheckDockPin": "重新检测",
       "keywords": "应用图标 图标 程序坞 任务栏 窗口 标志 app icon dock taskbar kettu 墨黑 素纸 扁平橙 叠纸黑 叠纸白 折纸 origami 暖杏 雪夜 松青 靛蓝 玫红",
       "groups": {
         "classic": "经典",
@@ -685,6 +711,11 @@
       "name": "自动跟随当前会话",
       "description": "通过搜索、前进/后退或关联入口切换会话时，自动在侧边栏展开并滚动到对应项；关闭后保持手动浏览与折叠位置。",
       "keywords": "侧边栏 自动跟随 跟随 当前会话 定位 展开 滚动 sidebar auto follow reveal locate"
+    },
+    "sidebarActivityTime": {
+      "name": "在会话行显示最近活动时间",
+      "description": "空闲会话在行尾显示 5m、2h 这样的简写；有状态标记时不显示。",
+      "keywords": "侧边栏 会话 最近活动时间 活动时间 活跃时间 相对时间 时间 简写 sidebar activity time last active relative timestamp"
     },
     "closeSidePanelWithLastTab": {
       "name": "关闭最后一个标签页时收起侧边栏",
@@ -1840,6 +1871,15 @@
       "not-yet-supported": "Kettu 暂时还不能读取这个智能体的套餐用量。",
       "console-managed": "用这种方式登录时，用量在 Google AI Studio 或 Google Cloud 里查看。"
     },
+    "modelApiReasons": {
+      "vendor-models-only": "{{name}} 只能用 {{vendor}} 账号自带的模型，接不了模型 API。",
+      "approved-partners": "{{name}} 只接受其厂商审核过的合作方自定义模型，接不了模型 API。",
+      "vendor-cloud": "{{name}} 的每个请求都经厂商的云端和你连接的账号发出，接不了模型 API。",
+      "vendor-gateway": "{{name}} 的每个请求都发往厂商自己的网关，接不了模型 API。",
+      "vendor-account": "{{name}} 的自备密钥配在厂商账号上，由厂商的服务器运行，接不了模型 API。",
+      "stored-key-first": "{{name}} 会优先使用本机已存的 {{vendor}} 密钥，而不是自定义端点，无法保证走模型 API。",
+      "test-switch-only": "{{name}} 只有通过供测试用的开关才能连到自定义端点，接不了模型 API。"
+    },
     "verifyAccount": {
       "antigravityTitle": "需要先验证 Google 账号",
       "antigravityBody": "Google 要求先完成账号验证，才能继续使用 Antigravity 并读取套餐限额。验证通过后再点「查看套餐限额」。",
@@ -2379,8 +2419,20 @@
         "effectBoth_other": "将同时启用官方来源与已选的 {{count}} 个模型 API。"
       },
       "submit": "添加智能体",
-      "notListed": "已添加「{{name}}」，但 10 秒内没看到它出现，请再试一次。",
-      "made": "已添加「{{name}}」。改好下面的问题后再点「添加智能体」，不会再新建一个。"
+      "retrySetup": "重试配置",
+      "openCreated": "前往配置",
+      "removeCreated": "移除已创建智能体",
+      "partialCreatedTitle": "智能体“{{name}}”已创建，但后续配置失败",
+      "partialAddedTitle": "智能体“{{name}}”已添加，但后续配置失败",
+      "partialCreatedHint": "点击「重试配置」将复用该智能体并仅补齐未完成步骤，不会重复创建。",
+      "partialFailedProxy": "设置代理失败：{{error}}",
+      "partialFailedListed": "等待主机刷新智能体列表失败：{{error}}",
+      "partialFailedProviders": "绑定所选模型 API 失败：{{error}}",
+      "partialFailedOfficialDisabled": "关闭官方来源失败：{{error}}",
+      "partialFailedNativeDisabled": "关闭 CLI 原生模型失败：{{error}}",
+      "partialFailedCodebuddySite": "设置 Codebuddy 站点失败：{{error}}",
+      "partialFailedApiKey": "写入 API key 失败：{{error}}",
+      "removeCreatedFailed": "移除“{{name}}”失败：{{error}}"
     },
     "key": {
       "row": "API key",
@@ -3520,7 +3572,8 @@
     },
     "away": {
       "reconnect": "重新连接",
-      "switchAccount": "切换账号"
+      "switchAccount": "切换账号",
+      "wakeWsl": "唤醒并连接"
     },
     "self": {
       "badge": "本机",
@@ -3543,6 +3596,8 @@
       "lanAt": "内网 · {{address}}",
       "ssh": "SSH",
       "sshAt": "SSH · {{target}}",
+      "wsl": "WSL",
+      "wslAt": "WSL · {{distro}}",
       "relay": "Kettu 中继",
       "relayAt": "Kettu 中继 · {{region}}",
       "officialRelay": "优质中继池",
@@ -3638,6 +3693,11 @@
         "unreachable": "离线 · 连不上 Kettu 中继",
         "wrong_account": "离线 · 要用那台电脑主人的账号登录",
         "signed_out": "离线 · 登录后在哪都连得上"
+      },
+      "wsl": {
+        "idle": "待唤醒",
+        "disconnected": "已手动断开",
+        "stopped_externally": "已在外部停止"
       }
     },
     "plainTextKey": "这台电脑连别的电脑用的密钥存在只有当前用户能读的文件里，因为系统没有钥匙串。",
@@ -3686,7 +3746,8 @@
       "tabs": {
         "label": "怎么连",
         "link": "配对码或链接",
-        "ssh": "SSH 配置"
+        "ssh": "SSH 配置",
+        "wsl": "WSL"
       },
       "ssh": {
         "label": "SSH 地址",
@@ -3753,6 +3814,51 @@
           "add": "添加"
         }
       },
+      "wsl": {
+        "defaultBadge": "默认",
+        "note": "直接通过 wsl.exe 本地桥接，无需配置 sshd 或端口转发。此前手动配对过的 WSL 主机会按公钥自动原地关联，保留原有项目与会话。",
+        "state": {
+          "running": "运行中",
+          "stopped": "已停止",
+          "installing": "正在安装…"
+        },
+        "startup": {
+          "label": "启动方式"
+        },
+        "steps": {
+          "waking": "正在唤醒 WSL 发行版…",
+          "connecting": "正在检测 WSL 环境…",
+          "installing": "安装 Kettu {{version}}",
+          "updating": "把 Kettu 从 {{from}} 更新到 {{to}}",
+          "adding": "关联这台电脑",
+          "opening": "打开加密通道"
+        },
+        "list": {
+          "label": "本机 WSL 发行版",
+          "refresh": "重新读取",
+          "filter": "筛选发行版",
+          "clearFilter": "清除筛选",
+          "loading": "正在读取本机 WSL 发行版",
+          "empty": "未发现已安装的 WSL 发行版。可在 PowerShell 运行 <code>wsl --install</code> 安装后点击刷新。",
+          "noMatch": "没有和“{{query}}”匹配的发行版。",
+          "failed": "读取 WSL 发行版失败：{{detail}}",
+          "pick": "添加 {{distro}}",
+          "added": "已添加",
+          "openHost": "在 设置 › 电脑 里打开 {{distro}}",
+          "waiting": "等待中",
+          "addCount": "添加 {{count}} 个",
+          "linkedExisting": "已关联至已有主机「{{name}}」，保留全部原有项目与会话。"
+        },
+        "errors": {
+          "missing": "这台电脑尚未安装 WSL。请在 PowerShell 运行 <code>wsl --install</code> 安装后再试。",
+          "wsl1Inline": "需要 WSL 2。请在 PowerShell 运行 <code>wsl --set-version {{distro}} 2</code> 升级。",
+          "uninitialized": "{{distro}} 尚未完成首次初始化。请先在终端里打开它创建 Linux 用户名后再试。",
+          "unsupported": "{{distro}} 暂不支持 Kettu daemon（需要 x64/arm64 Linux 且 glibc 2.28+，暂不支持 Alpine 等 musl 系统）。",
+          "install": "在 {{distro}} 中安装 Kettu 失败。",
+          "notRunning": "{{distro}} 中已安装 Kettu，但 daemon 未能启动。请在 WSL 中运行 <code>kettu status</code> 查看日志。",
+          "failed": "未能添加 {{distro}}。"
+        }
+      },
       "busy": "那台电脑正在确认另一台设备，稍后再试。",
       "cooling_down": "那台电脑拒绝了好几次请求，10 分钟内不再接受。",
       "host_offline": "那台电脑已不在中继上，或不再让同一个账号的设备找到它。",
@@ -3798,6 +3904,34 @@
       },
       "sshTarget": "SSH 地址",
       "sshNote": "Kettu 用你自己的 SSH 配置和 agent 连 {{name}}，和在终端里运行 ssh {{target}} 一样。",
+      "wsl": {
+        "distro": "WSL 发行版",
+        "modeSystemd": "systemd 服务守护",
+        "modeDirect": "由 Kettu 直接托管（无 systemd）",
+        "wake": "唤醒并连接",
+        "disconnect": "断开",
+        "updating": "正在 WSL 中更新到 {{version}}…",
+        "otherHost": "{{distro}} 中的 Kettu daemon 主机密钥与 {{name}} 不一致。",
+        "note": "Kettu 通过本地 wsl.exe 加密桥接连接 {{distro}} 并在运行期间保持在线。完全退出 Kettu 或点击「断开」仅释放 Kettu 自身保活句柄，绝不执行 wsl --shutdown，不影响其他正在使用 WSL 的任务。",
+        "startup": {
+          "name": "启动方式",
+          "on_launch": "随 Kettu 启动",
+          "on_demand": "连接时唤醒",
+          "manual": "仅手动",
+          "hint": {
+            "on_launch": "打开 Kettu 时自动唤醒并连接，关闭所有 WSL 终端后仍保持在线。",
+            "on_demand": "启动时不唤醒以节省内存；切换到该主机或点击唤醒后自动拉起并保活。",
+            "manual": "不自动唤醒；始终保持待机，直到手动点击「唤醒并连接」。"
+          }
+        },
+        "failed": {
+          "update": "没能在 {{distro}} 中更新 Kettu。",
+          "wake": "没能唤醒并连接 {{distro}}。",
+          "disconnect": "没能断开 {{distro}}。",
+          "startup": "没能保存 {{distro}} 的启动方式。",
+          "uninstall": "没能从 {{distro}} 卸载 Kettu。"
+        }
+      },
       "self": "这台电脑在 {{name}} 上",
       "name": "名字",
       "nameDescription": "{{name}} 的设备列表里显示这个名字。",
@@ -4126,7 +4260,9 @@
         "copied": "已复制 {{url}}",
         "copyUrl": "复制本地地址",
         "openBrowser": "在浏览器中打开",
-        "close": "关闭隧道"
+        "close": "关闭隧道",
+        "refreshFailed": "无法刷新隧道列表，当前保留上次已知隧道，可能与主机状态不一致。",
+        "refreshFailedReason": "无法刷新隧道列表：{{error}}"
       }
     },
     "inbox": {
@@ -5676,6 +5812,13 @@
       "user": "用户名",
       "password": "密码",
       "saveAndCheck": "保存并检测",
+      "retryBindAndCheck": "重试绑定",
+      "updateAndBind": "更新并绑定",
+      "saveFailedTitle": "凭据创建失败",
+      "updateFailedTitle": "已保存的凭据“{{name}}”更新失败",
+      "bindFailedTitle": "凭据“{{name}}”已保存，但未能绑定到该服务器",
+      "savedReuseNote": "凭据“{{name}}”已保存，重试会直接复用该凭据完成绑定，不会重复创建。",
+      "savedUpdateNote": "凭据“{{name}}”已保存，提交会原地更新该凭据并重试绑定，不会重复创建。",
       "keepMacKeychain": "保存在这台 Mac 的钥匙串中，智能体看不到。",
       "keepKeychain": "保存在这台电脑的系统钥匙串中，智能体看不到。",
       "keepFile": "以 0600 权限保存在 Kettu 数据目录中，智能体看不到。"
@@ -5765,6 +5908,9 @@
       "keyFilePathLabel": "本地私钥文件路径",
       "optional": "选填",
       "keepExistingPlaceholder": "留空则保留现有密钥/密码",
+      "clearPassphraseAction": "清除已保存口令",
+      "keepPassphraseAction": "保留已保存口令",
+      "passphraseWillClearPlaceholder": "保存时将清除已保存口令",
       "localFileWarning": "本地密钥文件仍保留在磁盘上，同用户进程可能直接读取。建议导入为托管私钥以实现完全隔离。",
       "plainTextNote": "当前主机不可用系统钥匙串加密，凭据将以 0600 权限保存在 Kettu 数据目录中。",
       "emptyTitle": "还没有凭据",
@@ -6315,10 +6461,15 @@
         "placeholder": "粘贴 kettu://provider/import?... 链接",
         "action": "导入",
         "bannerTitle": "来自外部链接的预填配置",
+        "bannerTitlePartner": "合作伙伴一键导入",
+        "bannerTitlePreset": "内置预设一键导入",
         "bannerDesc": "请核对以下目标域名，确认无误后再点击「测试」或「添加」。",
         "bannerDescNoHost": "请核对下方接口地址，确认无误后再点击「测试」或「添加」。",
+        "bannerDescPartner": "已匹配 Kettu 合作伙伴签名预设，接口地址已校验，可直接测试或添加。",
+        "bannerDescPreset": "已匹配 Kettu 签名清单预设，接口地址已校验，可直接测试或添加。",
         "bannerTargetHost": "目标域名",
         "bannerKeyPrefilled": "已预填 API key（掩码保护）",
+        "bannerCustomHeadersHint": "链接附带了自定义请求头，已在下方「高级」中展开，保存前可按需核对。",
         "bannerDuplicateHint": "本地已有同类条目，保存会新建独立配置，不会覆盖原条目。",
         "bannerUnknownPresetFallback": "当前清单未收录预设「{{preset}}」，已改用链接中的自定义地址。",
         "errorInvalid": "导入链接格式无效，请检查链接是否完整。",
@@ -6450,7 +6601,10 @@
       "group": "云同步状态",
       "masterName": "端到端加密云同步",
       "syncNow": "立即同步",
+      "syncNowPausedHint": "请先开启云同步总开关后再立即同步",
       "syncing": "正在端到端加密同步…",
+      "paused": "已暂停 · 本机配置与同步主密钥已保留，随时可重新开启",
+      "generationMismatch": "云端加密库已由其他设备重置 · 请在「查看恢复码」中使用新恢复码替换本机密钥",
       "neverSynced": "尚未同步",
       "syncedWithRelay": "已同步 · {{age}} · 在线设备实时经中继热推 · 离线走官方云端",
       "syncedCloudOnly": "已同步 · {{age}} · 离线经云端密文库同步",
@@ -6599,7 +6753,10 @@
       "ownRelayStorageDescStateful": "端到端加密库固定绑定在「{{relay}}」，中继优先级调整或故障切换不会迁移或漂移同步库。",
       "ownRelayStatefulNote": "配置同步是有状态的加密存储库，将固定绑定在你选定的自建中继上，不会随中继故障切换自动漂移。",
       "syncSupportedBadge": "支持同步",
-      "syncUnsupportedBadge": "暂不支持同步"
+      "syncUnsupportedBadge": "暂不支持同步",
+      "pluginUnavailableBadge": "插件不可用",
+      "pluginUnavailableDesc": "当前配置的存储后端插件已禁用或卸载。请更换其他存储后端，或重新启用该插件。",
+      "selectBackendPlaceholder": "选择存储后端"
     },
     "danger": {
       "group": "危险操作",
@@ -6615,6 +6772,7 @@
       "title": "开启端到端加密工作环境同步",
       "description": "偏好设置、主题、Skills、全局/项目/Bot 记忆、E2EE 凭据库、MCP、Workflows、斜杠命令、角色、主机偏好与插件清单在你的所有设备间自动同步。",
       "startFresh": "开启全新云同步",
+      "masterKeyExistsToast": "本机已存在同步主密钥，已刷新状态并切回管理页。",
       "handoffFromPeer": "从在线电脑转交密钥",
       "restoreWithCode": "输入恢复码恢复",
       "webHostOnlyNote": "全新生成主密钥或用恢复码恢复需在主机本机执行（桌面端设置页或执行 `kettu sync init`）。",
@@ -6683,6 +6841,12 @@
         "copied": "已复制",
         "loadingCode": "正在从本机系统钥匙串读取恢复码…",
         "zeroKnowledgeWarn": "请保存到你的密码管理器。Kettu 服务端只保存密文，绝无法为你找回此恢复码；若所有已开启同步的设备丢失且忘记恢复码，只能重置云端加密库。",
+        "replaceWithRecoveryCode": "使用其他恢复码替换本机密钥",
+        "replaceLabel": "使用其他恢复码替换本机主密钥",
+        "replaceWarn": "如果其他设备重置了云端加密库并生成了新密钥，在此输入新的 256-bit 恢复码即可替换本机旧密钥并重新同步；不会删除本机现有配置。",
+        "replaceSubmit": "验证并替换密钥",
+        "backToRecovery": "返回查看恢复码",
+        "replaceSuccessToast": "已替换本机同步主密钥并重新同步。",
         "restoreLabel": "输入 256-bit 同步恢复码",
         "restorePlaceholder": "例如：KTSK-7N4P-9W2K-...",
         "restoreSubmit": "验证并恢复同步",

@@ -182,9 +182,19 @@ export type ArtifactsSectionView =
 /** 例程板块可记忆的视图状态（列表页、单个例程详情页或新建例程页）。 */
 export type RoutinesSectionView = Extract<PageView, { kind: 'routines' | 'routine' }>
 
-/** The Marketplace directory's tabs. */
+/** The Marketplace section rail routes. */
 export type MarketplaceTab =
-  'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes' | 'installed' | 'sync' | 'published'
+  | 'all'
+  | 'plugins'
+  | 'skills'
+  | 'mcp'
+  | 'workflow'
+  | 'themes'
+  | 'installed'
+  | 'updates'
+  | 'builtin'
+  | 'sync'
+  | 'published'
 
 /** Installed 空间下的二级子页签。 */
 export type MarketplaceInstalledTab =
@@ -476,6 +486,8 @@ interface ViewStore {
   expandedBots: Record<string, boolean>
   /** Parent sessions the user collapsed or expanded; others follow activity. */
   expandedParents: Record<string, boolean>
+  /** Parent sessions whose Finished section in SessionFamilyMenu is expanded; collapsed by default. */
+  familyFinishedExpanded: Record<string, boolean>
   /** Groups whose every row shows, past the first few; by the group's key. Not persisted. */
   allRowsShown: Record<string, true>
   /** Whether a session's sub-agents list and count the finished ones too, not only running ones. */
@@ -550,6 +562,7 @@ interface Persisted {
   botDensity?: BotSidebarDensity
   expandedBots?: Record<string, boolean>
   expandedParents: Record<string, boolean>
+  familyFinishedExpanded?: Record<string, boolean>
   showFinishedSubagents?: boolean
   /** Per panel; the per-project `sidePane` of earlier versions is not read. */
   sidePanes?: Record<string, SidePane>
@@ -618,6 +631,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   botDensity: readBotSidebarDensity(saved.botDensity),
   expandedBots: savedBooleanMap(saved.expandedBots),
   expandedParents: saved.expandedParents ?? {},
+  familyFinishedExpanded: savedBooleanMap(saved.familyFinishedExpanded),
   allRowsShown: {},
   showFinishedSubagents: saved.showFinishedSubagents === true,
   renamingIn: null,
@@ -913,6 +927,7 @@ function serializePersistedView(state: ViewStore): string {
     expandedBots: state.expandedBots,
     // Limit persisted expanded parents so 500+ parent sessions do not bloat localStorage.
     expandedParents: remembered(state.expandedParents),
+    familyFinishedExpanded: remembered(state.familyFinishedExpanded),
     showFinishedSubagents: state.showFinishedSubagents,
     sidePanes: remembered(state.sidePane),
     sideLast: remembered(state.sideLast),
@@ -968,6 +983,7 @@ useViewStore.subscribe((state, previous) => {
     state.botDensity === previous.botDensity &&
     state.expandedBots === previous.expandedBots &&
     state.expandedParents === previous.expandedParents &&
+    state.familyFinishedExpanded === previous.familyFinishedExpanded &&
     state.showFinishedSubagents === previous.showFinishedSubagents &&
     state.sidePane === previous.sidePane &&
     state.sideLast === previous.sideLast &&
@@ -1593,7 +1609,9 @@ export function shownLayoutSessions(state: ViewStore): string[] {
 /** The Bot whose workbench is currently shown in front, or null when viewing another page. */
 export function shownBotId(state: Pick<ViewStore, 'main' | 'settings'>): string | null {
   if (state.settings.open) return null
-  return state.main.kind === 'bot' ? state.main.botId : null
+  if (state.main.kind === 'bot') return state.main.botId
+  if (state.main.kind === 'bot-edit' && state.main.botId !== null) return state.main.botId
+  return null
 }
 
 /** The workflow task currently shown in front, or null when viewing another page. */
@@ -2686,10 +2704,10 @@ export function openMarketplace(options?: {
   )
 }
 
-/** Shows another tab of the Marketplace's directory in place, as the same step of the history. */
+/** Shows another section of the Marketplace in place, clearing any open item page. */
 export function setMarketplaceTab(tab: MarketplaceTab, subtab?: MarketplaceInstalledTab): void {
   useViewStore.setState((s) => {
-    if (s.main.kind !== 'marketplace' || s.main.item) return s
+    if (s.main.kind !== 'marketplace') return s
     const next = marketplaceView(
       undefined,
       tab,
@@ -3339,6 +3357,18 @@ export function showAllRows(key: string, shown: boolean): void {
 
 export function setShowFinishedSubagents(shown: boolean): void {
   useViewStore.setState({ showFinishedSubagents: shown })
+}
+
+/** Remembers whether the Finished section in a session family's popover is expanded. */
+export function setFamilyFinishedExpanded(parentId: string, expanded: boolean): void {
+  useViewStore.setState((s) => {
+    const current = s.familyFinishedExpanded[parentId] === true
+    if (current === expanded) return s
+    const next = { ...s.familyFinishedExpanded }
+    if (expanded) next[parentId] = true
+    else delete next[parentId]
+    return { familyFinishedExpanded: next }
+  })
 }
 
 export function toggleSidebar(): void {

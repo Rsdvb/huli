@@ -167,8 +167,9 @@ const LIMITS_NOT_YET_SUPPORTED: HarnessCapabilityEntry = {
 }
 
 /**
- * Baseline capability profile for harnesses driven over generic ACP (`acp` / `acp-folders`),
- * grounded in `src/agent-host/acp/connection.ts` and `src/agent-host/acp/hidden-sessions.ts`.
+ * Baseline capability profile for harnesses driven over generic ACP (`acp`, `acp-folders` and
+ * `acp-providers`), grounded in `src/agent-host/acp/connection.ts` and
+ * `src/agent-host/acp/hidden-sessions.ts`.
  */
 function acpProfile(
   planLimits: HarnessCapabilityEntry,
@@ -345,6 +346,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
 
   // ACP harnesses with verified plan-limits readers.
   auggie: acpProfile(SUPPORTED),
+  codebuddy: acpProfile(SUPPORTED, { contextBreakdown: SUPPORTED }),
   copilot: acpProfile(SUPPORTED),
   cursor: acpProfile(SUPPORTED),
   devin: acpProfile(SUPPORTED),
@@ -365,7 +367,6 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
 
   // ACP harnesses with verified upstream plan-limits constraints.
   gemini: acpProfile(LIMITS_VENDOR_DISALLOWS),
-  codebuddy: acpProfile(LIMITS_HARNESS_NO_OFFER, { contextBreakdown: SUPPORTED }),
   muse: acpProfile(LIMITS_HARNESS_NO_OFFER),
   poolside: acpProfile(LIMITS_HARNESS_NO_OFFER),
   qwen: acpProfile(LIMITS_HARNESS_NO_OFFER),

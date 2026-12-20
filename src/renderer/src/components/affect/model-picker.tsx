@@ -13,6 +13,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   nextModelPickerFillState,
@@ -22,6 +23,7 @@ import {
   planTriggerWidthMorph,
   shouldRecordTriggerWidth,
 } from "@shared/model-picker-morph";
+import { computeFlyoutVerticalLayout } from "@shared/model-picker-flyout";
 import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
 import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
@@ -263,6 +265,28 @@ export type ModelPickerProps = {
   focusListToken?: number;
   /** Kettu: move keyboard focus back to the rail on ArrowLeft from the list */
   onFocusRail?: () => void;
+  /** Kettu: hide the built-in trigger button when anchored to an external element (e.g. @ popover or inline chip) */
+  hideTrigger?: boolean;
+  /** Kettu: external anchor element when `hideTrigger` is true */
+  anchorRef?: RefObject<HTMLElement | null> | (() => HTMLElement | null);
+  /** Kettu: whether clicking a model row closes the menu immediately (default true; false for two-step confirm) */
+  closeOnSelect?: boolean;
+  /** Kettu: double-clicking a model row selects and commits immediately */
+  onDoublePick?: (id: string) => void;
+  /** Kettu: pressing Enter in the model list when `closeOnSelect` is false commits the highlighted/selected model */
+  onEnterConfirm?: (id: string) => void;
+  /** Kettu: additional setting row(s) rendered directly beneath the effort control */
+  extraSettings?: ReactNode;
+  /** Kettu: custom action rendered at the right side of the footer (e.g. Insert / Update button) */
+  footerAction?: ReactNode;
+  /** Kettu: external side panel docked beside the popover card (mutually exclusive with More models) */
+  sidePanel?: ReactNode | ((side: "left" | "right") => ReactNode);
+  /** Kettu: notified whenever the More models flyout opens or closes */
+  onFlyOpenChange?: (open: boolean) => void;
+  /** Kettu: increment to imperatively close the More models flyout (e.g. when another side panel opens) */
+  closeFlyToken?: number;
+  /** Kettu: optional Escape interceptor; returning true keeps the picker open */
+  onEscape?: () => boolean;
   labels?: Partial<PickerLabels>;
 };
 
@@ -559,10 +583,11 @@ type OptionProps = {
   labels: PickerLabels;
   onPoint: (index: number) => void;
   onPick: (index: number) => void;
+  onDoublePick?: (index: number) => void;
 };
 
 /** One model row – memoized, so pointing at a row in a long list stays quick */
-const Option = memo(function Option({ model: m, index: i, optionId, selected, active, lit, labels, onPoint, onPick }: OptionProps) {
+const Option = memo(function Option({ model: m, index: i, optionId, selected, active, lit, labels, onPoint, onPick, onDoublePick }: OptionProps) {
   const rated = m.speed !== undefined || m.quality !== undefined || m.cost !== undefined;
   return (
     <div
@@ -582,6 +607,9 @@ const Option = memo(function Option({ model: m, index: i, optionId, selected, ac
       }}
       onClick={() => {
         if (!m.disabled) onPick(i);
+      }}
+      onDoubleClick={() => {
+        if (!m.disabled) onDoublePick?.(i);
       }}
     >
       <Glyph model={m} />
@@ -816,6 +844,17 @@ export function ModelPicker({
   allowReselect = false,
   focusListToken,
   onFocusRail,
+  hideTrigger = false,
+  anchorRef,
+  closeOnSelect = true,
+  onDoublePick,
+  onEnterConfirm,
+  extraSettings,
+  footerAction,
+  sidePanel,
+  onFlyOpenChange,
+  closeFlyToken,
+  onEscape,
   labels: ownLabels,
   listFooter,
   more = [],
@@ -1046,8 +1085,13 @@ export function ModelPicker({
 
   useLayoutEffect(() => {
     if (!isOpen) return;
+    const resolveAnchorEl = (): HTMLElement | null => {
+      if (typeof anchorRef === "function") return anchorRef();
+      if (anchorRef) return anchorRef.current;
+      return triggerRef.current;
+    };
     const measure = () => {
-      const trigger = triggerRef.current?.getBoundingClientRect();
+      const trigger = resolveAnchorEl()?.getBoundingClientRect();
       const width = popRef.current?.offsetWidth ?? 0;
       if (!trigger || !width) return;
       const { left: start, right: end, top: ceiling, bottom: floor } = shownBounds(rootRef.current);
@@ -1120,7 +1164,7 @@ export function ModelPicker({
     const onScroll = (event: Event) => {
       const target = event.target;
       if (target !== window && target !== document) {
-        const trigger = triggerRef.current;
+        const trigger = resolveAnchorEl();
         if (!(target instanceof Node) || !trigger || !target.contains(trigger)) return;
       }
       scheduleMeasure();
@@ -1247,6 +1291,7 @@ export function ModelPicker({
     effortSlot ||
       ownEffort ||
       effortUnavailable ||
+      extraSettings ||
       (selects?.length ?? 0) > 0 ||
       (toggles?.length ?? 0) > 0 ||
       (actions?.length ?? 0) > 0,
@@ -1426,13 +1471,20 @@ export function ModelPicker({
 
   /* ---------- Changing things ---------- */
 
-  const pickModel = (m: PickerModel | undefined) => {
+  const pickModel = (m: PickerModel | undefined, commit = false) => {
     if (!m || m.disabled) return;
     setInnerValue(m.id);
     if (allowReselect || m.id !== chosenId) onChange?.(m.id);
-    setOpen(false, focusInside() ? "trigger" : undefined);
+    if (commit) {
+      onDoublePick?.(m.id);
+      return;
+    }
+    if (closeOnSelect) {
+      setOpen(false, focusInside() ? "trigger" : undefined);
+    }
   };
-  const pick = (index: number) => pickModel(visibleModels[index]);
+  const pick = (index: number) => pickModel(visibleModels[index], false);
+  const doublePick = (index: number) => pickModel(visibleModels[index], true);
 
   /* ---------- Kettu: the More models card ---------- */
 
@@ -1443,23 +1495,37 @@ export function ModelPicker({
   const flyTimer = useRef(0);
   const [flyTop, setFlyTop] = useState(0);
   const [flyNudge, setFlyNudge] = useState(0);
+  const [flyRoom, setFlyRoom] = useState<number | null>(null);
   const openFly = (focus: boolean) => {
     window.clearTimeout(flyTimer.current);
     if (!flyOpen) {
       setFlyActive(0);
       setFlyPointing(true);
+      setFlyRoom(null);
     }
     setFlyOpen(true);
+    onFlyOpenChange?.(true);
     if (focus) requestAnimationFrame(() => searchRef.current?.focus({ preventScroll: true }));
   };
   const closeFly = (focusRow?: boolean) => {
     window.clearTimeout(flyTimer.current);
     setFlyOpen(false);
+    onFlyOpenChange?.(false);
     setFlyPointing(false);
+    setFlyRoom(null);
     flyFillShownRef.current = false;
     setQuery("");
     if (focusRow) moreBtnRef.current?.focus({ preventScroll: true });
   };
+  const lastCloseFlyToken = useRef(closeFlyToken);
+  useEffect(() => {
+    if (closeFlyToken === undefined || closeFlyToken === lastCloseFlyToken.current) {
+      lastCloseFlyToken.current = closeFlyToken;
+      return;
+    }
+    lastCloseFlyToken.current = closeFlyToken;
+    if (flyOpen) closeFly();
+  });
   // Pointing opens it after a beat and leaving closes it after a longer one, so the pointer can cross the gap
   const openFlySoon = () => {
     window.clearTimeout(flyTimer.current);
@@ -1472,26 +1538,83 @@ export function ModelPicker({
     }, 220);
   };
   useEffect(() => () => window.clearTimeout(flyTimer.current), []);
-  // Beside the menu on the side with room, level with the More models row and never lower than the menu
+  // Beside the menu on the side with room, aligned with the More models row, allowed to rise above
+  // a compact menu, clamped within the viewport/clipping container, and capped via --ui-mdpc-fly-room
   useLayoutEffect(() => {
     if (!flyOpen) return;
+    const position = () => {
+      const pop = popRef.current;
+      const card = cardRef.current;
+      const row = moreRef.current;
+      const fly = flyRef.current;
+      if (!pop || !card || !row || !fly) return;
+      const box = pop.getBoundingClientRect();
+      const { left: start, right: end, top: ceiling, bottom: floor } = shownBounds(rootRef.current);
+      const width = fly.offsetWidth;
+      const placed = flySideFor(box.left, box.right, start, end, width);
+      const nextNudge =
+        placed === "right"
+          ? Math.min(0, end - 12 - (box.right + 6 + width))
+          : Math.max(0, start + 12 - (box.left - 6 - width));
+
+      const flyList = flyListRef.current;
+      const prevListScrollTop = flyList?.scrollTop ?? 0;
+      const prevRoom = fly.style.getPropertyValue("--ui-mdpc-fly-room");
+      if (prevRoom) fly.style.removeProperty("--ui-mdpc-fly-room");
+      const naturalFlyHeight = fly.offsetHeight;
+      const naturalListHeight = flyList?.offsetHeight ?? 0;
+      if (prevRoom) {
+        fly.style.setProperty("--ui-mdpc-fly-room", prevRoom);
+        if (flyList && flyList.scrollTop !== prevListScrollTop) {
+          flyList.scrollTop = prevListScrollTop;
+        }
+      }
+
+      const vertical = computeFlyoutVerticalLayout({
+        cardOffsetTop: card.offsetTop,
+        rowOffsetTop: row.offsetTop,
+        cardScrollTop: card.scrollTop,
+        popHeight: pop.offsetHeight,
+        popTop: box.top,
+        naturalFlyHeight,
+        naturalListHeight,
+        ceiling,
+        floor,
+      });
+
+      setFlySide((prev) => (prev === placed ? prev : placed));
+      setFlyNudge((prev) => (prev === nextNudge ? prev : nextNudge));
+      setFlyRoom((prev) => (prev === vertical.listRoom ? prev : vertical.listRoom));
+      setFlyTop((prev) => (prev === vertical.top ? prev : vertical.top));
+    };
+
+    let rafId = 0;
+    const schedulePosition = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        position();
+      });
+    };
+    const onPopTransitionEnd = (event: TransitionEvent) => {
+      if (event.target === popRef.current && event.propertyName === "transform") {
+        position();
+      }
+    };
+
+    position();
+    const card = cardRef.current;
     const pop = popRef.current;
-    const row = moreRef.current;
-    const fly = flyRef.current;
-    if (!pop || !row || !fly) return;
-    const box = pop.getBoundingClientRect();
-    const { left: start, right: end } = shownBounds(rootRef.current);
-    const width = fly.offsetWidth;
-    const placed = flySideFor(box.left, box.right, start, end, width);
-    setFlySide(placed);
-    // With too little room on either side the card slides over the menu's edge to stay whole
-    setFlyNudge(
-      placed === "right"
-        ? Math.min(0, end - 12 - (box.right + 6 + width))
-        : Math.max(0, start + 12 - (box.left - 6 - width)),
-    );
-    setFlyTop(Math.max(0, Math.min(row.offsetTop - 4, pop.offsetHeight - fly.offsetHeight)));
-  }, [flyOpen, query, promoted]);
+    card?.addEventListener("scroll", position, { passive: true });
+    window.addEventListener("resize", schedulePosition);
+    pop?.addEventListener("transitionend", onPopTransitionEnd);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      card?.removeEventListener("scroll", position);
+      window.removeEventListener("resize", schedulePosition);
+      pop?.removeEventListener("transitionend", onPopTransitionEnd);
+    };
+  }, [flyOpen, query, promoted, shownMore.length, moreNote, cardKey, room, lift, shift, placedSide, anchorPos]);
   const onFlyKey = (e: KeyboardEvent) => {
     const n = shownMore.length;
     if (e.key === "Escape") {
@@ -1507,7 +1630,13 @@ export function ModelPicker({
       });
     } else if (e.key === "Enter") {
       e.preventDefault();
-      pickModel(shownMore[safeFlyActive]);
+      const target = shownMore[safeFlyActive];
+      if (!closeOnSelect && target && !target.disabled) {
+        pickModel(target, false);
+        onEnterConfirm?.(target.id);
+      } else {
+        pickModel(target);
+      }
     }
   };
   const toggleThinking = () => {
@@ -1524,14 +1653,16 @@ export function ModelPicker({
   };
 
   // The rows get stable handlers, so pointing at one row re-renders only the rows that change
-  const latest = useRef({ point: (_i: number) => {}, pick: (_i: number) => {} });
+  const latest = useRef({ point: (_i: number) => {}, pick: (_i: number) => {}, doublePick: (_i: number) => {} });
   latest.current.point = (i: number) => {
     setActive(i);
     setPointing(true);
   };
   latest.current.pick = (i: number) => pick(i);
+  latest.current.doublePick = (i: number) => doublePick(i);
   const onPoint = useCallback((i: number) => latest.current.point(i), []);
   const onPick = useCallback((i: number) => latest.current.pick(i), []);
+  const onOptionDoublePick = useCallback((i: number) => latest.current.doublePick(i), []);
 
   // A long list scrolls – the row the arrows are on stays in view
   useEffect(() => {
@@ -1583,7 +1714,14 @@ export function ModelPicker({
     else if (e.key === "End") move(n - 1);
     else if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      pick(pointing ? safeActive : chosenIndex >= 0 ? chosenIndex : 0);
+      const idx = pointing ? safeActive : chosenIndex >= 0 ? chosenIndex : 0;
+      const target = visibleModels[idx];
+      if (!closeOnSelect && e.key === "Enter" && target && !target.disabled) {
+        pickModel(target, false);
+        onEnterConfirm?.(target.id);
+      } else {
+        pick(idx);
+      }
     }
   };
   // The fill sits under the chosen level – the levels are as wide as their words, so it is measured
@@ -1638,7 +1776,8 @@ export function ModelPicker({
   const onRootKey = (e: KeyboardEvent) => {
     if (e.key !== "Escape" || !isOpen) return;
     e.stopPropagation();
-    setOpen(false, "trigger");
+    if (onEscape?.()) return;
+    setOpen(false, hideTrigger ? undefined : "trigger");
   };
 
   /* ---------- What the last row says ---------- */
@@ -1769,6 +1908,7 @@ export function ModelPicker({
         {css}
       </style>
 
+      {!hideTrigger && (
       <button
         ref={triggerRef}
         type="button"
@@ -1859,6 +1999,7 @@ export function ModelPicker({
         )}
         <ChevronIcon />
       </button>
+      )}
 
       <div
         id={`${uid}-menu`}
@@ -1960,6 +2101,7 @@ export function ModelPicker({
                       labels={labels}
                       onPoint={onPoint}
                       onPick={onPick}
+                      onDoublePick={onDoublePick ? onOptionDoublePick : undefined}
                     />
                   </Fragment>
                 ))}
@@ -1993,7 +2135,7 @@ export function ModelPicker({
               )}
               {(rail || fillList) && <div ref={springRef} className="ui-mdpc__spring" aria-hidden="true" />}
 
-              {toggles || selects || effortSlot || efforts || effortUnavailable ? (
+              {toggles || selects || effortSlot || efforts || effortUnavailable || extraSettings ? (
                 hasCustomSettings ? (
                   // Kettu: the agent's effort, segmented settings and switches in the same rows, and actions after them
                   <div ref={settingsRef} className="ui-mdpc__settings">
@@ -2070,6 +2212,7 @@ export function ModelPicker({
                         </div>
                       )
                     )}
+                    {extraSettings}
                     {selects?.map((s) => (
                       <PickerSelectRow
                         key={s.id}
@@ -2200,10 +2343,12 @@ export function ModelPicker({
           >
             <Swap id={captionKey}>{caption}</Swap>
           </span>
-          <span className="ui-mdpc__keys" aria-hidden="true">
-            <kbd>↑↓</kbd>
-            <kbd>↵</kbd>
-          </span>
+          {footerAction ?? (
+            <span className="ui-mdpc__keys" aria-hidden="true">
+              <kbd>↑↓</kbd>
+              <kbd>↵</kbd>
+            </span>
+          )}
           <span className="ui-mdpc__sr" aria-live="polite">
             {isOpen ? spoken : ""}
           </span>
@@ -2215,7 +2360,13 @@ export function ModelPicker({
             className="ui-mdpc__fly"
             data-overlay-layer=""
             data-side={flySide}
-            style={{ top: flyTop, translate: flyNudge ? `${flyNudge}px 0` : undefined }}
+            style={
+              {
+                top: flyTop,
+                translate: flyNudge ? `${flyNudge}px 0` : undefined,
+                ...(flyRoom !== null ? { "--ui-mdpc-fly-room": `${flyRoom}px` } : {}),
+              } as CSSProperties
+            }
             role="dialog"
             aria-label={labels.moreModels}
             onPointerEnter={() => window.clearTimeout(flyTimer.current)}
@@ -2281,6 +2432,7 @@ export function ModelPicker({
                         setFlyPointing(true);
                       }}
                       onClick={() => pickModel(m)}
+                      onDoubleClick={onDoublePick ? () => pickModel(m, true) : undefined}
                     >
                       <Glyph model={m} />
                       <span className="ui-mdpc__title-name" dir="auto">
@@ -2300,6 +2452,7 @@ export function ModelPicker({
             {moreNote && <div className="ui-mdpc__fly-note">{moreNote}</div>}
           </div>
         )}
+        {typeof sidePanel === "function" ? sidePanel(flySide) : sidePanel}
       </div>
     </div>
   );
@@ -2576,7 +2729,7 @@ const css = /* css */ `
 /* More models: a second card beside the menu */
 .ui-mdpc__fly { position: absolute; z-index: 1; left: calc(100% + 6px); width: 260px; padding: 4px; border-radius: 10px; background: var(--ui-mdpc-card); box-shadow: var(--ui-mdpc-shadow-pop); animation: ui-mdpc-fly-in 200ms var(--ui-mdpc-ease) both; }
 .ui-mdpc__fly[data-side="left"] { left: auto; right: calc(100% + 6px); animation-name: ui-mdpc-fly-in-left; }
-.ui-mdpc__fly-list { display: grid; max-height: 240px; margin-top: 4px; overflow-y: auto; overscroll-behavior: contain; }
+.ui-mdpc__fly-list { display: grid; max-height: min(240px, var(--ui-mdpc-fly-room, 240px)); margin-top: 4px; overflow-y: auto; overscroll-behavior: contain; }
 .ui-mdpc__fly-row { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 8px; border-radius: 6px; font-weight: 500; color: var(--ui-mdpc-strong); cursor: pointer; }
 .ui-mdpc__fly-row[data-active] { background: var(--ui-mdpc-fill); }
 .ui-mdpc__fly-row .ui-mdpc__title-name { flex: 1; }

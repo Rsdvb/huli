@@ -33,10 +33,12 @@ import { NodeInstallAction } from '@renderer/features/agents/node-install'
 import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
 import {
   balanceLabel,
+  calendarDate,
   exhaustedSecondaryText,
   limitLabel,
   limitWindowName,
   mediumAgo,
+  planAmount,
   planBalance,
 } from '@renderer/lib/format'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
@@ -796,17 +798,27 @@ export function UsageGroup({
     const resetText =
       !stale && limit.resetsAt !== null ? (planReset(limit.resetsAt, now) ?? undefined) : undefined
     const pace = stale ? null : paceMark(limit, view, now)
+    const unit =
+      limit.amount?.unit === 'credits'
+        ? t('usage:limits.units.credits')
+        : limit.amount?.unit === 'requests'
+          ? t('usage:limits.units.premiumRequests')
+          : limit.amount?.unit
+    const amountText = limit.amount
+      ? planAmount(
+          limit.amount.used,
+          limit.amount.total,
+          limit.amount.unit,
+          unit ?? limit.amount.unit,
+        )
+      : undefined
+    const resetOrNoReset =
+      resetText ?? (limit.resetsAt === null ? t('agents.usageNoReset') : undefined)
+    const description = [amountText, resetOrNoReset].filter(Boolean).join(' · ') || undefined
     return (
       <RowFrame
         key={limit.window}
-        text={
-          <RowText
-            name={limitLabel(limit)}
-            description={
-              resetText ?? (limit.resetsAt === null ? t('agents.usageNoReset') : undefined)
-            }
-          />
-        }
+        text={<RowText name={limitLabel(limit)} description={description} />}
       >
         <Meter
           long
@@ -874,7 +886,7 @@ export function UsageGroup({
       {hasUsage ? (
         <RowGroup>
           {limitRows}
-          <BalanceRows status={status} />
+          <BalanceRows status={status} now={now} />
         </RowGroup>
       ) : limitsReason ? (
         <p className="k-reading">{limitsReason}</p>
@@ -911,33 +923,41 @@ export function UsageGroup({
 }
 
 /** The balances that pay once the plan's windows run out, such as Codex's credits. */
-function BalanceRows({ status }: { status: AgentStatus }) {
+function BalanceRows({ status, now }: { status: AgentStatus; now: number }) {
   const { t } = useTranslation(['settings', 'usage'])
-  return (status.balances ?? []).map((balance) => (
-    <RowFrame
-      key={`${balance.label}/${balance.currency}`}
-      text={
-        <RowText
-          name={balanceLabel(balance.label)}
-          description={
-            balance.label === 'Extra usage' ? t('agents.resetCredits.balanceHint') : undefined
-          }
-        />
-      }
-    >
-      <span className="k-figure">
-        {planBalance(
-          balance.amount,
-          balance.currency,
-          balance.currency === 'credits'
-            ? t('usage:limits.units.credits')
-            : balance.currency === 'requests'
-              ? t('usage:limits.units.premiumRequests')
-              : balance.currency,
-        )}
-      </span>
-    </RowFrame>
-  ))
+  return (status.balances ?? []).map((balance) => {
+    const expiresText =
+      balance.expiresAt != null && balance.expiresAt > 0
+        ? t(balance.expiresAt <= now ? 'usage:limits.expiredOn' : 'usage:limits.expiresOn', {
+            date: calendarDate(balance.expiresAt),
+          })
+        : undefined
+    const description =
+      [
+        balance.label === 'Extra usage' ? t('agents.resetCredits.balanceHint') : undefined,
+        expiresText,
+      ]
+        .filter(Boolean)
+        .join(' · ') || undefined
+    return (
+      <RowFrame
+        key={`${balance.label}/${balance.currency}`}
+        text={<RowText name={balanceLabel(balance.label)} description={description} />}
+      >
+        <span className="k-figure">
+          {planBalance(
+            balance.amount,
+            balance.currency,
+            balance.currency === 'credits'
+              ? t('usage:limits.units.credits')
+              : balance.currency === 'requests'
+                ? t('usage:limits.units.premiumRequests')
+                : balance.currency,
+          )}
+        </span>
+      </RowFrame>
+    )
+  })
 }
 
 /**
@@ -946,18 +966,20 @@ function BalanceRows({ status }: { status: AgentStatus }) {
  */
 export function Fact({
   name,
+  description,
   mono,
   pending,
   children,
 }: {
   name: string
+  description?: ReactNode
   mono?: boolean
   pending?: string | null
   children: ReactNode
 }) {
   const { t } = useTranslation('settings')
   return (
-    <RowFrame text={<RowText name={name} />}>
+    <RowFrame text={<RowText name={name} description={description} />}>
       {children ? (
         // A mask's box reaches past the column, so its blur ends where the text above does.
         <span

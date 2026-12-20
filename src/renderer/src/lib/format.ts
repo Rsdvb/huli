@@ -7,6 +7,7 @@ import {
   type WindowParts,
 } from '@shared/plan-limits'
 import type { TokenUnit } from '@shared/settings'
+import { formatCompactAgo } from '@shared/sidebar-activity-time'
 import { formatCostAxis } from '@shared/usage-trend-layout'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { currentLocale, i18n } from './i18n'
@@ -55,6 +56,7 @@ function makeFormatters(locale: string) {
     }),
     clock: new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }),
     dayClock: new Intl.DateTimeFormat(locale, dayClockOptions(locale)),
+    date: new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }),
     full: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }),
     compact: new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }),
     integer: new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }),
@@ -108,6 +110,11 @@ export function shortAgo(at: number, now = Date.now()): string {
   if (delta < WEEK) return i18n.t('time.daysShort', { count: Math.floor(delta / DAY) })
   if (delta < 4 * WEEK) return i18n.t('time.weeksShort', { count: Math.floor(delta / WEEK) })
   return format().monthDay.format(at)
+}
+
+/** Ultra-compact relative time for sidebar rows: localized "now", then "5m", "2h", "3d", "2w", "1y". */
+export function compactAgo(at: number, now = Date.now()): string {
+  return formatCompactAgo(at, now, i18n.t('time.now'))
 }
 
 /**
@@ -167,6 +174,11 @@ export function resetDay(at: number, now = Date.now()): string {
 
 export function fullTime(at: number): string {
   return format().full.format(at)
+}
+
+/** The calendar date with the year: "Dec 31, 2026", "2026年12月31日". */
+export function calendarDate(at: number): string {
+  return format().date.format(at)
 }
 
 /** The clock time alone: "14:32", or "2:32 PM" in English. */

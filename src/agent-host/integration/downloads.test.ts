@@ -9,7 +9,7 @@ import path from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { AgentManager } from '../agents'
-import { HARN } from '../agents/harn'
+import { VTCODE } from '../agents/vtcode'
 import { installArchive } from '../archive-install'
 import { archiveKey } from '../binary-install'
 import { Diagnostics } from '../diagnostics'
@@ -21,7 +21,7 @@ import { fetchRegistry } from '../registry'
 import { EnvironmentService } from '../shell-env'
 import { tempFolder } from '../testing/temp'
 
-const ARCHIVE = 'https://downloads.example/harn/v1.0.0/harn.zip'
+const ARCHIVE = 'https://downloads.example/vtcode/v1.0.0/vtcode.zip'
 
 /** A proxy that opens every tunnel asked for and never sends a byte through it. */
 async function stallingProxy(): Promise<{ url: string; asked: string[] }> {
@@ -80,10 +80,10 @@ describe("Kite's own downloads through a proxy that stalls", () => {
     await expect(
       installArchive({
         root,
-        agentId: 'harn',
+        agentId: 'vtcode',
         version: '1.0.0',
         url: ARCHIVE,
-        cmd: './harn',
+        cmd: './vtcode',
         bare: true,
         platform: process.platform,
         timeoutMs: 60_000,
@@ -93,7 +93,7 @@ describe("Kite's own downloads through a proxy that stalls", () => {
     ).rejects.toThrow(/stalled: nothing arrived for 0\.2 s/)
     expect(Date.now() - started).toBeLessThan(5_000)
     expect(proxy.asked).toEqual(['CONNECT downloads.example:443 HTTP/1.1'])
-    expect(await readdir(path.join(root, 'harn'))).toEqual([])
+    expect(await readdir(path.join(root, 'vtcode'))).toEqual([])
   })
 
   it("read the Registry's listing and the manifest through it, within their time limits", async () => {
@@ -121,7 +121,7 @@ describe("the agent manager's downloads", () => {
     const settings: HostSettings = {
       locale: 'en',
       initialSetupDone: true,
-      agents: { harn: { enabled: true } },
+      agents: { vtcode: { enabled: true } },
       addedAgents: [],
       disabledAgents: [],
       proxy: { mode: 'custom', url: proxy.url, noProxy: '' },
@@ -159,9 +159,9 @@ describe("the agent manager's downloads", () => {
       probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
     })
     env.setProxy(settings.proxy)
-    const binary = { [archiveKey(platform, process.arch)]: { archive: ARCHIVE, cmd: './harn' } }
+    const binary = { [archiveKey(platform, process.arch)]: { archive: ARCHIVE, cmd: './vtcode' } }
     const agents = new AgentManager({
-      catalog: [HARN],
+      catalog: [VTCODE],
       platform,
       nodeRuntime,
       appVersion: '0.0.0-test',
@@ -176,7 +176,7 @@ describe("the agent manager's downloads", () => {
       reportsDir: path.join(root, 'reports'),
       adaptersDir: root,
       bundled: parseBundled({
-        registry: { agents: [{ id: 'harn', version: '1.0.0', distribution: { binary } }] },
+        registry: { agents: [{ id: 'vtcode', version: '1.0.0', distribution: { binary } }] },
       }),
       timings: { updateViewMs: 200, installMs: 300 },
       status: () => {},
@@ -185,7 +185,7 @@ describe("the agent manager's downloads", () => {
     })
 
     await expect(agents.checkUpdates()).rejects.toThrow(/did not answer within 0\.2 s/)
-    await expect(agents.install('harn', 'archive')).rejects.toThrow(
+    await expect(agents.install('vtcode', 'archive')).rejects.toThrow(
       /did not finish downloading within 0\.3 s/,
     )
     expect([...proxy.asked].sort()).toEqual([
