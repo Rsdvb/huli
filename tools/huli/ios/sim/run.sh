@@ -8,7 +8,9 @@ OUT="${OUT:?}"
 RESULTS="$OUT/results"
 mkdir -p "$RESULTS"
 APP=$(ls -d "$OUT"/dd/Build/Products/Release-iphonesimulator/Huli.app)
-export JAVA_HOME="$HOME/.huli-tools/jdk/Contents/Home"
+if [ "${GITHUB_ACTIONS:-}" != true ]; then
+  export JAVA_HOME="$HOME/.huli-tools/jdk/Contents/Home"
+fi
 export MAESTRO_CLI_NO_ANALYTICS=1 MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true
 MAESTRO="$HOME/.huli-tools/maestro/bin/maestro"
 # The driver can take longer than its 2 minutes to start on a loaded runner, as long-reply.sh and
