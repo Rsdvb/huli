@@ -637,7 +637,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           {
-            echo "Kettu $(git ls-remote https://github.com/KettuAI/Kettu.git refs/heads/main | cut -c1-8) 合并后的自动编译。安装包只在更新渠道上。"
+            echo "纸鸢由提交 ${GITHUB_SHA:0:9} 构建。安装包请从纸鸢更新渠道获取。"
             echo
             echo '```'
             cat SHA256SUMS.txt
