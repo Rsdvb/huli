@@ -17,6 +17,17 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
+import {
+  directHelp,
+  confirmDirect,
+  directRequest,
+  executeDirect,
+  localInstruction,
+  remoteInstruction,
+  parseTarget,
+  serverName,
+  toolName,
+} from './direct-ssh.mjs'
 
 const digest = (text) => createHash('sha256').update(text).digest('hex')
 const DEFAULT = 'cage-default'
@@ -402,11 +413,17 @@ function configure(s, roster, { configId, value }) {
       '账号不可用，请在纸鸢的隔离工作台中重新授权',
     )
     check(!s.used || s.choice === value, '切换账号请新建会话')
+    if (s.choice !== value) delete s.direct
     s.choice = value
   }
 }
 
 const localCommands = [
+  {
+    name: 'direct-ssh',
+    description: '选择本次对话的 SSH 直连目标或关闭直连',
+    input: { hint: '用户名@IPv4[:端口] [密钥文件名] | off' },
+  },
   {
     name: 'model',
     description: '查看或切换 Claude 模型（本地）',
@@ -420,6 +437,34 @@ const localCommands = [
 ]
 
 function localChoice(s, text) {
+  const remote = /^\/direct-ssh(?:\s+([\s\S]*))?$/i.exec(text.trim())
+  if (remote) {
+    const input = remote[1]?.trim()
+    if (!input)
+      return (
+        (s.direct ? '当前目标为 ' + s.direct.address + '。' : '当前未启用 SSH 直连。') +
+        '\n\n' +
+        directHelp
+      )
+    delete s.direct
+    if (input.toLowerCase() === 'off') return '已关闭本次会话的 SSH 直连。'
+    const target = parseTarget(input)
+    if (!target)
+      return (
+        '目标无效。仅支持物理网卡可达的公网或同网段 IPv4，不能使用本机、虚拟地址或 Tailscale。已关闭直连。\n\n' +
+        directHelp
+      )
+    check(s.choice !== DEFAULT, '请先选择纸鸢隔离环境')
+    const address = target.user + '@' + target.host + ':' + target.port
+    s.direct = { target, address, choice: s.choice, identity: directoryID(folder(s.dir)) }
+    return (
+      '已选择 ' +
+      address +
+      '。使用 Windows 的 .ssh/' +
+      target.key +
+      '，每条命令在 Windows 窗口单独确认。标准输出会发送给 Claude。会话恢复后需重新选择。发送 /direct-ssh off 关闭。'
+    )
+  }
   const command = /^\/(model|effort)(?:\s+([\s\S]*))?$/i.exec(text.trim())
   if (!command) return null
   const id = command[1].toLowerCase()
@@ -478,10 +523,12 @@ export class Bridge {
     runtime = import.meta.dirname,
     start = spawn,
     call = callCage,
+    confirm = confirmDirect,
+    connect = executeDirect,
     collection,
   }) {
     check(path.isAbsolute(cli) && path.isAbsolute(profile), '请重新检查纸鸢隔离引擎')
-    Object.assign(this, { cli, profile, send, runtime, start, call, collection })
+    Object.assign(this, { cli, profile, send, runtime, start, call, collection, confirm, connect })
   }
 
   emit(message) {
@@ -583,6 +630,7 @@ export class Bridge {
       configure(s, roster, p)
       return options(s, roster)
     }
+    check(!s.turn, '请等待本轮结束再发送新消息')
     return this.prompt(s, p.prompt)
   }
 
@@ -667,7 +715,7 @@ export class Bridge {
       return { stopReason: 'end_turn' }
     }
     check(
-      !content.some((b) => /^\/(model|effort)(?:\s|$)/i.test(b.text.trim())),
+      !content.some((b) => /^\/(model|effort|direct-ssh)(?:\s|$)/i.test(b.text.trim())),
       '请单独发送本地命令',
     )
     check(existsSync(this.cli), '纸鸢隔离引擎不可用')
@@ -676,6 +724,12 @@ export class Bridge {
     const canonical = () => projectPath(original, profile, this.runtime, this.collection)
     const dir = canonical()
     const identity = directoryID(dir)
+    const direct = s.direct
+    if (direct)
+      check(
+        !shared && direct.choice === value && direct.identity === identity,
+        'SSH 直连需要独立环境和原项目。请发送 /direct-ssh off 关闭或重新选择。',
+      )
     const owner = path.join(this.runtime, 'bindings', digest(profile))
     const receipt = (target) =>
       path.join(this.runtime, 'approved', digest(value + '\0' + directoryID(target)))
@@ -767,6 +821,21 @@ export class Bridge {
       if (s.model !== 'default') args.push('--model', s.model)
       if (s.effort !== 'auto') args.push('--effort', s.effort)
       args.push(s.used ? '--resume' : '--session-id', s.id)
+      args.push(
+        '--append-system-prompt',
+        localInstruction + (direct ? ' ' + remoteInstruction : ''),
+      )
+      if (direct) {
+        args.push('--disallowedTools', 'Bash(ssh:*)', 'Bash(scp:*)', 'Bash(sftp:*)')
+        turn.direct = direct
+        turn.validate = async () => {
+          const data = await call('status')
+          check(validateStatus(data, dir) === dir, '共享目录已变化')
+          verify()
+          check(!turn.cancelled && s.turn === turn && s.direct === direct, '授权已过期')
+          return Date.parse(data.safety.gate.until)
+        }
+      }
       const result = await this.run(s, turn, args, content, profile)
       if (result.stopReason === 'end_turn' && directoryID(dir) === identity)
         pin(receipt(dir), 'confirmed')
@@ -796,9 +865,16 @@ export class Bridge {
         emitted = false,
         ended = false,
         timer
+      const direct = turn.direct
+      const init = direct ? randomUUID() : null
+      let ready = !direct
+      let active
+      const directCalls = new Set()
       const calls = new Set()
+      const remoteCalls = new Set()
       const control = new Map()
       const stop = (turn.stop = () => {
+        active?.abort()
         proc.stdin.destroy()
         if (!proc.killed) proc.kill()
       })
@@ -808,7 +884,10 @@ export class Bridge {
       }
       const reset = () => {
         clearTimeout(timer)
-        timer = setTimeout(() => fail('隔离引擎长时间没有响应，请检查环境和网络'), 15 * 60_000)
+        timer = setTimeout(
+          () => fail('隔离引擎长时间没有响应，请检查环境和网络'),
+          ready ? 15 * 60_000 : 15000,
+        )
       }
       const write = (data) => {
         if (!ended && !turn.cancelled && proc.stdin.writable)
@@ -817,15 +896,17 @@ export class Bridge {
       const tool = (id, title) => {
         if (calls.has(id)) return
         calls.add(id)
+        if (direct && title === toolName) remoteCalls.add(id)
         this.update(s, {
           sessionUpdate: 'tool_call',
           toolCallId: id,
           kind: 'other',
-          title,
+          title: remoteCalls.has(id) ? 'SSH 直连 · 等待 Windows 确认' : title,
           status: 'in_progress',
         })
       }
       const finishTool = (id, failed) => {
+        remoteCalls.delete(id)
         if (calls.delete(id))
           this.update(s, {
             sessionUpdate: 'tool_call_update',
@@ -833,10 +914,108 @@ export class Bridge {
             status: failed ? 'failed' : 'completed',
           })
       }
+      const handleDirect = async (key, rpc) => {
+        const abort = new AbortController()
+        let poll,
+          expiry,
+          revoked = false
+        const cancel = { finish: () => abort.abort() }
+        const context = {
+          target: direct.target,
+          signal: abort.signal,
+          helper: process.env.KITE_ISOLATION_HELPER,
+          pin: process.env.KITE_ISOLATION_HELPER_PIN,
+        }
+        control.set(key, cancel)
+        const available = () =>
+          !ended &&
+          !result &&
+          !failure &&
+          !turn.cancelled &&
+          !abort.signal.aborted &&
+          control.has(key)
+        const approve = async (command) => {
+          if (!ready || !available() || active || directCalls.has(key) || directCalls.size >= 64)
+            return false
+          directCalls.add(key)
+          active = abort
+          await turn.validate()
+          if (!available()) return false
+          const approved = await this.confirm({ ...context, command })
+          if (!approved && available() && remoteCalls.size === 1)
+            this.update(s, {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: [...remoteCalls][0],
+              title: 'SSH 直连 · 未授权',
+              status: 'failed',
+            })
+          return approved
+        }
+        const revoke = () => {
+          revoked = true
+          abort.abort()
+        }
+        const monitor = async () => {
+          const until = await turn.validate()
+          if (!available() || until <= Date.now()) throw Error()
+          clearTimeout(expiry)
+          expiry = setTimeout(revoke, Math.min(60000, until - Date.now()))
+          poll = setTimeout(() => {
+            void monitor().catch(revoke)
+          }, 3000)
+        }
+        const execute = async (command) => {
+          if (!available()) throw Error()
+          const id = remoteCalls.size === 1 ? [...remoteCalls][0] : null
+          const update = (title) => {
+            if (id && remoteCalls.has(id) && available())
+              this.update(s, {
+                sessionUpdate: 'tool_call_update',
+                toolCallId: id,
+                title,
+                status: 'in_progress',
+              })
+          }
+          update('SSH 直连 · 核对物理网卡与远程主机')
+          const start = Date.now()
+          const output = await this.connect({ ...context, command, validate: monitor })
+          if (!available()) throw Error()
+          await turn.validate()
+          const elapsed = Math.max(0, Date.now() - start) / 1000
+          update(
+            output.failed
+              ? 'SSH 直连 · 命令未成功'
+              : 'SSH 直连 · 物理网卡 · 总耗时 ' + elapsed.toFixed(1) + ' 秒',
+          )
+          return output
+        }
+        try {
+          const response = await directRequest(rpc, approve, execute)
+          if (revoked && control.has(key))
+            return fail('隔离授权或网络状态已变化，已中止直连。请核对远程任务状态')
+          if (available())
+            write({
+              type: 'control_response',
+              response: {
+                request_id: key,
+                subtype: 'success',
+                response: { mcp_response: response },
+              },
+            })
+        } finally {
+          clearTimeout(poll)
+          clearTimeout(expiry)
+          abort.abort()
+          if (active === abort) active = undefined
+          if (control.get(key) === cancel) control.delete(key)
+        }
+      }
       const respond = async (msg) => {
         const r = msg.request,
           key = msg.request_id
         if (typeof key !== 'string' || control.has(key)) return fail('隔离引擎权限请求格式错误')
+        if (direct && r?.subtype === 'mcp_message' && r.server_name === serverName)
+          return handleDirect(key, r.message)
         if (
           r?.subtype !== 'can_use_tool' ||
           typeof r.tool_name !== 'string' ||
@@ -847,6 +1026,19 @@ export class Bridge {
           write({
             type: 'control_response',
             response: { request_id: key, subtype: 'error', error: 'Unsupported control request' },
+          })
+          return
+        }
+        // This only dispatches to our SDK server. Authorization always happens
+        // inside tools/call, even if Claude skips can_use_tool entirely.
+        if (direct && r.tool_name === toolName) {
+          write({
+            type: 'control_response',
+            response: {
+              request_id: key,
+              subtype: 'success',
+              response: { behavior: 'allow', updatedInput: r.input },
+            },
           })
           return
         }
@@ -889,6 +1081,19 @@ export class Bridge {
         })
       }
       const handle = (msg) => {
+        if (
+          direct &&
+          !ready &&
+          msg.type === 'control_response' &&
+          msg.response?.request_id === init
+        ) {
+          if (msg.response.subtype !== 'success')
+            return fail('当前 Claude 版本不支持 SSH 直连，请更新或关闭直连')
+          ready = true
+          reset()
+          sendPrompt()
+          return
+        }
         if (msg.type === 'control_request')
           return void respond(msg).catch(() => fail('权限确认失败'))
         if (msg.type === 'control_cancel_request') {
@@ -923,6 +1128,7 @@ export class Bridge {
           }
         }
         if (msg.type === 'result') {
+          active?.abort()
           result = msg
           proc.stdin.end()
           clearTimeout(timer)
@@ -948,6 +1154,7 @@ export class Bridge {
         }
       })
       proc.once('close', (code) => {
+        active?.abort()
         ended = true
         clearTimeout(timer)
         this.clear(s)
@@ -967,12 +1174,22 @@ export class Bridge {
         if (!emitted) this.text(s, result.result)
         resolve({ stopReason: 'end_turn' })
       })
-      write({
-        type: 'user',
-        session_id: '',
-        parent_tool_use_id: null,
-        message: { role: 'user', content },
-      })
+      const sendPrompt = () =>
+        write({
+          type: 'user',
+          session_id: '',
+          parent_tool_use_id: null,
+          message: { role: 'user', content },
+        })
+      if (direct) {
+        clearTimeout(timer)
+        timer = setTimeout(() => fail('直连工具启动超时，请检查 Claude 版本'), 15000)
+        write({
+          type: 'control_request',
+          request_id: init,
+          request: { subtype: 'initialize', hooks: {}, sdkMcpServers: [serverName] },
+        })
+      } else sendPrompt()
     })
   }
 }

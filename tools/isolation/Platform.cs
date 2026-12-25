@@ -1,5 +1,6 @@
 // Direct.3 launches ../Cage.exe to raise another clone. This Kite helper has
-// no GUI, updater or command launcher. Only an existing clone ID goes to Kite.
+// no updater or shell. Only an existing clone ID goes to Kite. Direct SSH
+// has a separate confirmation dialog and a fixed stdio socket transport.
 using System;
 using System.IO;
 using System.IO.Pipes;
@@ -75,6 +76,8 @@ static class Platform {
     static int Main(string[] args) {
         try {
             if (args.Length == 0) return OpenClone();
+            if (args.Length == 1 && args[0] == "--confirm-ssh") return DirectLink.Confirm();
+            if (args.Length == 5 && args[0] == "--ssh-link") return DirectLink.Run(args);
             if (args.Length != 1 || args[0] != "--platform") return 2;
             using (var input = new StreamReader(Console.OpenStandardInput(), Encoding.ASCII))
             using (var output = new StreamWriter(Console.OpenStandardOutput(), Encoding.ASCII)) {

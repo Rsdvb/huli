@@ -41,7 +41,13 @@ export function shippingRuntime(): IsolationRuntime {
     app.isPackaged && !app.commandLine.getSwitchValue('user-data-dir').trim()
       ? join(app.getPath('appData'), 'Kite Isolation-Isolation')
       : data + '-Isolation'
-  return { adapter, bundle, root }
+  return {
+    adapter,
+    bundle,
+    root,
+    helper: join(resource, 'Cage.exe'),
+    helperDigest: __KITE_ISOLATION_PLATFORM__,
+  }
 }
 
 export function bundledRuntime(): IsolationRuntime {

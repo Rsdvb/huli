@@ -112,6 +112,8 @@ export interface IsolationResult {
 export interface IsolationRuntime {
   adapter: string
   engineDigest?: string
+  helper?: string
+  helperDigest?: string
   bundle: string
   root: string
 }

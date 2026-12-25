@@ -20,9 +20,9 @@ The pinned archive provides the engine, VM components and notices. Never put use
 profiles, credentials, disks, browser state or subscriptions in the resources.
 The staging script also builds tools/isolation/Platform.cs with the Windows
 .NET Framework compiler. Direct.3 looks for ../Cage.exe when opening a clone,
-so this small Kite helper occupies that location. It can only notify the local
-Kite process about an existing clone or serve a private stdio channel for
-Windows clipboard operations and saving a new recovery file with a private ACL.
+so this small Kite helper occupies that location. It notifies the local Kite
+process about existing clones, serves private stdio requests for the clipboard
+and recovery files, and handles the confirmation and socket for direct SSH.
 There is no WebView2 desktop or Cage update installer in this package.
 Run `pnpm build` and `pnpm exec electron-builder --win nsis --x64 --publish never`.
 Both builds use the regular Kite application id, Huli desktop profile and
@@ -93,6 +93,39 @@ the foreground. File pastes require a separate confirmation. Microphone use
 also needs explicit approval. Hiding the view stops microphone tracks. Moving
 it invalidates pending selections and clipboard consent. Chromium handles
 IME composition. The upstream desktop installer cannot replace Kite resources.
+
+## Direct SSH in a dedicated Claude chat
+
+Local work uses the existing authorized project mount. Cage starts Claude over
+internal SSH to the local VM and serves the folder over reverse SSHFS. Do not
+open an SSH server on Windows to work in the project. A shell in the chat
+runs in the VM. The feature below does not provide a Windows shell or desktop.
+
+To send a remote command over a physical Windows interface, choose a dedicated
+environment. In that chat send `/direct-ssh user@192.168.1.42:22 my_vm_key`
+on its own, replacing the example destination. Then ask Claude to run the
+command. Use `/direct-ssh` for status and `/direct-ssh off` to stop using it.
+The selection is in memory only, bound to one chat, account and project.
+It expires on adapter restart or session resume. Shared VMs do not qualify.
+
+- Use a least-privilege remote account. The optional final argument names one
+  key file in the Windows user's `.ssh` folder and defaults to `id_ed25519`.
+  Windows OpenSSH must be able to use it in batch mode. Verify the host key
+  independently and save it in that user's `known_hosts` first. Kite never
+  accepts new keys or writes SSH config. Never paste passwords or keys into chat.
+- Review the exact destination, key name and single-line remote command in
+  the Windows prompt for each invocation, even in Full access mode. Decline
+  commands that would disclose secrets, forward traffic, or open remote shells.
+  The destination sees the physical connection's source address. Standard output
+  goes back to the model. Local diagnostics and SSH credentials do not.
+- Only numeric IPv4 on a physical LAN or via a physical default route is
+  supported. The Windows OpenSSH stdio transport binds the source and interface.
+  It creates no listener and does not consult jump hosts, SSH agents, user
+  SSH config, Tailscale or relay services. A failed direct connection is not
+  retried. Existing guest network policy and ordinary guest SSH are unchanged.
+- Execution is noninteractive, with a 60 second limit and 64 KiB per stream.
+  A cancelled or disconnected command may have already run on the remote
+  machine. Check its status before trying again.
 
 ## Existing environments
 

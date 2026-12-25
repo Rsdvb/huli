@@ -17,6 +17,8 @@ export async function setIsolationRuntime(agents: AgentManager, runtime: Isolati
       KITE_ISOLATION_ENGINE: path.join(bundle, 'cage.exe'),
       KITE_ISOLATION_PIN: engineDigest ?? '',
       KITE_ISOLATION_ROOT: root,
+      KITE_ISOLATION_HELPER: runtime.helper ?? '',
+      KITE_ISOLATION_HELPER_PIN: runtime.helperDigest ?? '',
     },
     install: { hint: 'detect.hint.pluginAgent', url: '' },
   })

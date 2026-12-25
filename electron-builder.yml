@@ -163,6 +163,8 @@ win:
       to: Cage.exe
     - from: tools/isolation/adapter.mjs
       to: kite-isolation/adapter.mjs
+    - from: tools/isolation/direct-ssh.mjs
+      to: kite-isolation/direct-ssh.mjs
     - from: tools/isolation/LICENSE
       to: kite-isolation/adapter-LICENSE.txt
   files:
