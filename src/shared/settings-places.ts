@@ -12,6 +12,7 @@ export const SETTINGS_SECTIONS = [
   'account',
   'browser',
   'agent-network',
+  'isolation',
   'backup',
   'features',
   'agents',

@@ -158,6 +158,7 @@ import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
 import type { MemoryProvidersConfig } from '@shared/plugin-memory'
 import { DEFAULT_AGENT_NETWORK } from '@shared/agent-network'
+import { ISOLATION_AGENT_ID, ISOLATION_OWNER } from '@shared/isolation'
 import { featureOfMethod, featureOn, type FeatureId } from '@shared/features'
 import { DEFAULT_SETTINGS, piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import {
@@ -3541,6 +3542,23 @@ export class AgentHost {
       hasUsableBoundProvider: (agentId) => this.hasUsableBoundProviderFor(agentId),
       proxyHealth: this.proxyHealth,
     })
+    // A local ACP slot, owned by the desktop binary. Remote hosts have no runtime.
+    // Reuse the restricted program environment and tree cleanup of added agents.
+    if (options.isolationRuntime && platform === 'win32') {
+      const { adapter, bundle, root } = options.isolationRuntime
+      void this.agents.addPluginAgent(ISOLATION_AGENT_ID, {
+        id: 'plugin',
+        name: 'Claude · 纸鸢隔离',
+        registryId: '',
+        plugin: { id: ISOLATION_OWNER, name: 'Kite', icon: null },
+        launch: { kind: 'node-script', script: adapter },
+        launchEnv: {
+          KITE_ISOLATION_ENGINE: path.join(bundle, 'cage.exe'),
+          KITE_ISOLATION_ROOT: root,
+        },
+        install: { hint: 'detect.hint.pluginAgent', url: '' },
+      })
+    }
     const routineHooks: RoutineSessionHooksRef = { current: null }
     const taskHooks: TaskSessionHooksRef = { current: null }
     this.worktrees = new WorktreeManager({

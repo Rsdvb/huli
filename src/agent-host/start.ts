@@ -108,6 +108,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       platform: message.platform,
       nodeRuntime: message.nodeRuntime,
       fakeAgentPath: message.fakeAgentPath,
+      ...(message.isolationRuntime ? { isolationRuntime: message.isolationRuntime } : {}),
       sessionRouterPath: message.sessionRouterPath,
       clineHostPath: message.clineHostPath,
       mcpBridgePath: message.mcpBridgePath ?? null,

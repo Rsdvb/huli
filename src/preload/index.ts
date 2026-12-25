@@ -179,6 +179,12 @@ const api: KettuApi = {
   systemLocale: systemLocale(),
   app: {
     getInfo: () => invoke('app:get-info'),
+    ...(process.platform === 'win32'
+      ? {
+          isolation: (request: import('../shared/isolation').IsolationRequest) =>
+            invoke('app:isolation', request),
+        }
+      : {}),
     userAtWindow: () => invoke('app:user-at-window'),
     defaultBrowser: () => invoke('app:default-browser'),
     caretBlink: () => invoke('app:caret-blink'),

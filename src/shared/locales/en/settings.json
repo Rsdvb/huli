@@ -5,7 +5,44 @@
     "noLimit": "No limit",
     "openOptions": "Choose {{label}}"
   },
+  "isolation": {
+    "group": "Local virtual machines",
+    "keywords": "Cage isolation VM accounts proxy disk shared folders Claude SSH",
+    "hint": "Each environment binds to the first Claude account you sign in to. Set up storage and a proxy separately. In a chat, select Claude · 纸鸢隔离 and choose the environment.",
+    "label": "Environment name",
+    "placeholder": "e.g. Work",
+    "rule": "Start with a Chinese character, English letter or digit. Up to 32 characters.",
+    "create": "Create and open",
+    "open": "Open",
+    "focus": "Show window",
+    "refresh": "Refresh",
+    "stop": "Stop",
+    "stopConfirm": "Confirm stop",
+    "cancel": "Cancel",
+    "confirm": "Stopping this environment interrupts its sessions and background service. Save your work first.",
+    "empty": "Create an environment to set up a virtual machine in Kite.",
+    "notice": "The same proxy can give environments the same public IP. Share only trusted project folders. Write access changes local files.",
+    "state": {
+      "offline": "Service offline",
+      "setup": "Create a local account",
+      "locked": "Locked",
+      "stopped": "VM stopped",
+      "running": "Preparing",
+      "ready": "Ready · egress verified",
+      "blocked": "Network closed",
+      "invalid": "Invalid binding. Start blocked."
+    },
+    "error": {
+      "unavailable": "This build lacks the isolation engine.",
+      "invalid": "Check the name or account binding.",
+      "duplicate": "This name already exists. Open it from the list.",
+      "failed": "Operation incomplete. Refresh and retry. Existing data is intact.",
+      "busy": "The environment is busy.",
+      "stopFailed": "Stop unconfirmed. Check active tasks in the environment."
+    }
+  },
   "sections": {
+    "isolation": "Isolation",
     "general": "General",
     "conversation": "Conversation",
     "appearance": "Appearance",
@@ -3511,6 +3548,7 @@
     }
   },
   "pages": {
+    "isolation": "Use a separate virtual machine, disk and proxy configuration for each Claude account.",
     "general": "Interface language, how Kettu starts, and window behavior.",
     "conversation": "The composer, how messages show, session titles, the board and questions.",
     "appearance": "Theme, color mode, zoom and text size. Changes apply at once.",

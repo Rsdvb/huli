@@ -5,7 +5,44 @@
     "noLimit": "无限制",
     "openOptions": "选择{{label}}"
   },
+  "isolation": {
+    "group": "本机虚拟机",
+    "keywords": "Cage 隔离 虚拟机 独立环境 账号 代理 磁盘 共享目录 Claude SSH",
+    "hint": "每个环境绑定首次登录的 Claude 账号。按向导分别配置存储和代理。要在对话中使用，请选「Claude · 纸鸢隔离」，再选环境。",
+    "label": "环境名称",
+    "placeholder": "例如 工作账号",
+    "rule": "用中文、英文字母或数字开头，最多 32 个字符。",
+    "create": "新建并打开",
+    "open": "打开",
+    "focus": "切回窗口",
+    "refresh": "刷新",
+    "stop": "停止",
+    "stopConfirm": "确认停止",
+    "cancel": "取消",
+    "confirm": "会中断此环境的会话并停止后台。请先保存工作。",
+    "empty": "还没有隔离环境。创建后可在纸鸢中完成虚拟机设置。",
+    "notice": "相同的代理可能共用公网 IP。仅对信任的环境共享具体项目，读写共享会改动本机文件。",
+    "state": {
+      "offline": "后台未连接",
+      "setup": "等待创建本地账号",
+      "locked": "等待解锁",
+      "stopped": "虚拟机未启动",
+      "running": "正在准备",
+      "ready": "可用 · 出口已验证",
+      "blocked": "出口未放行",
+      "invalid": "绑定异常，已禁止启动"
+    },
+    "error": {
+      "unavailable": "此版本未包含完整的隔离引擎。",
+      "invalid": "请检查环境名称或绑定记录。",
+      "duplicate": "名称已存在，请从列表打开。",
+      "failed": "操作未完成。请刷新后重试，原数据已保留。",
+      "busy": "当前环境正在处理其他操作。",
+      "stopFailed": "未确认停止，请回到环境窗口检查正在执行的任务。"
+    }
+  },
   "sections": {
+    "isolation": "隔离环境",
     "general": "通用",
     "conversation": "对话",
     "appearance": "外观",
@@ -3475,6 +3512,7 @@
     }
   },
   "pages": {
+    "isolation": "在纸鸢里为不同的 Claude 账号分别创建虚拟机，独立管理磁盘、代理和共享项目。",
     "general": "界面语言、Kettu 怎么启动，以及窗口的行为。",
     "conversation": "输入框、消息怎么显示、会话标题、看板和问答。",
     "appearance": "主题、颜色模式、缩放和文字大小。改动立即生效。",

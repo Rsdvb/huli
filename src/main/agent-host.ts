@@ -94,6 +94,7 @@ import agentHostPath from '../agent-host/entry?modulePath'
 // The host's own bundle is built without electron-vite's worker plugin, so main builds this one.
 import clineHostPath from '../agent-host/cline/cline-host?modulePath'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
+import { isolationRuntime } from './isolation/runtime'
 import sessionRouterPath from '../agent-host/session-router/router?modulePath'
 import agyWorkerPath from '../agent-host/acp/agy-worker?modulePath'
 import threadWorkerPath from '../agent-host/threads/worker?modulePath'
@@ -660,6 +661,7 @@ export class AgentHost {
         usageWorkerPath,
         agyWorkerPath,
         // The router runs on the user's Node.js, which cannot read inside app.asar.
+        ...(process.platform === 'win32' ? { isolationRuntime: isolationRuntime() } : {}),
         sessionRouterPath: unpackedPath(sessionRouterPath),
         clineHostPath,
         mcpBridgePath: app.isPackaged

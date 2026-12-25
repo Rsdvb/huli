@@ -2,6 +2,7 @@
 // how a session Kettu opened for itself is removed so that none of the agent's history keeps it.
 
 import { harnessOf, type HarnessId } from '@shared/agents'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import type { AgentId } from '@shared/thread'
 import type { AgentInit, HiddenPurpose, SessionOptions } from '../connection'
 import { compareVersions } from '../versions'
@@ -138,6 +139,9 @@ export function hiddenRemoval(
   version: string | null = null,
   meta?: unknown,
 ): Removal | null {
+  // This bundled bridge keeps unprompted sessions entirely in memory. Opening
+  // one reads only the local roster, and closing it discards the whole probe.
+  if (agentId === ISOLATION_AGENT_ID) return capabilities.closeSession ? 'close-unprompted' : null
   const harness = agentId ? harnessOf(agentId) : undefined
   if (!harness) return null
   const base = REMOVALS[harness] ?? 'delete-unprompted'

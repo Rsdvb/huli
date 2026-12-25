@@ -486,6 +486,10 @@ export type AppIconBundleStatus =
 export interface IpcInvokeContract
   extends screens.ScreenWindowInvokes, unread.UnreadFilesInvokes, SharingPageInvokes, CrashInvokes {
   'app:get-info': { args: []; result: AppInfo }
+  'app:isolation': {
+    args: [import('./isolation').IsolationRequest]
+    result: import('./isolation').IsolationResult
+  }
   'app:user-at-window': { args: []; result: boolean }
   'caret:usual-blink': { args: []; result: number | null }
   'app:default-browser': { args: []; result: DefaultBrowser }
@@ -1574,6 +1578,9 @@ export interface KettuApi extends screens.ScreenWindowsPart, unread.UnreadFilesP
   app: {
     getInfo(): Promise<AppInfo>
     /** Whether the user is at the computer and this window is the one they look at. */
+    isolation?(
+      request: import('./isolation').IsolationRequest,
+    ): Promise<import('./isolation').IsolationResult>
     userAtWindow(): Promise<boolean>
     /** The browser links open in outside Kettu, read once per run. */
     defaultBrowser(): Promise<DefaultBrowser>

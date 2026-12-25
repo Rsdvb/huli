@@ -3,6 +3,7 @@
 import { agent, methods } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it } from 'vitest'
 import { harnessOf } from '@shared/agents'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import { AcpConnection, inProcessTransport } from './connection'
 import {
   hiddenRemoval,
@@ -10,6 +11,15 @@ import {
   removesHiddenSessions,
   removesHiddenSessionsForVersion,
 } from './hidden-sessions'
+
+it('only allows unprompted local option reads for the shipped isolation adapter', () => {
+  const caps = { closeSession: true, deleteSession: false }
+  const mode = hiddenRemoval(ISOLATION_AGENT_ID, caps)
+  expect(mode).toBe('close-unprompted')
+  expect(promptsHidden(mode)).toBe(false)
+  expect(hiddenRemoval(ISOLATION_AGENT_ID, { ...caps, closeSession: false })).toBeNull()
+  expect(hiddenRemoval('plugin~p123456789abc-isolated', caps)).toBeNull()
+})
 
 describe('Devin unprompted hidden-session probing (#6684)', () => {
   it('enables delete-unprompted removal only when deleteSession is advertised while keeping prompted hidden sessions off', () => {

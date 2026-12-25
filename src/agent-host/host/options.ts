@@ -38,6 +38,7 @@ export interface HostOptions {
   nodeRuntime: NodeRuntime
   fakeAgentPath: string | null
   /** The session router's bundle, which a per-session agent's process runs under. */
+  isolationRuntime?: import('@shared/isolation').IsolationRuntime
   sessionRouterPath?: string | null
   /** The bundle of the process that runs Cline's SDK; without it Cline runs over ACP. */
   clineHostPath?: string | null

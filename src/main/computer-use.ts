@@ -98,7 +98,7 @@ export function computerHostOptions(): {
     helperPath: computerHelperPath(),
     selfPid: process.pid,
     // The bundle id on macOS, the executable's name elsewhere, as the host names apps.
-    selfIds: ['local.huli.app', basename(process.execPath).toLowerCase()],
+    selfIds: ['local.huli.app', 'local.kite.isolation', basename(process.execPath).toLowerCase()],
   }
 }
 

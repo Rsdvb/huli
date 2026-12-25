@@ -389,7 +389,7 @@ import { attachWindowShortcuts } from './window-shortcuts'
 
 // Huli: must match appId in electron-builder.yml so Windows groups taskbar entries correctly;
 // app-icon.ts takes it too, for the windows' and shortcuts' ids.
-const APP_USER_MODEL_ID = 'local.huli.app'
+const APP_USER_MODEL_ID = 'local.kite.isolation'
 // Outbound patch pace (ms) requested from remote hosts while all desktop windows are hidden/minimized.
 const HIDDEN_REMOTE_PACE_MS = 250
 // 本地桌面窗口隐藏或被完全遮挡时的流式补丁合并节拍（毫秒）；session.summary 不受此限制。

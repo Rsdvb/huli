@@ -35,7 +35,7 @@ const log = createLogger('app-icon')
 
 // Must match appId in electron-builder.yml so Windows groups taskbar entries and notifications.
 // Huli: Kite's own id (src/main/app.ts), never Kettu's.
-export const APP_USER_MODEL_ID = 'local.huli.app'
+export const APP_USER_MODEL_ID = 'local.kite.isolation'
 
 // State file and distributed notification shared with Contents/PlugIns/KettuDockTile.docktileplugin.
 export const MAC_DOCK_ICON_FILE = 'dock-icon.json'

@@ -13,6 +13,7 @@ const LEFT_OUT: Partial<Record<SectionDef['id'], readonly string[] | 'all'>> = {
   browser: ['proxy', 'open-links-in', 'clear-data', 'allowed-sites'],
   // The agents' network is the desktop app's computer's own, which no device sees.
   'agent-network': 'all',
+  isolation: 'all',
   // Huli: so is the backup of its data folder.
   backup: 'all',
   // Huli: and so are the feature switches, which the desktop app's window and computer follow;
