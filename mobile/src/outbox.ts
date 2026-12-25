@@ -20,7 +20,7 @@ import type { HostLink } from '@shared/remote/link'
 import { isAttachment, type Attachment, type UserContent } from '@shared/thread'
 import { isPhoto, uploadSource, type PickedSource } from './attachments'
 import { classifyFailure, pickNext, retryAfter, UNSURE_TEXT } from './outboxPolicy'
-import { keepsClientIds, newClientId } from './requestPolicy'
+import { keepsClientIds, newClientId, sendIds } from './requestPolicy'
 import { isRemoved } from './removedComputers'
 import { createStore, sameItems, useSelector } from './select'
 
@@ -613,7 +613,7 @@ async function send(link: HostLink, computer: string, item: OutboxItem): Promise
     await deliver(link, 'sessions.queue', {
       sessionId: item.sessionId,
       content,
-      clientId: item.id,
+      ...sendIds(item.id),
     })
     setItems(computer, (items) => items.filter((each) => each.id !== item.id))
     return
@@ -626,7 +626,7 @@ async function send(link: HostLink, computer: string, item: OutboxItem): Promise
     ...(plan.options ? { options: plan.options } : {}),
     ...(plan.profileId !== undefined ? { profileId: plan.profileId } : {}),
     ...(content.length > 0 ? { prompt: content } : {}),
-    clientId: item.id,
+    ...sendIds(item.id),
   })
   setItems(computer, (items) => items.filter((each) => each.id !== item.id))
   let taken = false

@@ -14,23 +14,38 @@ export function newSessionWarmup(
   let timer: ReturnType<typeof setTimeout> | null = null
   let active: Promise<unknown> | null = null
   let stopped = false
+  let latest: (() => HostParams<'sessions.prepare'>) | null = null
+  let retryFrom = 0
   function cancelTimer() {
+    latest = null
     if (timer !== null) clearTimeout(timer)
     timer = null
   }
   return {
     type(params: () => HostParams<'sessions.prepare'>) {
-      if (stopped || timer !== null || active) return
+      if (stopped || active || Date.now() < retryFrom) return
+      // Keep the first deadline, but use the choices current when the timer fires.
+      latest = params
+      if (timer !== null) return
       timer = setTimeout(() => {
         timer = null
+        const get = latest
+        latest = null
+        if (!get || stopped) return
         active = link
-          .request('sessions.prepare', params())
+          .request('sessions.prepare', get())
           .then((value) => {
             const summary = value as SessionSummary
             if (!stopped && summary?.prepared) ready?.(summary)
             return summary
           })
-          .catch(() => null)
+          .catch(() => {
+            // A transient failure need not leave the rest of this draft cold. Only a
+            // new typing event can retry, and never on every keystroke.
+            retryFrom = Date.now() + 5_000
+            active = null
+            return null
+          })
       }, 200)
     },
     cancelTimer,

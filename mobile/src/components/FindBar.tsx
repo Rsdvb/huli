@@ -2,7 +2,7 @@
 // many, older and newer, and close. It asks once the typing pauses, starts at the newest match, and
 // hands each match to the conversation, which jumps to it and marks it.
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import type { HostLink } from '@shared/remote/link'
 import type { ThreadState } from '@shared/thread'
@@ -35,11 +35,10 @@ export function FindBar(props: {
   const [searching, setSearching] = useState(false)
   // The match shown, counted from the newest.
   const [index, setIndex] = useState(0)
-  const asked = useRef(0)
 
   useEffect(() => {
     const words = query.trim()
-    const ask = ++asked.current
+    let active = true
     if (words.length < FIND_MIN) {
       setResult(null)
       setSearching(false)
@@ -49,7 +48,7 @@ export function FindBar(props: {
     setSearching(true)
     const timer = setTimeout(() => {
       void findInSession(link, sessionId, words, thread.get()).then((found) => {
-        if (ask !== asked.current) return
+        if (!active) return
         setSearching(false)
         setResult(found)
         setIndex(0)
@@ -57,7 +56,11 @@ export function FindBar(props: {
         jump.set(newest ? { ...newest } : null)
       })
     }, PAUSE_MS)
-    return () => clearTimeout(timer)
+    return () => {
+      // The host may answer after closing the bar or changing the query.
+      active = false
+      clearTimeout(timer)
+    }
   }, [query, link, sessionId, thread, jump])
 
   useEffect(() => () => jump.set(null), [jump])

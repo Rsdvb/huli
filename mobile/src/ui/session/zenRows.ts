@@ -120,3 +120,50 @@ export function zenRows(
   }
   return out
 }
+
+/** Keep the list data stable when only hidden steps changed (for example a
+ * streaming thought). Visible rows already retain their identity in rowBuilder. */
+export function zenRowBuilder() {
+  let shown: ZenRow[] = []
+  return (
+    built: readonly Row[],
+    view: ToolCallView,
+    open: ReadonlySet<string>,
+    finding: boolean,
+  ) => {
+    // A hit in a folded turn is already on the phone. Show it without paging
+    // back through older history or changing the saved view.
+    const next = zenRows(built, finding ? 'all' : view, open)
+    if (finding || view === 'all') {
+      shown = next
+      return shown
+    }
+    let same = shown.length === next.length
+    for (let i = 0; i < next.length; i++) {
+      const row = next[i]!
+      const old = shown[i]
+      if (old === row) continue
+      if (
+        old?.type === 'hidden' &&
+        row.type === 'hidden' &&
+        old.key === row.key &&
+        old.count === row.count
+      ) {
+        next[i] = old
+      } else {
+        same = false
+      }
+    }
+    if (!same) shown = next
+    return shown
+  }
+}
+
+/** Resolve the id against the rows actually shown when the scroll executes. */
+export function rowOf(rows: readonly ZenRow[], entryId: string): number {
+  return rows.findIndex((row) =>
+    row.type === 'run'
+      ? row.entries.some((entry) => entry.id === entryId)
+      : (row.type === 'entry' || row.type === 'reply') && row.entry.id === entryId,
+  )
+}

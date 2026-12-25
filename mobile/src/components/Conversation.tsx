@@ -52,9 +52,9 @@ import { RowBoundary } from '../ui/RouteError'
 import { RevealContext, type AnchorTarget } from '../ui/session/anchors'
 import { haptic } from '../ui/session/feedback'
 import { useSessionTokens } from '../ui/session/palette'
-import { FindMarkContext, type FindJumpStore } from '../ui/session/find'
+import { FindMarkContext, type FindJumpStore, type FindTarget } from '../ui/session/find'
 import { rowBuilder, type Row } from '../ui/session/turns'
-import { zenRows, type ZenRow } from '../ui/session/zenRows'
+import { rowOf, zenRowBuilder, type ZenRow } from '../ui/session/zenRows'
 import { useThreadViewOf } from '../threadView'
 import { HiddenSteps } from './HiddenSteps'
 import { distanceFromEnd } from '../scrollPosition'
@@ -103,15 +103,6 @@ function listMemory(sessionId: string): ListMemory {
     memories.delete(old)
   }
   return memory
-}
-
-/** The first row that shows the entry, whether alone, as a reply's part or in a run of work. */
-function rowOf(rows: readonly ZenRow[], entryId: string): number {
-  return rows.findIndex((row) =>
-    row.type === 'run'
-      ? row.entries.some((entry) => entry.id === entryId)
-      : (row.type === 'entry' || row.type === 'reply') && row.entry.id === entryId,
-  )
 }
 
 export function Conversation(props: {
@@ -168,7 +159,12 @@ export function Conversation(props: {
   // Huli: the 简洁视图, a view of the built rows; a turn's hidden steps open with a tap.
   const shownView = useThreadViewOf(id)
   const [openTurns, setOpenTurns] = useState<ReadonlySet<string>>(NO_TURNS)
-  const rows = useMemo(() => zenRows(built, shownView, openTurns), [built, shownView, openTurns])
+  const project = useMemo(() => zenRowBuilder(), [])
+  const finding = (props.findRoom ?? 0) > 0
+  const rows = useMemo(
+    () => project(built, shownView, openTurns, finding),
+    [project, built, shownView, openTurns, finding],
+  )
   const renderRow = useCallback(
     ({ item }: { item: ZenRow }) =>
       item.type === 'hidden' ? (
@@ -384,29 +380,37 @@ export function Conversation(props: {
   rowsNow.current = rows
   const viewNow = useRef(view)
   viewNow.current = view
-  const seeking = useRef<string | null>(null)
+  const seeking = useRef<FindTarget | null>(null)
   const settleJump = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const jumpFrame = useRef<number | null>(null)
+  const cancelJump = useCallback(() => {
+    seeking.current = null
+    if (jumpFrame.current !== null) cancelAnimationFrame(jumpFrame.current)
+    jumpFrame.current = null
+    if (settleJump.current !== null) clearTimeout(settleJump.current)
+    settleJump.current = null
+  }, [])
   const jumpTo = useCallback(
     (entryId: string): boolean => {
-      const index = rowOf(rowsNow.current, entryId)
-      if (index < 0) return false
-      const scroll = (animated: boolean) =>
+      if (rowOf(rowsNow.current, entryId) < 0) return false
+      const scroll = (animated: boolean) => {
+        if (marked.get() !== entryId) return
+        // Older rows may have arrived or the view may have changed since scheduling.
+        const index = rowOf(rowsNow.current, entryId)
+        if (index < 0) return
         void list.current?.scrollToIndex({
-          index: Math.min(index, rowsNow.current.length - 1),
+          index,
           animated,
           viewOffset: headerRoom.current + findRoom.current,
         })
-      requestAnimationFrame(() => scroll(true))
-      if (settleJump.current) clearTimeout(settleJump.current)
+      }
+      jumpFrame.current = requestAnimationFrame(() => {
+        jumpFrame.current = null
+        scroll(true)
+      })
       settleJump.current = setTimeout(() => {
-        const again = rowOf(rowsNow.current, entryId)
-        if (again >= 0 && marked.get() === entryId) {
-          void list.current?.scrollToIndex({
-            index: again,
-            animated: false,
-            viewOffset: headerRoom.current + findRoom.current,
-          })
-        }
+        settleJump.current = null
+        scroll(false)
       }, 400)
       return true
     },
@@ -416,27 +420,30 @@ export function Conversation(props: {
     if (!find) return
     const unsubscribe = find.subscribe(() => {
       const target = find.get()
+      cancelJump()
       marked.set(target?.entryId ?? null)
-      seeking.current = null
       if (!target || jumpTo(target.entryId)) return
-      seeking.current = target.entryId
+      if (viewNow.current.store.get()?.byId[target.entryId]) return
+      seeking.current = target
       const now = viewNow.current
       if (target.pos !== undefined && now.loadThrough) void now.loadThrough(target.pos)
       else now.loadOlder()
     })
     return () => {
       unsubscribe()
-      if (settleJump.current) clearTimeout(settleJump.current)
+      cancelJump()
     }
-  }, [find, jumpTo, marked])
+  }, [find, jumpTo, marked, cancelJump])
   // Read back page by page while the message sought is not in yet.
   useEffect(() => {
     const sought = seeking.current
     if (sought === null) return
-    if (jumpTo(sought)) seeking.current = null
-    else if (view.loadingOlder) return
-    else if (view.hasOlder && !view.olderError) view.loadOlder()
-    else seeking.current = null
+    if (jumpTo(sought.entryId) || view.store.get()?.byId[sought.entryId]) {
+      seeking.current = null
+    } else if (view.loadingOlder) return
+    else if (!view.hasOlder || view.olderError) seeking.current = null
+    else if (sought.pos !== undefined && view.loadThrough) void view.loadThrough(sought.pos)
+    else view.loadOlder()
   }, [rows, view, jumpTo])
 
   const contentStyle = useMemo(() => [styles.content, { paddingTop }], [paddingTop])
@@ -467,6 +474,7 @@ export function Conversation(props: {
           onStartReached={view.loadOlder}
           onStartReachedThreshold={0.6}
           onScroll={onScroll}
+          onScrollBeginDrag={cancelJump}
           scrollEventThrottle={64}
           ListHeaderComponent={
             view.loadingOlder ? (

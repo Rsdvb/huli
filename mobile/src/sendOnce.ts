@@ -5,8 +5,9 @@
 // of finding it back in the box to send again.
 
 import { failedUnsent, type HostLink } from '@shared/remote/link'
+import type { UserContent } from '@shared/thread'
 import { UNSURE_TEXT } from './outboxPolicy'
-import { keepsClientIds, newClientId } from './requestPolicy'
+import { keepsClientIds, newClientId, sendIds } from './requestPolicy'
 
 /** How long a send waits for the link to come back before it gives up on asking again. */
 const BACK_WITHIN_MS = 15_000
@@ -14,7 +15,7 @@ const BACK_WITHIN_MS = 15_000
 /** The request went and its answer was lost; it may have run on the computer. */
 export class MaybeSent extends Error {
   readonly code = 'maybe_sent'
-  constructor() {
+  constructor(readonly requestId: string) {
     super(UNSURE_TEXT)
   }
 }
@@ -54,22 +55,65 @@ export async function requestOnce<T>(
   method: string,
   params: Record<string, unknown>,
 ): Promise<T> {
-  const withId = { ...params, clientId: newClientId() }
+  const requestId = newClientId()
+  const withId = { ...params, ...sendIds(requestId) }
   // The host session the request goes on: the one now, or the first the link connects on.
   let sentOn: number | null = null
+  let firstKeepsIds = false
   const offState = link.onState((state) => {
-    if (sentOn === null && state.kind === 'connected') sentOn = state.session
+    if (sentOn === null && state.kind === 'connected') {
+      sentOn = state.session
+      firstKeepsIds = keepsClientIds(state)
+    }
   })
   try {
     return (await link.request(method, withId)) as T
   } catch (error) {
     if (!lostAnswer(error) || sentOn === null) throw error
-    if (!keepsClientIds(link.state) && link.state.kind === 'connected') throw new MaybeSent()
-    if (!(await connectedAfter(link, sentOn, BACK_WITHIN_MS))) throw new MaybeSent()
+    // A reconnect to a new host cannot give an old host a receipt retroactively.
+    if (!firstKeepsIds || (!keepsClientIds(link.state) && link.state.kind === 'connected')) {
+      throw new MaybeSent(requestId)
+    }
+    if (!(await connectedAfter(link, sentOn, BACK_WITHIN_MS))) throw new MaybeSent(requestId)
     // The computer it reached again may be an older one, which would run it twice.
-    if (!keepsClientIds(link.state)) throw new MaybeSent()
-    return (await link.request(method, withId)) as T
+    if (!keepsClientIds(link.state)) throw new MaybeSent(requestId)
+    try {
+      return (await link.request(method, withId)) as T
+    } catch (again) {
+      // The first send may have arrived even if the second never left the phone.
+      if (lostAnswer(again) || failedUnsent(again)) throw new MaybeSent(requestId)
+      throw again
+    }
   } finally {
     offState()
+  }
+}
+
+/** For an ordinary message only a confirmed receipt is needed. A create or a
+ * send-now also needs the real session or queue item id, so it uses requestOnce. */
+export async function queueOnce(
+  link: Pick<HostLink, 'request' | 'onState' | 'state'>,
+  params: { sessionId: string; content: UserContent[] },
+): Promise<void> {
+  try {
+    await requestOnce(link, 'sessions.queue', params)
+  } catch (error) {
+    if (!(error instanceof MaybeSent) || link.state.kind !== 'connected') throw error
+    // Never add a round trip to a normal send. An absent receipt (including an
+    // older host with no checkSend) is not evidence that a send failed.
+    const abort = new AbortController()
+    const timer = setTimeout(() => abort.abort(), 1_500)
+    try {
+      const receipt = (await link
+        .request(
+          'sessions.checkSend',
+          { scope: params.sessionId, requestId: error.requestId },
+          abort.signal,
+        )
+        .catch(() => null)) as { sent?: boolean } | null
+      if (receipt?.sent !== true) throw error
+    } finally {
+      clearTimeout(timer)
+    }
   }
 }

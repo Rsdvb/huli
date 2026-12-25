@@ -46,7 +46,7 @@ import { GlassHeader } from '../ui/session/GlassHeader'
 import { AgentMark, FileMark, G, Icon, TOOL_ICONS } from '../ui/session/icons'
 import { useSessionTokens } from '../ui/session/palette'
 import { PressScale } from '../ui/session/Press'
-import { MaybeSent, requestOnce } from '../sendOnce'
+import { MaybeSent, queueOnce, requestOnce } from '../sendOnce'
 import { openSession } from '../openSession'
 
 const NEW = '__new'
@@ -156,7 +156,7 @@ async function send(
     progress('正在发送…')
     const content: UserContent[] = messageContent(text, ready)
     if ('sessionId' in target) {
-      await requestOnce(link, 'sessions.queue', { sessionId: target.sessionId, content })
+      await queueOnce(link, { sessionId: target.sessionId, content })
       return target.sessionId
     }
     const summary = await requestOnce<SessionSummary>(link, 'sessions.create', {

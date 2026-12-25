@@ -461,53 +461,50 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
     [link],
   )
 
-  const loadOlder = useCallback(() => {
-    if (older === null || loadingOlder || !store.get()) return
-    const before = older
-    setLoadingOlder(true)
-    void (link.request('sessions.page', { sessionId, before, lean: true }) as Promise<OlderPage>)
-      .then((page) => {
-        // A read again since may have replaced the thread and its cursor: this page then
-        // belongs to a thread no longer shown.
-        if (olderRef.current !== before) return
-        setThread((current) => (current ? prependEntries(current, page.entries) : current))
-        setOlder(page.older)
-        setOlderError(null)
-      })
-      .catch((failure: unknown) => {
-        if (olderRef.current === before) {
-          setOlderError(hostErrorText(failure, '没能读取更早的内容。'))
-        }
-      })
-      .finally(() => setLoadingOlder(false))
-  }, [link, sessionId, older, loadingOlder, store, setThread, setOlder])
-
-  const loadThrough = useCallback(
-    async (pos: number) => {
+  // The list and a search can reach the same page before React has rendered
+  // loadingOlder. Share that read; a search still outside it continues from the
+  // new cursor in Conversation. A reconnect invalidates the previous generation.
+  const readingPage = useRef<{ generation: number; done: Promise<void> } | null>(null)
+  const readPage = useCallback(
+    (from?: number): Promise<void> => {
+      const mine = generation.current
+      if (readingPage.current?.generation === mine) return readingPage.current.done
       const before = olderRef.current
-      if (before === null || pos >= before || !store.get()) return
-      setLoadingOlder(true)
-      try {
-        const page = (await link.request('sessions.page', {
-          sessionId,
-          before,
-          from: pos,
-          lean: true,
-        })) as OlderPage
-        if (olderRef.current !== before) return
-        setThread((current) => (current ? prependEntries(current, page.entries) : current))
-        setOlder(page.older)
-        setOlderError(null)
-      } catch (failure) {
-        if (olderRef.current === before) {
-          setOlderError(hostErrorText(failure, '没能读取更早的内容。'))
-        }
-      } finally {
-        setLoadingOlder(false)
+      if (before === null || (from !== undefined && from >= before) || !store.get()) {
+        return Promise.resolve()
       }
+      setLoadingOlder(true)
+      const read = async () => {
+        try {
+          const page = (await link.request('sessions.page', {
+            sessionId,
+            before,
+            ...(from !== undefined ? { from } : {}),
+            lean: true,
+          })) as OlderPage
+          if (generation.current !== mine || olderRef.current !== before) return
+          setThread((current) => (current ? prependEntries(current, page.entries) : current))
+          setOlder(page.older)
+          setOlderError(null)
+        } catch (failure) {
+          if (generation.current === mine && olderRef.current === before) {
+            setOlderError(hostErrorText(failure, '没能读取更早的内容。'))
+          }
+        }
+      }
+      const done = read().finally(() => {
+        if (readingPage.current?.done !== done) return
+        readingPage.current = null
+        setLoadingOlder(false)
+      })
+      readingPage.current = { generation: mine, done }
+      return done
     },
     [link, sessionId, store, setThread, setOlder],
   )
+  const loadOlder = useCallback(() => {
+    if (older !== null && olderRef.current === older) void readPage()
+  }, [older, readPage])
 
   const retry = useCallback(() => {
     failures.current = 0
@@ -526,7 +523,7 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
     loadingOlder,
     olderError,
     loadOlder,
-    loadThrough,
+    loadThrough: readPage,
     requests,
     reloadRequests,
     plan,

@@ -110,3 +110,9 @@ export function newClientId(prefix = 'c'): string {
   const random = Math.random().toString(36).slice(2, 8)
   return `${prefix}${Date.now().toString(36)}${(counter++).toString(36)}${random}`
 }
+
+/** Kite's in-memory client id and the host's persisted send receipt name the same
+ * operation. Outbox items retain this id even across a phone or host restart. */
+export function sendIds(id: string) {
+  return { clientId: id, requestId: id }
+}

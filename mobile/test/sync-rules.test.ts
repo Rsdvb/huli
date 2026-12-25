@@ -14,7 +14,7 @@ import {
   READ_SEND_MS,
   sendDeadline,
 } from '../src/requestPolicy'
-import { MaybeSent, requestOnce } from '../src/sendOnce'
+import { MaybeSent, queueOnce, requestOnce } from '../src/sendOnce'
 import { SessionViews, type ViewsLink } from '../src/sessionViews'
 import { stackPlan } from '../src/sessionStack'
 import { keepOlderPages } from '../src/threadMerge'
@@ -311,6 +311,7 @@ describe('a send asked again after a lost answer', () => {
   function fakeLink(first: LinkState) {
     const listeners = new Set<(state: LinkState) => void>()
     const asked: {
+      method: string
       params: unknown
       resolve: (v: unknown) => void
       reject: (e: unknown) => void
@@ -322,8 +323,11 @@ describe('a send asked again after a lost answer', () => {
         listener(link.state)
         return () => void listeners.delete(listener)
       },
-      request(_method: string, params: unknown) {
-        return new Promise((resolve, reject) => asked.push({ params, resolve, reject }))
+      request(method: string, params: unknown, signal?: AbortSignal) {
+        return new Promise((resolve, reject) => {
+          asked.push({ method, params, resolve, reject })
+          signal?.addEventListener('abort', () => reject(new Error('cancelled')))
+        })
       },
       set(state: LinkState) {
         link.state = state
@@ -332,6 +336,61 @@ describe('a send asked again after a lost answer', () => {
     }
     return { link, asked }
   }
+
+  it('sends one request on a healthy link, with both ids for queue and create', async () => {
+    const { link, asked } = fakeLink(connected(1))
+    const first = queueOnce(link, { sessionId: 's', content: [] })
+    asked[0]!.resolve({ itemId: null })
+    await first
+    const second = requestOnce(link, 'sessions.create', {})
+    asked[1]!.resolve({ id: 's2' })
+    await expect(second).resolves.toEqual({ id: 's2' })
+    expect(asked.map((q) => q.method)).toEqual(['sessions.queue', 'sessions.create'])
+    const ids = asked.map((q) => q.params as { clientId: string; requestId: string })
+    for (const pair of ids) {
+      expect(pair.requestId).toBeTruthy()
+      expect(pair.clientId).toBe(pair.requestId)
+    }
+    expect(ids[0]!.requestId).not.toBe(ids[1]!.requestId)
+  })
+
+  it('does not resend when only the second connection keeps ids', async () => {
+    const { link, asked } = fakeLink(connected(1, []))
+    const result = requestOnce(link, 'sessions.create', {})
+    link.set(connected(2))
+    asked[0]!.reject(LOST)
+    await expect(result).rejects.toBeInstanceOf(MaybeSent)
+    expect(asked).toHaveLength(1)
+  })
+
+  it.each(['yes', 'no', 'timeout', 'unsupported'])(
+    'checks an ambiguous queue receipt only, %s',
+    async (outcome) => {
+      const { link, asked } = fakeLink(connected(1))
+      const result = queueOnce(link, { sessionId: 's', content: [] })
+      const done =
+        outcome === 'yes'
+          ? expect(result).resolves.toBeUndefined()
+          : expect(result).rejects.toBeInstanceOf(MaybeSent)
+      link.set(connected(2))
+      asked[0]!.reject(LOST)
+      await vi.advanceTimersByTimeAsync(0)
+      const id = (asked[0]!.params as { requestId: string }).requestId
+      expect(asked[1]!.params).toEqual(asked[0]!.params)
+      asked[1]!.reject(LOST)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(asked[2]).toMatchObject({
+        method: 'sessions.checkSend',
+        params: { scope: 's', requestId: id },
+      })
+      if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(1_500)
+      else if (outcome === 'unsupported') asked[2]!.reject({ code: 'unknown_method' })
+      else asked[2]!.resolve({ sent: outcome === 'yes' })
+      await done
+      expect(asked).toHaveLength(3)
+      expect(vi.getTimerCount()).toBe(0)
+    },
+  )
 
   it('waits for a later host session, never resending on the connection that lost it', async () => {
     const { link, asked } = fakeLink(connected(1))

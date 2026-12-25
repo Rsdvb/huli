@@ -186,7 +186,7 @@ import { BackgroundRow, WorkingRow } from '../../ui/session/Working'
 import { devMode } from '../../dev/devMode'
 import { FrameMeter } from '../../dev/FrameMeter'
 import { openUrl } from '../../system/openUrl'
-import { requestOnce } from '../../sendOnce'
+import { queueOnce, requestOnce } from '../../sendOnce'
 import { openSession as openSessionScreen } from '../../openSession'
 
 const pickLists = (d: HostData) => ({ loaded: d.loaded, fromCache: d.fromCache })
@@ -875,7 +875,7 @@ function Session() {
       setPendingSwitch(id, null)
       return
     }
-    await requestOnce(link, 'sessions.queue', { sessionId: id, content })
+    await queueOnce(link, { sessionId: id, content })
   }
 
   // Out of the computer's reach a message waits on the phone, shown as the newest, and goes through
