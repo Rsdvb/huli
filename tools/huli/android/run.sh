@@ -13,10 +13,13 @@ MAESTRO="$HOME/.huli-tools/maestro/bin/maestro"
 export MAESTRO_CLI_NO_ANALYTICS=1 MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true
 
 adb wait-for-device
+# Let the runner finish configuring the device before adb root restarts adbd.
+sleep 5
 # Root reads SurfaceFlinger's /proc; a google_apis image allows it.
 adb root > /dev/null 2>&1 || true
 sleep 3
 adb wait-for-device
+adb shell settings put system screen_off_timeout 2147483647
 adb shell getprop ro.build.version.release
 adb install -r "$APK" > /dev/null
 adb shell pm grant io.github.rsdvb.huli android.permission.POST_NOTIFICATIONS 2> /dev/null || true

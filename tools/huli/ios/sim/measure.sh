@@ -24,31 +24,42 @@ OUT_JSON="$M/samples.jsonl"
 export MAESTRO_DRIVER_STARTUP_TIMEOUT=300000
 FLOW_LIMIT=300
 
-# flow <file> <log name> [-e KEY=value ...]: tried again once when Maestro's driver did not start
-# or the emulator dropped off adb for a moment, and stopped after FLOW_LIMIT seconds, as Maestro hung for good
-# once a long streaming reply made the app's view tree take over a minute to read.
+# Retry transport failures only. Maestro sometimes writes "device offline" solely
+# in the per-run debug log. Keep attempts separate so an earlier disconnect can
+# never turn a later assertion failure into a retry.
 flow() {
-  local file=$1 name=$2 try pid dog
+  local file=$1 name=$2 try pid dog output
   shift 2
-  for try in 1 2; do
-    "$MAESTRO" --device "$DEVICE" test --test-output-dir "$M/$name" "$@" "$DIR/$file.yaml" \
+  for try in 1 2 3; do
+    output="$M/$name"
+    if [ "$try" -gt 1 ]; then output="$M/$name-retry-$try"; fi
+    "$MAESTRO" --device "$DEVICE" test --test-output-dir "$output" "$@" "$DIR/$file.yaml" \
       > "$M/$name.log" 2>&1 &
     pid=$!
     (
       sleep "$FLOW_LIMIT"
       echo "flow $name stopped after $FLOW_LIMIT s" >> "$M/$name.log"
-      pkill -f -- "$M/$name " 2> /dev/null
+      pkill -f -- "$output " 2> /dev/null || true
       kill "$pid" 2> /dev/null
     ) &
     dog=$!
     if wait "$pid"; then
-      kill "$dog" 2> /dev/null
+      kill "$dog" 2> /dev/null || true
       return 0
     fi
-    kill "$dog" 2> /dev/null
-    grep -Eq "driver not ready|device offline|device '.*' not found" "$M/$name.log" || break
-    command -v adb > /dev/null && timeout 60 adb wait-for-device
-    sleep 5
+    kill "$dog" 2> /dev/null || true
+    if [ "$try" = 3 ] || [ "$file" = scroll ] || [ "$file" = stop ]; then break; fi
+    # Never replay a prompt if the send tap could have happened.
+    if [ "$file" = start ] && grep -q '发送' "$M/$name.log"; then break; fi
+    if grep -Eq 'Assertion is false|Assertion .* failed' "$M/$name.log"; then break; fi
+    if ! grep -Eq "driver not ready|device offline|device '.*' not found" \
+      "$M/$name.log" "$output"/*/*/logs/maestro.log 2>/dev/null; then break; fi
+    cp "$M/$name.log" "$output.log.failed"
+    echo "Driver disconnected in $name. Waiting for the simulator before retrying."
+    if [[ "$DEVICE" = emulator-* ]]; then
+      timeout 60 adb -s "$DEVICE" wait-for-device || break
+    fi
+    sleep "$((try * 5))"
   done
   echo "flow $name failed"
   grep -v '^\s*at ' "$M/$name.log" | tail -12
