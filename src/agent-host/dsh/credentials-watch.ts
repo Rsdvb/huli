@@ -1,8 +1,10 @@
 // Watches a dsh home's credential file, which dsh's own sign-in page (`dsh web`), its desktop app
 // or a terminal rewrite without telling Kettu. A home not made yet is watched for from its parent.
 
-import { watch, type FSWatcher } from 'node:fs'
+import type { FSWatcher } from 'node:fs'
 import path from 'node:path'
+
+import { watchUntilGone } from '../watch-until-gone'
 
 const FILE = '.credentials.yaml'
 
@@ -38,7 +40,7 @@ export function watchCredentials(
 
   const open = (dir: string, name: string, then: () => void): FSWatcher | null => {
     try {
-      const opened = watch(dir, { persistent: false }, (_event, file) => {
+      const opened = watchUntilGone(dir, { persistent: false }, (_event, file) => {
         // Without a name, as some platforms report, any change counts.
         if (file !== null && !same(String(file), name)) return
         then()

@@ -35,7 +35,8 @@ import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { canStart, startValues } from '@renderer/features/session/new-session/start-options'
 import { currentBase } from '@renderer/features/session/new-session/worktree-base'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
+import { BAR_TITLE } from '@renderer/features/shell/top-bar-layout'
 import { basename, shortAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -105,12 +106,12 @@ export default function IssuesPage({ projectPath }: { projectPath: string }) {
   return (
     <div className="ks-session flex h-full min-h-0 flex-col">
       <TopBar>
-        <NoDrag className="min-w-0 gap-2">
+        <BarGroup className={cn(BAR_TITLE, 'gap-2')}>
           <Glyph icon={RadioButtonIcon} size={15} className="shrink-0 text-icon" />
           <span className="truncate text-label font-medium">{t('issues.title')}</span>
           <span className="truncate text-label text-tertiary">{repo}</span>
-        </NoDrag>
-        <span className="flex-1" />
+        </BarGroup>
+        <BarRoom />
       </TopBar>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 px-6 pt-5 pb-10 phone:px-4">

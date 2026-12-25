@@ -1,22 +1,28 @@
-// Marketplace > Installed > Themes: 3-column mini-window theme cards (never a switch),
-// blue ring on the active theme, protected recovery alerts, file/folder install, and Theme Mix.
+// Marketplace > Installed > Themes: the theme in use as a full-width card, the others in two
+// columns of large cards (never a switch), protected recovery alerts, and Theme Mix.
 
-import { useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { useInstalledText } from './use-item-text'
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
 import {
   Alert02Icon,
-  ArrowDown01Icon,
   CodeIcon,
   Folder01Icon,
-  FolderOpenIcon,
   Image01Icon,
   InformationCircleIcon,
+  SparklesIcon,
   Tick02Icon,
-  Upload01Icon,
   VolumeHighIcon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { readThemeMix } from '@shared/theme-mix'
+import { isComponentPack, packInUse, readThemeMix } from '@shared/theme-mix'
 import { resolveEffectiveTheme } from '@shared/theme-tweaks'
 import {
   BUILTIN_THEME_ID,
@@ -34,7 +40,7 @@ import {
   type ThemeMixPart,
   type ThemeMode,
 } from '@shared/themes'
-import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
@@ -43,20 +49,30 @@ import { isCodeTheme } from '@renderer/features/session/markdown/code-themes'
 import { SettingSelect } from '@renderer/features/settings/controls'
 import { themeColors, themeContrast } from '@renderer/features/settings/theme-colors'
 import { useReason } from '@renderer/features/settings/theme-reason'
-import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-section'
+import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-replace-dialog'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { useDark } from '@renderer/hooks/use-dark'
 import { errorMessage } from '@renderer/lib/host'
-import { isMac, isWeb } from '@renderer/lib/platform'
+import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
-import { openMarketplace } from '@renderer/stores/view'
+import {
+  chooseTheme,
+  loadLocalThemes,
+  localThemesPushVersion,
+  syncLocalThemesAfterMutation,
+  useThemesStore,
+} from '@renderer/stores/themes'
+import { openMarketplace, setMarketplaceTab } from '@renderer/stores/view'
+import { useHostName } from '@renderer/stores/window-host'
 import { formatPublisherLabel } from './discover-model'
 import { GetPill } from './discover-views'
 import { PublisherField } from './market-card'
 import { itemKey, matchesText, updateFor } from './model'
+import { glideListRows } from './list-glide'
+import { ComponentPackPreview, ThemeComponentsMix } from './theme-components'
 import { ThemeGalleryPreview } from './theme-gallery'
+import { useListingCover, useThemePreviewImages } from './theme-preview-image'
 
 type InstallError = ThemeFileError | ThemeMarketplaceInstallError | { code: 'unreadable' }
 
@@ -176,8 +192,10 @@ export function InstalledThemesSection({
   /** Theme ids currently lifted into Needs you so each theme appears at most once. */
   liftedIds?: ReadonlySet<string>
 }) {
-  const { t } = useTranslation(['marketplace', 'settings', 'common'])
+  const { t } = useTranslation(['marketplace', 'settings', 'common', 'components'])
+  const picks = useSettingsStore((s) => s.settings.appearance.themeComponents)
   const scope = useHostScope()
+  const host = useHostName()(null)
   const catalogOff = useMarketplaceCatalogOffHere()
   const themesState = useThemesStore((s) => s.state)
   const { installed, chosen, failed, failedPlugins } = themesState
@@ -189,15 +207,16 @@ export function InstalledThemesSection({
   const [reinstalling, setReinstalling] = useState(false)
 
   useEffect(() => {
-    window.kettu.themes
-      .get()
-      .then(receiveThemes, (e: unknown) => setNotice({ kind: 'error', message: errorMessage(e) }))
+    void loadLocalThemes().catch((e: unknown) =>
+      setNotice({ kind: 'error', message: errorMessage(e) }),
+    )
   }, [])
 
+  const texts = useInstalledText()
   const applyColorTheme = async (id: string) => {
     setNotice(null)
     try {
-      await useSettingsStore.getState().update({ appearance: { colorTheme: id } })
+      await chooseTheme(id)
     } catch (error) {
       setNotice({ kind: 'error', message: errorMessage(error) })
     }
@@ -220,7 +239,6 @@ export function InstalledThemesSection({
   }
 
   const installFile = () => run(async () => answered(await window.kettu.themes.install()))
-  const installFolder = () => run(async () => answered(await window.kettu.themes.installFolder()))
 
   const reinstallFailed = () => {
     if (!failed) return
@@ -231,6 +249,7 @@ export function InstalledThemesSection({
     }
     setNotice(null)
     setReinstalling(true)
+    const pushVersion = localThemesPushVersion()
     void window.kettu.themes
       .installMarketplace(listingId, { use: true })
       .then(async (result) => {
@@ -240,7 +259,7 @@ export function InstalledThemesSection({
         } else if (result.status === 'failed') {
           setNotice({ kind: 'failed', file: failed.id, error: result.error })
         } else if (result.status === 'installed') {
-          receiveThemes(await window.kettu.themes.get())
+          await syncLocalThemesAfterMutation(pushVersion)
           void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
           toast(t('marketplace:themes.toast.reinstalled'), undefined, { tone: 'success' })
         }
@@ -254,6 +273,7 @@ export function InstalledThemesSection({
     if (!listingId || busyId) return
     setNotice(null)
     setBusyId(item.id)
+    const pushVersion = localThemesPushVersion()
     void window.kettu.themes
       .installMarketplace(listingId, { update: true })
       .then(async (result) => {
@@ -261,13 +281,17 @@ export function InstalledThemesSection({
           setConflict(result)
           setReplaceOpen(true)
         } else if (result.status === 'failed') {
-          setNotice({ kind: 'failed', file: item.theme.name, error: result.error })
+          setNotice({ kind: 'failed', file: texts.theme(item).name, error: result.error })
         } else if (result.status === 'installed') {
-          receiveThemes(await window.kettu.themes.get())
+          await syncLocalThemesAfterMutation(pushVersion)
           void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
-          toast(t('marketplace:themes.toast.updated', { name: item.theme.name }), undefined, {
-            tone: 'success',
-          })
+          toast(
+            t('marketplace:themes.toast.updated', { name: texts.theme(item).name }),
+            undefined,
+            {
+              tone: 'success',
+            },
+          )
         }
       })
       .catch((error: unknown) => setNotice({ kind: 'error', message: errorMessage(error) }))
@@ -281,6 +305,7 @@ export function InstalledThemesSection({
       if (!q) return true
       return matchesText(
         [
+          texts.theme(item).name,
           item.theme.name,
           item.theme.author,
           item.theme.description,
@@ -290,66 +315,35 @@ export function InstalledThemesSection({
         q,
       )
     })
-  }, [installed, liftedIds, query])
+  }, [installed, liftedIds, query, texts])
 
   const showBuiltIn = !query.trim() || matchesText(['Kettu'], query)
   const visiblePluginFailures = (failedPlugins ?? []).filter((item) => item.id !== failed?.id)
   const usingCustomTheme = chosen !== BUILTIN_THEME_ID
   const standings = communityInstalled?.standings
-  const cardCount = (showBuiltIn ? 1 : 0) + filtered.length
-
-  const installFromFileButton =
-    isWeb || isMac ? (
-      <Button
-        size="sm"
-        variant="secondary"
-        icon={<Icon icon={Upload01Icon} size={14} />}
-        onClick={installFile}
-      >
-        {t('marketplace:themes.installFromFile')}
-      </Button>
-    ) : (
-      <Dropdown
-        align="end"
-        items={[
-          {
-            label: t('marketplace:themes.installFileOption'),
-            icon: Upload01Icon,
-            onSelect: installFile,
-          },
-          {
-            label: t('marketplace:themes.installFolderOption'),
-            icon: FolderOpenIcon,
-            onSelect: installFolder,
-          },
-        ]}
-        trigger={({ open, toggle }) => (
-          <Button
-            size="sm"
-            variant="secondary"
-            icon={<Icon icon={Upload01Icon} size={14} />}
-            iconRight={<Icon icon={ArrowDown01Icon} size={13} />}
-            aria-expanded={open}
-            aria-haspopup="menu"
-            onClick={toggle}
-          >
-            {t('marketplace:themes.installFromFile')}
-          </Button>
-        )}
-      />
-    )
 
   const openThemeHome = (id: string) =>
     openMarketplace({
       item: itemKey({ kind: 'theme', id }),
       tab: 'installed',
-      subtab: compact ? 'overview' : 'themes',
+      subtab: 'themes',
     })
 
-  if (compact && cardCount === 0) return null
+  if (compact && !showBuiltIn && filtered.length === 0) return null
 
   return (
     <div className="mx-themes-installed">
+      {!compact && (
+        <div className="mx-hint">
+          <span className="mx-hint__ic" aria-hidden="true">
+            <Icon icon={InformationCircleIcon} size={15} />
+          </span>
+          <span className="mx-hint__text">
+            {t(isWeb ? 'marketplace:themes.listServed' : 'marketplace:themes.listHere', { host })}
+          </span>
+        </div>
+      )}
+
       {!compact && failed && (
         <ProtectedSurface surface="theme-recovery" scope="settings" elevated>
           <ThemeLoadFailureAlert
@@ -398,63 +392,112 @@ export function InstalledThemesSection({
         </div>
       )}
 
-      <section className="mx-igroup">
-        <div className="mx-igroup__head">
-          <h2>{t('marketplace:appearance.subThemes')}</h2>
-          <span className="mx-igroup__n">{cardCount}</span>
-          {!compact && <div className="mx-igroup__acts">{installFromFileButton}</div>}
-        </div>
-
-        <div className="mk4-themes mk4-themes--installed">
-          {showBuiltIn && (
-            <ThemeCard
-              name="Kettu"
-              theme={resolveEffectiveTheme(themesState, BUILTIN_THEME_ID)}
-              publisherName="Kettu"
-              publisherVerified
-              factOverride={t('marketplace:themes.gallery.builtInFact')}
-              active={chosen === BUILTIN_THEME_ID && !failed}
-              onOpen={() => openThemeHome(BUILTIN_THEME_ID)}
-              onUse={() => void applyColorTheme(BUILTIN_THEME_ID)}
-            />
-          )}
-
-          {filtered.map((item) => {
-            const updateVer =
-              item.marketplace && !catalogOff
-                ? updateFor(standings?.[item.marketplace.listingId], item.marketplace.version)
-                : null
-            const effectiveTheme = resolveEffectiveTheme(themesState, item.id) ?? item.theme
+      {(() => {
+        const cards = [
+          ...(showBuiltIn
+            ? [
+                {
+                  id: BUILTIN_THEME_ID,
+                  name: 'Kettu',
+                  theme: resolveEffectiveTheme(themesState, BUILTIN_THEME_ID),
+                  publisherName: 'Kettu',
+                  publisherVerified: true,
+                  factOverride: t('marketplace:v5.installed.themes.builtIn'),
+                  version: null as string | null,
+                  description: null as string | null,
+                  updateVersion: null as string | null,
+                  item: null as InstalledTheme | null,
+                },
+              ]
+            : []),
+          ...filtered.map((item) => {
             const publisherVerified = item.marketplace?.official === true
-            const publisherName = item.plugin
-              ? item.plugin.title
-              : item.marketplace
-                ? item.marketplace.handle
-                  ? formatPublisherLabel(item.marketplace.handle, publisherVerified)
-                  : t('marketplace:themes.fromMarketplace')
-                : item.github
-                  ? 'GitHub'
-                  : t('settings:appearance.theme.file')
-            return (
-              <ThemeCard
-                key={item.id}
-                name={item.theme.name}
-                theme={effectiveTheme}
-                publisherName={publisherName}
-                publisherVerified={publisherVerified}
-                active={chosen === item.id && !failed}
-                updateVersion={updateVer}
-                updating={busyId === item.id}
-                onOpen={() => openThemeHome(item.id)}
-                onUse={() => void applyColorTheme(item.id)}
-                onUpdate={() => updateMarketplaceTheme(item)}
+            return {
+              id: item.id,
+              name: texts.theme(item).name,
+              theme: resolveEffectiveTheme(themesState, item.id) ?? item.theme,
+              publisherName: item.plugin
+                ? item.plugin.title
+                : item.marketplace
+                  ? item.marketplace.handle
+                    ? formatPublisherLabel(item.marketplace.handle, publisherVerified)
+                    : t('marketplace:themes.fromMarketplace')
+                  : item.github
+                    ? 'GitHub'
+                    : t('settings:appearance.theme.file'),
+              publisherVerified,
+              factOverride: isComponentPack(item)
+                ? t('components:choose.count', { count: item.components!.length })
+                : undefined,
+              version: item.marketplace?.version ?? null,
+              description: texts.theme(item).description,
+              updateVersion:
+                item.marketplace && !catalogOff
+                  ? updateFor(standings?.[item.marketplace.listingId], item.marketplace.version)
+                  : null,
+              item,
+            }
+          }),
+        ]
+        const activeId = failed ? null : chosen
+        const inUse = cards.find((card) => card.id === activeId) ?? null
+        const others = cards.filter((card) => card !== inUse)
+        return (
+          <>
+            {inUse && (
+              <ThemeInUseCard
+                themeId={inUse.id === BUILTIN_THEME_ID ? null : inUse.id}
+                listingId={inUse.item?.marketplace?.listingId ?? null}
+                name={inUse.name}
+                theme={inUse.theme}
+                publisherName={inUse.publisherName}
+                publisherVerified={inUse.publisherVerified}
+                version={inUse.version}
+                description={inUse.description}
+                updateVersion={inUse.updateVersion}
+                updating={busyId === inUse.id}
+                onOpen={() => openThemeHome(inUse.id)}
+                onUpdate={inUse.item ? () => updateMarketplaceTheme(inUse.item!) : undefined}
               />
-            )
-          })}
-        </div>
-      </section>
+            )}
+            <section className="mx-igroup">
+              {inUse && (
+                <div className="mx-igroup__head">
+                  <h2>{t('marketplace:v5.installed.themes.others')}</h2>
+                  <span className="mx-igroup__n">{others.length}</span>
+                </div>
+              )}
+              <div className="mk4-themes mk4-themes--installed" data-cols="2">
+                {others.map((card) => (
+                  <ThemeCard
+                    key={card.id}
+                    themeId={card.id === BUILTIN_THEME_ID ? null : card.id}
+                    listingId={card.item?.marketplace?.listingId}
+                    name={card.name}
+                    theme={card.theme}
+                    publisherName={card.publisherName}
+                    publisherVerified={card.publisherVerified}
+                    factOverride={card.factOverride}
+                    pack={card.item && isComponentPack(card.item) ? card.item : null}
+                    active={
+                      !!card.item && isComponentPack(card.item) && packInUse(card.item, picks)
+                    }
+                    updateVersion={card.updateVersion}
+                    updating={busyId === card.id}
+                    onOpen={() => openThemeHome(card.id)}
+                    onUse={() => void applyColorTheme(card.id)}
+                    onUpdate={card.item ? () => updateMarketplaceTheme(card.item!) : undefined}
+                  />
+                ))}
+                {!compact && <FindAnotherThemeCard />}
+              </div>
+            </section>
+          </>
+        )
+      })()}
 
       {!compact && <ThemeMixSection installed={installed} />}
+      {!compact && <ThemeComponentsMix installed={installed} />}
 
       <ReplaceDialog
         conflict={conflict}
@@ -466,33 +509,148 @@ export function InstalledThemesSection({
   )
 }
 
-/** Single 3-up Theme gallery card: 150px diagonal light/dark preview, blue ring when active. */
+/** The theme in use, as a full-width card: its preview beside its name, facts and actions. */
+function ThemeInUseCard({
+  themeId,
+  listingId,
+  name,
+  theme,
+  publisherName,
+  publisherVerified,
+  version,
+  description,
+  updateVersion,
+  updating,
+  onOpen,
+  onUpdate,
+}: {
+  themeId: string | null
+  listingId: string | null
+  name: string
+  theme: Theme | null
+  publisherName: string
+  publisherVerified: boolean
+  version: string | null
+  description: string | null
+  updateVersion: string | null
+  updating: boolean
+  onOpen: () => void
+  onUpdate?: () => void
+}) {
+  const { t } = useTranslation('marketplace')
+  const previewImages = useThemePreviewImages(themeId, theme, useListingCover(listingId))
+  const modes = useMemo<readonly ('light' | 'dark')[]>(() => {
+    if (!theme) return ['light', 'dark']
+    const list: ('light' | 'dark')[] = []
+    if (theme.light !== undefined) list.push('light')
+    if (theme.dark !== undefined) list.push('dark')
+    return list.length > 0 ? list : ['light', 'dark']
+  }, [theme])
+  return (
+    <article
+      data-kettu-slot="marketplace-card"
+      className="mk5-inuse"
+      role="link"
+      tabIndex={0}
+      onClick={onOpen}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          onOpen()
+        }
+      }}
+    >
+      <div className="mk5-inuse__preview">
+        <ThemeGalleryPreview images={previewImages} modes={modes} fullTheme={theme} />
+      </div>
+      <div className="mk5-inuse__body">
+        <span className="mk5-inuse__tag">{t('themes.inUse')}</span>
+        <h3 className="mk5-inuse__name">{name}</h3>
+        <div className="mk5-inuse__meta">
+          <PublisherField name={publisherName} verified={publisherVerified} size={12} />
+          {version && <span> · {version}</span>}
+          {updateVersion && (
+            <span className="mk5-inuse__up">
+              {' · '}
+              {t('v5.installed.themes.hasUpdate')}
+            </span>
+          )}
+        </div>
+        {description && <p className="mk5-inuse__desc">{description}</p>}
+        <div
+          className="mk5-inuse__acts"
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()}
+        >
+          <Button size="sm" variant="primary" onClick={onOpen}>
+            {t('v5.installed.themes.customize')}
+          </Button>
+          {updateVersion && onUpdate && (
+            <Button size="sm" variant="secondary" loading={updating} onClick={onUpdate}>
+              {t('v5.installed.themes.updateTo', { version: updateVersion })}
+            </Button>
+          )}
+        </div>
+      </div>
+    </article>
+  )
+}
+
+/** The last card of the other themes: find another one in the Marketplace. */
+function FindAnotherThemeCard() {
+  const { t } = useTranslation('marketplace')
+  return (
+    <div className="mk5-findtheme">
+      <Icon icon={SparklesIcon} size={20} />
+      <b>{t('v5.installed.themes.findAnother')}</b>
+      <Button size="sm" variant="secondary" onClick={() => setMarketplaceTab('themes')}>
+        {t('v5.installed.themes.findInMarket')}
+      </Button>
+    </div>
+  )
+}
+
+/** Single 3-up Theme gallery card: promo image when supplied or 150px diagonal light/dark preview, blue ring when active. */
 export function ThemeCard({
+  themeId = null,
+  listingId = null,
   name,
   theme,
   publisherName,
   publisherVerified = false,
   factOverride,
+  pack = null,
   active,
   updateVersion = null,
   updating = false,
   onOpen,
   onUse,
   onUpdate,
+  action = null,
 }: {
+  /** Local installed theme id so `theme.preview` resolves via the theme asset protocol. */
+  themeId?: string | null
+  /** The Marketplace listing it came from, whose cover stands in for a missing image. */
+  listingId?: string | null
   name: string
   theme: Theme | null
   publisherName: string
   publisherVerified?: boolean
   factOverride?: string
+  /** Set for a theme that brings components alone: the card shows one of them. */
+  pack?: InstalledTheme | null
   active: boolean
   updateVersion?: string | null
   updating?: boolean
   onOpen: () => void
   onUse?: () => void
   onUpdate?: () => void
+  /** Stands in place of Use. */
+  action?: ReactNode
 }) {
   const { t } = useTranslation(['marketplace', 'settings'])
+  const previewImages = useThemePreviewImages(themeId, theme, useListingCover(listingId))
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.target !== event.currentTarget) return
     if (event.key === 'Enter' || event.key === ' ') {
@@ -518,10 +676,16 @@ export function ThemeCard({
       onClick={onOpen}
       onKeyDown={onKeyDown}
     >
-      <ThemeGalleryPreview modes={modes} fullTheme={theme} />
+      {pack ? (
+        <ComponentPackPreview item={pack} />
+      ) : (
+        <ThemeGalleryPreview images={previewImages} modes={modes} fullTheme={theme} />
+      )}
       <div className="mk4-tc__b">
         <div className="mk4-tc__id">
-          <div className="mk4-tc__n">{name}</div>
+          <div className="mk4-tc__n" title={name}>
+            {name}
+          </div>
           <div className="mk4-tc__m">
             <PublisherField name={publisherName} verified={publisherVerified} size={12} />
             <span> · {modeText}</span>
@@ -551,7 +715,9 @@ export function ThemeCard({
               ariaLabel={`${t('marketplace:themes.use')} ${name}`}
               onClick={onUse}
             />
-          ) : null}
+          ) : (
+            action
+          )}
         </div>
       </div>
     </article>
@@ -599,7 +765,7 @@ function ThemeMixSection({ installed }: { installed: InstalledTheme[] }) {
         <h3>{t('themes.mix.title')}</h3>
         <p>{t('themes.mix.description')}</p>
       </div>
-      <div className="mx-list">
+      <div ref={glideListRows} className="mx-list">
         {visibleParts.map(({ part, current, providers }) => {
           const options: { value: string; label: string }[] = [
             { value: 'theme', label: t('themes.mix.followTheme') },

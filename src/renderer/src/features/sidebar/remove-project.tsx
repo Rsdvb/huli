@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { Project } from '@shared/agent-host'
 import { binKey } from '@shared/recycle-bin'
+import { Trans } from '@renderer/components/trans'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -13,6 +14,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { DialogLedger, type DialogLedgerRow } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import { binnedToast, movedTitle } from '@renderer/features/recycle-bin/undo'
 import { useHostHasBin } from '@renderer/features/recycle-bin/support'
@@ -74,31 +76,54 @@ export function RemoveProjectDialog({
       toast(errorMessage(error))
     }
   }
+  const goneItems = [
+    ...(sessions > 0
+      ? [
+          <Trans
+            key="sessions"
+            t={t}
+            i18nKey={binOn ? 'project.remove.sessions' : 'project.remove.sessionsForGood'}
+            count={sessions}
+            components={{ b: <b /> }}
+          />,
+        ]
+      : []),
+    ...(running > 0
+      ? [
+          <Trans
+            key="running"
+            t={t}
+            i18nKey="project.remove.running"
+            count={running}
+            components={{ b: <b /> }}
+          />,
+        ]
+      : []),
+  ]
+  const stayItems = !project.missing
+    ? [
+        hostId === null
+          ? t('project.remove.folderStays')
+          : t('project.remove.folderStaysOn', { host: hostName }),
+      ]
+    : []
+  const ledgerRows: DialogLedgerRow[] = [
+    ...(goneItems.length > 0
+      ? [{ label: t('common:dialog.goes'), tone: 'gone' as const, items: goneItems }]
+      : []),
+    ...(stayItems.length > 0 ? [{ label: t('common:dialog.stays'), items: stayItems }] : []),
+  ]
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className="gap-3.5 px-5.5 data-[size=default]:sm:max-w-105">
+    <AlertDialog protected surface="confirm" open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('project.remove.title', { name: project.name })}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {sessions > 0 ? t('project.remove.body') : t('project.remove.bodyNoSessions')}
+          </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogDescription className="text-small text-tertiary">
-          {[
-            binOn
-              ? sessions > 0
-                ? t('project.remove.sessions', { count: sessions })
-                : t('project.remove.noSessions')
-              : sessions > 0
-                ? t('project.remove.sessionsForGood', { count: sessions })
-                : t('project.remove.noSessionsForGood'),
-            running > 0 && t('project.remove.running', { count: running }),
-            !project.missing &&
-              (hostId === null
-                ? t('project.remove.folderStays')
-                : t('project.remove.folderStaysOn', { host: hostName })),
-          ]
-            .filter(Boolean)
-            .join(t('project.remove.separator'))}
-        </AlertDialogDescription>
-        <AlertDialogFooter className="pt-1">
+        {ledgerRows.length > 0 && <DialogLedger rows={ledgerRows} />}
+        <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={() => void remove()}>
             {t('project.remove.confirm')}

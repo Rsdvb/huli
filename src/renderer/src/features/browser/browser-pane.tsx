@@ -27,12 +27,17 @@ import { useDefaultLayout } from 'react-resizable-panels'
 import { useTranslation } from 'react-i18next'
 import { useSessionBotWorkReadOnly } from '@renderer/stores/bots'
 import {
+  browserSplitMinHeight,
   fitPageViewport,
   isAgentOwnedBrowserTab,
   isAnnotatableBrowserUrl,
   isFixedFrameViewport,
   isUsableBrowserFrame,
+  isUsableDevToolsFrame,
   maxAdaptiveViewportHeight,
+  MIN_BROWSER_FRAME_SIDE,
+  MIN_DEVTOOLS_FRAME_SIDE,
+  MIN_DEVTOOLS_PANEL_HEIGHT,
   PANE_PAGE_SIZE_MODES,
   PAGE_SIZES,
   SIZE_LINE_ROOM,
@@ -63,8 +68,12 @@ import {
 } from '@renderer/components/ui/resizable'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { PaneBody, PaneEmpty, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
+import { siteOf, useSlotActions } from '@renderer/features/slots/slot-actions'
+import { SlotButtons } from '@renderer/features/slots/slot-buttons'
 import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { isInGlidingSidePanel } from '@renderer/features/shell/side-panel-glide'
+import { known } from '@renderer/features/theme-components/data'
+import { ThemePart } from '@renderer/features/theme-components/theme-part'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { layoutStorage } from '@renderer/lib/storage'
@@ -74,15 +83,19 @@ import { useBrowserStore } from '@renderer/stores/browser'
 import { useOpenOverlays, useOverlayStore } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { newSessionPanelHost, panelBrowserSession, panelSession } from '@renderer/stores/view'
+import { addressText } from './address'
 import { AddressField } from './address-field'
 import { BrowserDevToolsDock } from './browser-devtools-dock'
 import { ElsewhereBrowserPane } from './browser-elsewhere'
 import { BrowserFindBar } from './browser-find-bar'
 import { useBrowserHostOf } from './browser-place'
 import { attachBrowserGlideController } from './browser-glide'
+import { CertErrorBar, CertExceptionBadge } from './cert-error-bar'
+import { JavaScriptDialogBar } from './dialog-bar'
 import { BrowserEngineSwitcher, ExternalBrowserPanel } from './external-browser-panel'
 import { OriginBar } from './origin-bar'
 import { covers, coversAll, observeOverlayGeometry } from './overlay-cover'
+import { observePageResizeDrag } from './resize-drag'
 import { PortsButton } from '@renderer/features/ports/ports-button'
 import { openOnHost } from '@renderer/features/ports/ports'
 import { useEntry } from '@renderer/lib/features'
@@ -106,9 +119,12 @@ interface ReportedBounds {
   radius: number
 }
 
-function sameReportedBounds(a: ReportedBounds | null, b: ReportedBounds): boolean {
+type ReportedBoundsState = ReportedBounds | 'hidden' | null
+
+function sameReportedBounds(a: ReportedBoundsState, b: ReportedBounds): boolean {
   return (
     a !== null &&
+    a !== 'hidden' &&
     a.sessionId === b.sessionId &&
     a.x === b.x &&
     a.y === b.y &&
@@ -185,6 +201,8 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
   // Tracks explicit user new-tab actions so the blank address bar focuses even from the composer.
   const focusEmptyAddress = useRef(false)
   const [frameSize, setFrameSize] = useState<{ width: number; height: number } | null>(null)
+  const [findBarHeight, setFindBarHeight] = useState(0)
+  const [devtoolsChromeHeight, setDevToolsChromeHeight] = useState(0)
   const [findTarget, setFindTarget] = useState<{ sessionId: string; tabId: string | null } | null>(
     null,
   )
@@ -200,6 +218,15 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
   const devtoolsDocked = showsPage && devtoolsMode === 'docked'
   const devtoolsActive = devtoolsMode !== 'closed'
   const consoleErrorCount = state?.consoleErrorCount ?? 0
+  const activeFindBarHeight = findOpen ? findBarHeight : 0
+  const activeDevToolsChromeHeight = devtoolsDocked ? devtoolsChromeHeight : 0
+  const pageMinHeight = browserSplitMinHeight(MIN_BROWSER_FRAME_SIDE, activeFindBarHeight, zoom)
+  const devtoolsMinHeight = browserSplitMinHeight(
+    MIN_DEVTOOLS_FRAME_SIDE,
+    activeDevToolsChromeHeight,
+    zoom,
+    MIN_DEVTOOLS_PANEL_HEIGHT,
+  )
   const splitLayout = useDefaultLayout({
     id: 'browser-devtools-split',
     panelIds: devtoolsDocked ? [PAGE_PANEL, DEVTOOLS_PANEL] : [PAGE_PANEL],
@@ -352,8 +379,8 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
   }, [sessionId, worktree])
 
   // Cache the last integer bounds sent to main so identical rounded frames skip IPC.
-  const lastReportedBounds = useRef<ReportedBounds | null>(null)
-  const lastReportedDevToolsBounds = useRef<ReportedBounds | null>(null)
+  const lastReportedBounds = useRef<ReportedBoundsState>(null)
+  const lastReportedDevToolsBounds = useRef<ReportedBoundsState>(null)
   // Cache element corner radius outside drag so divider drags skip per-frame getComputedStyle.
   const cachedPageRadius = useRef<{ element: HTMLElement; radius: number } | null>(null)
   const cachedDevToolsRadius = useRef<{ element: HTMLElement; radius: number } | null>(null)
@@ -365,8 +392,24 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
     const element = page.current
     if (!element || !sessionId || isInGlidingSidePanel(element)) return
     const rect = element.getBoundingClientRect()
-    // With no page or a transient mount/collapse strip there is no settled frame; keep the last one.
-    if (rect.width === 0 || rect.height === 0) return
+    const width = Math.round(rect.width * zoom)
+    const height = Math.round(rect.height * zoom)
+    if (!isUsableBrowserFrame({ width, height })) {
+      if (
+        lastReportedBounds.current !== 'hidden' &&
+        (showsPage || lastReportedBounds.current !== null)
+      ) {
+        lastReportedBounds.current = 'hidden'
+        if (frozenSession.current === sessionId || freezingSession.current === sessionId) {
+          freezeOp.current += 1
+          frozenSession.current = null
+          freezingSession.current = null
+          useBrowserStore.getState().setStill(sessionId, null)
+        }
+        void window.kettu.browser.setBounds(sessionId, null)
+      }
+      return
+    }
     const resizing = isShellResizing(element)
     let radius: number
     if (resizing && cachedPageRadius.current?.element === element) {
@@ -375,9 +418,6 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
       radius = parseFloat(getComputedStyle(element).borderBottomLeftRadius) || 0
       cachedPageRadius.current = { element, radius }
     }
-    const width = Math.round(rect.width * zoom)
-    const height = Math.round(rect.height * zoom)
-    if (!isUsableBrowserFrame({ width, height })) return
     // Defer frameSize state updates during divider drags in fit mode to avoid per-frame React
     // re-renders, while still updating letterboxed viewports and settling on drag end.
     if (!resizing || hasViewport) {
@@ -398,7 +438,7 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
     }
     lastReportedBounds.current = next
     void window.kettu.browser.setBounds(sessionId, bounds)
-  }, [sessionId, zoom, hasViewport])
+  }, [sessionId, zoom, hasViewport, showsPage])
 
   // An overlay that covers the page takes a still in its place: a web view is a native layer the
   // renderer cannot draw over. Whether one covers it depends on where the overlays and the page's
@@ -530,7 +570,24 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
     const element = devtoolsBody.current
     if (!element || !sessionId || isInGlidingSidePanel(element)) return
     const rect = element.getBoundingClientRect()
-    if (rect.width === 0 || rect.height === 0) return
+    const width = Math.round(rect.width * zoom)
+    const height = Math.round(rect.height * zoom)
+    if (!isUsableDevToolsFrame({ width, height })) {
+      if (lastReportedDevToolsBounds.current !== 'hidden') {
+        lastReportedDevToolsBounds.current = 'hidden'
+        if (
+          devtoolsFrozenSession.current === sessionId ||
+          devtoolsFreezingSession.current === sessionId
+        ) {
+          devtoolsFreezeOp.current += 1
+          devtoolsFrozenSession.current = null
+          devtoolsFreezingSession.current = null
+          useBrowserStore.getState().setDevToolsStill(sessionId, null)
+        }
+        void window.kettu.browser.setDevToolsBounds(sessionId, null).catch(() => {})
+      }
+      return
+    }
     const resizing = isShellResizing(element)
     let radius: number
     if (resizing && cachedDevToolsRadius.current?.element === element) {
@@ -542,8 +599,8 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
     const bounds = {
       x: Math.max(0, Math.round(rect.left * zoom)),
       y: Math.max(0, Math.round(rect.top * zoom)),
-      width: Math.round(rect.width * zoom),
-      height: Math.round(rect.height * zoom),
+      width,
+      height,
       radius: Math.max(0, Math.round(radius * zoom)),
     }
     const next: ReportedBounds = { sessionId, ...bounds }
@@ -678,6 +735,15 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
     }
   }, [sessionId, externalMode, showsPage])
 
+  // The light over the page is simple while a divider resizes it. Closing the page or its DevTools
+  // unmounts what a drag marked, so the watch starts over then.
+  useEffect(() => {
+    if (!body.current || !showsPage) return
+    return observePageResizeDrag(body.current, (resizing) => {
+      void window.kettu.browser.setResizing(resizing).catch(() => {})
+    })
+  }, [showsPage, devtoolsDocked])
+
   const frameChanged = useCallback(() => {
     syncBounds()
     checkCover()
@@ -690,11 +756,15 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
     externalMode,
     devtoolsDocked,
     findOpen,
+    pageMinHeight,
+    devtoolsMinHeight,
     state?.annotating,
     readOnly,
     maximized,
     state?.notice,
+    state?.certException,
     state?.originRequest,
+    state?.dialog,
     state?.selected,
     state?.viewport,
   ])
@@ -781,14 +851,23 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
   }, [sessionId, showsPage, readOnly, state?.selected, state?.control.kind, selectedTab?.by])
 
   const url = state?.url ?? null
+  const site = url === null ? null : siteOf(url)
+  const pageActions = useSlotActions('browser.action', {
+    hostId,
+    facts: site === null ? null : { hosts: site },
+    subject: () => (url ? { kind: 'page', url, title: selectedTab?.title ?? '' } : null),
+    ...(persistedSessionId ? { sessionId: persistedSessionId } : {}),
+  })
   const annotating = state?.annotating === true
   const agentOwnsSelected = isAgentOwnedBrowserTab(state)
   // Huli: saving sign-ins stays off while the agent has the shown page.
   const agentHasPage = agentOwnsSelected
   const noticeBlocksAnnotate =
     state?.notice?.kind === 'load-failed' ||
+    state?.notice?.kind === 'cert-error' ||
     state?.notice?.kind === 'crashed' ||
     state?.notice?.kind === 'unresponsive'
+  const certWarning = Boolean(state?.certException || state?.notice?.kind === 'cert-error')
   const canAnnotate =
     !!sessionId &&
     !readOnly &&
@@ -847,6 +926,104 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
       fitted.bounds.width < frameSize.width ||
       ((isFixedViewport || isClampedAdaptive) && fitted.bounds.height < frameSize.height))
 
+  // The bar's own pieces, placed by Kettu's bar or by the theme's.
+  const engineSwitcher = !readOnly && sessionId && (
+    <BrowserEngineSwitcher
+      engine="builtin"
+      connected={externalState?.connected ?? false}
+      browserName={externalState?.browserName ?? null}
+      instanceId={externalState?.instanceId ?? null}
+      onSwitch={switchEngine}
+      onSelectProfile={selectExtensionProfile}
+    />
+  )
+  const addressField = state && (
+    <AddressField
+      key={state.selected}
+      ref={address}
+      url={url}
+      readOnly={readOnly}
+      certWarning={certWarning}
+      onNavigate={navigate}
+      trailing={
+        <>
+          {state.certException && (
+            <CertExceptionBadge
+              exception={state.certException}
+              readOnly={readOnly}
+              onRevoke={() => {
+                if (!sessionId || readOnly) return
+                void window.kettu.browser
+                  .revokeCertException(sessionId, state.certException!.origin)
+                  .catch((error: unknown) =>
+                    console.error('Could not revoke certificate exception', error),
+                  )
+              }}
+            />
+          )}
+          {!readOnly && <SignInChip url={url} sessionId={sessionId} hidden={agentOwnsSelected} />}
+        </>
+      }
+    />
+  )
+  const pageSize = !readOnly && sessionId && state && (
+    <PageSizeMenu
+      sessionId={sessionId}
+      viewport={state.viewport}
+      percent={fittedPercent}
+      disabled={agentOwnsSelected}
+      disabledTooltip={agentOwnsSelected ? t('viewport.disabledAgent', { agent: name }) : undefined}
+    />
+  )
+  const send = (act: 'back' | 'forward' | 'reload' | 'stop' | 'openExternal') => () => {
+    if (sessionId) void window.kettu.browser[act](sessionId)
+  }
+  const drawBar = () => ({
+    data: {
+      ...known({ url, site: url && addressText(url) }),
+      loading: state?.loading === true,
+      warning: certWarning,
+      finding: findOpen,
+      tools: devtoolsActive,
+      pointing: annotating,
+      errors: consoleErrorCount,
+      readOnly,
+      can: {
+        back: !readOnly && state?.canGoBack === true,
+        forward: !readOnly && state?.canGoForward === true,
+        point: !readOnly && (annotating || canAnnotate),
+        open: Boolean(url),
+      },
+      labels: {
+        back: t('actions.back'),
+        forward: t('actions.forward'),
+        reload: t('actions.reload'),
+        stop: t('actions.stop'),
+        find: t('find.toggle'),
+        tools: t('devtools.toggle'),
+        point: annotateLabel,
+        open: t('actions.openExternal'),
+      },
+    },
+    actions: {
+      back: !readOnly && state?.canGoBack ? send('back') : undefined,
+      forward: !readOnly && state?.canGoForward ? send('forward') : undefined,
+      reload: readOnly ? undefined : send('reload'),
+      stop: readOnly ? undefined : send('stop'),
+      find: toggleFind,
+      tools: toggleDevTools,
+      point: !readOnly && (annotating || canAnnotate) ? toggleAnnotate : undefined,
+      open: url ? send('openExternal') : undefined,
+    },
+    parts: {
+      address: addressField,
+      engine: engineSwitcher || null,
+      size: pageSize || null,
+      plugins: <SlotButtons bar="browser" actions={pageActions} />,
+    },
+    root: { render: <div /> },
+  })
+
   return (
     <PaneBody data-browser-panel="" onKeyDown={onPaneKeyDown}>
       <div ref={body} className="kp-body">
@@ -860,144 +1037,119 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
           />
         ) : state && (url || state.page) ? (
           <>
-            <div className="kp-ctx kp-addr-row">
-              {!readOnly && sessionId && (
-                <BrowserEngineSwitcher
-                  engine="builtin"
-                  connected={externalState?.connected ?? false}
-                  browserName={externalState?.browserName ?? null}
-                  instanceId={externalState?.instanceId ?? null}
-                  onSwitch={switchEngine}
-                  onSelectProfile={selectExtensionProfile}
-                />
-              )}
-              {!readOnly && (
-                <>
-                  <PanelButton
-                    label={t('actions.back')}
-                    shortcut={isMac ? '⌘[' : 'Ctrl+['}
-                    disabled={!state.canGoBack}
-                    onClick={() => sessionId && void window.kettu.browser.back(sessionId)}
-                  >
-                    <PaneIcon icon={ArrowLeft01Icon} />
-                  </PanelButton>
-                  <PanelButton
-                    label={t('actions.forward')}
-                    shortcut={isMac ? '⌘]' : 'Ctrl+]'}
-                    disabled={!state.canGoForward}
-                    onClick={() => sessionId && void window.kettu.browser.forward(sessionId)}
-                  >
-                    <PaneIcon icon={ArrowRight01Icon} />
-                  </PanelButton>
-                  {state.loading ? (
+            <ThemePart id="browser.bar" draw={drawBar}>
+              <div className="kp-ctx kp-addr-row">
+                {engineSwitcher}
+                {!readOnly && (
+                  <>
                     <PanelButton
-                      label={t('actions.stop')}
-                      onClick={() => sessionId && void window.kettu.browser.stop(sessionId)}
+                      label={t('actions.back')}
+                      shortcut={isMac ? '⌘[' : 'Ctrl+['}
+                      disabled={!state.canGoBack}
+                      onClick={() => sessionId && void window.kettu.browser.back(sessionId)}
                     >
-                      <PaneIcon icon={Cancel01Icon} />
+                      <PaneIcon icon={ArrowLeft01Icon} />
                     </PanelButton>
-                  ) : (
                     <PanelButton
-                      label={t('actions.reload')}
-                      shortcut={isMac ? '⌘R' : 'Ctrl+R'}
-                      onClick={() => sessionId && void window.kettu.browser.reload(sessionId)}
+                      label={t('actions.forward')}
+                      shortcut={isMac ? '⌘]' : 'Ctrl+]'}
+                      disabled={!state.canGoForward}
+                      onClick={() => sessionId && void window.kettu.browser.forward(sessionId)}
                     >
-                      <PaneIcon icon={ReloadIcon} />
+                      <PaneIcon icon={ArrowRight01Icon} />
                     </PanelButton>
-                  )}
-                </>
-              )}
-              <AddressField
-                key={state.selected}
-                ref={address}
-                url={url}
-                readOnly={readOnly}
-                onNavigate={navigate}
-                trailing={
-                  readOnly ? undefined : (
-                    <SignInChip url={url} sessionId={sessionId} hidden={agentOwnsSelected} />
-                  )
-                }
-              />
-              {!readOnly && (
-                <>
-                  {pickOn && (
-                    <AnnotateToggleButton
-                      label={annotateLabel}
-                      tooltip={annotateHint}
-                      active={annotating}
-                      disabled={!annotating && !canAnnotate}
-                      onToggle={toggleAnnotate}
-                    />
-                  )}
-                  {sessionId && hostId !== null && portsOn && (
-                    <PortsButton hostId={hostId} sessionId={sessionId} />
-                  )}
-                  {sessionId && presets.length > 0 && (
-                    <LaunchPresetsButton
-                      sessionId={sessionId}
-                      configs={presets}
-                      onOpen={navigate}
-                    />
-                  )}
-                  {sessionId && (
-                    <BrowserDataButton
-                      sessionId={sessionId}
-                      profile={state.profile}
-                      canSave={!!url && !agentHasPage}
-                    />
-                  )}
-                  {sessionId && (
-                    <PageSizeMenu
-                      sessionId={sessionId}
-                      viewport={state.viewport}
-                      percent={fittedPercent}
-                      disabled={agentOwnsSelected}
-                      disabledTooltip={
-                        agentOwnsSelected ? t('viewport.disabledAgent', { agent: name }) : undefined
-                      }
-                    />
-                  )}
-                </>
-              )}
-              <BrowserToggleButton
-                label={t('find.toggle')}
-                tooltip={t('find.toggle')}
-                shortcut={isMac ? '⌘F' : 'Ctrl+F'}
-                active={findOpen}
-                onToggle={toggleFind}
-                dataAttr="data-browser-find-toggle"
-              >
-                <PaneIcon icon={Search01Icon} />
-              </BrowserToggleButton>
-              <BrowserToggleButton
-                label={t('devtools.toggle')}
-                tooltip={
-                  devtoolsMode === 'detached'
-                    ? t('devtools.detachedTooltip')
-                    : devtoolsMode === 'docked'
-                      ? t('devtools.close')
-                      : t('devtools.open')
-                }
-                shortcut={isMac ? '⌥⌘I' : 'Ctrl+Shift+I'}
-                active={devtoolsActive}
-                badge={consoleErrorCount > 0}
-                onToggle={toggleDevTools}
-                dataAttr="data-browser-devtools-toggle"
-              >
-                <PaneIcon icon={CodeSquareIcon} />
-              </BrowserToggleButton>
-              <PanelButton
-                label={t('actions.openExternal')}
-                disabled={!url}
-                onClick={() => sessionId && void window.kettu.browser.openExternal(sessionId)}
-              >
-                <PaneIcon icon={LinkSquare02Icon} />
-              </PanelButton>
-              {state.loading && (
-                <span role="progressbar" aria-label={t('loading')} className="kp-load" />
-              )}
-            </div>
+                    {state.loading ? (
+                      <PanelButton
+                        label={t('actions.stop')}
+                        onClick={() => sessionId && void window.kettu.browser.stop(sessionId)}
+                      >
+                        <PaneIcon icon={Cancel01Icon} />
+                      </PanelButton>
+                    ) : (
+                      <PanelButton
+                        label={t('actions.reload')}
+                        shortcut={isMac ? '⌘R' : 'Ctrl+R'}
+                        onClick={() => sessionId && void window.kettu.browser.reload(sessionId)}
+                      >
+                        <PaneIcon icon={ReloadIcon} />
+                      </PanelButton>
+                    )}
+                  </>
+                )}
+                {addressField}
+                {!readOnly && (
+                  <>
+                    {pickOn && (
+                      <AnnotateToggleButton
+                        label={annotateLabel}
+                        tooltip={annotateHint}
+                        active={annotating}
+                        disabled={!annotating && !canAnnotate}
+                        onToggle={toggleAnnotate}
+                      />
+                    )}
+                    {sessionId && hostId !== null && portsOn && (
+                      <PortsButton hostId={hostId} sessionId={sessionId} />
+                    )}
+                    {sessionId && presets.length > 0 && (
+                      <LaunchPresetsButton
+                        sessionId={sessionId}
+                        configs={presets}
+                        onOpen={navigate}
+                      />
+                    )}
+                    {sessionId && (
+                      <BrowserDataButton
+                        sessionId={sessionId}
+                        profile={state.profile}
+                        canSave={!!url && !agentHasPage}
+                      />
+                    )}
+                    {pageSize}
+                  </>
+                )}
+                <BrowserToggleButton
+                  label={t('find.toggle')}
+                  tooltip={t('find.toggle')}
+                  shortcut={isMac ? '⌘F' : 'Ctrl+F'}
+                  active={findOpen}
+                  onToggle={toggleFind}
+                  dataAttr="data-browser-find-toggle"
+                >
+                  <PaneIcon icon={Search01Icon} />
+                </BrowserToggleButton>
+                <BrowserToggleButton
+                  label={t('devtools.toggle')}
+                  tooltip={
+                    devtoolsMode === 'detached'
+                      ? t('devtools.detachedTooltip')
+                      : devtoolsMode === 'docked'
+                        ? t('devtools.close')
+                        : t('devtools.open')
+                  }
+                  shortcut={isMac ? '⌥⌘I' : 'Ctrl+Shift+I'}
+                  active={devtoolsActive}
+                  badge={consoleErrorCount > 0}
+                  onToggle={toggleDevTools}
+                  dataAttr="data-browser-devtools-toggle"
+                >
+                  <PaneIcon icon={CodeSquareIcon} />
+                </BrowserToggleButton>
+                <SlotButtons bar="browser" actions={pageActions} />
+                <PanelButton
+                  label={t('actions.openExternal')}
+                  disabled={!url}
+                  onClick={() => sessionId && void window.kettu.browser.openExternal(sessionId)}
+                >
+                  <PaneIcon icon={LinkSquare02Icon} />
+                </PanelButton>
+                {state.loading && (
+                  // A line that runs along the address bar: it never says how far the page is.
+                  // eslint-disable-next-line kettu/shared-parts
+                  <span role="progressbar" aria-label={t('loading')} className="kp-load" />
+                )}
+              </div>
+            </ThemePart>
             {!readOnly && annotating && sessionId && (
               <div role="status" className="kp-annotate-bar" data-browser-annotate-bar="">
                 <span className="kp-annotate-bar__text">
@@ -1057,8 +1209,49 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
                 }
               />
             )}
-            {state.notice && (
-              <Notice notice={state.notice} sessionId={sessionId} readOnly={readOnly} />
+            {!readOnly && sessionId && state.dialog && (
+              <JavaScriptDialogBar
+                key={state.dialog.id}
+                dialog={state.dialog}
+                onAnswer={(accept, promptText) => {
+                  const dialogId = state.dialog!.id
+                  void window.kettu.browser
+                    .answerDialog(sessionId, dialogId, accept, promptText ?? null)
+                    .catch((error: unknown) =>
+                      console.error('Could not answer browser dialog', error),
+                    )
+                  requestAnimationFrame(() => {
+                    void window.kettu.browser.focusPage(sessionId).catch(() => {})
+                  })
+                }}
+              />
+            )}
+            {state.notice?.kind === 'cert-error' && (
+              <CertErrorBar
+                key={state.notice.error.id}
+                certError={state.notice.error}
+                readOnly={readOnly}
+                disabled={agentOwnsSelected || !sessionId}
+                onRetry={() => sessionId && void window.kettu.browser.reload(sessionId)}
+                onProceed={async () => {
+                  if (!sessionId || readOnly || state.notice?.kind !== 'cert-error') return
+                  await window.kettu.browser
+                    .acceptCertError(sessionId, state.notice.error.id)
+                    .catch((error: unknown) =>
+                      console.error('Could not accept certificate exception', error),
+                    )
+                }}
+                onLayoutChange={frameChanged}
+              />
+            )}
+            {state.notice && state.notice.kind !== 'cert-error' && (
+              <Notice
+                notice={state.notice}
+                sessionId={sessionId}
+                readOnly={readOnly}
+                agentOwnsSelected={agentOwnsSelected}
+                onNavigate={navigate}
+              />
             )}
             <ResizablePanelGroup
               orientation="vertical"
@@ -1068,7 +1261,7 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
             >
               <ResizablePanel
                 id={PAGE_PANEL}
-                minSize="120px"
+                minSize={`${pageMinHeight}px`}
                 className="kp-browser-split__pane"
                 style={{ overflow: 'hidden' }}
               >
@@ -1077,6 +1270,7 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
                     sessionId={sessionId}
                     tabId={state.selected}
                     openSeq={findOpenSeq}
+                    onHeightChange={setFindBarHeight}
                     onClose={closeFind}
                   />
                 )}
@@ -1106,7 +1300,7 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
                   <ResizablePanel
                     id={DEVTOOLS_PANEL}
                     defaultSize="42%"
-                    minSize="140px"
+                    minSize={`${devtoolsMinHeight}px`}
                     className="kp-browser-split__pane"
                     style={{ overflow: 'hidden' }}
                   >
@@ -1119,6 +1313,7 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
                       bodyRef={devtoolsBody}
                       reportBounds={reportDevToolsBounds}
                       onLayoutChange={frameChanged}
+                      onChromeHeightChange={setDevToolsChromeHeight}
                       onPopOut={() => setDevToolsMode('detached')}
                       onClose={() => setDevToolsMode('closed')}
                     />
@@ -1453,15 +1648,23 @@ function Notice({
   notice,
   sessionId,
   readOnly,
+  agentOwnsSelected,
+  onNavigate,
 }: {
-  notice: BrowserNotice
+  notice: Exclude<BrowserNotice, { kind: 'cert-error' }>
   sessionId: string | null
   readOnly: boolean
+  agentOwnsSelected: boolean
+  onNavigate: (url: string) => void
 }) {
   const { t } = useTranslation('browser')
   const open = () => {
     if (sessionId) void window.kettu.browser.openExternal(sessionId)
   }
+  const httpFallbackUrl =
+    notice.kind === 'load-failed' && !readOnly && !agentOwnsSelected && sessionId
+      ? notice.httpFallbackUrl
+      : undefined
   return (
     <div role="status" className="kp-origin" data-answered="" data-denied="">
       <span className="kp-origin__text">
@@ -1480,17 +1683,30 @@ function Notice({
         </button>
       )}
       {!readOnly &&
+        notice.kind !== 'download-blocked' &&
         notice.kind !== 'download-failed' &&
         notice.kind !== 'downloaded' &&
         notice.kind !== 'saved' &&
         sessionId && (
-          <button
-            type="button"
-            onClick={() => void window.kettu.browser.reload(sessionId)}
-            className="kp-link"
-          >
-            {notice.kind === 'load-failed' ? t('actions.tryAgain') : t('actions.reload')}
-          </button>
+          <span className="kp-notice__acts">
+            {httpFallbackUrl && (
+              <button
+                type="button"
+                onClick={() => onNavigate(httpFallbackUrl)}
+                data-browser-http-fallback=""
+                className="kp-link"
+              >
+                {t('notice.openWithHttp')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void window.kettu.browser.reload(sessionId)}
+              className="kp-link"
+            >
+              {notice.kind === 'load-failed' ? t('actions.tryAgain') : t('actions.reload')}
+            </button>
+          </span>
         )}
     </div>
   )

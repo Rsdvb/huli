@@ -25,7 +25,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { hostScope, HostScopeContext, LOCAL_SCOPE, useHostScope } from '@renderer/stores/host-scope'
 import { useAction, VENDORS } from './agent-helpers'
 import { WithCode } from './agent-parts'
-import { ControlError, CopyAction, LinkButton, PathText, SetButton, Skel } from './controls'
+import { ControlError, CopyAction, LinkButton, PathText, Pill, SetButton, Skel } from './controls'
 import { closeInstall, startInstall, useInstallWindow } from './harness-install'
 import {
   SETTINGS_TILE,
@@ -35,6 +35,7 @@ import {
   SettingsDialogHeader,
   SettingsField,
 } from './settings-dialog'
+import { useEnvironmentReload } from './use-environment-reload'
 
 type SettingsT = ReturnType<typeof useTranslation<'settings'>>['t']
 
@@ -107,7 +108,7 @@ function InstallDialog({
   const hostLabel = useHostLabel(hostId)
   const { offer, error: offerError } = useOffer(harness, open)
   const [picked, setPicked] = useState<InstallRoute['id'] | null>(null)
-  const [reload, reloading, reloadError] = useAction()
+  const { reload, reloading, outcome, error: reloadError } = useEnvironmentReload()
   const node = useNodeRuntime()
   const environment = useAgentsStore((s) => s.environment)
   if (!status) return null
@@ -155,9 +156,7 @@ function InstallDialog({
                       <b className="k-row-title">
                         {routeName(t, r)}
                         {index === 0 && r.available && (
-                          <span className="ui-ss-badge" data-tone="ok">
-                            {t('harnesses.install.recommended')}
-                          </span>
+                          <Pill tone="success">{t('harnesses.install.recommended')}</Pill>
                         )}
                       </b>
                       {!r.available && !r.firstStart ? (
@@ -211,6 +210,9 @@ function InstallDialog({
             <ChooseElsewhere harness={harness} onChosen={() => onOpenChange(false)} />
           )}
           <ControlError error={reloadError} />
+          <p role="status" className="kettu-sd__hint empty:hidden">
+            {outcome === 'reloaded' ? t('agents.environment.reloaded') : null}
+          </p>
         </SettingsDialogBody>
         <SettingsDialogFooter>
           <DialogClose render={<SetButton size="md" variant="ghost" />}>
@@ -234,7 +236,7 @@ function InstallDialog({
                 size="md"
                 variant={nodeFix ? 'secondary' : 'primary'}
                 loading={reloading}
-                onClick={() => reload(() => useAgentsStore.getState().reloadEnvironment())}
+                onClick={reload}
               >
                 {/* Huli: on Windows Kite keeps the environment it started with, so it detects. */}
                 {t(

@@ -46,6 +46,8 @@ export interface RelayPort {
 
 interface Window {
   port: RelayPort
+  /** Takes the window's end off its page's cleanup: a reloaded page brings a new port. */
+  leave?: () => void
 }
 
 type Answer = { type: 'response'; result: unknown } | { type: 'error'; error: PortError }
@@ -178,6 +180,7 @@ export class HostSessions {
       port1.close()
     }
     const release = bindPagePort(webContents, 'host-sessions', dispose)
+    window.leave = release
     port1.on('close', release)
     try {
       webContents.postMessage('host-sessions:port', null, [port2 as MessagePortMain])
@@ -320,6 +323,7 @@ export class HostSessions {
 
   private detach(window: Window): void {
     if (!this.windows.delete(window)) return
+    window.leave?.()
     for (const [mainId, request] of [...this.inFlight]) {
       if (request.asker.window === window) this.inFlight.delete(mainId)
     }
@@ -789,6 +793,16 @@ export class HostSessions {
     ) {
       const id = (result as { id?: unknown } | null)?.id
       if (typeof id === 'string' && id.length > 0) this.remoteSessions.set(id, hostId)
+      return
+    }
+    if (method === 'sessions.importBatch') {
+      const results = (result as { results?: unknown } | null)?.results
+      if (Array.isArray(results)) {
+        for (const item of results) {
+          const id = (item as { session?: { id?: unknown } } | null)?.session?.id
+          if (typeof id === 'string' && id.length > 0) this.remoteSessions.set(id, hostId)
+        }
+      }
       return
     }
     if (method === 'sessions.open' || method === 'sessions.snapshot') {

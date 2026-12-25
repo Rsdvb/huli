@@ -752,6 +752,7 @@ export function callCliAgentsRpc<T = CliAgentsRpcResult>(
       fn()
     }
 
+    // eslint-disable-next-line kettu/one-way-out -- the host's MCP endpoint on this computer.
     const req = http.request(
       {
         host: '127.0.0.1',
@@ -1120,7 +1121,7 @@ export async function runAgentsCli(
   if (command.kind === 'toggle') {
     if (!deps.toggleDaemonCliAgents) {
       writeErr(
-        'kettu agents: toggling via CLI requires a running Kettu daemon; on desktop, update `cli.agents.enabled` in Kettu settings.\n',
+        'kettu agents: this can only be turned on or off in the Kettu app: "Command line" under Marketplace > Installed > Built into Kettu.\n',
       )
       return 1
     }

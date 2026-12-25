@@ -45,7 +45,8 @@ export function pendingElicitation(asked: SessionElicitation, server: string): P
 
 /** What a form's or a page's card answer sends back. */
 export function formAnswer(answer: PermissionAnswer): CreateElicitationResponse {
-  if (answer === 'cancelled' || 'answers' in answer) return { action: 'cancel' }
+  if (answer === 'cancelled' || 'answers' in answer || 'unsupported' in answer)
+    return { action: 'cancel' }
   if ('values' in answer) return { action: 'accept', content: answer.values }
   return { action: answer.optionId === 'accept' ? 'accept' : 'decline' }
 }

@@ -1,9 +1,18 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSummary } from '@shared/agent-host'
+import type { KettuRole, SessionSummary } from '@shared/agent-host'
+import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { TaskPermissionPolicy } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
@@ -19,14 +28,16 @@ import {
   materializeStepAttachment,
   readMaterializedAttachmentText,
 } from '../attachments'
+import { HostError } from '../errors'
 import { createExec } from '../git/exec'
 import { agentInboxFile, AgentInboxStore } from '../inbox/store'
 import { createWorktreeGit } from '../worktrees/git'
+import { needsYouBody, type PendingSessionRequest } from './ask-user'
+import { taskWorktreeRemoval } from './branch-worktrees'
 import { formatWorkflowCompletionReport } from './completion-report'
 import {
   ReportAbortError,
   TaskEngine,
-  type PendingSessionRequest,
   type StepSendOptions,
   type TaskEngineDeps,
   type TaskSessions,
@@ -37,6 +48,7 @@ import { optionsOfPick, pickOfOptions } from './host-agents'
 import { emptyWorkflowsFile, WorkflowLibrary } from './library'
 import { taskRecordOf, type TaskRecord } from './model'
 import type { RoleHint, WorkflowAgent } from './picks'
+import { PICK_TOOL, REPORT_TOOL, WorkflowTools } from './tools'
 import { deliveryOf } from './views'
 
 const dirs: string[] = []
@@ -261,6 +273,8 @@ async function harness(
     pullRequests?: Record<string, string[]>
     /** What each role suggests, by its reference. */
     roles?: Record<string, RoleHint>
+    /** This computer's roles, checked before a task starts. */
+    kettuRoles?: TaskEngineDeps['roles']
     /** Agent running a source session when a task starts from one. */
     sourceAgent?: TaskEngineDeps['sourceAgent']
     /** Inherited options provided for a source session and target agent. */
@@ -287,6 +301,8 @@ async function harness(
     pickOf?: TaskEngineDeps['pickOf']
     readAgentOptions?: TaskEngineDeps['readAgentOptions']
     now?: () => number
+    /** Whether someone else's text set off a session's last turn. */
+    fromOutside?: TaskEngineDeps['fromOutside']
   } = {},
 ) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-tasks-'))
@@ -350,6 +366,8 @@ async function harness(
       return (await options.merge?.(branch)) ?? { merged: true, conflicts: [], error: null }
     },
     contains: async () => false,
+    snapshot: async () => 'before',
+    changedSince: async () => [],
     ...options.git,
   }
   const deps: TaskEngineDeps = {
@@ -412,7 +430,10 @@ async function harness(
           base: request.base,
           baseOid: 'c0ffee',
         })),
-      remove: options.removeWorktree ?? (async () => {}),
+      inspect: async () => {
+        throw new Error('Not inspected')
+      },
+      remove: options.removeWorktree ?? (async () => ({ removed: true })),
     },
     titleTask: options.titleTask ?? (async () => null),
     ...(options.titleStep ? { titleStep: options.titleStep } : {}),
@@ -433,6 +454,7 @@ async function harness(
       },
     },
     resolveProject: async (value) => value,
+    ...(options.fromOutside ? { fromOutside: options.fromOutside } : {}),
     agents: () =>
       options.agents ?? [agent('claude-code', ['opus', 'sonnet']), agent('codex', ['gpt'])],
     ...(options.readAgentOptions ? { readAgentOptions: options.readAgentOptions } : {}),
@@ -470,6 +492,7 @@ async function harness(
         ? {}
         : { defaultStepAgent: () => ({ mode: 'auto' as const }) }),
     roleHint: async (ref) => options.roles?.[ref] ?? null,
+    ...(options.kettuRoles ? { roles: options.kettuRoles } : {}),
     exists: options.exists ?? (async (file) => files.has(file)),
     pullRequests: (ids) => ids.flatMap((id) => options.pullRequests?.[id] ?? []),
     log: (level, message) => {
@@ -483,7 +506,7 @@ async function harness(
   const start = async (
     workflow: string,
     values: Record<string, string> = { model: 'opus' },
-    from?: { sessionId: string },
+    from?: { sessionId: string; outside?: boolean },
     language?: string,
   ) => {
     const view = await engine.start(
@@ -622,6 +645,36 @@ describe('the task engine', () => {
     const task = await h.start('reviewed', undefined, { sessionId: 'source-session' })
 
     expect(h.store.get(task.id)?.title).toBe('Reviewed')
+  })
+
+  it("follows a model provider's new id, but not in what runs on another computer (#9003)", async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const { id } = await h.start('parallel')
+    const from = encodeProviderModelChoice('openai', 'gpt-5')
+    const to = encodeProviderModelChoice('openai-moved', 'gpt-5')
+    const pick = { agentId: 'claude-code' as const, model: from, effort: null }
+    // What the store holds is a copy, so a second engine starts from the changed record.
+    const record = structuredClone(h.store.get(id)!)
+    record.first.options.model = from
+    record.origin = { ...pick }
+    record.stepModel = { mode: 'follow', pick: { ...pick } }
+    record.autoPool = [{ agentId: 'claude-code', model: from }]
+    record.pins = { split: { ...pick }, away: { ...pick, host: 'office' } }
+    record.rounds[0]!.by = { ...pick }
+    const updatedAt = record.updatedAt
+
+    const moved = await harness({ workflows: { parallel: PARALLEL }, stored: [record] })
+    await moved.engine.moveProvider('openai', 'openai-moved')
+    await settle()
+    const stored = moved.store.get(id)!
+    expect(stored.first.options.model).toBe(to)
+    expect(stored.origin?.model).toBe(to)
+    expect(stored.stepModel).toEqual({ mode: 'follow', pick: { ...pick, model: to } })
+    expect(stored.autoPool).toEqual([{ agentId: 'claude-code', model: to }])
+    expect(stored.pins.split?.model).toBe(to)
+    expect(stored.pins.away?.model).toBe(from)
+    expect(stored.rounds[0]?.by?.model).toBe(to)
+    expect(stored.updatedAt).toBe(updatedAt)
   })
 
   it('refuses a report that is not complete, and says what is missing', async () => {
@@ -937,6 +990,86 @@ describe('the task engine', () => {
     expect(h.sent.at(-1)!.text).toContain('Please finish')
   })
 
+  it('waits with the error of a failed turn, without a reminder or using it up', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const session = h.sessionOf(task.id, 'split')
+    const round = () => h.engine.get(task.id).rounds[0]!
+    const error = 'exceeded retry limit, last status: 429 Too Many Requests'
+    const before = h.sent.length
+    h.engine.turnEnded(session, { byUser: false, error })
+    await h.settle()
+    expect(h.sent).toHaveLength(before)
+    expect(round()).toMatchObject({ state: 'stuck', stuck: { reason: 'no_report', detail: error } })
+
+    // Once it carries on, a turn that does end without a report still gets its one reminder.
+    await h.engine.retry(task.id, 'split', 'Go on')
+    const retried = h.sent.length
+    h.engine.turnEnded(session, { byUser: false })
+    await h.settle()
+    expect(h.sent).toHaveLength(retried + 1)
+    expect(round().state).toBe('working')
+
+    // The same while it owes its picks.
+    await h.engine.report(session, done)
+    expect(round().state).toBe('picking')
+    const picking = h.sent.length
+    h.engine.turnEnded(session, { byUser: false, error })
+    await h.settle()
+    expect(h.sent).toHaveLength(picking)
+    expect(round()).toMatchObject({ state: 'stuck', stuck: { reason: 'no_pick', detail: error } })
+  })
+
+  it('stops a step whose session is closing with that reason (#9258)', async () => {
+    let refusal = new HostError('busy', 'The session is starting', { status: 'starting' })
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      send: async () => {
+        throw refusal
+      },
+    })
+    const task = await h.start('parallel')
+    const round = () => h.engine.get(task.id).rounds[0]!
+    // Busy for another reason, it goes on once that has passed.
+    await h.engine.note(task.id, 'A note')
+    await h.settle()
+    expect(round().state).toBe('working')
+
+    refusal = new HostError('busy', 'The session is being closed', { reason: 'closing' })
+    h.engine.turnEnded(h.sessionOf(task.id, 'split'), { byUser: false })
+    await h.settle()
+    expect(round()).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'start_failed', detail: 'The session is being closed' },
+    })
+  })
+
+  it('takes a whole structured report from a failed turn, and else waits with its error', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const error = 'stream disconnected'
+    const failed = await h.start('parallel')
+    const before = h.sent.length
+    h.engine.turnEnded(h.sessionOf(failed.id, 'split'), {
+      byUser: false,
+      structuredReport: true,
+      output: 'Still working on it.',
+      error,
+    })
+    await h.settle()
+    expect(h.sent).toHaveLength(before)
+    expect(h.engine.get(failed.id).rounds[0]!.stuck).toEqual({ reason: 'no_report', detail: error })
+
+    const finished = await h.start('parallel')
+    h.engine.turnEnded(h.sessionOf(finished.id, 'split'), {
+      byUser: false,
+      structuredReport: true,
+      output: '```kettu-step-report\n{"outcome":"Done","note":"Split"}\n```',
+      error,
+    })
+    await h.settle()
+    expect(h.engine.get(finished.id).rounds[0]!.outcome).toBe('Done')
+  })
+
   it('holds a step a used-up plan limit stopped, without a reminder, until its session goes on', async () => {
     const h = await harness({ workflows: { parallel: PARALLEL } })
     const task = await h.start('parallel')
@@ -959,6 +1092,43 @@ describe('the task engine', () => {
     expect(h.engine.get(task.id).needs).toEqual([
       { kind: 'blocked', stepId: 'split', reason: { ...held, resetsAt: 9_000 } },
     ])
+    h.engine.turnLimit(session, {
+      continuesAt: null,
+      continuePaused: { reason: 'cold_cache', contextTokens: 342_000 },
+      limitResetsAt: 12_000,
+    })
+    await h.settle()
+    expect(h.engine.get(task.id).needs).toEqual([
+      {
+        kind: 'blocked',
+        stepId: 'split',
+        reason: {
+          ...held,
+          resetsAt: null,
+          continuePaused: { reason: 'cold_cache', contextTokens: 342_000 },
+          limitResetsAt: 12_000,
+        },
+      },
+    ])
+
+    // Persisted cold-cache blocked metadata survives a host restart through `isBlocked`.
+    const restartedCold = await harness({
+      workflows: { parallel: PARALLEL },
+      stored: [...h.store.values()],
+    })
+    expect(restartedCold.engine.get(task.id).needs).toEqual([
+      {
+        kind: 'blocked',
+        stepId: 'split',
+        reason: {
+          ...held,
+          resetsAt: null,
+          continuePaused: { reason: 'cold_cache', contextTokens: 342_000 },
+          limitResetsAt: 12_000,
+        },
+      },
+    ])
+
     h.engine.turnLimit(session, { continuesAt: null })
     await h.settle()
     expect(h.engine.get(task.id).needs).toEqual([
@@ -2734,6 +2904,7 @@ steps:
     )
     expect(createCall).toBeDefined()
     expect(createCall!.params.permissionMode).toBe('auto')
+    expect(createCall!.params.from).toBeUndefined()
     expect(createCall!.params.options).toMatchObject({ mode: 'agent' })
 
     // 3. Updating task permission via engine.update() applies to upcoming steps.
@@ -2757,6 +2928,31 @@ steps:
     await h.settle()
     const verifyStart = h.created.find((c) => c.task.stepId === 'verify')
     expect(verifyStart?.permission).toEqual({ source: 'explicit', level: 'accept-edits' })
+
+    // 4. What a step on another computer is sent says so when the task came from outside.
+    remoteCalls.length = 0
+    const outside = await h.engine.start(
+      {
+        projectPath: '/repo',
+        workflowId: wfId,
+        text: 'Ship cross-host work',
+        pace: 'balanced',
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+      },
+      { sessionId: 'chat', outside: true },
+    )
+    await h.settle()
+    await h.engine.report(h.sessionOf(outside.id, 'design'), {
+      outcome: 'Done',
+      note: 'Design ready',
+      artifactId: null,
+    })
+    await h.settle()
+    const outsideCreate = remoteCalls.find((call) => call.kind === 'create_session')
+    expect(outsideCreate).toMatchObject({
+      params: { from: { sessionId: 'chat', hostId: 'host-local', outside: true } },
+    })
   })
 })
 
@@ -5021,14 +5217,12 @@ steps:
       note: 'a done',
       artifactId: null,
     })
-    expect(reportEnd.accepted).toBe(true)
+    // The agent hears which file conflicts and where; its step stays open meanwhile.
+    expect(reportEnd).toMatchObject({ accepted: false, next: { kind: 'retry' } })
+    const refusal = reportEnd.checks.find((c) => c.check === 'merged')?.detail
+    expect(refusal).toContain('repo-a/index.ts')
+    expect(refusal).toContain(mainContainer)
     expect(h.engine.get(task.id).status).toBe('running')
-    expect(h.engine.get(task.id).needs).toContainEqual({
-      kind: 'end_merge',
-      stepId: 'a',
-      conflicts: ['repo-a/index.ts'],
-      error: null,
-    })
 
     // 解决 repo-a 冲突并提交后点 Retry，跳过已合入的 repo-a 并继续合并 repo-b 直至任务完成。
     conflictOnA = false
@@ -5105,7 +5299,7 @@ steps:
 
     const task = await h.start('parallel', { model: 'opus' })
     const waitForState = async (stepId: string, expected: string): Promise<void> => {
-      const deadline = Date.now() + 8_000
+      const deadline = Date.now() + 10_000
       while (Date.now() < deadline) {
         const round = h.engine.get(task.id).rounds.findLast((r) => r.stepId === stepId)
         if (round?.state === expected) return
@@ -7052,7 +7246,7 @@ steps:
 `
 
   function makeGitRepoFixture(prefix: string) {
-    const fixture = mkdtempSync(path.join(os.tmpdir(), prefix))
+    const fixture = realpathSync(mkdtempSync(path.join(os.tmpdir(), prefix)))
     dirs.push(fixture)
     const repo = path.join(fixture, 'repo')
     mkdirSync(repo)
@@ -7096,18 +7290,15 @@ steps:
         baseOid: runGit(dir, 'rev-parse', 'HEAD'),
       }
     }
-    const removeWorktree: NonNullable<TaskEngineDeps['worktrees']>['remove'] = async (
-      _projectPath,
-      wt,
-    ) => {
-      expect(runGit(wt.path, 'status', '--porcelain')).toBe('')
-      runGit(repo, 'worktree', 'remove', wt.path)
-    }
+    const { remove: removeWorktree } = taskWorktreeRemoval(
+      createWorktreeGit({ exec, platform: process.platform as Platform, homeDir: fixture }),
+      { worktreeUsers: () => [], usersBesideTask: () => [], closeUsers: async () => {} },
+    )
 
     return { fixture, repo, runGit, commitFile, realGit, createWorktree, removeWorktree }
   }
 
-  async function waitFor(check: () => boolean, timeoutMs = 5_000): Promise<void> {
+  async function waitFor(check: () => boolean, timeoutMs = 10_000): Promise<void> {
     const start = Date.now()
     while (!check()) {
       if (Date.now() - start > timeoutMs) throw new Error('Timed out waiting for condition')
@@ -7135,6 +7326,7 @@ steps:
           releaseRemoval()
           await removalGate
         }
+        return { removed: true }
       },
     })
 
@@ -7733,6 +7925,89 @@ steps:
     expect(h.engine.get(task.id).status).toBe('done')
     h.engine.close()
   })
+
+  async function endConflict(prefix: string) {
+    const gitFixture = makeGitRepoFixture(prefix)
+    const h = await harness({
+      projectPath: gitFixture.repo,
+      workflows: { wide: WIDE },
+      useRealDefault: true,
+      git: gitFixture.realGit,
+      createWorktree: gitFixture.createWorktree,
+      removeWorktree: gitFixture.removeWorktree,
+      exists: async (file) => existsSync(file),
+    })
+    const task = await h.start('wide')
+    const working = (stepId: string) =>
+      h.engine.get(task.id).rounds.some((r) => r.stepId === stepId && r.state === 'working')
+    await waitFor(() => working('split'))
+    const done = { outcome: 'Done', note: 'done', artifactId: null }
+    await h.engine.report(h.sessionOf(task.id, 'split'), done)
+    await waitFor(() => working('a') && working('b'))
+    const folder = h.created.find((entry) => entry.task.stepId === 'split')!.worktree!.path
+    const wtA = h.created.find((entry) => entry.task.stepId === 'a')!.worktree!
+    gitFixture.commitFile(folder, 'shared.txt', 'from the task\n', 'task shared')
+    gitFixture.commitFile(wtA.path, 'shared.txt', 'from branch A\n', 'branch a shared')
+    const stateOf = (stepId: string) =>
+      h.engine.get(task.id).rounds.findLast((r) => r.stepId === stepId)!.state
+    const resolve = () => {
+      writeFileSync(path.join(folder, 'shared.txt'), 'resolved\n')
+      gitFixture.runGit(folder, 'add', 'shared.txt')
+      gitFixture.runGit(folder, '-c', 'commit.gpgsign=false', 'commit', '-q', '--no-edit')
+    }
+    const report = (stepId: string) => h.engine.report(h.sessionOf(task.id, stepId), done)
+    return { h, task, folder, stateOf, resolve, report }
+  }
+
+  it('#9837: an end that conflicts keeps every step open until its agent has merged', async () => {
+    const { h, task, folder, stateOf, resolve, report } = await endConflict('kettu-wf-end-agent-')
+
+    for (let i = 0; i < 2; i++) {
+      const refused = await report('a')
+      expect(refused).toMatchObject({ accepted: false, next: { kind: 'retry' } })
+      const detail = refused.checks.find((c) => c.check === 'merged')!.detail!
+      expect(detail).toContain('shared.txt')
+      expect(detail).toContain(folder)
+      expect(h.engine.get(task.id)).toMatchObject({ status: 'running', end: null, needs: [] })
+      expect(stateOf('a')).toBe('working')
+      expect(stateOf('b')).toBe('working')
+    }
+
+    // Another step that would end the task meanwhile is told to leave the merge alone.
+    const other = await report('b')
+    expect(other.accepted).toBe(false)
+    expect(other.checks.find((c) => c.check === 'merged')!.detail).toContain('Leave that merge')
+    expect(stateOf('b')).toBe('working')
+
+    resolve()
+    const accepted = await report('a')
+    expect(accepted).toMatchObject({ accepted: true, next: { kind: 'end', end: 'done' } })
+    expect(h.engine.get(task.id).status).toBe('done')
+    expect(stateOf('a')).toBe('done')
+    expect(stateOf('b')).toBe('stopped')
+    expect(h.store.get(task.id)!.arrows['a/Done']).toBe(1)
+    expect(readFileSync(path.join(folder, 'shared.txt'), 'utf8')).toBe('resolved\n')
+    h.engine.close()
+  }, 30_000)
+
+  it('#9837: the user resolves an end conflict its agent gave up on', async () => {
+    const { h, task, stateOf, resolve, report } = await endConflict('kettu-wf-end-user-')
+    await report('a')
+    const sid = h.sessionOf(task.id, 'a')
+    for (let i = 0; i < 2; i++) {
+      h.engine.turnEnded(sid, { byUser: false })
+      await h.settle()
+    }
+    await waitFor(() => stateOf('a') === 'stuck')
+    expect(h.engine.get(task.id).needs).toEqual([
+      { kind: 'end_merge', stepId: 'a', conflicts: ['shared.txt'], error: null },
+    ])
+    resolve()
+    const ended = await h.engine.retry(task.id, 'a', null)
+    expect(ended.status).toBe('done')
+    expect(stateOf('a')).toBe('done')
+    h.engine.close()
+  }, 30_000)
 
   it('#7543: keeps conflicting lane open and queued across git merge --abort until actually merged', async () => {
     const gitFixture = makeGitRepoFixture('kettu-wf-conflict-abort-')
@@ -8451,8 +8726,9 @@ steps:
     const removed: { branch: string; mode: string }[] = []
     const h = await harness({
       workflows: { parallel: PARALLEL },
-      removeWorktree: async (_project, wt, mode) => {
-        removed.push({ branch: wt.branch, mode })
+      removeWorktree: async ({ record }, mode) => {
+        removed.push({ branch: record.branch, mode })
+        return { removed: true }
       },
     })
     const task = await h.start('parallel')
@@ -8936,8 +9212,9 @@ steps:
           baseOid: 'c0ffee',
         }
       },
-      removeWorktree: async (_project, wt, mode) => {
-        removed.push({ branch: wt.branch, mode })
+      removeWorktree: async ({ record }, mode) => {
+        removed.push({ branch: record.branch, mode })
+        return { removed: true }
       },
     })
 
@@ -9221,6 +9498,28 @@ steps:
     h.engine.close()
   })
 
+  it('tells where commits are kept also when a part of the worktree stays (#10532)', async () => {
+    const kept = [{ repo: '/repo/web', path: '/wt/web', why: 'uncommitted' as const, count: 1 }]
+    const saved = [{ repo: '/repo/api', ref: 'refs/kettu/removed/1', count: 1, until: 1 }]
+    const h = await harness({
+      workflows: { ship: SHIP },
+      removeWorktree: async () => ({ removed: false, kept, saved }),
+    })
+    const task = await h.start('ship')
+    await h.engine.cancel(task.id)
+    await h.settle()
+    const shown = {
+      exists: true,
+      branchExists: true,
+      head: null,
+      uncommitted: 1,
+      unpushed: 0,
+      merged: false,
+    }
+    expect(await h.engine.removeWorktree(task.id, 'main', shown)).toMatchObject({ kept, saved })
+    h.engine.close()
+  })
+
   it('#6887: cleans up worktrees on start failure/close and on cancel of parallel lanes', async () => {
     const removedOnStartFail: { branch: string; mode: string }[] = []
     const hFail = await harness({
@@ -9228,8 +9527,9 @@ steps:
       titleTask: async () => {
         throw new Error('title generator failed')
       },
-      removeWorktree: async (_project, wt, mode) => {
-        removedOnStartFail.push({ branch: wt.branch, mode })
+      removeWorktree: async ({ record }, mode) => {
+        removedOnStartFail.push({ branch: record.branch, mode })
+        return { removed: true }
       },
     })
     await expect(
@@ -9269,8 +9569,9 @@ steps:
           baseOid: 'c0ffee',
         }
       },
-      removeWorktree: async (_project, wt, mode) => {
-        removedOnClose.push({ branch: wt.branch, mode })
+      removeWorktree: async ({ record }, mode) => {
+        removedOnClose.push({ branch: record.branch, mode })
+        return { removed: true }
       },
     })
     const startPromise = hClose.start('ship')
@@ -9285,8 +9586,9 @@ steps:
     const removedOnCancel: { branch: string; mode: string }[] = []
     const hCancel = await harness({
       workflows: { parallel: PARALLEL },
-      removeWorktree: async (_project, wt, mode) => {
-        removedOnCancel.push({ branch: wt.branch, mode })
+      removeWorktree: async ({ record }, mode) => {
+        removedOnCancel.push({ branch: record.branch, mode })
+        return { removed: true }
       },
     })
     const task = await hCancel.start('parallel')
@@ -9321,6 +9623,8 @@ steps:
     const ac = new AbortController()
     const git = createTaskGit(async (_file, args, options) => {
       calls.push({ args, signal: options.signal })
+      // Git knows who commits.
+      if (args[0] === 'var') return { code: 0, stdout: '', stderr: '', failure: null, message: '' }
       if (args[0] === 'merge') {
         ac.abort()
         return {
@@ -9343,14 +9647,14 @@ steps:
     const mergeRes = await git.merge('/wt/task', 'kettu/task-a', 'Merge a', { signal: ac.signal })
     expect(mergeRes.merged).toBe(false)
     expect(mergeRes.conflicts).toEqual([])
-    expect(calls).toHaveLength(1)
-    expect(calls[0]!.signal).toBe(ac.signal)
+    expect(calls.map(({ args }) => args[0])).toEqual(['var', 'var', 'merge'])
+    expect(calls.every(({ signal }) => signal === ac.signal)).toBe(true)
 
     const ac2 = new AbortController()
     await expect(git.uncommitted('/wt/task', { signal: ac2.signal })).rejects.toThrow(
       '.git/index.lock',
     )
-    expect(calls[1]!.signal).toBe(ac2.signal)
+    expect(calls[3]!.signal).toBe(ac2.signal)
   })
 
   it('#7595: sticks remote round and releases concurrency slot when reminder send_session fails or throws', async () => {
@@ -9660,6 +9964,46 @@ steps:
       expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('working')
       h.engine.close()
     }
+
+    // 5. A computer that takes no such messages -> stuck(start_failed) with its reason, both for a
+    // reminder and for a step that goes on in its session.
+    {
+      const message = 'Update Kettu on mac-mini to 0.1.43 or later, then try again.'
+      const { h, createdIds, setInspect } = await makeRemoteHarness({
+        onSend: async () => ({ ok: false, code: 'failed', message }),
+      })
+      const ended = (sessionId: string, endedAt: number) =>
+        h.engine.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'host-mini',
+          summary: {
+            id: sessionId,
+            status: 'ready',
+            permissionCount: 0,
+            projectPath: '/remote/repo',
+            lastTurn: { reason: 'completed', endedAt },
+          } as unknown as SessionSummary,
+        })
+      const task = await h.start('remoteFlow')
+      await h.settle()
+      ended('remote-s-1', 1_000)
+      await h.settle()
+      const refused = { state: 'stuck', stuck: { reason: 'start_failed', detail: message } }
+      expect(h.engine.get(task.id).rounds.at(-1)).toMatchObject(refused)
+
+      const { id } = await h.start('remoteFlow')
+      await h.settle()
+      expect(createdIds).toHaveLength(2)
+      setInspect('```kettu-step-report\n{"outcome":"Done","note":"Completed"}\n```', 2_000)
+      ended('remote-s-2', 2_000)
+      await h.settle()
+      expect(h.engine.get(id).status).toBe('done')
+      await h.engine.retriggerStep(id, { stepId: 'remote-build' })
+      await h.settle()
+      expect(h.engine.get(id).rounds.at(-1)).toMatchObject(refused)
+      expect(createdIds).toHaveLength(2)
+      h.engine.close()
+    }
   })
 
   it('#7595: converges remote round to stuck and releases slot on send failure across retry, breaker, reopen, clearAsking, ignorePlanLimits, and note', async () => {
@@ -9696,6 +10040,7 @@ steps:
         now?: () => number
         stored?: TaskRecord[]
         inspectReply?: string
+        inspectError?: string
       } = {},
     ) => {
       const h = await harness({
@@ -9770,7 +10115,9 @@ steps:
                     status: 'ready',
                     permissionCount: 0,
                     projectPath: '/remote/repo',
-                    lastTurn: { reason: 'completed', endedAt: 2_000 },
+                    lastTurn: extra.inspectError
+                      ? { reason: 'failed', endedAt: 2_000, error: extra.inspectError }
+                      : { reason: 'completed', endedAt: 2_000 },
                   },
                   lastReply:
                     extra.inspectReply ??
@@ -9786,6 +10133,38 @@ steps:
         },
       })
       return h
+    }
+
+    // 0. A remote turn that failed waits with its error, and no reminder is sent.
+    {
+      const sends: string[] = []
+      const h = await makeHarnessWithRemote(
+        async (call) => {
+          sends.push(call.sessionId)
+          return { ok: true, data: null }
+        },
+        { inspectReply: 'No report block here', inspectError: '429 Too Many Requests' },
+      )
+      const remoteTask = await h.start('remoteFlow')
+      await h.settle()
+      h.engine.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-mini',
+        summary: {
+          id: 'remote-s-1',
+          status: 'ready',
+          permissionCount: 0,
+          projectPath: '/remote/repo',
+          lastTurn: { reason: 'failed', endedAt: 2_000, error: '429 Too Many Requests' },
+        } as unknown as SessionSummary,
+      })
+      await h.settle()
+      expect(h.engine.get(remoteTask.id).rounds[0]!.stuck).toEqual({
+        reason: 'no_report',
+        detail: '429 Too Many Requests',
+      })
+      expect(sends).toEqual([])
+      h.engine.close()
     }
 
     // 1. retry() on stuck(no_report) remote round when send_session returns conflict.
@@ -9873,6 +10252,63 @@ steps:
       const nextLocal = await h.start('localFlow')
       await h.settle()
       expect(h.engine.get(nextLocal.id).rounds[0]!.state).toBe('working')
+      h.engine.close()
+    }
+
+    // 2b. A failed turn that also asks keeps its error; the note on a paused question answers it.
+    {
+      let nowMs = 1_000_000
+      const sends: string[] = []
+      const extra: { now: () => number; inspectReply: string; inspectError?: string } = {
+        now: () => nowMs,
+        inspectReply: '```kettu-step-report\n{"waiting_for_user":"May I publish 1.2?"}\n```',
+        inspectError: '429 Too Many Requests',
+      }
+      const h = await makeHarnessWithRemote(async (call) => {
+        sends.push(call.text)
+        return { ok: true, data: null }
+      }, extra)
+      const { id } = await h.engine.start({
+        projectPath: '/repo',
+        workflowId: h.workflowIds.remoteFlow!,
+        text: 'Breaker test',
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+        maxDurationMinutes: 10,
+      })
+      await h.settle()
+      const turnEnds = async (endedAt: number) => {
+        h.engine.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'host-mini',
+          summary: {
+            id: 'remote-s-1',
+            status: 'ready',
+            permissionCount: 0,
+            projectPath: '/remote/repo',
+            lastTurn: { reason: 'completed', endedAt },
+          } as unknown as SessionSummary,
+        })
+        await h.settle()
+      }
+      await turnEnds(1_500)
+      expect(h.engine.get(id).rounds[0]!.stuck?.detail).toBe('429 Too Many Requests')
+
+      delete extra.inspectError
+      await h.engine.retry(id, 'remote-build', null)
+      await turnEnds(2_000)
+      expect(h.engine.get(id).rounds[0]!.question).toBe('May I publish 1.2?')
+      nowMs += 10 * 60_000
+      h.engine.checkCircuitBreakers()
+      await h.settle()
+      sends.length = 0
+      await h.engine.extendCircuitBreaker(id, { note: 'Yes, publish it.' })
+      await h.settle()
+      expect(sends).toEqual([expect.stringContaining('Yes, publish it.')])
+      expect(h.engine.get(id).rounds[0]!.question).toBeUndefined()
+      extra.inspectReply = '```kettu-step-report\n{"outcome":"Done","note":"Finished"}\n```'
+      await turnEnds(3_000)
+      expect(h.engine.get(id).status).toBe('done')
       h.engine.close()
     }
 
@@ -10780,5 +11216,1713 @@ steps:
     expect(sentRemote!.text).not.toContain(attachmentStore.sentFolder)
     hRemote.engine.close()
     await attachmentStore.flush()
+  })
+
+  it('#7709: narrows step permission caps without widening, forwards allowed_paths to prompts/sessions, and enriches termination receipts', async () => {
+    const SCOPED_FLOW = `format: 2
+name: Scoped Audit Flow
+steps:
+  - id: audit
+    name: Audit
+    prompt: Audit the codebase read-only.
+    next: docs
+    options:
+      role: security-reviewer
+      permission: read-only
+  - id: docs
+    name: Docs
+    prompt: Update docs only.
+    next: done
+    options:
+      role: tech-writer
+      permission: auto
+      allowed_paths:
+        - docs/guide.md
+        - README.md
+`
+    const h = await harness({ workflows: { scoped: SCOPED_FLOW } })
+
+    // 1. Task started under full-access narrows step 1 (`audit`) to read-only (`ask` + `readOnly: true`)
+    //    and narrows step 2 (`docs`) to `auto` while forwarding `allowedPaths` and `## Scope constraints`.
+    const fullTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.scoped!,
+      text: 'Audit and document auth changes',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'full-access',
+    })
+    await vi.waitFor(() => {
+      expect(h.created).toHaveLength(1)
+    })
+    expect(h.created[0]).toMatchObject({
+      task: { taskId: fullTask.id, stepId: 'audit' },
+      permission: { source: 'explicit', level: 'ask', readOnly: true },
+    })
+    expect(h.created[0]!.prompt).toContain('## Scope constraints')
+    expect(h.created[0]!.prompt).toContain('read-only')
+
+    // Complete step 1 so step 2 starts with narrowed 'auto' permission and allowed_paths.
+    const auditSess1 = h.sessionOf(fullTask.id, 'audit')
+    const rep1 = await h.engine.report(auditSess1, {
+      outcome: 'Done',
+      note: 'Audit ok',
+      artifactId: null,
+    })
+    expect(rep1.accepted).toBe(true)
+    if (rep1.next?.kind === 'pick') {
+      const picked1 = await h.engine.pick(auditSess1, [
+        { step: 'docs', agent: 'claude-code', model: 'opus', effort: null, reason: 'docs' },
+      ])
+      expect(picked1.accepted).toBe(true)
+    }
+    await h.settle()
+    await vi.waitFor(() => {
+      expect(h.created).toHaveLength(2)
+    })
+    expect(h.created[1]).toMatchObject({
+      task: { taskId: fullTask.id, stepId: 'docs' },
+      permission: { source: 'explicit', level: 'auto' },
+      allowedPaths: ['docs/guide.md', 'README.md'],
+    })
+    expect(h.created[1]!.prompt).toContain('## Scope constraints')
+    expect(h.created[1]!.prompt).toContain('docs/guide.md')
+    expect(h.created[1]!.prompt).toContain('README.md')
+
+    // Cancel task mid-step and verify termination receipt surfaces task permission, per-step metadata, and inspection hints.
+    await h.engine.cancel(fullTask.id)
+    const cancelledView = h.engine.get(fullTask.id)
+    expect(cancelledView.status).toBe('cancelled')
+    const receipt = formatWorkflowCompletionReport(cancelledView, [])
+    expect(receipt).toContain('Task permission: full-access (explicit).')
+    expect(receipt).toContain('Workflow steps:')
+    expect(receipt).toContain(
+      'Audit (audit: state=done, permission=read-only, role=security-reviewer',
+    )
+    expect(receipt).toContain('Docs (docs: state=')
+    expect(receipt).toContain('permission=auto, role=tech-writer')
+    expect(receipt).toContain('allowed_paths=docs/guide.md, README.md')
+    expect(receipt).toContain(`get_task(task_id: "${fullTask.id}")`)
+    expect(receipt).toContain('list_tasks()')
+
+    // 2. Task started under stricter 'ask' permission is NEVER widened by step 2's `permission: auto`.
+    const askTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.scoped!,
+      text: 'Strict ask run',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'ask',
+    })
+    await vi.waitFor(() => {
+      expect(h.created).toHaveLength(3)
+    })
+    expect(h.created[2]!.permission).toEqual({ source: 'explicit', level: 'ask', readOnly: true })
+    const auditSess2 = h.sessionOf(askTask.id, 'audit')
+    const rep2 = await h.engine.report(auditSess2, {
+      outcome: 'Done',
+      note: 'Audit ok',
+      artifactId: null,
+    })
+    expect(rep2.accepted).toBe(true)
+    if (rep2.next?.kind === 'pick') {
+      const picked2 = await h.engine.pick(auditSess2, [
+        { step: 'docs', agent: 'claude-code', model: 'opus', effort: null, reason: 'docs' },
+      ])
+      expect(picked2.accepted).toBe(true)
+    }
+    await h.settle()
+    await vi.waitFor(() => {
+      expect(h.created).toHaveLength(4)
+    })
+    expect(h.created[3]).toMatchObject({
+      task: { taskId: askTask.id, stepId: 'docs' },
+      permission: { source: 'explicit', level: 'ask' },
+      allowedPaths: ['docs/guide.md', 'README.md'],
+    })
+
+    h.engine.close()
+  })
+
+  it('#8064: forwards allowedPaths on paired-host step create_session and omits when unset', async () => {
+    const remoteCalls: HostBridgeCall[] = []
+    let createSeq = 0
+    const REMOTE_SCOPED_FLOW = `format: 2
+name: Paired Scoped Paths Flow
+steps:
+  - id: docs
+    name: Docs
+    prompt: Update docs on paired host.
+    next: verify
+    options:
+      host: mac-mini
+      permission: auto
+      allowed_paths:
+        - docs/guide.md
+        - README.md
+  - id: verify
+    name: Verify
+    prompt: Verify changes on paired host.
+    next: done
+    options:
+      host: mac-mini
+      permission: auto
+`
+
+    const h = await harness({
+      workflows: { remoteScoped: REMOTE_SCOPED_FLOW },
+      agents: [agent('claude-code', ['opus'])],
+      remote: {
+        selfHostId: () => 'host-local',
+        selfHostName: () => 'Local',
+        call: async (call) => {
+          remoteCalls.push(call)
+          if (call.kind === 'list_targets') {
+            return {
+              ok: true,
+              data: [
+                {
+                  hostId: 'host-mini',
+                  name: 'mac-mini',
+                  platform: 'darwin',
+                  online: true,
+                  self: false,
+                  projects: [{ path: '/remote/repo', name: 'repo' }],
+                  agents: [
+                    {
+                      id: 'opencode',
+                      name: 'OpenCode',
+                      harnessId: 'opencode',
+                      harnessName: 'OpenCode',
+                      ready: true,
+                      status: 'ready',
+                      mcp: true,
+                    },
+                  ],
+                  load: null,
+                },
+              ],
+            }
+          }
+          if (call.kind === 'list_agents') {
+            return {
+              ok: true,
+              data: {
+                agents: [
+                  {
+                    id: 'opencode',
+                    name: 'OpenCode',
+                    harnessId: 'opencode',
+                    harnessName: 'OpenCode',
+                    status: 'ready',
+                    offersFullAccess: true,
+                    models: [],
+                    efforts: null,
+                  },
+                ],
+                roles: [],
+              },
+            }
+          }
+          if (call.kind === 'create_session') {
+            const id = `remote-scoped-${++createSeq}`
+            return {
+              ok: true,
+              data: { id, status: 'running', projectPath: '/remote/repo' },
+            }
+          }
+          if (call.kind === 'inspect_session') {
+            return {
+              ok: true,
+              data: {
+                summary: {
+                  id: call.sessionId,
+                  status: 'idle',
+                  permissionCount: 0,
+                  projectPath: '/remote/repo',
+                  lastTurn: { endedAt: 2_000 },
+                },
+                lastReply: '```kettu-step-report\n{"outcome":"Done","note":"Remote ok"}\n```',
+                mode: null,
+                choices: { model: null, effort: null },
+                held: false,
+              },
+            }
+          }
+          return { ok: true, data: {} }
+        },
+      },
+    })
+
+    await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.remoteScoped!,
+      text: 'Update paired docs',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'full-access',
+    })
+    await vi.waitFor(() => {
+      expect(remoteCalls.filter((call) => call.kind === 'create_session')).toHaveLength(1)
+    })
+
+    const createCalls1 = remoteCalls.filter(
+      (call): call is Extract<HostBridgeCall, { kind: 'create_session' }> =>
+        call.kind === 'create_session',
+    )
+    expect(createCalls1[0]!.params.permissionMode).toBe('auto')
+    expect(createCalls1[0]!.params.allowedPaths).toEqual(['docs/guide.md', 'README.md'])
+
+    // Complete step 1 on the paired host so step 2 (without allowed_paths) launches next.
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: {
+        id: 'remote-scoped-1',
+        status: 'idle',
+        permissionCount: 0,
+        projectPath: '/remote/repo',
+        lastTurn: { endedAt: 2_000 },
+      } as unknown as SessionSummary,
+    })
+    await vi.waitFor(() => {
+      expect(remoteCalls.filter((call) => call.kind === 'create_session')).toHaveLength(2)
+    })
+
+    const createCalls2 = remoteCalls.filter(
+      (call): call is Extract<HostBridgeCall, { kind: 'create_session' }> =>
+        call.kind === 'create_session',
+    )
+    expect(createCalls2[1]!.params.permissionMode).toBe('auto')
+    expect(createCalls2[1]!.params.allowedPaths).toBeUndefined()
+    expect('allowedPaths' in createCalls2[1]!.params).toBe(false)
+
+    h.engine.close()
+  })
+
+  it('#7382: reports distinct wait reasons for blocked steps and circuit breakers vs plain join waits', async () => {
+    const LINEAR = `format: 2
+name: Blocked Next Flow
+steps:
+  - id: first
+    name: First
+    prompt: Do first step.
+    next: second
+  - id: second
+    name: Second
+    prompt: Do second step.
+    next: done
+`
+    const BREAKER = `format: 2
+name: Breaker Flow
+limits:
+  max_rounds: 1
+steps:
+  - id: first
+    name: First
+    prompt: Do first step.
+    next: second
+  - id: second
+    name: Second
+    prompt: Do second step.
+    next: done
+`
+    const h = await harness({
+      workflows: { linear: LINEAR, breaker: BREAKER },
+      agents: [
+        agent('claude-code', ['opus', 'sonnet']),
+        agent('codex', ['gpt'], { disabled: true }),
+      ],
+    })
+    const tools = new WorkflowTools({
+      library: h.library,
+      marketplace: { publicWorkflows: async () => ({ items: [], status: 'available' }) },
+      suggestions: {
+        suggest: async () => {
+          throw new Error('unused')
+        },
+        draft: async () => {
+          throw new Error('unused')
+        },
+        keep: async () => {
+          throw new Error('unused')
+        },
+        revoke: async () => {
+          throw new Error('unused')
+        },
+        revokeSession: async () => [],
+      },
+      report: (sessionId, input, options) => h.engine.report(sessionId, input, options),
+      pick: (sessionId, picks) => h.engine.pick(sessionId, picks),
+      isStep: (sessionId) => h.engine.isActiveStepSession(sessionId),
+      agentOf: () => 'claude-code',
+    })
+    const toolText = (res: Awaited<ReturnType<WorkflowTools['call']>>) =>
+      res.content
+        .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+        .map((b) => b.text)
+        .join('\n')
+
+    // 1. Pinned disabled agent on next step: report_step returns next.kind === 'wait' with reason & needsUser: true.
+    const blockedTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.linear!,
+      text: 'Test blocked next step',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        second: { agentId: 'codex', model: 'gpt', effort: null },
+      },
+    })
+    await h.settle()
+    const blockedSess = h.sessionOf(blockedTask.id, 'first')
+    const blockedRes = await tools.call({ sessionId: blockedSess, project: '/repo' }, REPORT_TOOL, {
+      outcome: 'Done',
+      note: 'first done',
+    })
+    expect(blockedRes.isError).toBeUndefined()
+    expect(blockedRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'wait',
+        steps: ['second'],
+        reason: 'agent codex is disabled',
+        needsUser: true,
+      },
+    })
+    expect(toolText(blockedRes)).toContain('Next step second has not started yet and is waiting')
+    expect(toolText(blockedRes)).toContain('agent codex is disabled')
+    expect(toolText(blockedRes)).toContain('User intervention is required')
+
+    // 2. Circuit breaker tripped on max_rounds: report_step returns next.kind === 'wait' explaining breaker pause.
+    const breakerTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.breaker!,
+      text: 'Test circuit breaker wait',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        second: { agentId: 'claude-code', model: 'sonnet', effort: null },
+      },
+    })
+    await h.settle()
+    const breakerSess = h.sessionOf(breakerTask.id, 'first')
+    const breakerRes = await tools.call({ sessionId: breakerSess, project: '/repo' }, REPORT_TOOL, {
+      outcome: 'Done',
+      note: 'first done',
+    })
+    expect(breakerRes.isError).toBeUndefined()
+    expect(breakerRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'wait',
+        steps: ['second'],
+        needsUser: true,
+      },
+    })
+    expect(toolText(breakerRes)).toContain('has not started yet and is waiting')
+    expect(toolText(breakerRes)).toContain('round limit (1)')
+    expect(toolText(breakerRes)).toContain('User intervention is required')
+
+    // 3. Normal start next step vs parallel join wait yield distinct text via WorkflowTools.
+    const startTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.linear!,
+      text: 'Test normal start next step',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        second: { agentId: 'claude-code', model: 'sonnet', effort: null },
+      },
+    })
+    await h.settle()
+    const startSess = h.sessionOf(startTask.id, 'first')
+    const startRes = await tools.call({ sessionId: startSess, project: '/repo' }, REPORT_TOOL, {
+      outcome: 'Done',
+      note: 'first done',
+    })
+    expect(startRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: { kind: 'start', steps: ['second'] },
+    })
+    expect(toolText(startRes)).toBe(
+      'Report accepted. Kettu started the next step: second. You are done.',
+    )
+
+    h.engine.close()
+  })
+
+  it('#8087: reports mixed parallel outcomes accurately for start+person, start+blocked/wait, wait+person, pick_step_agents, and pure splits', async () => {
+    const START_PERSON = `format: 2
+name: Start And Person Split
+steps:
+  - id: split
+    name: Split
+    prompt: Split work.
+    next: [front, approve]
+  - id: front
+    name: Front
+    prompt: Do front work.
+    next: done
+  - id: approve
+    name: Approve
+    mode: input
+    prompt: User approval.
+    next: done
+`
+    const START_TWO = `format: 2
+name: Parallel Agent Split
+steps:
+  - id: split
+    name: Split
+    prompt: Split work.
+    next: [front, back]
+  - id: front
+    name: Front
+    prompt: Do front work.
+    next: done
+  - id: back
+    name: Back
+    prompt: Do back work.
+    next: done
+`
+    const START_JOIN = `format: 2
+name: Start And Join Split
+steps:
+  - id: split
+    name: Split
+    prompt: Split work.
+    next: [front, join]
+  - id: front
+    name: Front
+    prompt: Do front work.
+    next: join
+  - id: join
+    name: Join
+    prompt: Combine work.
+    next: done
+`
+    const THREE_WAY = `format: 2
+name: Three Way Split
+steps:
+  - id: split
+    name: Split
+    prompt: Split work.
+    next: [front, remote, approve]
+  - id: front
+    name: Front
+    prompt: Do front work.
+    next: done
+  - id: remote
+    name: Remote
+    prompt: Run on paired host.
+    options:
+      host: mini
+      project: /remote/repo
+    next: done
+  - id: approve
+    name: Approve
+    mode: input
+    prompt: User approval.
+    next: done
+`
+    const TWO_PERSON = `format: 2
+name: Two Person Split
+steps:
+  - id: split
+    name: Split
+    prompt: Split work.
+    next: [approve1, approve2]
+  - id: approve1
+    name: Approve 1
+    mode: input
+    prompt: First approval.
+    next: done
+  - id: approve2
+    name: Approve 2
+    mode: input
+    prompt: Second approval.
+    next: done
+`
+    const BREAKER_SPLIT = `format: 2
+name: Breaker Split
+limits:
+  max_rounds: 2
+steps:
+  - id: split
+    name: Split
+    prompt: Split work.
+    next: [front, back]
+  - id: front
+    name: Front
+    prompt: Do front work.
+    next: done
+  - id: back
+    name: Back
+    prompt: Do back work.
+    next: done
+`
+
+    const h = await harness({
+      workflows: {
+        startPerson: START_PERSON,
+        startTwo: START_TWO,
+        startJoin: START_JOIN,
+        threeWay: THREE_WAY,
+        twoPerson: TWO_PERSON,
+        breakerSplit: BREAKER_SPLIT,
+      },
+      agents: [
+        agent('claude-code', ['opus', 'sonnet']),
+        agent('codex', ['gpt'], { disabled: true }),
+      ],
+      remote: {
+        selfHostId: () => 'host-local',
+        selfHostName: () => 'Local',
+        call: async (call) => {
+          if (call.kind === 'list_targets') {
+            return {
+              ok: true,
+              data: [
+                {
+                  hostId: 'host-mini',
+                  name: 'mini',
+                  self: false,
+                  online: false,
+                  projects: [{ path: '/remote/repo', name: 'repo' }],
+                  agents: [],
+                  sessions: { total: 0, running: 0, waiting: 0 },
+                  load: null,
+                },
+              ],
+            }
+          }
+          return { ok: true, data: {} }
+        },
+      },
+    })
+
+    const tools = new WorkflowTools({
+      library: h.library,
+      marketplace: { publicWorkflows: async () => ({ items: [], status: 'available' }) },
+      suggestions: {
+        suggest: async () => {
+          throw new Error('unused')
+        },
+        draft: async () => {
+          throw new Error('unused')
+        },
+        keep: async () => {
+          throw new Error('unused')
+        },
+        revoke: async () => {
+          throw new Error('unused')
+        },
+        revokeSession: async () => [],
+      },
+      report: (sessionId, input, options) => h.engine.report(sessionId, input, options),
+      pick: (sessionId, picks) => h.engine.pick(sessionId, picks),
+      isStep: (sessionId) => h.engine.isActiveStepSession(sessionId),
+      agentOf: () => 'claude-code',
+    })
+    const toolText = (res: Awaited<ReturnType<WorkflowTools['call']>>) =>
+      res.content
+        .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+        .map((b) => b.text)
+        .join('\n')
+
+    // 1. start + person: front starts, approve waits for user input.
+    const spTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.startPerson!,
+      text: 'Split start and person',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: { front: { agentId: 'claude-code', model: 'sonnet', effort: null } },
+    })
+    await h.settle()
+    const spRes = await tools.call(
+      { sessionId: h.sessionOf(spTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'split complete' },
+    )
+    expect(spRes.isError).toBeUndefined()
+    expect(spRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'mixed',
+        started: ['front'],
+        person: ['approve'],
+      },
+    })
+    expect((spRes.structuredContent as { next: Record<string, unknown> }).next).not.toHaveProperty(
+      'waiting',
+    )
+    expect(toolText(spRes)).toBe(
+      'Report accepted. Kettu started the next step: front. ' +
+        'Next step approve is waiting for user input before the task can continue. ' +
+        'Your step is done.',
+    )
+    const spView = h.engine.get(spTask.id)
+    expect(spView.rounds.some((r) => r.stepId === 'front' && r.state !== 'done')).toBe(true)
+    expect(spView.rounds.some((r) => r.stepId === 'approve' && r.state === 'person')).toBe(true)
+    await h.engine.cancel(spTask.id)
+
+    // 2. start + blocked: front starts, back stays waiting because codex is disabled.
+    const sbTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.startTwo!,
+      text: 'Split start and blocked',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        front: { agentId: 'claude-code', model: 'sonnet', effort: null },
+        back: { agentId: 'codex', model: 'gpt', effort: null },
+      },
+    })
+    await h.settle()
+    const sbRes = await tools.call(
+      { sessionId: h.sessionOf(sbTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'split complete' },
+    )
+    expect(sbRes.isError).toBeUndefined()
+    expect(sbRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'mixed',
+        started: ['front'],
+        waiting: {
+          steps: ['back'],
+          reason: 'agent codex is disabled',
+          needsUser: true,
+        },
+      },
+    })
+    expect(toolText(sbRes)).toBe(
+      'Report accepted. Kettu started the next step: front. ' +
+        'Next step back has not started yet and is waiting: agent codex is disabled. ' +
+        'User intervention is required before it can start. Your step is done.',
+    )
+    const sbView = h.engine.get(sbTask.id)
+    expect(sbView.rounds.some((r) => r.stepId === 'front' && r.state !== 'done')).toBe(true)
+    expect(sbView.waiting.find((w) => w.stepId === 'back')?.blocked).toEqual({
+      kind: 'unusable',
+      agentId: 'codex',
+      why: 'disabled',
+    })
+    await h.engine.cancel(sbTask.id)
+
+    // 3. start + join wait: front starts, join waits for front to finish.
+    const sjTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.startJoin!,
+      text: 'Split start and join wait',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        front: { agentId: 'claude-code', model: 'sonnet', effort: null },
+        join: { agentId: 'claude-code', model: 'sonnet', effort: null },
+      },
+    })
+    await h.settle()
+    const sjRes = await tools.call(
+      { sessionId: h.sessionOf(sjTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'split complete' },
+    )
+    expect(sjRes.isError).toBeUndefined()
+    expect(sjRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'mixed',
+        started: ['front'],
+        waiting: { steps: ['join'] },
+      },
+    })
+    expect(toolText(sjRes)).toBe(
+      'Report accepted. Kettu started the next step: front. ' +
+        'Next step join has not started yet and is waiting for other parallel branches to finish before starting (no user action needed). ' +
+        'Your step is done.',
+    )
+    await h.engine.cancel(sjTask.id)
+
+    // 4. wait + person: front is blocked (disabled agent) and approve waits for user input.
+    const wpTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.startPerson!,
+      text: 'Split blocked and person',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: { front: { agentId: 'codex', model: 'gpt', effort: null } },
+    })
+    await h.settle()
+    const wpRes = await tools.call(
+      { sessionId: h.sessionOf(wpTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'split complete' },
+    )
+    expect(wpRes.isError).toBeUndefined()
+    expect(wpRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'mixed',
+        waiting: {
+          steps: ['front'],
+          reason: 'agent codex is disabled',
+          needsUser: true,
+        },
+        person: ['approve'],
+      },
+    })
+    expect((wpRes.structuredContent as { next: Record<string, unknown> }).next).not.toHaveProperty(
+      'started',
+    )
+    expect(toolText(wpRes)).not.toContain('Kettu started')
+    expect(toolText(wpRes)).toContain('Next step front has not started yet and is waiting')
+    expect(toolText(wpRes)).toContain('Next step approve is waiting for user input')
+    await h.engine.cancel(wpTask.id)
+
+    // 5. Three-way mix: front starts, remote waits (offline paired host), approve is person.
+    const threeTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.threeWay!,
+      text: 'Three way mixed split',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: { front: { agentId: 'claude-code', model: 'sonnet', effort: null } },
+    })
+    await h.settle()
+    const threeRes = await tools.call(
+      { sessionId: h.sessionOf(threeTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'split complete' },
+    )
+    expect(threeRes.isError).toBeUndefined()
+    expect(threeRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'mixed',
+        started: ['front'],
+        waiting: {
+          steps: ['remote'],
+          reason: 'target host "mini" is offline',
+          needsUser: true,
+        },
+        person: ['approve'],
+      },
+    })
+    expect(toolText(threeRes)).toContain('Kettu started the next step: front.')
+    expect(toolText(threeRes)).toContain('target host "mini" is offline')
+    expect(toolText(threeRes)).toContain('Next step approve is waiting for user input')
+    await h.engine.cancel(threeTask.id)
+
+    // 6. pick_step_agents leading into a mixed parallel outcome (start + person).
+    const pickMixTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.startPerson!,
+      text: 'Pick then mixed split',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      stepModel: { mode: 'auto' },
+    })
+    await h.settle()
+    const pickSess = h.sessionOf(pickMixTask.id, 'split')
+    const needPickRes = await tools.call({ sessionId: pickSess, project: '/repo' }, REPORT_TOOL, {
+      outcome: 'Done',
+      note: 'ready to pick',
+    })
+    expect(needPickRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: { kind: 'pick', steps: ['front'] },
+    })
+    const pickedRes = await tools.call({ sessionId: pickSess, project: '/repo' }, PICK_TOOL, {
+      picks: [{ step: 'front', agent: 'claude-code', model: 'sonnet', reason: 'fits front' }],
+    })
+    expect(pickedRes.isError).toBeUndefined()
+    expect(pickedRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'mixed',
+        started: ['front'],
+        person: ['approve'],
+      },
+    })
+    expect(toolText(pickedRes)).toBe(
+      'Picked. Kettu started the next step: front. ' +
+        'Next step approve is waiting for user input before the task can continue. ' +
+        'Your step is done.',
+    )
+    await h.engine.cancel(pickMixTask.id)
+
+    // 7. Mid-split circuit breaker (max_rounds: 2): front queues then back trips breaker, so neither starts.
+    const brkTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.breakerSplit!,
+      text: 'Breaker trips mid split',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        front: { agentId: 'claude-code', model: 'sonnet', effort: null },
+        back: { agentId: 'claude-code', model: 'sonnet', effort: null },
+      },
+    })
+    await h.settle()
+    const brkRes = await tools.call(
+      { sessionId: h.sessionOf(brkTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'split complete' },
+    )
+    expect(brkRes.isError).toBeUndefined()
+    expect(brkRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'wait',
+        steps: ['front', 'back'],
+        reason: 'task reached its round limit (2) and is paused for the user to extend or stop it',
+        needsUser: true,
+      },
+    })
+    expect(toolText(brkRes)).not.toContain('Kettu started')
+    expect(toolText(brkRes)).toContain(
+      'Next steps front, back have not started yet and are waiting',
+    )
+    await h.engine.cancel(brkTask.id)
+
+    // 8. Pure single-kind parallel outcomes keep existing wire shapes intact.
+    const pureStartTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.startTwo!,
+      text: 'Pure parallel start',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        front: { agentId: 'claude-code', model: 'sonnet', effort: null },
+        back: { agentId: 'claude-code', model: 'sonnet', effort: null },
+      },
+    })
+    await h.settle()
+    const pureStartRes = await tools.call(
+      { sessionId: h.sessionOf(pureStartTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'all start' },
+    )
+    expect(pureStartRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: { kind: 'start', steps: ['front', 'back'] },
+    })
+    await h.engine.cancel(pureStartTask.id)
+
+    const pureWaitTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.startTwo!,
+      text: 'Pure parallel blocked',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        front: { agentId: 'codex', model: 'gpt', effort: null },
+        back: { agentId: 'codex', model: 'gpt', effort: null },
+      },
+    })
+    await h.settle()
+    const pureWaitRes = await tools.call(
+      { sessionId: h.sessionOf(pureWaitTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'all blocked' },
+    )
+    expect(pureWaitRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'wait',
+        steps: ['front', 'back'],
+        reason: 'front: agent codex is disabled; back: agent codex is disabled',
+        needsUser: true,
+      },
+    })
+    await h.engine.cancel(pureWaitTask.id)
+
+    const purePersonTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.twoPerson!,
+      text: 'Pure parallel person',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+    })
+    await h.settle()
+    const purePersonRes = await tools.call(
+      { sessionId: h.sessionOf(purePersonTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'all person' },
+    )
+    expect(purePersonRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: { kind: 'person', steps: ['approve1', 'approve2'] },
+    })
+    await h.engine.cancel(purePersonTask.id)
+
+    h.engine.close()
+  })
+
+  it('#8304: retriggerStep validates required input and explicit outcome before mutating state or cancelling downstream sessions', async () => {
+    const REQUIRED_INPUT_FLOW = `format: 2
+name: Required Input Flow
+steps:
+  - id: brief
+    name: Brief
+    mode: input
+    prompt: Describe what to build.
+    input:
+      required: true
+    next: work
+  - id: work
+    name: Work
+    mode: auto
+    prompt: Build it.
+    next: done
+`
+    const h = await harness({ workflows: { req: REQUIRED_INPUT_FLOW } })
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.req!,
+      text: 'Validate retrigger preconditions',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+    })
+    await h.engine.triggerInput(task.id, { stepId: 'brief', text: 'Initial brief' })
+    await h.settle()
+
+    const workSession = h.sessionOf(task.id, 'work')
+    const snapshotRunning = structuredClone(h.store.get(task.id)!)
+    const cancelledBefore = h.cancelled.length
+
+    // 1. Missing input with explicit outcome must fail without cancelling downstream work or mutating state.
+    await expect(
+      h.engine.retriggerStep(task.id, { stepId: 'brief', outcome: 'Done' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(h.cancelled).toHaveLength(cancelledBefore)
+    expect(h.cancelled).not.toContain(workSession)
+    expect(h.store.get(task.id)).toEqual(snapshotRunning)
+    expect(h.engine.get(task.id).rounds.findLast((r) => r.stepId === 'work')?.state).toBe('working')
+
+    // 2. Whitespace-only text with explicit outcome is also rejected without side effects.
+    await expect(
+      h.engine.retriggerStep(task.id, { stepId: 'brief', text: '   ', outcome: 'Done' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(h.cancelled).toHaveLength(cancelledBefore)
+    expect(h.store.get(task.id)).toEqual(snapshotRunning)
+
+    // 3. Unknown explicit outcome is rejected before cancelling downstream work or mutating state.
+    await expect(
+      h.engine.retriggerStep(task.id, {
+        stepId: 'brief',
+        text: 'Has text',
+        outcome: 'DoesNotExist',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(h.cancelled).toHaveLength(cancelledBefore)
+    expect(h.store.get(task.id)).toEqual(snapshotRunning)
+
+    // 4. Finish the task so it ends as done, then verify rejected retriggers do not reopen it.
+    await h.engine.report(workSession, done)
+    await h.settle()
+    expect(h.engine.get(task.id).status).toBe('done')
+    const snapshotEnded = structuredClone(h.store.get(task.id)!)
+
+    await expect(
+      h.engine.retriggerStep(task.id, { stepId: 'brief', outcome: 'Done' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(h.engine.get(task.id).status).toBe('done')
+    expect(h.engine.get(task.id).end).toBe('done')
+    expect(h.engine.get(task.id).endedAt).toBe(snapshotEnded.endedAt)
+    expect(h.store.get(task.id)).toEqual(snapshotEnded)
+
+    await expect(
+      h.engine.retriggerStep(task.id, { stepId: 'brief', text: 'Updated', outcome: 'Nope' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(h.engine.get(task.id).status).toBe('done')
+    expect(h.store.get(task.id)).toEqual(snapshotEnded)
+
+    // 5. Pure rewind (no input and no outcome) still reopens to the person step waiting for input.
+    const rewound = await h.engine.retriggerStep(task.id, { stepId: 'brief' })
+    expect(rewound.status).toBe('running')
+    expect(rewound.rounds.findLast((r) => r.stepId === 'brief')?.state).toBe('person')
+
+    // 6. Retrigger with valid input and explicit outcome advances downstream cleanly.
+    const advanced = await h.engine.retriggerStep(task.id, {
+      stepId: 'brief',
+      text: 'Revised brief',
+      outcome: 'Done',
+    })
+    await h.settle()
+    expect(advanced.rounds.findLast((r) => r.stepId === 'brief')).toMatchObject({
+      state: 'done',
+      outcome: 'Done',
+      userInput: { text: 'Revised brief' },
+    })
+    expect(h.engine.get(task.id).rounds.findLast((r) => r.stepId === 'work')?.state).toBe('working')
+
+    h.engine.close()
+  })
+
+  it('keeps on every step whether the turn that started it came from outside', async () => {
+    const from = { sessionId: 'chat', outside: true }
+    const h = await harness({ workflows: { roles: ROLES, parallel: PARALLEL } })
+    const task = await h.start('roles', { model: 'opus' }, from)
+    await h.engine.report(h.sessionOf(task.id, 'build'), done)
+    await h.engine.pick(h.sessionOf(task.id, 'build'), [
+      { step: 'check', agent: 'codex', model: 'gpt', effort: null, reason: 'Plain work' },
+    ])
+    await h.settle()
+    expect(h.created.map((c) => [c.task.stepId, c.task.outside])).toEqual([
+      ['build', true],
+      ['check', true],
+    ])
+    expect(h.engine.fromOutside(task.id)).toBe(true)
+
+    // A step that starts, or starts again, after a restart keeps it too.
+    const stored = taskRecordOf(JSON.parse(JSON.stringify(h.store.get(task.id))))!
+    expect(stored.outside).toBe(true)
+    const again = await harness({ stored: [stored], live: ['s1', 's2'] })
+    await again.engine.retriggerStep(task.id, { stepId: 'build' })
+    await again.settle()
+    const marks = [
+      ...again.created.map((c) => c.task.outside),
+      ...again.metaUpdates.map((update) => update.patch.outside),
+    ]
+    expect(marks.length).toBeGreaterThan(0)
+    expect(marks.every((mark) => mark === true)).toBe(true)
+
+    const own = await h.start('parallel', { model: 'opus' }, { sessionId: 'chat' })
+    expect(h.created.at(-1)!.task).not.toHaveProperty('outside')
+    expect(h.engine.fromOutside(own.id)).toBe(false)
+  })
+
+  it('reads the origin of a task stored without one from the session it started from', async () => {
+    const h = await harness({ workflows: { roles: ROLES } })
+    const fromChat = await h.start('roles', { model: 'opus' }, { sessionId: 'chat' })
+    const plain = await h.start('roles')
+    const stored = [...h.store.values()].map((task) => {
+      const older = structuredClone(task)
+      delete older.outside
+      return older
+    })
+    for (const outside of [true, false]) {
+      const again = await harness({
+        stored,
+        live: ['s1', 's2'],
+        fromOutside: (id) => id === 'chat' && outside,
+      })
+      expect(again.engine.fromOutside(fromChat.id)).toBe(outside)
+      expect(again.engine.fromOutside(plain.id)).toBe(false)
+      expect(again.store.get(fromChat.id)!.outside).toBe(outside)
+      const marked = again.metaUpdates.filter((update) => update.patch.outside === true)
+      expect(marked.map((update) => update.sessionId)).toEqual(outside ? ['s1'] : [])
+    }
+  })
+})
+
+/** Three steps name two roles, the last on a paired computer. */
+const ROLE_STEPS = `format: 1
+name: Role steps
+steps:
+  - id: collect
+    name: Collect
+    prompt: Collect it.
+    outcomes:
+      - name: Done
+        to: plan
+  - id: plan
+    name: Plan
+    prompt: Plan it.
+    role: Codex
+    outcomes:
+      - name: Done
+        to: check
+  - id: check
+    name: Check
+    prompt: Check it.
+    role: Codex
+    outcomes:
+      - name: Done
+        to: ship
+  - id: ship
+    name: Ship
+    prompt: Ship it.
+    role: release:shipper
+    host: mac-mini
+    outcomes:
+      - name: Done
+        end: done
+`
+
+describe('looking for missing roles before a start (#8623)', () => {
+  const userRole = (ref: string): KettuRole => ({
+    ref,
+    title: ref,
+    description: '',
+    suggests: {},
+    origin: { kind: 'user' },
+  })
+  const shipper: KettuRole = {
+    ...userRole('shipper'),
+    origin: { kind: 'plugin', id: 'p1', name: 'release', title: 'Release' },
+  }
+
+  /** `remote` is what the paired computer answers when asked for its roles. */
+  async function rolesHarness(
+    local: KettuRole[],
+    remote: HostBridgeAnswer = { ok: true, data: [shipper] },
+    online = true,
+  ) {
+    const calls: HostBridgeCall['kind'][] = []
+    const worktrees: string[] = []
+    const h = await harness({
+      workflows: { roles: ROLE_STEPS },
+      agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'], { name: 'Codex' })],
+      kettuRoles: async () => local,
+      createWorktree: async (project) => {
+        worktrees.push(project)
+        return { path: '/wt/task', branch: 'kettu/task', base: 'HEAD', baseOid: 'c0ffee' }
+      },
+      remote: {
+        selfHostId: () => 'host-local',
+        selfHostName: () => 'Local',
+        call: async (call): Promise<HostBridgeAnswer> => {
+          calls.push(call.kind)
+          if (call.kind === 'list_roles') return remote
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-mini',
+                name: 'mac-mini',
+                platform: 'darwin',
+                online,
+                self: false,
+                projects: [],
+                agents: [],
+                load: null,
+              },
+            ],
+          }
+        },
+      },
+    })
+    const params = {
+      projectPath: '/repo',
+      workflowId: h.workflowIds.roles!,
+      text: 'Add an export button',
+      agentId: 'claude-code' as const,
+      options: { model: 'opus' },
+    }
+    return { h, calls, worktrees, params, workflowId: params.workflowId }
+  }
+
+  it('finds nothing when every computer has its steps’ roles, by qualified names too', async () => {
+    const { h, calls, params, workflowId } = await rolesHarness([userRole('Codex')])
+    expect(await h.engine.checkRoles({ workflowId })).toEqual({ missing: [], unchecked: [] })
+    expect(calls).toEqual(['list_targets', 'list_roles'])
+    await h.engine.start(params)
+    await h.settle()
+    expect(h.created).toHaveLength(1)
+  })
+
+  it('groups a missing role with all its steps, the roles there and an agent of its name', async () => {
+    const { h, workflowId } = await rolesHarness([userRole('reviewer')])
+    const local = { hostId: null, host: null }
+    expect(await h.engine.checkRoles({ workflowId })).toEqual({
+      missing: [
+        {
+          role: 'Codex',
+          steps: [
+            { id: 'plan', ...local },
+            { id: 'check', ...local },
+          ],
+          roles: [{ ref: 'reviewer', title: 'reviewer' }],
+          sameNameAgent: 'Codex',
+        },
+      ],
+      unchecked: [],
+    })
+    // The text of a workflow not saved yet is checked the same way.
+    const draft = await h.engine.checkRoles({ text: ROLE_STEPS })
+    expect(draft.missing.map(({ role }) => role)).toEqual(['Codex'])
+  })
+
+  it('starts with another role or none chosen for this task, leaving the workflow as it is', async () => {
+    const { h, params, workflowId } = await rolesHarness([userRole('reviewer')])
+    const stepRoles = { plan: 'reviewer', check: null }
+    expect((await h.engine.checkRoles({ workflowId, stepRoles })).missing).toEqual([])
+    const task = await h.engine.start({ ...params, stepRoles })
+    expect(task.workflow.steps.map((step) => step.role)).toEqual([
+      undefined,
+      'reviewer',
+      undefined,
+      'release:shipper',
+    ])
+    const kept = await h.library.resolve(workflowId)
+    expect(kept.workflow.steps.map((step) => step.role)).toEqual([
+      undefined,
+      'Codex',
+      'Codex',
+      'release:shipper',
+    ])
+  })
+
+  it('looks on the computer a step is moved to for this task', async () => {
+    const { h, workflowId } = await rolesHarness([userRole('Codex')])
+    const { missing } = await h.engine.checkRoles({
+      workflowId,
+      stepOverrides: {
+        plan: { agentId: 'codex', model: null, effort: null, host: 'mac-mini' },
+      },
+    })
+    expect(missing).toMatchObject([
+      { role: 'Codex', steps: [{ id: 'plan', hostId: 'host-mini', host: 'mac-mini' }] },
+    ])
+    expect(missing[0]!.roles).toEqual([{ ref: 'shipper', title: 'shipper' }])
+  })
+
+  it.each([
+    ['offline', { ok: true, data: [] }, false],
+    ['offline', { ok: false, code: 'offline', message: 'gone' }, true],
+    ['unsupported', { ok: true, data: null }, true],
+    ['failed', { ok: false, code: 'failed', message: 'broken' }, true],
+  ] as [string, HostBridgeAnswer, boolean][])(
+    'says a computer could not be asked (%s) and still starts',
+    async (why, answer, online) => {
+      const { h, params, workflowId } = await rolesHarness([userRole('Codex')], answer, online)
+      expect(await h.engine.checkRoles({ workflowId })).toEqual({
+        missing: [],
+        unchecked: [
+          { host: 'mac-mini', why, steps: [{ id: 'ship', hostId: 'host-mini', host: 'mac-mini' }] },
+        ],
+      })
+      await h.engine.start(params, { sessionId: 'chat' })
+      await h.settle()
+      expect(h.created).toHaveLength(1)
+    },
+  )
+
+  it.each(['chat', 'routine-run', 'bot-work'])(
+    'names the missing roles and makes nothing when session %s starts it',
+    async (sessionId) => {
+      const { h, worktrees, params } = await rolesHarness([], { ok: true, data: [] })
+      const start = h.engine.start(params, { sessionId })
+      await expect(start).rejects.toThrow(
+        /Codex \(Plan and Check\).*release:shipper \(Ship on mac-mini\)/,
+      )
+      await h.settle()
+      expect(h.created).toEqual([])
+      expect(worktrees).toEqual([])
+      expect(h.engine.list()).toEqual([])
+    },
+  )
+
+  it('starts when a role goes after the client checked, and leaves the step to fail', async () => {
+    const { h, params } = await rolesHarness([])
+    const task = await h.engine.start({ ...params, rolesChecked: true })
+    await h.settle()
+    expect(h.engine.get(task.id).status).toBe('running')
+    expect(h.created).toHaveLength(1)
+  })
+})
+
+describe('a step that waits for the user whatever its outcomes (#9780)', () => {
+  const ONE = `format: 1
+name: One
+steps:
+  - id: ship
+    name: Ship
+    prompt: Ship it.
+    outcomes:
+      - name: Done
+        end: done
+`
+  const done = { outcome: 'Done', note: 'Shipped.', artifactId: null }
+  const ask = { outcome: null, note: null, artifactId: null, question: 'May I publish 1.2?' }
+
+  async function asked() {
+    const h = await harness({ workflows: { one: ONE } })
+    const task = await h.start('one')
+    const id = h.sessionOf(task.id, 'ship')
+    expect(await h.engine.report(id, ask)).toMatchObject({ accepted: true, next: { kind: 'user' } })
+    h.engine.turnEnded(id, { byUser: false })
+    await h.settle()
+    return { h, task, id }
+  }
+  const summary = (h: Awaited<ReturnType<typeof harness>>) => h.engine.list()[0]!
+
+  it('asks, waits through a restart, gets the answer once and finishes', async () => {
+    const { h, task, id } = await asked()
+    expect(h.sent).toEqual([])
+    expect(h.events.attention).toEqual(['Add an export button:needs-you'])
+    expect(summary(h)).toMatchObject({
+      needsYou: true,
+      needKinds: ['question'],
+      running: false,
+      steps: [{ state: 'needs_you', question: 'May I publish 1.2?' }],
+    })
+    // Nothing moves on while it waits, also when it says Done or a background task wakes it.
+    expect((await h.engine.report(id, done)).accepted).toBe(false)
+    expect(needsYouBody(summary(h), summary(h).steps[0])).toBe('Ship asks: May I publish 1.2?')
+    h.engine.turnStarted(id, { byUser: false })
+    h.engine.turnEnded(id, { byUser: false })
+    await h.settle()
+    expect(h.sent).toEqual([])
+
+    const again = await harness({
+      workflows: { one: ONE },
+      stored: [...h.store.values()],
+      live: [id],
+    })
+    await again.settle()
+    expect(again.sent).toEqual([])
+    expect(again.engine.get(task.id).needs).toEqual([
+      expect.objectContaining({ kind: 'asking', sessionId: id, question: 'May I publish 1.2?' }),
+    ])
+    again.engine.turnStarted(id, { byUser: true })
+    await again.settle()
+    expect(again.engine.get(task.id).needs).toEqual([])
+    expect(again.sent).toEqual([])
+    expect((await again.engine.report(id, done)).accepted).toBe(true)
+    await again.settle()
+    expect(again.engine.get(task.id)).toMatchObject({ status: 'done' })
+  })
+
+  it('reminds once when the turn with the answer ends without a report', async () => {
+    const { h, task, id } = await asked()
+    h.engine.turnStarted(id, { byUser: true })
+    h.engine.turnEnded(id, { byUser: true })
+    await h.settle()
+    expect(h.sent).toHaveLength(1)
+    expect(h.sent[0]!.text).toContain('waiting_for_user')
+    // It may ask again instead, and no second reminder comes.
+    await h.engine.report(id, ask)
+    h.engine.turnEnded(id, { byUser: false })
+    await h.settle()
+    expect(h.sent).toHaveLength(1)
+    expect(h.engine.get(task.id).needs).toHaveLength(1)
+  })
+
+  it('takes a message sent into the running turn as the answer', async () => {
+    const { h, task, id } = await asked()
+    h.engine.turnStarted(id, { byUser: false })
+    h.engine.userJoined(id)
+    await h.settle()
+    expect(h.engine.get(task.id).needs).toEqual([])
+    expect((await h.engine.report(id, done)).accepted).toBe(true)
+  })
+
+  it('says that going on without an answer is no approval', async () => {
+    const { h, task, id } = await asked()
+    const { roundId } = h.engine.get(task.id).needs[0] as { roundId: string }
+    await h.engine.clearAsking(task.id, roundId)
+    await h.settle()
+    expect(h.sent.map((message) => message.sessionId)).toEqual([id])
+    expect(h.sent[0]!.text).toContain('That is no approval')
+    expect(h.engine.get(task.id).needs).toEqual([])
+  })
+
+  it('gives its place to another task while it waits', async () => {
+    const h = await harness({ workflows: { one: ONE }, workingLimit: () => 1 })
+    const first = await h.start('one')
+    await h.start('one')
+    expect(h.created).toHaveLength(1)
+    await h.engine.report(h.sessionOf(first.id, 'ship'), ask)
+    await h.settle()
+    expect(h.created).toHaveLength(2)
+  })
+
+  it('asks in the reply of an agent without tools', async () => {
+    const h = await harness({ workflows: { one: ONE }, usesStructuredReport: () => true })
+    const task = await h.start('one')
+    const id = h.sessionOf(task.id, 'ship')
+    const reply = (fields: object) => '```kettu-step-report\n' + JSON.stringify(fields) + '\n```'
+    h.engine.turnEnded(id, {
+      byUser: false,
+      output: reply({ waiting_for_user: 'May I publish 1.2?' }),
+      structuredReport: true,
+    })
+    await h.settle()
+    expect(h.sent).toEqual([])
+    expect(summary(h).steps[0]).toMatchObject({ question: 'May I publish 1.2?' })
+    h.engine.turnStarted(id, { byUser: true })
+    h.engine.turnEnded(id, {
+      byUser: true,
+      output: reply({ outcome: 'Done', note: 'Shipped.' }),
+      structuredReport: true,
+    })
+    await h.settle()
+    expect(h.engine.get(task.id)).toMatchObject({ status: 'done' })
+  })
+  it('keeps the error of a turn that failed with its question in the reply (#10591)', async () => {
+    const h = await harness({ workflows: { one: ONE }, usesStructuredReport: () => true })
+    const task = await h.start('one')
+    h.engine.turnEnded(h.sessionOf(task.id, 'ship'), {
+      byUser: false,
+      error: '429 Too Many Requests',
+      output: '```kettu-step-report\n{"waiting_for_user":"May I publish 1.2?"}\n```',
+      structuredReport: true,
+    })
+    await h.settle()
+    const round = h.engine.get(task.id).rounds[0]!
+    expect(round.stuck).toEqual({ reason: 'no_report', detail: '429 Too Many Requests' })
+    expect(round.question).toBeUndefined()
+  })
+
+  it('refuses picks until the user answers (#10590)', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const id = h.sessionOf(task.id, 'split')
+    expect((await h.engine.report(id, done)).next.kind).toBe('pick')
+    const question = 'Which agent does the back end?'
+    expect((await h.engine.report(id, { ...ask, question })).accepted).toBe(true)
+    const picks = ['front', 'back'].map((step) => ({
+      step,
+      agent: 'codex',
+      model: 'gpt',
+      effort: null,
+      reason: 'ok',
+    }))
+    const refused = await h.engine.pick(id, picks)
+    expect(refused).toMatchObject({ accepted: false, next: { kind: 'retry' } })
+    const { detail } = refused.checks[0]!.lines[0]!
+    expect(detail).toContain(question)
+    expect(detail).toContain('before calling pick_step_agents')
+    expect(h.engine.get(task.id).rounds).toHaveLength(1)
+
+    h.engine.turnStarted(id, { byUser: true })
+    await h.settle()
+    expect((await h.engine.pick(id, picks)).accepted).toBe(true)
+    await h.settle()
+    expect(h.engine.get(task.id).rounds).toHaveLength(3)
+  })
+
+  describe('paused by the circuit breaker (#10587)', () => {
+    /** Both branches ask, then the time limit pauses the task. */
+    async function paused() {
+      let clock = 1_000_000
+      const h = await harness({ workflows: { parallel: PARALLEL }, now: () => clock })
+      const task = await h.engine.start({
+        projectPath: '/repo',
+        workflowId: h.workflowIds.parallel!,
+        text: 'Add an export button',
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+        maxDurationMinutes: 10,
+      })
+      await h.settle()
+      const split = h.sessionOf(task.id, 'split')
+      await h.engine.report(split, done)
+      await h.engine.pick(
+        split,
+        ['front', 'back'].map((step) => ({
+          step,
+          agent: 'codex',
+          model: 'gpt',
+          effort: null,
+          reason: 'ok',
+        })),
+      )
+      await h.settle()
+      const ids = ['front', 'back'].map((step) => h.sessionOf(task.id, step))
+      for (const id of ids) {
+        expect((await h.engine.report(id, ask)).accepted).toBe(true)
+        h.engine.turnEnded(id, { byUser: false })
+      }
+      clock += 10 * 60_000
+      h.engine.checkCircuitBreakers()
+      await h.settle()
+      expect(h.engine.get(task.id).circuitBreaker?.tripped).toBeTruthy()
+      h.sent.length = 0
+      return { h, task, ids }
+    }
+
+    it('takes the note as the answer of every step that asked', async () => {
+      const { h, task, ids } = await paused()
+      await h.engine.extendCircuitBreaker(task.id, { note: 'Yes, publish it.' })
+      await h.settle()
+      expect(h.engine.get(task.id).needs).toEqual([])
+      expect(h.sent.map((message) => message.sessionId)).toEqual(ids)
+      for (const message of h.sent) expect(message.text).toContain('Yes, publish it.')
+      for (const id of ids) expect((await h.engine.report(id, done)).accepted).toBe(true)
+    })
+
+    it('goes on waiting for every answer without a note', async () => {
+      const { h, task, ids } = await paused()
+      await h.engine.extendCircuitBreaker(task.id, {})
+      await h.settle()
+      expect(h.sent).toEqual([])
+      expect(h.engine.get(task.id).needs).toHaveLength(2)
+      for (const id of ids) expect((await h.engine.report(id, done)).accepted).toBe(false)
+    })
+  })
+
+  describe('asked on a paired computer (#10624, #10625)', () => {
+    const block = (report: object) => '```kettu-step-report\n' + JSON.stringify(report) + '\n```'
+    const report = block({ outcome: 'Done', note: 'Published.' })
+
+    /** The step there asked in a turn that ended at 1000; `old` for a computer that never says who wrote. */
+    async function askedThere(old = false) {
+      let clock = 1_000_000
+      const there = {
+        summary: {
+          id: 'there-1',
+          status: 'ready',
+          permissionCount: 0,
+          projectPath: '/remote/repo',
+          lastTurn: { reason: 'completed', endedAt: 1000 },
+          ...(old ? {} : { userTurnAt: null }),
+        } as unknown as SessionSummary,
+        reply: block({ waiting_for_user: 'May I publish 1.2?' }),
+      }
+      const agentThere = {
+        id: 'codex',
+        name: 'Codex',
+        harnessId: 'codex',
+        harnessName: 'Codex',
+        ready: true,
+        status: 'ready',
+        mcp: true,
+      }
+      const target = {
+        hostId: 'host-mini',
+        name: 'mac-mini',
+        platform: 'darwin',
+        online: true,
+        self: false,
+        projects: [{ path: '/remote/repo', name: 'repo' }],
+        agents: [agentThere],
+        load: null,
+      }
+      const h = await harness({
+        workflows: {
+          there: `format: 1
+name: There
+steps:
+  - id: ship
+    name: Ship
+    host: mac-mini
+    project: /remote/repo
+    prompt: Ship it.
+    outcomes:
+      - name: Done
+        end: done
+`,
+        },
+        now: () => clock,
+        remote: {
+          selfHostId: () => 'host-local',
+          selfHostName: () => 'Local',
+          call: async (call): Promise<HostBridgeAnswer> => {
+            if (call.kind === 'list_targets') return { ok: true, data: [target] }
+            if (call.kind === 'create_session') {
+              return { ok: true, data: { ...there.summary, status: 'running', lastTurn: null } }
+            }
+            if (call.kind === 'inspect_session') {
+              return { ok: true, data: { summary: there.summary, lastReply: there.reply } }
+            }
+            return { ok: true, data: null }
+          },
+        },
+      })
+      const task = await h.engine.start({
+        projectPath: '/repo',
+        workflowId: h.workflowIds.there!,
+        text: 'Ship 1.2',
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+        maxDurationMinutes: 10,
+      })
+      await h.settle()
+      const tell = async (change: Partial<SessionSummary>) => {
+        there.summary = { ...there.summary, ...change }
+        h.engine.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'host-mini',
+          summary: there.summary,
+        })
+        await h.settle()
+      }
+      /** A turn runs there from `at` on, the user's own when `user`, and ends with `reply`. */
+      const turn = async (at: number, reply: string, user: boolean) => {
+        const wrote = user && !old ? { userTurnAt: at } : {}
+        await tell({ status: 'running', lastTurn: null, ...wrote })
+        there.reply = reply
+        await tell({ status: 'ready', lastTurn: { reason: 'end_turn', endedAt: at + 500 } })
+      }
+      await tell({})
+      const view = () => h.engine.get(task.id)
+      expect(view().rounds[0]!.question).toBe('May I publish 1.2?')
+      const pause = async () => {
+        clock += 10 * 60_000
+        h.engine.checkCircuitBreakers()
+        await h.settle()
+        expect(view().circuitBreaker?.tripped).toBeTruthy()
+      }
+      const resume = async () => {
+        await h.engine.extendCircuitBreaker(task.id, {})
+        await h.settle()
+      }
+      return { view, tell, turn, pause, resume }
+    }
+
+    it('waits on through a turn the user did not start, then takes their reply', async () => {
+      const { view, turn } = await askedThere()
+      await turn(2000, report, false)
+      expect(view()).toMatchObject({ status: 'running' })
+      expect(view().rounds[0]!.question).toBe('May I publish 1.2?')
+      await turn(3000, report, true)
+      expect(view().status).toBe('done')
+    })
+
+    it('waits on when such a turn fails', async () => {
+      const { view, tell } = await askedThere()
+      await tell({ lastTurn: { reason: 'failed', endedAt: 2500, error: '429' } })
+      expect(view().rounds[0]).toMatchObject({ state: 'working', question: 'May I publish 1.2?' })
+    })
+
+    it('takes a message the user sent into such a turn', async () => {
+      const { view, tell } = await askedThere()
+      await tell({ status: 'running', lastTurn: null })
+      expect(view().rounds[0]!.question).toBe('May I publish 1.2?')
+      await tell({ userTurnAt: 2200 })
+      expect(view().rounds[0]!.question).toBeUndefined()
+    })
+
+    it('goes on with any later turn of a computer that does not say who wrote', async () => {
+      const { view, turn } = await askedThere(true)
+      await turn(2000, report, false)
+      expect(view().status).toBe('done')
+    })
+
+    it.each([false, true])(
+      'reads the report of an answer given while paused (old: %s)',
+      async (old) => {
+        const { view, turn, pause, resume } = await askedThere(old)
+        await pause()
+        await turn(2000, report, true)
+        expect(view().rounds[0]!.question).toBe('May I publish 1.2?')
+        await resume()
+        expect(view().status).toBe('done')
+      },
+    )
+
+    it('goes on with an answer given while paused whose turn still runs', async () => {
+      const { view, tell, pause, resume } = await askedThere()
+      await pause()
+      await tell({ status: 'running', lastTurn: null, userTurnAt: 2000 })
+      await resume()
+      expect(view().rounds[0]).toMatchObject({ state: 'working' })
+      expect(view().rounds[0]!.question).toBeUndefined()
+    })
+
+    it.each([false, true])('still asks after a pause without an answer (old: %s)', async (old) => {
+      const { view, pause, resume } = await askedThere(old)
+      await pause()
+      await resume()
+      expect(view().rounds[0]).toMatchObject({ state: 'working', question: 'May I publish 1.2?' })
+    })
   })
 })

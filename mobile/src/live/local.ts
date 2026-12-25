@@ -10,6 +10,7 @@ import type { AgentStatus, SessionSummary } from '@shared/agent-host'
 import type { HostLink } from '@shared/remote/link'
 import type { ThreadEntry } from '@shared/thread'
 import type { TurnPhaseName } from '@shared/turn-phase'
+import { modelWaitText } from '../modelWait'
 import { HuliLive } from '../../modules/huli-live'
 import { sessionMuted } from '../push/muted'
 import { needsYou, sessionTitle, turnRuns } from '../sessions'
@@ -244,7 +245,7 @@ async function stateOf(
   } else {
     // A host too old to say what the turn does leaves it running.
     if (s.working) phase = WORK_PHASES[s.working.phase]
-    if (s.working?.phase === 'waiting_model') doing = '等待模型响应'
+    if (s.working?.phase === 'waiting_model') doing = modelWaitText(s.modelWait)
     else if (s.working?.step) doing = s.working.step
     else if (s.plan?.current) doing = `正在：${s.plan.current.text}`
   }

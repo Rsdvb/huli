@@ -18,6 +18,8 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { toolHasExpandableFailureDetail } from '@shared/hook-failure'
+import { isMcpToolDisplay } from '@shared/mcp-call'
 import {
   hasToolDigest,
   isMemoryStep,
@@ -75,8 +77,10 @@ export function stepFacts(sessionId: string, entry: ThreadEntry): StepFacts | nu
   if (entry.kind === 'tool') {
     const status = toolCallStatus(entry.status)
     const time = toolTime(sessionId, entry.id)
+    const effectiveKind: ToolKind =
+      entry.toolKind === 'execute' && isMcpToolDisplay(entry) ? 'other' : entry.toolKind
     return {
-      glyph: isSwarmToolEntry(entry) ? SWARM_ICON : KIND_GLYPH[entry.toolKind],
+      glyph: isSwarmToolEntry(entry) ? SWARM_ICON : KIND_GLYPH[effectiveKind],
       status,
       startedAt: time.startedAt,
       duration: time.durationMs,
@@ -123,6 +127,7 @@ const toolHasBodyCache = new WeakMap<ToolEntry, { projectPath: string; value: bo
 
 function computeToolHasBody(entry: ToolEntry, projectPath: string): boolean {
   if (hasToolDigest(entry)) return true
+  if (toolHasExpandableFailureDetail(entry)) return true
   const label = toolLabel(entry, projectPath)
   const command = label.kind === 'command' ? label.target : null
   // Huli: a denial's reason, a review's rationale or appeal and the call's input fields show in

@@ -5,7 +5,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
   type RefObject,
   type ReactNode,
 } from 'react'
@@ -19,8 +18,10 @@ import {
   FolderLinksIcon,
   GitBranchIcon,
   GitCommitIcon,
+  LinkSquare02Icon,
   Search01Icon,
   SparklesIcon,
+  Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -31,7 +32,15 @@ import {
   branchTemplateProblem,
   splitBranchTemplatePrefix,
 } from '@shared/branch-name'
-import type { BranchList, GitStatus, ProjectWorktreeSettings } from '@shared/git'
+import {
+  resolveWorktreeBranchActions,
+  type DraftWorkspaceWhere,
+  type ExistingWorktreeSelection,
+  type WorktreeBranchResolution,
+} from '@shared/existing-worktree'
+import { changedFileCount, type BranchInfo, type BranchList, type GitStatus } from '@shared/git'
+import { createImeCompositionGuard } from '@shared/ime-guard'
+import type { WorkspaceWhere } from '@shared/worktree-workspace'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
@@ -59,18 +68,18 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { shortAgo } from '@renderer/lib/format'
-import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
+import { basename, shortAgo } from '@renderer/lib/format'
+import { glideRef } from '@renderer/lib/row-glide'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { glide } from '@renderer/lib/motion'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { openGitDialog, useGitStore } from '@renderer/stores/git'
-import { useTerminalAllowed } from '@renderer/stores/hosts'
+import { useHostSupportsExistingWorktree, useTerminalAllowed } from '@renderer/stores/hosts'
 import { sameRepoPath } from '@renderer/stores/project-repos'
-import { useProjectsStore } from '@renderer/stores/projects'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { openSession } from '@renderer/stores/view'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   chooseBase,
@@ -80,11 +89,17 @@ import {
   keepWorktreeSettings,
   namedBranch,
   setManualWhere,
+  shownTemplate,
   slugFrame,
   templateFailed,
   useWorktreeChoice,
   writeSlug,
 } from '@renderer/stores/worktree-choice'
+import {
+  readWorktreeSettings,
+  saveBranchTemplate,
+  type TemplateSaveResult,
+} from '@renderer/stores/worktree-settings'
 import { shortOid, WORKTREE_ICON } from '../worktree/worktree-icon'
 import {
   buildLocalBranchModel,
@@ -95,6 +110,7 @@ import {
   type LocalBranchSwitchFailure,
 } from './local-branch'
 import { currentBase, useGitStatus, useWorktreeStatus } from './worktree-base'
+import { createPrefixEditor, type PrefixEditor, type PrefixTarget } from './prefix-editor'
 import {
   buildWorktreeBaseGroups,
   resolveSelectedWorktreeRepos,
@@ -105,7 +121,7 @@ import {
 } from './worktree-repos'
 
 type Page = 'home' | 'base' | 'name' | 'branch'
-type Where = 'local' | 'worktree'
+type Where = WorkspaceWhere
 type Loaded = { list: BranchList; error: null } | { list: null; error: string } | null
 
 const NO_REPO_CANDIDATES: readonly WorktreeRepoCandidate[] = []
@@ -127,6 +143,9 @@ export function WorktreeMenu({
   status,
   where,
   onChangeWhere,
+  existingWorktree = null,
+  onSelectExistingWorktree,
+  onPickExistingWorktree,
   ownerProjectPath,
   multiRepo = false,
   plainRoot = false,
@@ -134,8 +153,14 @@ export function WorktreeMenu({
 }: {
   projectPath: string
   status: GitStatus | null
-  where: Where
+  where: DraftWorkspaceWhere
   onChangeWhere: (next: Where) => void
+  /** Pre-selected existing live worktree available to switch to or back to in this draft. */
+  existingWorktree?: ExistingWorktreeSelection | null
+  /** Switches the current draft back to `existingWorktree`. */
+  onSelectExistingWorktree?: () => void
+  /** Picks a different existing worktree from the local branch switcher. */
+  onPickExistingWorktree?: (selection: ExistingWorktreeSelection) => void
   /** Primary project path when `projectPath` is a secondary folder or sub-repo. */
   ownerProjectPath?: string
   /** True for multi-repo or plain-folder projects using task-folder worktrees. */
@@ -148,6 +173,7 @@ export function WorktreeMenu({
   const { t } = useTranslation('session')
   const { t: tg } = useTranslation('git')
   const settingsPath = ownerProjectPath ?? projectPath
+  const hostSupportsExistingWorktree = useHostSupportsExistingWorktree(hostOfPath(projectPath))
   const template = useWorktreeChoice((s) => s.template[projectPath])
   const userPickedRepos = useWorktreeChoice((s) => s.repositories[settingsPath])
   const defaultRepoSetting = useWorktreeChoice((s) => s.defaultRepositories[settingsPath])
@@ -169,8 +195,8 @@ export function WorktreeMenu({
   const [prefixSaveError, setPrefixSaveError] = useState<string | null>(null)
   const openRef = useRef(open)
   const pageRef = useRef(page)
-  const saveSeqRef = useRef(0)
-  const cancelPrefixEditRef = useRef<(() => boolean) | null>(null)
+  const prefixEditorRef = useRef<PrefixEditor | null>(null)
+  const cancelBranchActionRef = useRef<(() => boolean) | null>(null)
   useEffect(() => {
     openRef.current = open
   }, [open])
@@ -187,6 +213,7 @@ export function WorktreeMenu({
     [multiRepo, candidates, userPickedRepos, defaultRepoSetting],
   )
 
+  const isExisting = where === 'existing' && existingWorktree !== null
   const worktree = where === 'worktree'
   const baseRepoPath = useMemo(
     () => resolveWorktreeBaseRepo({ projectPath, multiRepo, selectedRepos }),
@@ -265,17 +292,15 @@ export function WorktreeMenu({
   useEffect(() => {
     if (!needTemplate) return
     let live = true
-    const seq = saveSeqRef.current
-    host('projects.worktreeSettings', { path: settingsPath }).then(
+    readWorktreeSettings(settingsPath).then(
       (settings) => {
-        if (!live || saveSeqRef.current !== seq) return
+        if (!live) return
         keepWorktreeSettings(settingsPath, settings)
         keepTemplate(projectPath, settings.branchTemplate)
         if (settingsPath !== projectPath) keepTemplate(settingsPath, settings.branchTemplate)
         keepDefaultRepositories(settingsPath, settings.repositories)
       },
-      (error: unknown) =>
-        live && saveSeqRef.current === seq && templateFailed(projectPath, errorMessage(error)),
+      (error: unknown) => live && templateFailed(projectPath, errorMessage(error)),
     )
     return () => {
       live = false
@@ -283,52 +308,28 @@ export function WorktreeMenu({
   }, [needTemplate, projectPath, settingsPath])
 
   const handleSaveTemplate = useCallback(
-    async (nextTemplate: string): Promise<boolean> => {
-      const store = useWorktreeChoice.getState()
-      const prevTemplate = store.template[projectPath]
-      if (nextTemplate === prevTemplate) return true
-      const seq = ++saveSeqRef.current
-      const projectFolders = useProjectsStore
-        .getState()
-        .projects.find((item) => item.path === settingsPath)
-        ?.folders?.map((folder) => folder.path)
-      const applyLocalTemplate = (value: string) => {
-        keepTemplate(projectPath, value)
-        if (settingsPath !== projectPath) keepTemplate(settingsPath, value)
-        for (const folder of projectFolders ?? []) {
-          keepTemplate(folder, value)
-        }
-      }
-      applyLocalTemplate(nextTemplate)
+    async (template: string): Promise<TemplateSaveResult['kind']> => {
       setPrefixSaveError(null)
-      try {
-        const baseSettings: ProjectWorktreeSettings =
-          store.settings[settingsPath] ??
-          (await host('projects.worktreeSettings', { path: settingsPath }))
-        const nextSettings: ProjectWorktreeSettings = {
-          ...baseSettings,
-          branchTemplate: nextTemplate,
-        }
-        await host('projects.setWorktreeSettings', { path: settingsPath, settings: nextSettings })
-        if (saveSeqRef.current === seq) {
-          keepWorktreeSettings(settingsPath, nextSettings)
-          applyLocalTemplate(nextSettings.branchTemplate)
-        }
-        return true
-      } catch (failure) {
-        if (saveSeqRef.current !== seq) return false
-        if (prevTemplate !== undefined) applyLocalTemplate(prevTemplate)
+      const result = await saveBranchTemplate({
+        settingsPath,
+        projectPath,
+        template,
+        isEditing: () => prefixEditorRef.current?.isEditing() ?? false,
+      })
+      if (result.kind === 'failed') {
         const message =
-          errorCode(failure) === 'forbidden'
+          errorCode(result.error) === 'forbidden'
             ? t('worktree.prefixForbidden')
-            : t('worktree.prefixSaveFailed', { message: errorMessage(failure).split('\n')[0] })
+            : t('worktree.prefixSaveFailed', {
+                message: errorMessage(result.error).split('\n')[0],
+              })
         if (openRef.current && pageRef.current === 'name') {
           setPrefixSaveError(message)
         } else {
           toast(message, undefined, { tone: 'warning' })
         }
-        return false
       }
+      return result.kind
     },
     [projectPath, settingsPath, t],
   )
@@ -403,7 +404,11 @@ export function WorktreeMenu({
       onOpenChange={(next, details) => {
         if (!next && details.reason === 'escape-key' && page !== 'home') {
           details.cancel()
-          if (page === 'name' && cancelPrefixEditRef.current?.()) {
+          if (page === 'name' && prefixEditorRef.current?.cancel()) {
+            setPrefixSaveError(null)
+            return
+          }
+          if (page === 'branch' && cancelBranchActionRef.current?.()) {
             return
           }
           go('home')
@@ -423,13 +428,21 @@ export function WorktreeMenu({
           <button
             type="button"
             aria-label={t('worktree.where')}
+            data-existing-worktree={isExisting ? '' : undefined}
             className="ui-as-tray-link kettu-tray-link--branch"
           />
         }
       >
-        <Glyph icon={worktree ? WORKTREE_ICON : localIcon} size={13} />
+        <Glyph icon={isExisting || worktree ? WORKTREE_ICON : localIcon} size={13} />
         <span className="kettu-tray-link__text">
-          {worktree && multiRepo ? (
+          {isExisting ? (
+            <Trans
+              t={t}
+              i18nKey="worktree.existingTrigger"
+              values={{ branch: existingWorktree.branch }}
+              components={{ name: <span className="font-mono" /> }}
+            />
+          ) : worktree && multiRepo ? (
             t('worktree.newMultiTrigger', { count: selectedRepos.length })
           ) : worktree && status ? (
             <Trans
@@ -458,6 +471,7 @@ export function WorktreeMenu({
               projectPath={projectPath}
               status={status}
               where={where}
+              existingWorktree={existingWorktree}
               hasBaseTarget={hasBaseTarget}
               baseStatus={baseStatus}
               baseCurrent={worktreeCurrent}
@@ -487,6 +501,14 @@ export function WorktreeMenu({
                 setFailureState(null)
                 onChangeWhere(next)
               }}
+              onSelectExistingWorktree={
+                onSelectExistingWorktree
+                  ? () => {
+                      setFailureState(null)
+                      onSelectExistingWorktree()
+                    }
+                  : undefined
+              }
               onPage={(next) => {
                 if (next === 'branch') setFailureState(null)
                 if (next === 'name') setPrefixSaveError(null)
@@ -495,12 +517,17 @@ export function WorktreeMenu({
             />
           ) : activePage === 'branch' && status ? (
             <LocalBranchPage
+              projectPath={projectPath}
               status={status}
               loaded={loaded}
               runningLocal={runningLocal}
               switchingBranch={switchingBranch}
               busy={switchBusy}
               switchError={switchError}
+              hostSupportsExistingWorktree={
+                hostSupportsExistingWorktree && onPickExistingWorktree !== undefined
+              }
+              cancelActionRef={cancelBranchActionRef}
               onRetry={() => {
                 setRead(null)
                 setAttempt((n) => n + 1)
@@ -510,6 +537,15 @@ export function WorktreeMenu({
                 go('home')
               }}
               onSwitch={(branch, create) => void handleLocalSwitch(branch, create)}
+              onPickExistingWorktree={(selection) => {
+                onPickExistingWorktree?.(selection)
+                setFailureState(null)
+                go('home')
+              }}
+              onOpenWorktreeSession={(sessionId, sessionProjectPath) => {
+                setOpen(false)
+                openSession(sessionId, sessionProjectPath)
+              }}
               onUseWorktree={() => {
                 if (switchError && !switchError.create) {
                   chooseBase(
@@ -550,7 +586,7 @@ export function WorktreeMenu({
               saveError={prefixSaveError}
               onClearSaveError={() => setPrefixSaveError(null)}
               onSaveTemplate={handleSaveTemplate}
-              cancelPrefixRef={cancelPrefixEditRef}
+              editorRef={prefixEditorRef}
               onBack={() => go('home')}
             />
           )}
@@ -605,6 +641,7 @@ function Home({
   projectPath,
   status,
   where,
+  existingWorktree,
   hasBaseTarget,
   baseStatus,
   baseCurrent,
@@ -626,11 +663,13 @@ function Home({
   onSelectAllRepos,
   onClearRepos,
   onChangeWhere,
+  onSelectExistingWorktree,
   onPage,
 }: {
   projectPath: string
   status: GitStatus | null
-  where: Where
+  where: DraftWorkspaceWhere
+  existingWorktree: ExistingWorktreeSelection | null
   hasBaseTarget: boolean
   baseStatus: GitStatus | null
   baseCurrent: string | null
@@ -652,33 +691,32 @@ function Home({
   onSelectAllRepos: () => void
   onClearRepos: () => void
   onChangeWhere: (next: Where) => void
+  onSelectExistingWorktree?: () => void
   onPage: (page: Page) => void
 }) {
   const { t } = useTranslation('session')
   const slug = useWorktreeChoice((s) => s.slug)
   const branch = useWorktreeChoice((s) => namedBranch(s, projectPath))
-  const template = useWorktreeChoice((s) => s.template[projectPath])
-  const uncommitted = status
-    ? status.changes.staged +
-      status.changes.unstaged +
-      status.changes.untracked +
-      status.changes.conflicted
-    : 0
+  const template = useWorktreeChoice((s) => shownTemplate(s, projectPath))
+  const uncommitted = status ? changedFileCount(status.changes) : 0
   const kind = hasBaseTarget ? baseKind(base, baseCurrent, baseDetached, loaded) : 'branch'
   const oid = hasBaseTarget ? baseOid(base, baseStatus, loaded) : null
   const frame = template === undefined ? null : slugFrame(template)
   const invalid = !!branch && branchProblem(branch) !== null
 
   const localOptionLabel = localBranch || t('worktree.local')
+  const isExisting = where === 'existing' && existingWorktree !== null
 
   return (
     <>
-      <SegmentedControl<Where>
+      <SegmentedControl<DraftWorkspaceWhere>
         aria-label={t('worktree.where')}
         variant="tray"
         fullWidth
         value={where}
-        onChange={onChangeWhere}
+        onChange={(next) => {
+          if (next === 'local' || next === 'worktree') onChangeWhere(next)
+        }}
         options={[
           {
             value: 'local',
@@ -696,7 +734,57 @@ function Home({
           },
         ]}
       />
-      {where === 'local' ? (
+      {existingWorktree && onSelectExistingWorktree && (
+        <button
+          type="button"
+          data-slot="existing-worktree-row"
+          data-active={isExisting ? '' : undefined}
+          aria-pressed={isExisting}
+          onClick={onSelectExistingWorktree}
+          className={cn(
+            'mt-1.5 flex w-full min-w-0 cursor-default items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors outline-hidden select-none',
+            isExisting
+              ? 'bg-(--control-on-tint) text-(--control-on)'
+              : 'text-primary shadow-card hover:bg-hover focus-visible:bg-hover',
+          )}
+        >
+          <Glyph
+            icon={WORKTREE_ICON}
+            size={14}
+            className={cn('shrink-0', isExisting ? 'text-(--control-on)' : 'text-icon')}
+          />
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate font-mono text-code font-medium">
+                {existingWorktree.branch}
+              </span>
+              <span
+                className={cn(
+                  'shrink-0 text-caption',
+                  isExisting ? 'text-(--control-on) opacity-85' : 'text-tertiary',
+                )}
+              >
+                {t('worktree.existingBadge')}
+              </span>
+            </span>
+            <span
+              className={cn(
+                'truncate font-mono text-caption',
+                isExisting ? 'text-(--control-on) opacity-75' : 'text-tertiary',
+              )}
+              title={hostPath(existingWorktree.path)}
+            >
+              {basename(hostPath(existingWorktree.path))}
+            </span>
+          </span>
+          {isExisting && (
+            <Glyph icon={Tick02Icon} size={14} className="shrink-0 text-(--control-on)" />
+          )}
+        </button>
+      )}
+      {isExisting ? (
+        <p className="px-1.5 pt-2 pb-0.75 text-meta text-tertiary">{t('worktree.existingHint')}</p>
+      ) : where === 'local' ? (
         <>
           {status && (
             <div
@@ -873,12 +961,12 @@ function TruncatedTooltipText({
   )
 }
 
-const WORKTREE_REPO_LIST_GLIDE: GlideFillOptions = {
+const attachWorktreeRepoListGlide = glideRef({
   resolve: (target) => target.closest('[data-slot="worktree-repo-row"]') ?? undefined,
   followFocus: true,
-}
+})
 
-const WORKTREE_ROWS_GLIDE: GlideFillOptions = {
+const attachWorktreeRowsGlide = glideRef({
   resolve: (target) => {
     const row = target.closest(
       '[data-slot="local-branch-row"], [data-slot="worktree-base-row"], [data-slot="worktree-name-row"]',
@@ -887,17 +975,14 @@ const WORKTREE_ROWS_GLIDE: GlideFillOptions = {
     return undefined
   },
   followFocus: true,
-}
+})
 
-function attachWorktreeRepoListGlide(el: HTMLDivElement | null): (() => void) | void {
-  if (!el || !supportsFineHover()) return
-  return attachGlideFill(el, WORKTREE_REPO_LIST_GLIDE)
-}
-
-function attachWorktreeRowsGlide(el: HTMLDivElement | null): (() => void) | void {
-  if (!el || !supportsFineHover()) return
-  return attachGlideFill(el, WORKTREE_ROWS_GLIDE)
-}
+const attachWorktreeActionsGlide = glideRef({
+  resolve: (target) =>
+    target.closest('[data-slot="worktree-action-open"], [data-slot="worktree-action-new"]') ??
+    undefined,
+  followFocus: true,
+})
 
 /** Shared multi-repository checklist used by WorktreeMenu and workflow suggestion cards. */
 export function WorktreeRepoChecklist({
@@ -1061,46 +1146,142 @@ function PageHeader({ title, onBack }: { title: string; onBack: () => void }) {
 }
 
 function LocalBranchPage({
+  projectPath,
   status,
   loaded,
   runningLocal,
   switchingBranch,
   busy,
   switchError,
+  hostSupportsExistingWorktree,
+  cancelActionRef,
   onRetry,
   onBack,
   onSwitch,
+  onPickExistingWorktree,
+  onOpenWorktreeSession,
   onUseWorktree,
   onShowLog,
 }: {
+  projectPath: string
   status: GitStatus
   loaded: Loaded
   runningLocal: number
   switchingBranch: string | null
   busy: boolean
   switchError: LocalBranchSwitchFailure | null
+  hostSupportsExistingWorktree: boolean
+  cancelActionRef: RefObject<(() => boolean) | null>
   onRetry: () => void
   onBack: () => void
   onSwitch: (branch: string, create: boolean) => void
+  onPickExistingWorktree: (selection: ExistingWorktreeSelection) => void
+  onOpenWorktreeSession: (sessionId: string, projectPath: string) => void
   onUseWorktree: () => void
   onShowLog: () => void
 }) {
   const { t } = useTranslation('session')
+  const { t: tg } = useTranslation('git')
   const now = useNow()
   const { contains } = useComboboxFilter()
   const [query, setQuery] = useState('')
+  const [pickedWorktree, setPickedWorktree] = useState<{
+    branch: BranchInfo
+    resolution: WorktreeBranchResolution
+  } | null>(null)
   const input = useRef<HTMLInputElement>(null)
   const list = loaded?.list ?? null
+  const hostId = hostOfPath(projectPath)
+  const pickedWorktreeRef = useRef(pickedWorktree)
+  useLayoutEffect(() => {
+    pickedWorktreeRef.current = pickedWorktree
+  }, [pickedWorktree])
+
+  useEffect(() => {
+    cancelActionRef.current = () => {
+      if (pickedWorktreeRef.current === null) return false
+      setPickedWorktree(null)
+      return true
+    }
+    return () => {
+      cancelActionRef.current = null
+    }
+  }, [cancelActionRef])
 
   // Focused without scrolling, since the page is still sliding into the clipped popover.
   useEffect(() => {
-    if (list) input.current?.focus({ preventScroll: true })
-  }, [list])
+    if (list && pickedWorktree === null) input.current?.focus({ preventScroll: true })
+  }, [list, pickedWorktree])
 
   const model = useMemo(
     () => (list ? buildLocalBranchModel(list, status, query) : null),
     [list, status, query],
   )
+  const openSessionId = pickedWorktree?.resolution.openSession?.id ?? null
+  const openSessionSummary = useSessionsStore((s) =>
+    openSessionId ? s.byId[openSessionId] : undefined,
+  )
+
+  if (pickedWorktree) {
+    const openTarget = pickedWorktree.resolution.openSession
+    const newTarget = pickedWorktree.resolution.newSessionTarget
+    const openLabel = openSessionSummary
+      ? sessionTitle(openSessionSummary)
+      : (openTarget?.title ?? null)
+    const rawFolder = pickedWorktree.branch.worktree ? hostPath(pickedWorktree.branch.worktree) : ''
+    return (
+      <>
+        <PageHeader title={pickedWorktree.branch.name} onBack={() => setPickedWorktree(null)} />
+        {rawFolder && (
+          <p className="mb-1 truncate px-2 font-mono text-caption text-tertiary" title={rawFolder}>
+            {rawFolder}
+          </p>
+        )}
+        <div
+          ref={attachWorktreeActionsGlide}
+          data-slot="local-branch-worktree-actions"
+          className="relative isolate flex flex-col gap-0.5 pb-0.5 [--glide-fill-bg:var(--bg-hover)]"
+        >
+          <button
+            type="button"
+            autoFocus={Boolean(openTarget)}
+            disabled={!openTarget}
+            data-slot="worktree-action-open"
+            onClick={() => {
+              if (openTarget) onOpenWorktreeSession(openTarget.id, openTarget.projectPath)
+            }}
+            className="flex h-8 w-full min-w-0 cursor-default items-center gap-2 rounded-lg px-2 text-left text-control text-primary outline-hidden select-none focus-visible:bg-hover disabled:pointer-events-none disabled:opacity-45"
+          >
+            <Glyph icon={LinkSquare02Icon} size={14} className="shrink-0 text-secondary" />
+            <span className="shrink-0">{tg('switcher.openWorktreeSession')}</span>
+            {openLabel && (
+              <span className="ml-auto min-w-0 truncate pl-2 text-hint text-tertiary">
+                {openLabel}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            autoFocus={!openTarget}
+            disabled={!newTarget}
+            data-slot="worktree-action-new"
+            onClick={() => {
+              if (newTarget) {
+                onPickExistingWorktree({
+                  path: newTarget.worktreePath,
+                  branch: newTarget.branch,
+                })
+              }
+            }}
+            className="flex h-8 w-full min-w-0 cursor-default items-center gap-2 rounded-lg px-2 text-left text-control text-primary outline-hidden select-none focus-visible:bg-hover disabled:pointer-events-none disabled:opacity-45"
+          >
+            <Glyph icon={Add01Icon} size={14} className="shrink-0 text-secondary" />
+            <span className="min-w-0 truncate">{tg('switcher.newSessionInWorktree')}</span>
+          </button>
+        </div>
+      </>
+    )
+  }
 
   return (
     <>
@@ -1177,7 +1358,20 @@ function LocalBranchPage({
               if (model.createName) onSwitch(model.createName, true)
               return
             }
-            if (model.byName.get(value)?.worktree) return
+            const picked = model.byName.get(value)
+            if (picked?.worktree) {
+              if (!hostSupportsExistingWorktree) return
+              const resolution = resolveWorktreeBranchActions({
+                branchName: picked.name,
+                qualifiedWorktreeFolder: onHost(hostId, picked.worktree),
+                sessions: Object.values(useSessionsStore.getState().byId),
+                hostSupportsExistingWorktree,
+              })
+              if (resolution.mode === 'actions') {
+                setPickedWorktree({ branch: picked, resolution })
+              }
+              return
+            }
             onSwitch(value, false)
           }}
           onOpenChange={(next, details) => {
@@ -1233,12 +1427,24 @@ function LocalBranchPage({
                       {(name: string) => {
                         const branch = model.byName.get(name)
                         const occupied = Boolean(branch?.worktree)
+                        const actionableWorktree =
+                          occupied &&
+                          hostSupportsExistingWorktree &&
+                          Boolean(
+                            branch?.worktree &&
+                            resolveWorktreeBranchActions({
+                              branchName: branch.name,
+                              qualifiedWorktreeFolder: onHost(hostId, branch.worktree),
+                              sessions: Object.values(useSessionsStore.getState().byId),
+                              hostSupportsExistingWorktree,
+                            }).mode === 'actions',
+                          )
                         const at = branch?.committedAt ?? null
                         return (
                           <ComboboxItem
                             key={name}
                             value={name}
-                            disabled={occupied || busy}
+                            disabled={(occupied && !actionableWorktree) || busy}
                             title={
                               branch?.worktree
                                 ? t('worktree.checkedOutIn', {
@@ -1249,7 +1455,7 @@ function LocalBranchPage({
                             }
                             className={cn(
                               'h-7.5 gap-2 text-control',
-                              occupied && 'data-disabled:opacity-65',
+                              occupied && !actionableWorktree && 'data-disabled:opacity-65',
                             )}
                           >
                             <Glyph
@@ -1443,30 +1649,26 @@ function BasePage({
   )
 }
 
-function isComposingEvent(event: KeyboardEvent<HTMLInputElement>): boolean {
-  return event.nativeEvent.isComposing || event.keyCode === 229
-}
-
 function NamePage({
   projectPath,
   settingsPath,
   saveError,
   onClearSaveError,
   onSaveTemplate,
-  cancelPrefixRef,
+  editorRef,
   onBack,
 }: {
   projectPath: string
   settingsPath: string
   saveError: string | null
   onClearSaveError: () => void
-  onSaveTemplate: (nextTemplate: string) => Promise<boolean>
-  cancelPrefixRef: RefObject<(() => boolean) | null>
+  onSaveTemplate: PrefixTarget['save']
+  editorRef: RefObject<PrefixEditor | null>
   onBack: () => void
 }) {
   const { t } = useTranslation('session')
   const slug = useWorktreeChoice((s) => s.slug)
-  const template = useWorktreeChoice((s) => s.template[projectPath])
+  const template = useWorktreeChoice((s) => shownTemplate(s, projectPath))
   const failed = useWorktreeChoice((s) => s.templateError[projectPath] ?? null)
   const remote = hostOfPath(settingsPath) !== null
   const allowed = useTerminalAllowed(settingsPath) || !remote
@@ -1477,10 +1679,11 @@ function NamePage({
     [template],
   )
   const canEditPrefix = Boolean(parts?.editable && !failed && allowed)
-  const [prefixDraft, setPrefixDraft] = useState(() => parts?.prefix ?? '')
-  const [prefixDirty, setPrefixDirty] = useState(false)
-  const mountedRef = useRef(true)
-  const displayedPrefix = prefixDirty ? prefixDraft : (parts?.prefix ?? '')
+  const [prefixDraft, setPrefixDraft] = useState<string | null>(null)
+  const [prefixEditor] = useState(() => createPrefixEditor(setPrefixDraft))
+  const [ime] = useState(createImeCompositionGuard)
+  const prefixDirty = prefixDraft !== null
+  const displayedPrefix = prefixDraft ?? parts?.prefix ?? ''
 
   const effectiveTemplate = useMemo(() => {
     if (template === undefined) return undefined
@@ -1523,66 +1726,25 @@ function NamePage({
     }
   }
 
-  const commitStateRef = useRef({
-    dirty: prefixDirty,
-    canEdit: canEditPrefix,
-    template,
-    persistedPrefix: parts?.prefix ?? '',
-    draft: displayedPrefix,
-    onSaveTemplate,
-  })
+  const prefixTargetRef = useRef<PrefixTarget>({ template: undefined, save: onSaveTemplate })
   useLayoutEffect(() => {
-    commitStateRef.current = {
-      dirty: prefixDirty,
-      canEdit: canEditPrefix,
-      template,
-      persistedPrefix: parts?.prefix ?? '',
-      draft: displayedPrefix,
-      onSaveTemplate,
+    prefixTargetRef.current = {
+      template: canEditPrefix ? template : undefined,
+      save: onSaveTemplate,
     }
-  }, [prefixDirty, canEditPrefix, template, parts?.prefix, displayedPrefix, onSaveTemplate])
+  }, [canEditPrefix, template, onSaveTemplate])
 
-  const commitPrefix = useCallback(() => {
-    const state = commitStateRef.current
-    if (!state.dirty || !state.canEdit || state.template === undefined) return
-    if (state.draft === state.persistedPrefix) {
-      commitStateRef.current.dirty = false
-      setPrefixDirty(false)
-      return
-    }
-    const nextTemplate = applyBranchTemplatePrefix(state.template, state.draft)
-    if (branchTemplateProblem(nextTemplate) !== null) return
-    const attemptedPrefix = state.draft
-    commitStateRef.current.dirty = false
-    setPrefixDirty(false)
-    void state.onSaveTemplate(nextTemplate).then((ok) => {
-      if (!ok && mountedRef.current) {
-        setPrefixDraft(attemptedPrefix)
-        setPrefixDirty(true)
-      }
-    })
-  }, [])
+  const commitPrefix = (options?: { retry?: boolean }) =>
+    prefixEditor.commit(prefixTargetRef.current, options)
 
   useEffect(() => {
-    mountedRef.current = true
+    prefixEditor.open()
+    editorRef.current = prefixEditor
     return () => {
-      mountedRef.current = false
-      commitPrefix()
+      editorRef.current = null
+      prefixEditor.close(prefixTargetRef.current)
     }
-  }, [commitPrefix])
-
-  useEffect(() => {
-    cancelPrefixRef.current = () => {
-      if (!commitStateRef.current.dirty) return false
-      commitStateRef.current.dirty = false
-      setPrefixDirty(false)
-      onClearSaveError()
-      return true
-    }
-    return () => {
-      cancelPrefixRef.current = null
-    }
-  }, [cancelPrefixRef, onClearSaveError])
+  }, [prefixEditor, editorRef])
 
   useEffect(() => {
     const element = input.current
@@ -1651,15 +1813,19 @@ function NamePage({
                   placeholder={t('worktree.prefixPlaceholder')}
                   onChange={(event) => {
                     onClearSaveError()
-                    setPrefixDirty(true)
-                    setPrefixDraft(event.target.value.trim())
+                    prefixEditor.write(event.target.value.trim())
                   }}
-                  onBlur={() => commitPrefix()}
+                  onBlur={() => {
+                    ime.reset()
+                    commitPrefix()
+                  }}
+                  onCompositionStart={() => ime.onCompositionStart()}
+                  onCompositionEnd={() => ime.onCompositionEnd()}
                   onKeyDown={(event) => {
-                    if (isComposingEvent(event)) return
+                    if (ime.isComposingKeyDown(event)) return
                     if (event.key === '/') {
                       event.preventDefault()
-                      commitPrefix()
+                      commitPrefix({ retry: true })
                       focusSlugAtStart()
                       return
                     }
@@ -1675,7 +1841,7 @@ function NamePage({
                     if (event.key === 'Enter') {
                       event.preventDefault()
                       if (!invalid) {
-                        commitPrefix()
+                        commitPrefix({ retry: true })
                         onBack()
                       }
                     }
@@ -1725,8 +1891,11 @@ function NamePage({
             aria-invalid={slugInvalid || undefined}
             placeholder={t('worktree.namedForYou')}
             onChange={(event) => writeSlug(event.target.value.trim())}
+            onBlur={() => ime.reset()}
+            onCompositionStart={() => ime.onCompositionStart()}
+            onCompositionEnd={() => ime.onCompositionEnd()}
             onKeyDown={(event) => {
-              if (isComposingEvent(event)) return
+              if (ime.isComposingKeyDown(event)) return
               if (
                 canEditPrefix &&
                 (event.key === 'Backspace' || event.key === 'ArrowLeft') &&
@@ -1872,18 +2041,30 @@ export function WorktreeNote({
   projectPath,
   status,
   where,
+  existingWorktree = null,
   multiRepo = false,
   selectedRepoCount = 0,
 }: {
   projectPath: string
   status: GitStatus | null
-  where: Where
+  where: DraftWorkspaceWhere
+  existingWorktree?: ExistingWorktreeSelection | null
   multiRepo?: boolean
   selectedRepoCount?: number
 }) {
   const { t } = useTranslation('session')
   const picked = useWorktreeChoice((s) => s.base[projectPath] ?? null)
   const branch = useWorktreeChoice((s) => namedBranch(s, projectPath))
+  if (where === 'existing' && existingWorktree) {
+    return (
+      <p className={NOTE}>
+        <Glyph icon={WORKTREE_ICON} size={12} className="shrink-0 text-icon" />
+        <span className="min-w-0 truncate">
+          {t('worktree.inWorktree', { branch: existingWorktree.branch })}
+        </span>
+      </p>
+    )
+  }
   // The line stays while Local is chosen, so switching never moves the centered composer.
   if (where !== 'worktree') return <p aria-hidden className={NOTE} />
 

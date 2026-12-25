@@ -2,6 +2,7 @@
 // wide (>= 1320 px: 224 px rail), compact (900..1319 px: 56 px icons), hidden (< 900 px: overlay).
 
 import { createContext, useContext, useSyncExternalStore } from 'react'
+import { create } from 'zustand'
 
 export type MarketRailMode = 'wide' | 'compact' | 'hidden'
 
@@ -32,11 +33,18 @@ export function useMarketRailMode(): MarketRailMode {
   return useSyncExternalStore(subscribeRailMode, readRailMode, () => 'wide')
 }
 
+/** Whether the drawer covers the page, for the theme notice that floats outside the Marketplace. */
+export const useMarketDrawerStore = create<{ open: boolean }>()(() => ({ open: false }))
+
 export interface MarketRailContextValue {
   mode: MarketRailMode
   drawerOpen: boolean
   openDrawer: (options?: { focusSearch?: boolean }) => void
   closeDrawer: () => void
+  /** Puts the cursor in the rail's search field, wherever the window's width has it. */
+  focusSearch: () => void
+  /** Taken by the rail, which has the field. */
+  onFocusSearch: (focus: () => void) => () => void
 }
 
 export const MarketRailContext = createContext<MarketRailContextValue>({
@@ -44,6 +52,8 @@ export const MarketRailContext = createContext<MarketRailContextValue>({
   drawerOpen: false,
   openDrawer: () => {},
   closeDrawer: () => {},
+  focusSearch: () => {},
+  onFocusSearch: () => () => {},
 })
 
 export function useMarketRailContext(): MarketRailContextValue {

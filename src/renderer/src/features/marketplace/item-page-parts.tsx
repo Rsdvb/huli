@@ -5,6 +5,7 @@ import { useState, type ReactNode } from 'react'
 import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
+  ArrowUpRight01Icon,
   CheckmarkCircle02Icon,
   Copy01Icon,
   Flag02Icon,
@@ -21,12 +22,18 @@ import { cleanItemCopy, firstCompleteSentence, stripUrlScheme } from '@shared/ma
 import { stepName, type Workflow } from '@shared/workflow'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { copyOrTell } from '@renderer/lib/clipboard'
+import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { currentLocale } from '@renderer/lib/i18n'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { useChoosableAgents } from './hooks'
 import type { NeedItem } from './item-page-model'
-import { VerifiedBadge } from './market-card'
+import { InstalledItemPart, type MarketCardKind } from './item-parts'
+import { VerifiedBadge } from './verified-badge'
 import { flowGroups, waitsForYou } from './workflow-model'
 import { FlowChart } from './workflow-flow'
+
+const glideMore = pageGlide('.mx-drow:not(.mx-drow--skeleton)')
 
 export interface FactItem {
   label: string
@@ -79,6 +86,7 @@ export function WorksWithValue({ label }: { label?: string }) {
 
 /** Unified item hero: 64px tile, title, publisher · kind (+ installs), cleaned summary, actions. */
 export function ItemHero({
+  kind,
   tile,
   name,
   publisher,
@@ -86,8 +94,11 @@ export function ItemHero({
   kindLabel,
   installs,
   description,
+  note,
   actions,
+  onPublisher,
 }: {
+  kind: MarketCardKind
   tile: ReactNode
   name: string
   publisher: string | null
@@ -95,32 +106,65 @@ export function ItemHero({
   kindLabel: string
   installs?: string | null
   description: string | null
+  /** A quiet line under the description, such as the installed version. */
+  note?: string | null
   actions: ReactNode
+  /** Opens the publisher's page from their name. */
+  onPublisher?: () => void
 }) {
   const cleanDesc = cleanItemCopy(description)
   return (
-    <header className="mx-hero">
-      {tile}
-      <div className="mx-hero__text">
-        <h1>{name}</h1>
-        <div className="mx-hero__by">
-          {publisher && (
-            <span className="mx-hero__pub">
-              {publisher}
-              {verified && <VerifiedBadge />}
-            </span>
+    <InstalledItemPart
+      place="page"
+      kind={kind}
+      kindName={kindLabel}
+      name={name}
+      publisher={publisher}
+      verified={verified}
+      description={cleanDesc}
+      installs={installs}
+      note={note}
+      parts={{ icon: tile, actions }}
+      onPublisher={onPublisher}
+    >
+      <header className="mx-hero">
+        {tile}
+        <div className="mx-hero__text">
+          <h1>{name}</h1>
+          <div className="mx-hero__by">
+            {publisher &&
+              (onPublisher ? (
+                <button
+                  type="button"
+                  className="mx-hero__pub mx-hero__pub--btn"
+                  onClick={onPublisher}
+                >
+                  {publisher}
+                  {verified && <VerifiedBadge />}
+                </button>
+              ) : (
+                <span className="mx-hero__pub">
+                  {publisher}
+                  {verified && <VerifiedBadge />}
+                </span>
+              ))}
+            <span>{kindLabel}</span>
+            {installs && <span>{installs}</span>}
+          </div>
+          {cleanDesc && <p className="mx-hero__desc">{cleanDesc}</p>}
+          {note && (
+            <div className="mx-hero__state" role="status">
+              <span>{note}</span>
+            </div>
           )}
-          <span>{kindLabel}</span>
-          {installs && <span>{installs}</span>}
         </div>
-        {cleanDesc && <p className="mx-hero__desc">{cleanDesc}</p>}
-      </div>
-      <div className="mx-hero__act">{actions}</div>
-    </header>
+        <div className="mx-hero__act">{actions}</div>
+      </header>
+    </InstalledItemPart>
   )
 }
 
-/** Horizontal facts strip separated by hairlines; values wrap cleanly without ellipsis. */
+/** The facts grid under the hero, four cells a row; values wrap, never cut off. */
 export function ItemFactsStrip({ facts }: { facts: FactItem[] }) {
   if (facts.length === 0) return null
   return (
@@ -135,12 +179,22 @@ export function ItemFactsStrip({ facts }: { facts: FactItem[] }) {
   )
 }
 
+/** A link in a facts cell that opens in the browser as links elsewhere do, with a small arrow. */
+export function FactLink({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <a {...sessionLinkProps(href, null)} title={href}>
+      <span>{children}</span>
+      <Icon icon={ArrowUpRight01Icon} size={11} />
+    </a>
+  )
+}
+
 /** Copyable prompt row used in "Try asking" and in the Ready install sheet. */
 export function PromptRow({ prompt }: { prompt: string }) {
   const { t } = useTranslation('marketplace')
   const [copied, setCopied] = useState(false)
   const copy = () => {
-    void navigator.clipboard.writeText(prompt).then(() => {
+    void copyOrTell(prompt, () => {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1500)
     })
@@ -357,7 +411,7 @@ export function SingleColumnMoreSection({
   children: ReactNode
 }) {
   return (
-    <section>
+    <section ref={glideMore} className="mx-more-sec">
       <h2>{heading}</h2>
       <div className="mx-more-list">{children}</div>
     </section>

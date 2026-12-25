@@ -1,12 +1,13 @@
 // Pure data model and enrichment hook for Marketplace › Installed › Skills.
 
+import { useInstalledText } from './use-item-text'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { listingIdOf, type CommunityItem } from '@shared/market-community'
 import {
   catalogSkillId,
-  displayTitle,
   type CatalogSkill,
+  type LocalSkillSource,
   type MarketSkill,
 } from '@shared/marketplace'
 import {
@@ -66,6 +67,8 @@ export interface EnrichedInstalledSkill {
   usage: EvaluatedSkillUsage
   hasUpdate: boolean
   updating: boolean
+  /** How it compares with the local folder it was added from, when it has one. */
+  source: LocalSkillSource | null
 }
 
 /** Formats a short calendar date relative to `now` (Today, Yesterday, or Dec 17). */
@@ -113,11 +116,13 @@ export function useEnrichedInstalledSkills(skills: readonly MarketSkill[]): {
   const communityPages = useMarketplaceStore((s) => s.communityPages)
   const communityInstalled = useMarketplaceStore((s) => s.communityInstalled)
   const skillUpdates = useMarketplaceStore((s) => s.skillUpdates)
+  const localSources = useMarketplaceStore((s) => s.localSkillSources)
   const skillUsage = useMarketplaceStore((s) => s.skillUsage)
   const busyList = useMarketplaceStore((s) => s.busy)
   const enabledAgents = useChoosableAgents()
   const publishedStore = usePublishedStore()
   const mineListings = publishedStore((s) => s.published?.mine?.listings)
+  const texts = useInstalledText()
   const [now] = useState(() => Date.now())
 
   return useMemo(() => {
@@ -213,8 +218,8 @@ export function useEnrichedInstalledSkills(skills: readonly MarketSkill[]): {
 
       return {
         skill,
-        title: displayTitle(skill.name),
-        summary: summarizeListDescription(skill.description) ?? '',
+        title: texts.skill(skill).name,
+        summary: summarizeListDescription(texts.skill(skill).description) ?? '',
         publisherKey: publisherName.toLowerCase(),
         publisherName,
         publisherVerified,
@@ -225,6 +230,7 @@ export function useEnrichedInstalledSkills(skills: readonly MarketSkill[]): {
         usage,
         hasUpdate,
         updating,
+        source: localSources[skill.id] ?? null,
       }
     })
 
@@ -236,11 +242,13 @@ export function useEnrichedInstalledSkills(skills: readonly MarketSkill[]): {
     communityPages,
     communityInstalled?.standings,
     skillUpdates,
+    localSources,
     skillUsage,
     busyList,
     enabledAgents,
     mineListings,
     now,
     t,
+    texts,
   ])
 }

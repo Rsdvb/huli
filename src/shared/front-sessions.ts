@@ -16,6 +16,8 @@ export interface FrontSessionsSyncInput {
   sessionIds: string[]
   key: string
   unreadSessionIds?: readonly string[]
+  /** Those the user opened just now, which the host has to hear of even when it shows them. */
+  openedSessionIds?: readonly string[]
   force?: boolean
   send: (sessionIds: string[]) => Promise<unknown>
   onClearUnread?: (sessionIds: readonly string[]) => void
@@ -74,7 +76,11 @@ export class FrontSessionsTracker {
     // Compare against the latest in-flight key when one exists so an A -> B -> A switch while B is
     // still in flight always sends A instead of matching the stale acknowledgedKey.
     const effectiveKey = this.inFlightKey ?? this.acknowledgedKey
-    const shouldSend = input.force === true || hasUnread || input.key !== effectiveKey
+    const shouldSend =
+      input.force === true ||
+      hasUnread ||
+      !!input.openedSessionIds?.length ||
+      input.key !== effectiveKey
     // Any newer sync supersedes pending failure retries for earlier states.
     this.clearRetryTimer()
     if (!shouldSend) return false
@@ -92,6 +98,47 @@ export class FrontSessionsTracker {
     this.acknowledgedKey = null
     this.inFlightKey = null
     this.seq++
+  }
+}
+
+export interface OpenedSessionsInput {
+  /** The sessions in view. */
+  shown: readonly string[]
+  /** Those of every pane, the ones folded for lack of room included. */
+  held: readonly string[]
+  /** The session of the pane in focus. */
+  focused: string | null
+  /** The app changed the view itself, such as when it restores the last one. */
+  automatic?: boolean
+}
+
+/**
+ * Tells a session the user opened from one that only came into view: a restored layout, or a pane
+ * that unfolds as the window grows. A window that hides must not report, so that its return opens
+ * nothing.
+ */
+export class OpenedSessionsTracker {
+  private shown = new Set<string>()
+  private held = new Set<string>()
+  /** Opened in a pane that is not in view yet. */
+  private readonly pending = new Set<string>()
+
+  note({ shown, held, focused, automatic = false }: OpenedSessionsInput): string[] {
+    const all = new Set([...held, ...shown])
+    for (const id of this.pending) if (!all.has(id)) this.pending.delete(id)
+    if (automatic) {
+      this.shown = all
+      this.held = all
+      return []
+    }
+    for (const id of all) if (!this.held.has(id)) this.pending.add(id)
+    const opened = shown.filter(
+      (id) => this.pending.has(id) || (id === focused && !this.shown.has(id)),
+    )
+    for (const id of opened) this.pending.delete(id)
+    this.shown = new Set(shown)
+    this.held = all
+    return opened
   }
 }
 

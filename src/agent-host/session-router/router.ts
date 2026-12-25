@@ -9,8 +9,8 @@
 // program's `--help` lists it, as agy's own full access does. With `--dir-flag=<flag>`, a session
 // the host names further folders for starts with `<flag> <folder>` for each, once the help lists
 // it, as agy's `--add-dir` takes them. A load or resume that names a parent session goes to the
-// parent's process, where the program runs its sub-agents. It imports Node's built-ins only, so its
-// bundle is one file.
+// parent's process, where the program runs its sub-agents. It imports nothing but Node's built-ins
+// and `windows-batch.ts`, so its bundle is one file.
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { realpathSync, statSync } from 'node:fs'
@@ -18,6 +18,7 @@ import path from 'node:path'
 import type { Readable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
+import { spawnWords, type SpawnWords } from '../windows-batch.ts'
 
 type JsonRpcId = string | number
 interface RpcError {
@@ -118,13 +119,6 @@ const HELP_RETRY_MS = 2_000
 const HELP_MAX_RETRIES = 4
 /** Grace period after SIGTERM before force-killing a hung `--help` process. */
 const HELP_KILL_GRACE_MS = 1_000
-
-// cmd.exe quoting for a `.cmd` or `.bat` child, which Node.js refuses to spawn without a shell.
-const CMD_UNSAFE = /[\s&|<>()^"%!,;=]/
-
-function quoteCmd(arg: string): string {
-  return arg !== '' && !CMD_UNSAFE.test(arg) ? arg : `"${arg.replace(/"/g, '""')}"`
-}
 
 /** The flag that starts each session's child in the session's folder. */
 const FOLDER_PER_SESSION = '--folder-per-session'
@@ -1257,6 +1251,12 @@ export class SessionRouter {
       if (waitExit) {
         // 等待子进程彻底退出，避免后续外部清理撞上活跃会话锁或未落盘状态。
         await this.endChildAndWait(child, REPLACE_KILL_MS)
+        if (!child.exited) {
+          return this.sendError(
+            id,
+            failureOf(new RouterError('The agent did not exit', { reason: 'still_running' })),
+          )
+        }
       } else {
         // Its stdin closes, so the child exits; a child that does not is killed after the limit.
         this.retireChild(child)
@@ -1306,7 +1306,14 @@ export class SessionRouter {
     const flag = this.dirFlag
     if (dirs.length === 0 || flag === null || !(await this.listsOwn(flag))) return []
     return dirs
-      .filter((dir) => !(this.childShell && /["%!\r\n\0]/.test(dir)))
+      .filter(
+        (dir) =>
+          !(
+            process.platform === 'win32' &&
+            /\.(?:cmd|bat)$/i.test(this.childCommand) &&
+            /["%!\r\n\0]/.test(dir)
+          ),
+      )
       .flatMap((dir) => [flag, dir])
   }
 
@@ -1437,7 +1444,6 @@ export class SessionRouter {
     if (this.helpOutput) return this.helpOutput
     let failedSync = false
     const check = new Promise<string | null>((resolve) => {
-      const { command, args } = this.spawnWords(this.childCommand, [...this.childArgs, '--help'])
       let help = ''
       let timedOut = false
       let settled = false
@@ -1486,11 +1492,12 @@ export class SessionRouter {
       }, this.helpTimeoutMs)
       timer.unref?.()
       try {
-        proc = spawn(command, args, {
+        const { file, args, windowsVerbatimArguments } = this.childWords(['--help'])
+        proc = spawn(file, args, {
           env: this.childEnv(),
           stdio: ['ignore', 'pipe', 'pipe'],
-          shell: this.childShell,
           windowsHide: true,
+          windowsVerbatimArguments,
         })
       } catch {
         finish(null)
@@ -1576,14 +1583,14 @@ export class SessionRouter {
     extra: string[] = [],
     scopedControlKey: string | null = null,
   ): Child {
-    const { command, args } = this.spawnWords(this.childCommand, [...this.childArgs, ...extra])
+    const { file, args, windowsVerbatimArguments } = this.childWords(extra)
     const startedAt = Date.now()
-    const proc = spawn(command, args, {
+    const proc = spawn(file, args, {
       cwd,
       env: this.childEnv(),
       stdio: ['pipe', 'pipe', 'pipe'],
-      shell: this.childShell,
       windowsHide: true,
+      windowsVerbatimArguments,
     })
     const child = new Child(proc, startedAt, scopedControlKey)
     this.children.add(child)
@@ -1615,14 +1622,10 @@ export class SessionRouter {
     return child
   }
 
-  private get childShell(): boolean {
-    return process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(this.childCommand)
-  }
-
-  /** The command and arguments to spawn: a `.cmd` or `.bat` goes through cmd.exe as one line. */
-  private spawnWords(command: string, args: string[]): { command: string; args: string[] } {
-    if (!this.childShell) return { command, args }
-    return { command: [command, ...args].map(quoteCmd).join(' '), args: [] }
+  /** What to spawn for a child with `extra` added to its arguments. */
+  private childWords(extra: string[]): SpawnWords {
+    const batch = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(this.childCommand)
+    return spawnWords(this.childCommand, [...this.childArgs, ...extra], batch)
   }
 
   private receiveChild(child: Child, line: string): void {

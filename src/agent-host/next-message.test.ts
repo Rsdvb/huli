@@ -27,9 +27,9 @@ import { startTestHost, testSettings, type TestHost, type TestPort } from './tes
 const hosts: TestHost[] = []
 
 afterEach(async () => {
+  for (const host of hosts.splice(0)) await host.stop()
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
-  for (const host of hosts.splice(0)) await host.stop()
 })
 
 describe('the way an agent suggests', () => {
@@ -137,6 +137,9 @@ describe('Codex', () => {
       settings: { ...testSettings(['fake-agent', 'codex']), otherAgentSuggestions },
     })
     hosts.push(host)
+    // Stub after startTestHost()'s isolateEnv() snapshot so isolateEnv neither wipes the flag
+    // before sessions.create nor restores it back into process.env in onTestFinished().
+    vi.stubEnv('KETTU_CODEX_SUGGEST', 'fork')
     const window = host.connect()
     const { id } = await window.request('sessions.create', {
       agentId: 'codex',
@@ -157,7 +160,6 @@ describe('Codex', () => {
       ).length
 
   it('forks no thread for a suggestion while the second switch is off', async () => {
-    vi.stubEnv('KETTU_CODEX_SUGGEST', 'fork')
     const { server, window, id } = await session(false)
     await prompt(window, id, 'first')
     // A fork asked once the turn ended would be opened before the fork of a side question after it.

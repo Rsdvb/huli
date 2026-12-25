@@ -6,11 +6,13 @@ import {
   type CanvasObject,
   type CanvasOp,
 } from '@shared/canvas-doc'
+import { randomId } from '@shared/random-id'
 import { toast } from '@renderer/components/ui/toast'
 import { artifactHost, errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { onArtifactEvent } from '@renderer/stores/artifacts'
 import { useArtifactHostConnected } from './artifact-host'
+import { setCanvasUnsaved } from './canvas-unsaved'
 
 /** How many of this client's changes undo can step back through. */
 const UNDO_DEPTH = 200
@@ -105,7 +107,7 @@ export function inverseOps(doc: CanvasDoc, ops: readonly CanvasOp[]): CanvasOp[]
  */
 export function useCanvasDoc(id: string, enabled: boolean) {
   const connected = useArtifactHostConnected(id)
-  const client = useMemo(() => `c${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`, [])
+  const client = useMemo(() => `c${randomId().replace(/-/g, '').slice(0, 20)}`, [])
   const [state, setState] = useState<CanvasState | null>(null)
   const confirmed = useRef<CanvasDoc | null>(null)
   const sent = useRef<Sent[]>([])
@@ -134,6 +136,7 @@ export function useCanvasDoc(id: string, enabled: boolean) {
         sent.current = []
         setState(next)
         setFailed(false)
+        setCanvasUnsaved(artifactHostId, id, next.unsaved ?? null)
         recompute()
       },
       () => {

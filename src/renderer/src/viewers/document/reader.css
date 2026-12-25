@@ -15,10 +15,11 @@
   --wide: 920px;
   --mark-x: -22px;
   --mark-room: 24px;
+  --font-sans: var(--reader-label-face);
   max-width: calc(var(--col) + 2 * var(--doc-pad));
   margin: 0 auto;
   padding: 64px var(--doc-pad) 140px;
-  font-family: var(--font-prose);
+  font-family: var(--reader-face);
   font-feature-settings: var(--prose-features);
   font-size: calc(16px * var(--doc-scale, 1));
   line-height: 1.75;
@@ -260,7 +261,6 @@
   padding-left: var(--mark-room);
   overflow-x: auto;
   overscroll-behavior-x: contain;
-  scrollbar-width: thin;
 }
 .kd-prose .tableWrapper:has(col:nth-child(4)) {
   --out: calc(
@@ -332,7 +332,6 @@ html:not([data-print]) .kd-prose .tableWrapper:has(col:nth-child(4)) :is(th, td)
   font: 13px/1.7 var(--font-mono);
   white-space: pre;
   overflow-x: auto;
-  scrollbar-width: thin;
 }
 .kd-prose pre code {
   font: inherit;
@@ -618,6 +617,40 @@ div[data-callout='caution'] .kd-callout-head svg {
   text-align: center;
   font-size: 1.15em;
   overflow-x: auto;
+}
+/* Keep KaTeX equation tags (\tag{...}, equation, align) in-flow so wide formulas scroll cleanly
+   without colliding with an absolutely positioned tag at the viewport edge. */
+.kd-prose [data-type='block-math'] .katex-display:not(.leqno) > .katex > .katex-html:has(> .tag) {
+  display: inline-flex;
+  align-items: baseline;
+  min-width: 100%;
+}
+.kd-prose
+  [data-type='block-math']
+  .katex-display:not(.leqno)
+  > .katex
+  > .katex-html:has(> .tag)::before {
+  content: '';
+  flex: 1 0 0;
+}
+.kd-prose
+  [data-type='block-math']
+  .katex-display:not(.leqno)
+  > .katex
+  > .katex-html:has(> .tag)
+  > .base {
+  flex: 0 0 auto;
+}
+.kd-prose
+  [data-type='block-math']
+  .katex-display:not(.leqno)
+  > .katex
+  > .katex-html:has(> .tag)
+  > .tag {
+  position: static;
+  flex: 1 0 0;
+  padding-left: 1.5em;
+  text-align: right;
 }
 .kd-prose [data-type='inline-math'],
 .kd-prose [data-type='block-math'] {

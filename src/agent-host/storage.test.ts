@@ -28,11 +28,9 @@ import {
   parseAgentUpdatesFile,
   parseProjectsFile,
   parseRoutinesFile,
-  parseRunningSessionsFile,
   parseSessionsFile,
   projectsFile,
   routinesFile,
-  runningSessionsFile,
   sessionsFile,
   writeFileAtomic,
   writeFileAtomicExclusive,
@@ -41,6 +39,8 @@ import {
 } from './storage'
 import { MAX_ORDERED_ROWS, ORDER_ID_CHARS } from '@shared/session-order'
 import { MAX_SESSION_ORDER } from '@shared/agent-host'
+import { parseRunningSessionsFile, runningSessionsFile } from './sessions/running-file'
+import type { UnreadableEntry } from './unreadable'
 import { parseAgentOptionsFile } from './agent-options'
 import { Projects } from './projects'
 
@@ -135,9 +135,10 @@ describe('writeFileAtomic', () => {
   it('keeps the previous version when the write cannot complete', async () => {
     const file = path.join(dir, 'x.json')
     await writeFileAtomic(file, 'old')
-    // A directory where the temporary file should go makes the write fail before the rename.
-    await mkdir(`${file}.tmp`)
+    // A folder that takes no new files makes the write fail before the rename.
+    await chmod(dir, 0o555)
     await expect(writeFileAtomic(file, 'new')).rejects.toThrow()
+    await chmod(dir, 0o755)
     expect(await readFile(file, 'utf8')).toBe('old')
   })
 })
@@ -229,7 +230,7 @@ describe('JsonFile', () => {
     store.save({ version: 1, value: 7 })
     // The write syncs to disk, which a busy Windows runner can take well over 50 ms to finish.
     await vi.waitFor(async () => expect(JSON.parse(await readFile(file, 'utf8')).value).toBe(7), {
-      timeout: 5_000,
+      timeout: 10_000,
       interval: 20,
     })
   })
@@ -262,11 +263,11 @@ describe('JsonFile', () => {
     const store = make(file, 10_000)
     store.save({ version: 1, value: 1 })
     expect(await store.flushWritten()).toBe(true)
-    await mkdir(`${file}.tmp`)
+    await chmod(dir, 0o555)
     store.save({ version: 1, value: 2 })
     expect(await store.flushWritten()).toBe(false)
     expect(await store.flushWritten()).toBe(false)
-    await rm(`${file}.tmp`, { recursive: true })
+    await chmod(dir, 0o755)
     store.save({ version: 1, value: 3 })
     expect(await store.flushWritten()).toBe(true)
   })
@@ -283,12 +284,12 @@ describe('JsonFile', () => {
       debounceMs: 10,
       retryMs: 20,
     })
-    await mkdir(`${file}.tmp`)
+    await chmod(dir, 0o555)
     store.save({ version: 1, value: 4 })
     await vi.waitFor(() => expect(logs.some((line) => line.includes('Could not write'))).toBe(true))
-    await rm(`${file}.tmp`, { recursive: true })
+    await chmod(dir, 0o755)
     await vi.waitFor(async () => expect(JSON.parse(await readFile(file, 'utf8')).value).toBe(4), {
-      timeout: 5_000,
+      timeout: 10_000,
       interval: 20,
     })
   })
@@ -600,6 +601,29 @@ describe('the host files', () => {
     }
   })
 
+  it('repairs a summary an older version cut through an emoji, and only that', async () => {
+    const file = path.join(dir, 'state', 'sessions.json')
+    const cut = (summary: string): SessionRecord => ({
+      ...session,
+      lastTurn: { reason: 'end_turn', endedAt: 5, workedMs: 3, summary },
+    })
+    const records = [cut('done \ud83e'), cut('a\ud83eb'), cut('fine \ud83e\udd8a')]
+    const text = JSON.stringify({ version: 1, sessions: records })
+    await mkdir(path.dirname(file), { recursive: true })
+    // Twice, as an older version that ran in between writes the half back.
+    for (let run = 0; run < 2; run++) {
+      await writeFile(file, text)
+      const store = sessionsFile(dir, log)
+      expect((await store.load()).sessions).toEqual([
+        cut('done '),
+        cut('a\ufffdb'),
+        cut('fine \ud83e\udd8a'),
+      ])
+      await store.flush()
+      expect(await readFile(file, 'utf8')).toBe(text)
+    }
+  })
+
   it('validates every session field', () => {
     expect(parseSessionsFile({ sessions: [session] })).toEqual({ version: 1, sessions: [session] })
     for (const titleSource of ['agent', 'written', 'given'] as const) {
@@ -609,17 +633,40 @@ describe('the host files', () => {
         sessions: [sourced],
       })
     }
+    const constrained = {
+      ...session,
+      titleSource: 'agent' as const,
+      titleConstrained: true as const,
+      titleOriginKnown: true as const,
+    }
+    expect(parseSessionsFile({ sessions: [constrained] })).toEqual({
+      version: 1,
+      sessions: [constrained],
+    })
     expect(parseSessionsFile({ sessions: [{ ...session, titleSource: 'other' }] })).toEqual({
       version: 1,
       sessions: [session],
     })
-    expect(parseSessionsFile({ sessions: [{ ...session, agentId: 'other' }] })).toBe(
-      'session 0 is malformed',
-    )
-    expect(parseSessionsFile({ sessions: [{ ...session, origin: 'x' }] })).toBe(
-      'session 0 is malformed',
-    )
+    for (const bad of [{ ...session, agentId: 'other' }, { ...session, origin: 'x' }, null]) {
+      const left: UnreadableEntry[] = []
+      expect(parseSessionsFile({ sessions: [bad, session] }, left)).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+      expect(left).toEqual([{ list: 'sessions', value: bad }])
+    }
     expect(parseSessionsFile({ sessions: {} })).toBe('sessions is not a list')
+  })
+
+  it("keeps the skills and servers a Bot's work came with, and drops a set that does not read", () => {
+    const item = { kind: 'mcp', id: 'exa', name: 'exa', source: 'registry' } as const
+    const botTools = { items: [item], installed: false }
+    const work = { ...session, botTools, missingBotTools: ['Exa'] }
+    expect(parseSessionsFile({ sessions: [work] })).toEqual({ version: 1, sessions: [work] })
+    expect(parseSessionsFile({ sessions: [{ ...session, botTools: 'all' }] })).toEqual({
+      version: 1,
+      sessions: [session],
+    })
   })
 
   it('keeps when a limit-stopped session is carried on, and its cancellation', () => {
@@ -639,6 +686,82 @@ describe('the host files', () => {
     expect(parseSessionsFile({ sessions: [dropped] })).toEqual({
       version: 1,
       sessions: [{ ...session, lastTurn }],
+    })
+
+    const coldPaused = {
+      ...session,
+      lastTurn: {
+        ...lastTurn,
+        continuesAt: null,
+        continuePaused: { reason: 'cold_cache' as const, contextTokens: 342_000 },
+      },
+    }
+    expect(parseSessionsFile({ sessions: [coldPaused] })).toEqual({
+      version: 1,
+      sessions: [coldPaused],
+    })
+
+    const coldPausedNoTokens = {
+      ...session,
+      lastTurn: {
+        ...lastTurn,
+        continuesAt: null,
+        continuePaused: { reason: 'cold_cache' as const, contextTokens: -10 },
+      },
+    }
+    expect(parseSessionsFile({ sessions: [coldPausedNoTokens] })).toEqual({
+      version: 1,
+      sessions: [
+        {
+          ...session,
+          lastTurn: {
+            ...lastTurn,
+            continuesAt: null,
+            continuePaused: { reason: 'cold_cache' },
+          },
+        },
+      ],
+    })
+
+    const invalidPauseReason = {
+      ...session,
+      lastTurn: {
+        ...lastTurn,
+        continuesAt: null,
+        continuePaused: { reason: 'unknown_reason', contextTokens: 200_000 },
+      },
+    }
+    expect(parseSessionsFile({ sessions: [invalidPauseReason] })).toEqual({
+      version: 1,
+      sessions: [cancelled],
+    })
+
+    // A scheduled numeric continuesAt contradicts continuePaused, so continuePaused is dropped.
+    const conflicting = {
+      ...session,
+      lastTurn: {
+        ...lastTurn,
+        continuesAt: 20,
+        continuePaused: { reason: 'cold_cache' as const, contextTokens: 200_000 },
+      },
+    }
+    expect(parseSessionsFile({ sessions: [conflicting] })).toEqual({
+      version: 1,
+      sessions: [planned],
+    })
+
+    // Non-limit turns never keep continuePaused.
+    const nonLimit = {
+      ...session,
+      lastTurn: {
+        reason: 'failed' as const,
+        endedAt: 10,
+        continuePaused: { reason: 'cold_cache' as const, contextTokens: 200_000 },
+      },
+    }
+    expect(parseSessionsFile({ sessions: [nonLimit] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, lastTurn: { reason: 'failed', endedAt: 10 } }],
     })
   })
 
@@ -1134,20 +1257,30 @@ describe('the host files', () => {
     const bot = { id: 'b1', name: 'Dev', level: 'write' as const }
     const kept: SessionRecord = {
       ...session,
-      pendingInterSession: [{ ...item, from: { ...from, bot } }],
+      pendingInterSession: [
+        { ...item, from: { ...from, bot }, interSessionKind: 'directive' },
+        { ...item, id: 'q2', from, interSessionKind: 'notification' },
+      ],
       botTurnRestore: { optionId: 'mode', value: 'bypassPermissions', applied: 'default' },
     }
     expect(parseSessionsFile({ sessions: [kept] })).toEqual({ version: 1, sessions: [kept] })
+    // Invalid interSessionKind values are stripped on load while valid entries remain intact.
     expect(
       parseSessionsFile({
         sessions: [
           {
             ...session,
-            pendingInterSession: [{ ...item, from: { ...from, bot: { id: 'b1', name: 'Dev' } } }],
+            pendingInterSession: [
+              { ...item, from, interSessionKind: 'unknown' },
+              { ...item, from: { ...from, bot: { id: 'b1', name: 'Dev' } } },
+            ],
           },
         ],
       }),
-    ).toEqual({ version: 1, sessions: [session] })
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, pendingInterSession: [{ ...item, from }] }],
+    })
   })
 
   it('keeps who queued a prompt and whether they asked for no report of its turn', () => {
@@ -1648,6 +1781,35 @@ describe('the host files', () => {
         sessions: [session],
       })
     }
+
+    // Persisted stepAllowedPaths normalizes valid relative paths, drops invalid ones, and stays omitted when empty.
+    expect(
+      parseSessionsFile({
+        sessions: [
+          {
+            ...session,
+            stepAllowedPaths: [
+              './docs/guide.md',
+              'docs\\sub\\',
+              'docs/guide.md',
+              '../escape.ts',
+              '/etc/passwd',
+              '',
+              42,
+            ],
+          },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, stepAllowedPaths: ['docs/guide.md', 'docs/sub/'] }],
+    })
+    for (const stepAllowedPaths of [null, 'docs/guide.md', [], ['../escape.ts', '/abs']]) {
+      expect(parseSessionsFile({ sessions: [{ ...session, stepAllowedPaths }] })).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+    }
   })
 
   it("keeps a project's worktree settings key by key", () => {
@@ -1702,6 +1864,29 @@ describe('the host files', () => {
     await store.flush()
     expect(await routinesFile(dir, log).load()).toEqual({ version: 1, routines: [routine] })
 
+    // Only a one-time routine that is on owes a run; a wait that does not read is left out.
+    const owed = { for: 'plan_limit' as const, at: 3 }
+    const once = {
+      ...routine,
+      trigger: {
+        kind: 'schedule' as const,
+        schedule: { kind: 'once' as const, at: '2026-11-25T12:01' },
+      },
+    }
+    expect(
+      parseRoutinesFile({
+        routines: [
+          { ...once, waiting: owed },
+          { ...once, waiting: { for: 'rain', at: 3 } },
+          { ...once, enabled: false, waiting: owed },
+          { ...routine, waiting: owed },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      routines: [{ ...once, waiting: owed }, once, { ...once, enabled: false }, routine],
+    })
+
     // A routine saved before the setting existed keeps the sessions of its latest 100 runs.
     const older = Object.fromEntries(
       Object.entries(routine).filter(([key]) => key !== 'keptRunSessions'),
@@ -1710,6 +1895,19 @@ describe('the host files', () => {
       version: 1,
       routines: [{ ...routine, keptRunSessions: 100 }],
     })
+    // Keeping all is a mark beside the largest number, since versions before 0.1.98 refuse the
+    // whole file for another one. A number another computer chose waits beside the one in effect.
+    const all = { ...routine, keptRunSessions: 200, keepAllRunSessions: true }
+    const waiting = { ...routine, keptRunSessions: 100, waitingKeptRunSessions: 10 }
+    expect(parseRoutinesFile({ routines: [all, waiting] })).toEqual({
+      version: 1,
+      routines: [all, waiting],
+    })
+    expect(
+      parseRoutinesFile({
+        routines: [{ ...routine, keepAllRunSessions: 'yes', waitingKeptRunSessions: 30 }],
+      }),
+    ).toEqual({ version: 1, routines: [routine] })
     expect(parseRoutinesFile({ routines: [{ ...routine, keptRunSessions: 30 }] })).toBe(
       'routine 0 is malformed',
     )
@@ -1727,6 +1925,23 @@ describe('the host files', () => {
       version: 1,
       routines: [routine],
     })
+
+    // The chat its results go to is kept whole, and one that names no chat sends nowhere.
+    const deliverTo = {
+      botId: 'bot-1',
+      channelKey: 'plugin:chat:main',
+      chatId: 'dm-1',
+      direct: true,
+      channelTitle: 'Chat',
+      chatTitle: null,
+    }
+    const delivering = { ...withBot, deliverTo }
+    expect(parseRoutinesFile({ routines: [delivering] })).toEqual({
+      version: 1,
+      routines: [delivering],
+    })
+    const broken = { ...withBot, deliverTo: { ...deliverTo, chatId: '' } }
+    expect(parseRoutinesFile({ routines: [broken] })).toEqual({ version: 1, routines: [withBot] })
 
     // Optional inheritBotAgent persists only when true; false is omitted and non-booleans fail.
     const inheriting = { ...routine, botId: 'bot-1', inheritBotAgent: true }
@@ -1876,6 +2091,11 @@ describe('the host files', () => {
           rememberedRepositories: ['packages/nested/deep'],
         },
       ],
+    })
+    expect(parseProjectsFile({ projects: [], followedMoves: ['a', 1, 'b'] })).toEqual({
+      version: 1,
+      projects: [],
+      followedMoves: ['a', 'b'],
     })
     expect(parseProjectsFile({ projects: [{ ...project, addedAt: -1 }] })).toBe(
       'project 0 is malformed',
@@ -3043,6 +3263,30 @@ describe('the host files', () => {
       version: 1,
       agents: { 'claude-code': { account: { ...account, tier: '5x' }, limits: [] } },
     })
+    // The account accepted for a shared sign-in outlives a sign-out; only an email is taken.
+    expect(
+      parseAgentsFile({
+        agents: {
+          antigravity: { account: null, limits: [], acceptedEmail: 'a@example.com' },
+          codex: { account: null, limits: [], acceptedEmail: 'not an email' },
+        },
+      }),
+    ).toEqual({
+      version: 1,
+      agents: { antigravity: { account: null, limits: [], acceptedEmail: 'a@example.com' } },
+    })
+    // Whose the limits are is kept as hashes only.
+    const owned = (limitsOwner: unknown): unknown =>
+      parseAgentsFile({ agents: { antigravity: { account, limits: [], limitsOwner } } })
+    const hash = 'a1'.repeat(32)
+    expect(owned({ id: 'acct-1', email: hash })).toEqual({
+      version: 1,
+      agents: { antigravity: { account, limits: [], limitsOwner: { id: 'acct-1', email: hash } } },
+    })
+    expect(owned({ email: 'a@example.com' })).toEqual({
+      version: 1,
+      agents: { antigravity: { account, limits: [] } },
+    })
     // Legacy signInEnds fields from older state files are dropped on read.
     const ends = Date.parse('2026-12-02T13:46:01.033Z')
     expect(
@@ -3155,6 +3399,50 @@ describe('the host files', () => {
     expect(parseAgentsFile({ agents: {}, codexReportThreadsRemovedAt: 7 })).toEqual({
       version: 1,
       agents: {},
+    })
+  })
+
+  it('persists valid balances (including optional expiresAt) and drops malformed balance entries (#5793)', () => {
+    const expiresAt = Date.UTC(2026, 11, 22, 0, 0, 0)
+    expect(
+      parseAgentsFile({
+        agents: {
+          'qoder-cn': {
+            account: null,
+            limits: [],
+            balances: [
+              { label: 'Add-on credits', amount: 903, currency: 'credits' },
+              { label: 'Qoder Bot Exclusive', amount: 931, currency: 'credits', expiresAt },
+              { label: '', amount: 100, currency: 'credits' },
+              { label: 'Bad expiry', amount: 10, currency: 'credits', expiresAt: 'not-a-time' },
+            ],
+          },
+          qoder: {
+            account: { kind: 'account', label: 'Pro', email: null },
+            limits: [],
+            balances: [],
+          },
+        },
+      }),
+    ).toEqual({
+      version: 1,
+      agents: {
+        'qoder-cn': {
+          account: null,
+          limits: [],
+          balances: {
+            observedAt: 0,
+            items: [
+              { label: 'Add-on credits', amount: 903, currency: 'credits' },
+              { label: 'Qoder Bot Exclusive', amount: 931, currency: 'credits', expiresAt },
+            ],
+          },
+        },
+        qoder: {
+          account: { kind: 'account', label: 'Pro', email: null },
+          limits: [],
+        },
+      },
     })
   })
 
@@ -3347,6 +3635,18 @@ describe('the host files', () => {
           origin: 'subagent' as const,
           parentId: 'step-1',
         },
+        {
+          sessionId: 's4',
+          startedAt: 1_764_199_995_000,
+          waitingForUser: false,
+          message: {
+            item: { id: 'q1', at: 1, content: [{ type: 'text' as const, text: 'hi' }] },
+            entryId: 'e:4',
+            giving: true as const,
+          },
+          took: ['q1'],
+          channelMessage: 'm1',
+        },
       ],
     }
     store.save(doc)
@@ -3452,6 +3752,115 @@ describe('the host files', () => {
       await reloaded.flush()
       const raw = await projectsFile(dir, log).load()
       expect(raw.projects[0]?.worktree).toBeUndefined()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('changes only the worktree settings a client names, on top of the latest (#9377)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-wt-changes-'))
+    const log = () => {}
+    const makeRegistry = () =>
+      new Projects({
+        file: projectsFile(dir, log),
+        platform: 'linux',
+        now: () => 10,
+        realpath: async (value) => value,
+        isDirectory: async () => true,
+      })
+
+    try {
+      const projects = makeRegistry()
+      await projects.load()
+      await projects.add('/work/app')
+      const saved = {
+        branchTemplate: 'kettu/{slug}',
+        copy: ['.env'],
+        setup: 'make',
+        waitForSetup: false,
+        repositories: ['/work/app/api'],
+        defaultWorkspace: 'worktree' as const,
+        botsOnCurrentBranch: true,
+      }
+      projects.setWorktreeSettings('/work/app', saved)
+
+      // Another client still shows the defaults when it changes only the prefix.
+      expect(
+        projects.updateWorktreeSettings('/work/app', { branchTemplate: 'alpha/{slug}' }),
+      ).toEqual({ ...saved, branchTemplate: 'alpha/{slug}', setupMinutes: 10 })
+      projects.updateWorktreeSettings('/work/app', { copy: [] })
+      projects.updateWorktreeSettings('/work/app', { defaultWorkspace: 'inherit' })
+      await projects.flush()
+
+      const reloaded = makeRegistry()
+      await reloaded.load()
+      expect(reloaded.worktreeSettings('/work/app')).toEqual({
+        branchTemplate: 'alpha/{slug}',
+        copy: [],
+        setup: 'make',
+        waitForSetup: false,
+        repositories: ['/work/app/api'],
+        botsOnCurrentBranch: true,
+        setupMinutes: 10,
+      })
+      expect(() => reloaded.updateWorktreeSettings('/work/other', { copy: [] })).toThrow()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('limits the setup command to 10 minutes unless the project says otherwise (#10196)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-wt-minutes-'))
+    const log = () => {}
+    const load = async () => {
+      const projects = new Projects({
+        file: projectsFile(dir, log),
+        platform: 'linux',
+        now: () => 10,
+        realpath: async (value) => value,
+        isDirectory: async () => true,
+      })
+      await projects.load()
+      return projects
+    }
+    const file = path.join(dir, 'state', 'projects.json')
+    const stored = async () =>
+      (JSON.parse(await readFile(file, 'utf8')) as { projects: { worktree?: object }[] })
+        .projects[0]!.worktree
+
+    try {
+      const projects = await load()
+      await projects.add('/work/app')
+      // As a client from before the setting saves: without it.
+      const older = {
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: 'make',
+        waitForSetup: true,
+      }
+      projects.setWorktreeSettings('/work/app', older)
+      await projects.flush()
+      expect(await stored()).toEqual({ setup: 'make' })
+      expect((await load()).worktreeSettings('/work/app').setupMinutes).toBe(10)
+
+      projects.updateWorktreeSettings('/work/app', { setupMinutes: 60 })
+      projects.setWorktreeSettings('/work/app', { ...older, setup: 'make all' })
+      await projects.flush()
+      expect((await load()).worktreeSettings('/work/app')).toMatchObject({
+        setup: 'make all',
+        setupMinutes: 60,
+      })
+
+      // One that does not read is dropped alone.
+      await writeFile(file, (await readFile(file, 'utf8')).replace(/60/, '6000'))
+      expect((await load()).worktreeSettings('/work/app')).toMatchObject({
+        setup: 'make all',
+        setupMinutes: 10,
+      })
+
+      projects.updateWorktreeSettings('/work/app', { setupMinutes: 10 })
+      await projects.flush()
+      expect(await stored()).toEqual({ setup: 'make all' })
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -3565,6 +3974,34 @@ describe('the host files', () => {
       const legacyLoaded = await agentProvidersFile(dir, log).load()
       expect(legacyLoaded.agents.gemini).toEqual({ bindings: [{ providerId: 'my-gemini' }] })
       expect(legacyLoaded.agents.gemini?.officialDisabled).toBeUndefined()
+
+      // What a version that turned every provider on left there stays on, and stays marked.
+      const given = agentProvidersFile(dir, log)
+      given.save({
+        ...legacyLoaded,
+        agents: { gemini: { bindings: [{ providerId: 'my-gemini', auto: true }] } },
+      })
+      await given.flush()
+      const reloadedGiven = await agentProvidersFile(dir, log).load()
+      expect(reloadedGiven.agents.gemini?.bindings).toEqual([
+        { providerId: 'my-gemini', auto: true },
+      ])
+
+      // One provider twice, as a move left it once: the user's own binding stays, in its place.
+      const own = { providerId: 'glm', mainModel: 'glm-5', convert: false }
+      const twice = agentProvidersFile(dir, log)
+      twice.save({
+        version: 1,
+        legacyMigrated: true,
+        agents: {
+          gemini: { bindings: [{ providerId: 'glm', auto: true }, { providerId: 'glm-2' }, own] },
+          codex: { bindings: [own, { providerId: 'glm', auto: true }] },
+        },
+      })
+      await twice.flush()
+      const merged = await agentProvidersFile(dir, log).load()
+      expect(merged.agents.gemini?.bindings).toEqual([{ providerId: 'glm-2' }, own])
+      expect(merged.agents.codex?.bindings).toEqual([own])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -3644,5 +4081,131 @@ describe('the host files', () => {
         { pid: 103, startedAt: 1_300 },
       ],
     })
+  })
+
+  it('preserves codexStuckCompactionModel across sessions.json persistence (#7200)', () => {
+    const parsed = parseSessionsFile({
+      version: 1,
+      sessions: [
+        {
+          id: 'sess-codex-stuck',
+          agentId: 'codex',
+          acpSessionId: 'thread-stuck',
+          projectPath: '/tmp/project',
+          title: 'Stuck compaction',
+          createdAt: 1_700_000_000_000,
+          updatedAt: 1_700_000_000_000,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          codexStuckCompactionModel: '  gpt-6.3-astra  ',
+        },
+        {
+          id: 'sess-codex-blank',
+          agentId: 'codex',
+          acpSessionId: 'thread-blank',
+          projectPath: '/tmp/project',
+          title: 'Blank field dropped',
+          createdAt: 1_700_000_000_000,
+          updatedAt: 1_700_000_000_000,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          codexStuckCompactionModel: '   ',
+        },
+      ],
+    })
+    expect(typeof parsed).not.toBe('string')
+    if (typeof parsed !== 'string') {
+      expect(parsed.sessions[0]?.codexStuckCompactionModel).toBe('gpt-6.3-astra')
+      expect(parsed.sessions[1]?.codexStuckCompactionModel).toBeUndefined()
+    }
+  })
+
+  it('preserves externalWorktree and Session Import 2.0 importInfo across sessions.json persistence', () => {
+    const parsed = parseSessionsFile({
+      version: 1,
+      sessions: [
+        {
+          id: 'sess-ext-wt',
+          agentId: 'claude-code',
+          acpSessionId: 'claude-ext-1',
+          projectPath: '/repo/main',
+          title: 'External worktree session',
+          createdAt: 1_750_000_000_000,
+          updatedAt: 1_750_000_000_000,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: 'feat/wt',
+          externalWorktree: true,
+          worktree: {
+            path: '/repo-wt/feat',
+            branch: 'feat/wt',
+            base: '',
+            baseOid: '',
+            externalWorktree: true,
+          },
+          importInfo: {
+            tier: 'native',
+            sourceHarness: 'claude-code',
+            sourceSessionId: 'claude-ext-1',
+            forked: true,
+            sourceConfigDir: '/Users/dev/.claude',
+            externalWorktree: true,
+          },
+        },
+        {
+          id: 'sess-zcode-b',
+          agentId: 'zcode',
+          acpSessionId: 'zcode-sid-7',
+          projectPath: '/repo/main',
+          title: 'ZCode resumable',
+          createdAt: 1_750_000_000_000,
+          updatedAt: 1_750_000_000_000,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          importInfo: {
+            tier: 'resumable',
+            sourceHarness: 'zcode',
+            sourceSessionId: 'z-local-7',
+            historyInOriginalTool: true,
+          },
+        },
+      ],
+    })
+    expect(typeof parsed).not.toBe('string')
+    if (typeof parsed !== 'string') {
+      expect(parsed.sessions[0]?.externalWorktree).toBe(true)
+      expect(parsed.sessions[0]?.worktree).toEqual({
+        path: '/repo-wt/feat',
+        branch: 'feat/wt',
+        base: '',
+        baseOid: '',
+        externalWorktree: true,
+      })
+      expect(parsed.sessions[0]?.importInfo).toEqual({
+        tier: 'native',
+        sourceHarness: 'claude-code',
+        sourceSessionId: 'claude-ext-1',
+        forked: true,
+        sourceConfigDir: '/Users/dev/.claude',
+        externalWorktree: true,
+      })
+      expect(parsed.sessions[1]?.importInfo).toEqual({
+        tier: 'resumable',
+        sourceHarness: 'zcode',
+        sourceSessionId: 'z-local-7',
+        historyInOriginalTool: true,
+      })
+    }
   })
 })

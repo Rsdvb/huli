@@ -20,6 +20,7 @@ import {
   fetchSignedChannelManifest,
   fetchSignedReleaseManifest,
   installNativePluginBinary,
+  mirrorSourcesFromSignedList,
   NativePluginError,
   pluginBinaryPath,
   pluginRootDir,
@@ -903,5 +904,342 @@ describe('downloadToTempFile stream error handling and backpressure cleanup', ()
     await expect(p2).rejects.toMatchObject({ name: 'AbortError' })
     await expect(stat(pluginRootDir(baseDir, entry.id))).rejects.toThrow()
     expect(await readdir(join(baseDir, '.tmp')).catch(() => [])).toEqual([])
+  })
+
+  it('expands regional mirrors for release-bundled binaries without rewriting independent plugin channels', () => {
+    const primaryMirror = 'https://downloads.example'
+    const mirrorSources = [
+      { id: 'kettu', url: primaryMirror },
+      { id: 'cnb', url: 'https://cnb.cool/KettuAI/kettu/-/releases' },
+    ]
+    const route = {
+      downloadSource: 'auto' as const,
+      cloudEnabled: true,
+      mirrorSources,
+    }
+
+    const bridgeGithubUrl = releaseFileUrl(
+      GITHUB_SOURCE,
+      '0.1.88',
+      'kettu-protocol-bridge-0.1.1-darwin-arm64',
+    )
+    const bridgeEntry = makeEntry(Buffer.from('bridge'), {
+      id: 'sh.kettu.protocol-bridge',
+      urls: {
+        mirror: `${primaryMirror}/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64`,
+        github: bridgeGithubUrl,
+      },
+    })
+    expect(resolveBinaryUrls(bridgeEntry, route)).toEqual([
+      {
+        source: 'mirror',
+        url: `${primaryMirror}/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64`,
+      },
+      {
+        source: 'mirror',
+        url: 'https://cnb.cool/KettuAI/kettu/-/releases/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+      },
+      {
+        source: 'github',
+        url: bridgeGithubUrl,
+      },
+    ])
+
+    // Independent plugin channels are mirrored on the primary mirror only, never on CNB app releases.
+    const channelEntry = makeEntry(Buffer.from('rd'), {
+      id: 'sh.kettu.remote-desktop',
+      urls: {
+        mirror: `${primaryMirror}/native-plugins/sh.kettu.remote-desktop/v1.1.1/kettu-remote-desktop`,
+        github:
+          'https://github.com/KettuAI/plugins/releases/download/remote-desktop-v1.1.1/kettu-remote-desktop',
+      },
+    })
+    expect(resolveBinaryUrls(channelEntry, route)).toEqual([
+      {
+        source: 'mirror',
+        url: `${primaryMirror}/native-plugins/sh.kettu.remote-desktop/v1.1.1/kettu-remote-desktop`,
+      },
+      {
+        source: 'github',
+        url: 'https://github.com/KettuAI/plugins/releases/download/remote-desktop-v1.1.1/kettu-remote-desktop',
+      },
+    ])
+    expect(resolveChannelManifestUrls('sh.kettu.remote-desktop', route)).toEqual([
+      {
+        source: 'mirror',
+        url: `${primaryMirror}/native-plugins/sh.kettu.remote-desktop/latest/manifest.json`,
+      },
+      {
+        source: 'github',
+        url: 'https://github.com/KettuAI/plugins/releases/download/remote-desktop-latest/manifest.json',
+      },
+    ])
+
+    // Unsigned or missing cached source lists fall back safely to built-in mirrors and clamped timeouts.
+    expect(mirrorSourcesFromSignedList(null)).toEqual({
+      mirrorSources: [{ id: 'kettu', url: DOWNLOADS_URL }],
+      connectTimeoutMs: 10_000,
+      stallTimeoutMs: 15_000,
+    })
+    expect(
+      mirrorSourcesFromSignedList({
+        payload: Buffer.from('{"serial":999,"sources":[]}').toString('base64url'),
+        signature: 'invalid',
+      }).mirrorSources,
+    ).toEqual([{ id: 'kettu', url: DOWNLOADS_URL }])
+  })
+
+  it('fails over to the next candidate when manifest fetch or binary download times out or stalls', async () => {
+    const baseDir = await makeTempDir()
+    const keys = makeEd25519Keys()
+    const primaryMirror = 'https://downloads.example'
+    const bytes = Buffer.from('#!/bin/sh\necho recovered-after-timeout\n', 'utf8')
+    const entry = makeEntry(bytes, {
+      id: 'sh.kettu.protocol-bridge',
+      binaryName: 'kettu-protocol-bridge',
+      urls: {
+        mirror: `${primaryMirror}/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64`,
+        github: releaseFileUrl(GITHUB_SOURCE, '0.1.88', 'kettu-protocol-bridge-0.1.1-darwin-arm64'),
+      },
+    })
+    const manifest = signReleaseManifest(
+      {
+        kettuVersion: '0.1.88',
+        releasedAt: '2026-12-20T22:10:00Z',
+        plugins: [entry],
+      },
+      keys.privateKey,
+    )
+
+    // 1. Manifest fetch hangs on primary mirror -> times out and succeeds on fallback channel.
+    // Huli: Kite's built-in download service and channel share one address, so pass a distinct
+    // test mirror source to exercise manifest timeout failover.
+    const manifestUrlsTried: string[] = []
+    const manifestResult = await fetchSignedReleaseManifest({
+      kettuVersion: '0.1.88',
+      route: {
+        downloadSource: 'auto',
+        cloudEnabled: true,
+        mirrorSources: [{ id: 'kettu', url: primaryMirror }],
+        connectTimeoutMs: 25,
+      },
+      keys: [keys.rawPublicKey],
+      fetcher: (url, init) => {
+        manifestUrlsTried.push(url)
+        if (url.startsWith(`${primaryMirror}/`)) {
+          return new Promise<NativePluginFetchResponse>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+              once: true,
+            })
+          })
+        }
+        return Promise.resolve(makeJsonResponse(manifest, 200))
+      },
+    })
+    expect(manifestResult.source).toBe('github')
+    expect(manifestUrlsTried).toHaveLength(2)
+
+    // 2. Binary download stalls mid-stream on primary mirror -> times out and succeeds on CNB fallback.
+    const binaryUrlsTried: string[] = []
+    let stalledStreamCancelled = false
+    const installed = await installNativePluginBinary(entry, {
+      baseDir,
+      route: {
+        downloadSource: 'auto',
+        cloudEnabled: true,
+        mirrorSources: [
+          { id: 'kettu', url: primaryMirror },
+          { id: 'cnb', url: 'https://cnb.cool/KettuAI/kettu/-/releases' },
+        ],
+        connectTimeoutMs: 50,
+        stallTimeoutMs: 25,
+      },
+      appVersion: '0.1.88',
+      platform: 'darwin',
+      fetcher: async (url) => {
+        binaryUrlsTried.push(url)
+        if (url.startsWith(`${primaryMirror}/`)) {
+          return {
+            ok: true,
+            status: 200,
+            arrayBuffer: async () => new ArrayBuffer(0),
+            text: async () => '',
+            body: new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(bytes.subarray(0, 4))
+                // Intentionally never enqueue remaining chunks or close to simulate mid-stream stall.
+              },
+              cancel() {
+                stalledStreamCancelled = true
+              },
+            }),
+          }
+        }
+        return makeBinaryResponse(bytes, 200)
+      },
+    })
+
+    expect(stalledStreamCancelled).toBe(true)
+    expect(binaryUrlsTried).toEqual([
+      `${primaryMirror}/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64`,
+      'https://cnb.cool/KettuAI/kettu/-/releases/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+    ])
+    expect(installed.source).toBe('mirror')
+    expect(await readFile(installed.binaryPath)).toEqual(bytes)
+  })
+
+  it('aborts a stalled download first and fails over even when reader.cancel() never settles', async () => {
+    const baseDir = await makeTempDir()
+    const bytes = Buffer.from('#!/bin/sh\necho recovered-after-stall\n', 'utf8')
+    // Huli: give mirror and fallback channel distinct URLs so stall failover is exercised even
+    // though Kite's built-in DOWNLOADS_URL and GITHUB_SOURCE.url are one address.
+    const entry = makeEntry(bytes, {
+      urls: {
+        mirror: 'https://downloads.example/download/v0.1.51/kettu-island',
+        github: releaseFileUrl(GITHUB_SOURCE, '0.1.51', 'kettu-island'),
+      },
+    })
+    const events: string[] = []
+
+    const installed = await installNativePluginBinary(entry, {
+      baseDir,
+      route: {
+        downloadSource: 'auto',
+        cloudEnabled: true,
+        connectTimeoutMs: 5_000,
+        stallTimeoutMs: 25,
+      },
+      appVersion: '0.1.51',
+      platform: 'darwin',
+      fetcher: async (url, init) => {
+        if (url === entry.urls.github) return makeBinaryResponse(bytes)
+        init?.signal?.addEventListener('abort', () => events.push('abort'), { once: true })
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => new ArrayBuffer(0),
+          text: async () => '',
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(bytes.subarray(0, 4))
+            },
+            cancel() {
+              events.push('cancel')
+              return new Promise<void>(() => {})
+            },
+          }),
+        }
+      },
+    })
+
+    expect(events).toEqual(['abort', 'cancel'])
+    expect(installed.source).toBe('github')
+    expect(await readFile(installed.binaryPath)).toEqual(bytes)
+  })
+})
+
+describe('manifest response body limits', () => {
+  const route = { downloadSource: 'auto', cloudEnabled: true } as const
+  const manifestFetches = [
+    {
+      name: 'release',
+      run: (fetcher: NativePluginFetcher) =>
+        fetchSignedReleaseManifest({ kettuVersion: '0.1.51', route, fetcher }),
+    },
+    {
+      name: 'channel',
+      run: (fetcher: NativePluginFetcher) =>
+        fetchSignedChannelManifest({
+          pluginId: DYNAMIC_ISLAND_PLUGIN_ID,
+          appVersion: '0.1.51',
+          route,
+          fetcher,
+        }),
+    },
+  ]
+
+  it.each(manifestFetches)('cancels the body of a non-2xx $name manifest', async ({ run }) => {
+    let requests = 0
+    let cancelled = 0
+    await expect(
+      run(async () => {
+        requests += 1
+        return {
+          ...makeJsonResponse('', 503),
+          body: new ReadableStream<Uint8Array>({
+            cancel() {
+              cancelled += 1
+            },
+          }),
+        }
+      }),
+    ).rejects.toMatchObject({ code: 'network' })
+    expect(requests).toBeGreaterThan(0)
+    expect(cancelled).toBe(requests)
+  })
+
+  it.each(manifestFetches)(
+    'stops reading an oversized $name manifest at the limit',
+    async ({ run }) => {
+      const chunk = new Uint8Array(64 * 1024).fill(0x20)
+      let requests = 0
+      let cancelled = 0
+      let textCalls = 0
+      let chunks = 0
+      await expect(
+        run(async () => {
+          requests += 1
+          return {
+            ...makeJsonResponse(''),
+            text: async () => {
+              textCalls += 1
+              return ' '.repeat(1024 * 1024)
+            },
+            // Endless: only a reader that enforces the limit itself stops pulling.
+            body: new ReadableStream<Uint8Array>({
+              pull(controller) {
+                chunks += 1
+                controller.enqueue(chunk)
+              },
+              cancel() {
+                cancelled += 1
+              },
+            }),
+          }
+        }),
+      ).rejects.toMatchObject({ code: 'network', message: expect.stringContaining('体积超过上限') })
+      expect(textCalls).toBe(0)
+      expect(cancelled).toBe(requests)
+      expect(chunks).toBeLessThanOrEqual(requests * 10)
+    },
+  )
+
+  it('decodes a streamed manifest whose chunks split multi-byte characters', async () => {
+    const keys = makeEd25519Keys()
+    const payload = Buffer.from('binary', 'utf8')
+    const manifest = signReleaseManifest(
+      {
+        kettuVersion: '0.1.51',
+        releasedAt: '2026-12-05T12:00:00Z',
+        plugins: [makeEntry(payload, { name: '灵动岛' })],
+      },
+      keys.privateKey,
+    )
+    const bytes = Buffer.from(JSON.stringify(manifest), 'utf8')
+    const result = await fetchSignedReleaseManifest({
+      kettuVersion: '0.1.51',
+      route,
+      keys: [keys.rawPublicKey],
+      fetcher: async () => ({
+        ...makeJsonResponse(''),
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+            controller.close()
+          },
+        }),
+      }),
+    })
+    expect(result.manifest.plugins[0]?.name).toBe('灵动岛')
   })
 })

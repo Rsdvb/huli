@@ -207,7 +207,7 @@ export class DeviceTerminal {
 
   private answered(request: Waiting, result: unknown): void {
     const { method, terminalId, projectPath } = request
-    if (method === 'terminals.create') {
+    if (method === 'terminals.create' || method === 'terminals.signIn') {
       const id = this.learn(result)
       if (id) this.created.add(id)
       if (id) this.opening(id)

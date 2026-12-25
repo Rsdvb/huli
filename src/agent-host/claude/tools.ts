@@ -40,6 +40,17 @@ function asInput(input: unknown): Input {
 const text = (value: unknown): string | undefined =>
   typeof value === 'string' && value !== '' ? value : undefined
 
+function uniqueLocations(paths: (string | undefined)[]): ToolEntry['locations'] {
+  const out: ToolEntry['locations'] = []
+  const seen = new Set<string>()
+  for (const candidate of paths) {
+    if (!candidate || seen.has(candidate)) continue
+    seen.add(candidate)
+    out.push({ path: candidate })
+  }
+  return out
+}
+
 /** A path relative to the session's folder when it lies inside it. */
 export function displayPath(file: string, cwd: string): string {
   const root = path.resolve(cwd)
@@ -143,7 +154,7 @@ export function toolView(name: string, raw: unknown, cwd: string): ToolView {
         ? t('claude.tool.writePath', { path: displayPath(file, cwd) })
         : t('claude.tool.write')
       return view(title, 'edit', {
-        locations: file ? [{ path: file }] : [],
+        locations: uniqueLocations([text(input.file_path), text(input.path)]),
         content: file ? [{ type: 'diff', path: file, oldText: null, newText: toLf(content) }] : [],
       })
     }
@@ -154,25 +165,34 @@ export function toolView(name: string, raw: unknown, cwd: string): ToolView {
         ? t('claude.tool.editPath', { path: displayPath(file, cwd) })
         : t('claude.tool.edit')
       return view(title, 'edit', {
-        locations: file ? [{ path: file }] : [],
+        locations: uniqueLocations([text(input.file_path), text(input.path)]),
         content: file ? [{ type: 'diff', path: file, oldText, newText }] : [],
       })
     }
     case 'MultiEdit': {
-      const edits = Array.isArray(input.edits) ? input.edits.map(asInput) : []
+      const edits = Array.isArray(input.edits) ? input.edits : []
       const title = file
         ? t('claude.tool.editPath', { path: displayPath(file, cwd) })
         : t('claude.tool.edit')
+      const content: ToolContent[] = file
+        ? edits.flatMap((item): ToolContent[] => {
+            const edit = asInput(item)
+            if (typeof edit.old_string !== 'string' || typeof edit.new_string !== 'string') {
+              return []
+            }
+            return [
+              {
+                type: 'diff',
+                path: file,
+                oldText: toLf(edit.old_string),
+                newText: toLf(edit.new_string),
+              },
+            ]
+          })
+        : []
       return view(title, 'edit', {
-        locations: file ? [{ path: file }] : [],
-        content: file
-          ? edits.map((one) => ({
-              type: 'diff' as const,
-              path: file,
-              oldText: typeof one.old_string === 'string' ? toLf(one.old_string) : '',
-              newText: typeof one.new_string === 'string' ? toLf(one.new_string) : '',
-            }))
-          : [],
+        locations: uniqueLocations([text(input.file_path), text(input.path)]),
+        content,
       })
     }
     case 'NotebookEdit': {
@@ -184,7 +204,7 @@ export function toolView(name: string, raw: unknown, cwd: string): ToolView {
       const source = typeof input.new_source === 'string' ? toLf(input.new_source) : ''
       const deletes = input.edit_mode === 'delete'
       return view(title, 'edit', {
-        locations: notebook ? [{ path: notebook }] : [],
+        locations: uniqueLocations([notebook, text(input.file_path), text(input.path)]),
         content:
           notebook && !deletes
             ? [{ type: 'diff', path: notebook, oldText: '', newText: source }]

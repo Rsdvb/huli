@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { lstat, stat, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import type { CommitSummary, GitStatus } from '@shared/git'
+import { GIT_STATUS_COMMIT_LIMIT, type CommitSummary, type GitStatus } from '@shared/git'
 import {
   CommandError,
   expectOk,
@@ -75,7 +75,7 @@ export interface StatusContext {
   lstat?: (path: string) => Promise<{ size: number; mtimeMs: number }>
 }
 
-const COMMIT_LIMIT = 20
+const COMMIT_LIMIT = GIT_STATUS_COMMIT_LIMIT
 // Bounds the list of unpushed commits; the newest ones are all that can be on screen.
 const UNPUSHED_LIMIT = 1000
 const NOT_A_REPOSITORY = /not a git repository|must be run in a work tree/i
@@ -92,7 +92,16 @@ export function emptyStatus(projectPath: string, now: number): GitStatus {
     head: { branch: null, oid: null, detached: false },
     upstream: null,
     base: null,
-    changes: { staged: 0, unstaged: 0, untracked: 0, conflicted: 0, insertions: 0, deletions: 0 },
+    changes: {
+      staged: 0,
+      unstaged: 0,
+      untracked: 0,
+      untrackedExact: true,
+      conflicted: 0,
+      changed: 0,
+      insertions: 0,
+      deletions: 0,
+    },
     operation: null,
     commits: [],
     remote: null,
@@ -105,7 +114,7 @@ export function emptyStatus(projectPath: string, now: number): GitStatus {
 }
 
 export const GIT_CONFIG_PATTERN =
-  '^(remote\\..+\\.url|branch\\..+\\.(remote|merge|pushremote)|remote\\.pushdefault|push\\.default)$'
+  '^(remote\\..+\\.(url|pushurl|gh-resolved)|url\\..+\\.(insteadof|pushinsteadof)|branch\\..+\\.(remote|merge|pushremote)|remote\\.pushdefault|push\\.default)$'
 
 /** Remote branch inferred from `refs/remotes/<remote>/<branch>` when no upstream is configured. */
 export interface InferredUpstream {
@@ -217,7 +226,6 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
   const porcelain = expectOk('git status', statusResult).stdout
   const parsed = parsePorcelainStatus(porcelain)
   const entries = parsePorcelainEntries(porcelain)
-  const changedCount = entries.paths.length + entries.untrackedPaths.length + entries.folders.length
   const unborn = parsed.oid === null
   // An unborn branch has a name in git's output but no commit to show or compare.
   const branch = unborn ? null : parsed.branch
@@ -269,7 +277,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
 
   const hasTrackedChanges = parsed.staged + parsed.unstaged + parsed.conflicted > 0
   let diffStat: { insertions: number; deletions: number }
-  let fingerprint: string
+  let fingerprintRead: FingerprintRead
   let baseRef: string | null
   let base: GitStatus['base']
   let commits: CommitSummary[]
@@ -280,7 +288,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
     baseRef = null
     base = null
     commits = []
-    fingerprint = await readFingerprint(ctx, info, entries)
+    fingerprintRead = await readFingerprint(ctx, info, entries)
   } else {
     const baseKey = refsCacheBaseKey(
       info,
@@ -307,7 +315,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
 
     if (cachedRefs) {
       // 引用纪元与 HEAD/分支/上游计数均未变化，跳过 resolveBaseRef/readBase/readCommits 子进程。
-      ;[diffStat, fingerprint] = await Promise.all([
+      ;[diffStat, fingerprintRead] = await Promise.all([
         hasTrackedChanges ? readShortstat(ctx) : { insertions: 0, deletions: 0 },
         readFingerprint(ctx, info, entries),
       ])
@@ -315,7 +323,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
       base = cachedRefs.base
       commits = cachedRefs.commits
     } else {
-      ;[diffStat, baseRef, fingerprint] = await Promise.all([
+      ;[diffStat, baseRef, fingerprintRead] = await Promise.all([
         hasTrackedChanges ? readShortstat(ctx) : { insertions: 0, deletions: 0 },
         resolveBaseRef(ctx, remote?.name ?? null),
         readFingerprint(ctx, info, entries),
@@ -336,6 +344,8 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
     }
   }
 
+  const changedCount = entries.paths.length + fingerprintRead.untrackedCount
+
   return {
     status: {
       projectPath: ctx.projectPath,
@@ -343,7 +353,13 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
       head: { branch, oid: parsed.oid, detached: parsed.detached },
       upstream,
       base,
-      changes: changeCounts(parsed, diffStat),
+      changes: changeCounts(
+        parsed,
+        diffStat,
+        fingerprintRead.untrackedCount,
+        fingerprintRead.untrackedExact,
+        changedCount,
+      ),
       operation,
       commits,
       remote,
@@ -354,21 +370,32 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
       stale: false,
     },
     inferredUpstream,
-    fingerprint,
+    fingerprint: fingerprintRead.fingerprint,
     statusDurationMs,
     changedCount,
   }
 }
 
+interface FingerprintRead {
+  fingerprint: string
+  untrackedCount: number
+  untrackedExact: boolean
+}
+
 function changeCounts(
   parsed: PorcelainStatus,
   stat: { insertions: number; deletions: number },
+  untrackedCount: number,
+  untrackedExact: boolean,
+  changedCount: number,
 ): GitStatus['changes'] {
   return {
     staged: parsed.staged,
     unstaged: parsed.unstaged,
-    untracked: parsed.untracked,
+    untracked: untrackedCount,
+    untrackedExact,
     conflicted: parsed.conflicted,
+    changed: changedCount,
     insertions: stat.insertions,
     deletions: stat.deletions,
   }
@@ -399,8 +426,9 @@ async function readFingerprint(
   ctx: StatusContext,
   info: RepoInfo,
   entries: PorcelainEntries,
-): Promise<string> {
+): Promise<FingerprintRead> {
   let untracked = entries.untrackedPaths
+  let untrackedExact = true
   if (entries.folders.length > 0) {
     // Status lists an untracked folder as one entry, so its files come from their own listing.
     const listed = await ctx.exec('git', ['ls-files', '--others', '--exclude-standard', '-z'], {
@@ -408,10 +436,17 @@ async function readFingerprint(
       timeoutMs: GIT_TIMEOUT_MS,
       maxBuffer: UNTRACKED_LIST_MAX_BUFFER,
     })
-    untracked =
+    const expanded =
       listed.failure === null && listed.code === 0
         ? listed.stdout.split('\0').filter(Boolean)
-        : [...untracked, ...entries.folders]
+        : null
+    if (expanded !== null && expanded.length > 0) {
+      untracked = expanded
+      untrackedExact = !expanded.some((entry) => entry.endsWith('/'))
+    } else {
+      untracked = [...untracked, ...entries.folders]
+      untrackedExact = false
+    }
   }
   const paths = [...entries.paths, ...untracked]
   const statFile = ctx.lstat ?? lstat
@@ -433,7 +468,11 @@ async function readFingerprint(
       .update(i < looked.length ? looked[i]! : '')
       .update('\0')
   }
-  return hash.digest('hex')
+  return {
+    fingerprint: hash.digest('hex'),
+    untrackedCount: untracked.length,
+    untrackedExact,
+  }
 }
 
 function git(ctx: StatusContext, args: string[]): Promise<ExecResult> {

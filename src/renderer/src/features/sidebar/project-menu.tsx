@@ -1,35 +1,33 @@
 import {
-  Add01Icon,
-  Archive01Icon,
-  ArrowUpDownIcon,
-  Delete02Icon,
+  Archive03Icon,
+  Clock01Icon,
   CommandLineIcon,
   ComputerTerminal01Icon,
-  Download04Icon,
+  Copy01Icon,
+  Delete02Icon,
+  Folder01Icon,
   FolderEditIcon,
-  FolderMinusIcon,
-  FolderOpenIcon,
-  GitBranchIcon,
-  Layers01Icon,
+  InboxDownloadIcon,
   PencilEdit02Icon,
   PinIcon,
   PinOffIcon,
   RadioButtonIcon,
+  Settings02Icon,
+  SquareArrowUpRightIcon,
+  ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { Fragment, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import {
   PINNED_SESSION_SORT_MODES,
-  SESSION_SORT_MODES,
   type PinnedSessionSortMode,
   type Project,
-  type ProjectGroup,
-  type SessionSortMode,
 } from '@shared/agent-host'
+import { ARCHIVED_NO_PROJECT_KEY } from '@shared/archived-filter'
+import { PROJECT_FOLDER_CHANGE_SINCE } from '@shared/project-move'
 import { useEntry } from '@renderer/lib/features'
 import { PROJECT_SORT_MODES, type ProjectSortMode } from '@shared/project-sort'
-import { SIDEBAR_PINS_MODES, type SidebarPinsMode } from '@shared/settings'
 import { newSession } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
@@ -44,47 +42,56 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { mapWslPathToWindows } from '@shared/wsl-path'
 import { startAgentInProject } from '@renderer/features/agents/agent-terminal'
+import { OpenInEditorMenu } from '@renderer/features/files/open-in-editor-menu'
+import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
-import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
-import { openWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
-import { hostOfPath } from '@renderer/lib/host-paths'
-import { fileManagerName, isWeb } from '@renderer/lib/platform'
+import { MenuGlyph } from '@renderer/features/shell/glyph'
+import { MenuSlot } from '@renderer/features/slots/menu-slot'
+import { copyWithToast } from '@renderer/lib/clipboard'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { fileManagerName, formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { cn } from '@renderer/lib/utils'
 import { agentsOn, isInstalled, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useGitStore } from '@renderer/stores/git'
-import { useHostsStore, useTerminalAllowed } from '@renderer/stores/hosts'
+import { useTerminalAllowed } from '@renderer/stores/hosts'
 import {
   canArchiveProject,
   canManageProjectGroups,
-  canSortProjectSessions,
   hostProjectGroups,
-  projectSessionSort,
+  projectFolders,
   useProjectsStore,
 } from '@renderer/stores/projects'
-import { openIssues, openSettings } from '@renderer/stores/view'
-import { useWebHostStore } from '@renderer/stores/web-host'
+import { changeProjectFolder } from '@renderer/stores/project-folder'
+import { openSessionImportDialog } from '@renderer/stores/session-import'
+import { openIssues, openRoutine, openSettings } from '@renderer/stores/view'
 import { ProjectApprovalsMenu } from './project-approvals'
 import { ProjectSandboxMenu } from './project-sandbox'
 import {
-  hostSupportsWorktreeSettings,
+  hostChangesProjectFolder,
+  hostImportsToNoProject,
   isNoProjectMenuItemDisabled,
   isProjectMenuItemDisabled,
   noProjectMenuGroups,
   openProjectTerminal,
+  projectCopyPathText,
   projectMenuGroups,
+  projectOpenWithItems,
+  useProjectHostVersion,
   type NoProjectMenuItem,
   type ProjectMenuItem,
+  type ProjectOpenWithItem,
 } from './project-menu-model'
+import { runSessionMenuAccelerator } from './session-menu-model'
+import { GroupSubMenu } from './group-sub-menu'
+import { MenuWhat } from './sidebar-menu-parts'
 
-/** The version reported by a remote host (or the web client's host); null on the local desktop host. */
-function useProjectHostVersion(hostId: string | null): string | null {
-  const other = useHostsStore((s) =>
-    hostId === null ? null : (s.status?.hosts?.find((h) => h.id === hostId)?.version ?? null),
-  )
-  const web = useWebHostStore((s) => s.host?.version ?? null)
-  if (hostId !== null) return other
-  return isWeb ? web : null
+/** The keys that run an Open with item while its submenu is open. */
+const OPEN_WITH_ACCELERATORS: Partial<Record<ProjectOpenWithItem, string>> = {
+  showInFileManager: 'Alt+Mod+R',
+  copyPath: 'Shift+Mod+C',
 }
 
 /**
@@ -100,11 +107,10 @@ export function ProjectMenuItems({
   project,
   away,
   finishedCount = 0,
-  onEdit,
+  onSettings,
   onPin,
   onAssignGroup,
   onNewGroupForProject,
-  onSortChange,
   onImport,
   onArchiveFinished,
   onArchive,
@@ -114,11 +120,11 @@ export function ProjectMenuItems({
   project: Project
   away: boolean
   finishedCount?: number
-  onEdit: () => void
+  /** Project settings: the project's name, icon, folders and MCP, with a way to its worktrees. */
+  onSettings: () => void
   onPin: (pinned: boolean) => Promise<void>
   onAssignGroup?: (groupId: string | null) => void
   onNewGroupForProject?: () => void
-  onSortChange?: (sort: SessionSortMode) => void
   onImport: () => void
   onArchiveFinished?: () => void
   onArchive: () => void
@@ -129,10 +135,16 @@ export function ProjectMenuItems({
   const { t } = useTranslation('sidebar')
   const hostId = hostOfPath(project.path)
   const local = hostId === null
+  const wslDistro = useLocalWslDistroForHost(hostId)
+  const localProjectPath = local
+    ? project.path
+    : wslDistro
+      ? mapWslPathToWindows(hostPath(project.path), wslDistro)
+      : null
   const terminal = useTerminalAllowed(project.path)
   const gone = project.missing
-  // Only this computer's folders open in its file manager.
-  const revealable = !isWeb && local
+  // Only this computer's (and same-machine WSL 2 on Windows) folders open in its file manager.
+  const revealable = !isWeb && localProjectPath !== null
   // Left out once the project is known not to contain any Git repository.
   const git = useGitStore((s) => {
     if (project.repositories) {
@@ -146,10 +158,8 @@ export function ProjectMenuItems({
     return status === undefined || !!status.remote?.github
   })
   const issues = useEntry('projectMenu.issues')
-  const hostVersion = useProjectHostVersion(hostId)
-  const worktreeSettings = hostSupportsWorktreeSettings(hostVersion)
   const pinned = project.pinnedAt != null
-  const sortMode = projectSessionSort(project)
+  const canChangeFolder = hostChangesProjectFolder(useProjectHostVersion(hostId))
   const allHostGroups = useProjectsStore((s) => s.projectGroups)
   const hostGroups = hostProjectGroups(allHostGroups, hostId)
   const canGroup =
@@ -159,10 +169,8 @@ export function ProjectMenuItems({
     revealable,
     terminal,
     git,
-    worktreeSettings,
     canPin: project.pinnedAt !== undefined,
     canGroup,
-    canSort: Boolean(onSortChange) && canSortProjectSessions(project),
     finishedCount: onArchiveFinished ? finishedCount : 0,
     canArchive: canArchiveProject(project),
     gone,
@@ -175,58 +183,14 @@ export function ProjectMenuItems({
   })
 
   const newSessionShortcut = useFormattedShortcut('newSession')
-  const renderItem = (item: ProjectMenuItem) => {
+  const renderOpenWithItem = (item: ProjectOpenWithItem) => {
     const disabled = isProjectMenuItemDisabled(item, { gone, away })
+    const accelerator = OPEN_WITH_ACCELERATORS[item]
+    const keys = { 'data-accelerator': accelerator }
+    const shortcut = accelerator && (
+      <DropdownMenuShortcut>{formatShortcut(accelerator)}</DropdownMenuShortcut>
+    )
     switch (item) {
-      case 'newSession':
-        return (
-          <DropdownMenuItem key={item} disabled={disabled} onClick={() => newSession(project.path)}>
-            <MenuGlyph icon={PencilEdit02Icon} />
-            {t('project.menu.newSession')}
-            <DropdownMenuShortcut>{newSessionShortcut}</DropdownMenuShortcut>
-          </DropdownMenuItem>
-        )
-      case 'edit':
-        return (
-          <DropdownMenuItem key={item} disabled={disabled} onClick={onEdit}>
-            <MenuGlyph icon={FolderEditIcon} />
-            {t('project.menu.edit')}
-          </DropdownMenuItem>
-        )
-      case 'pin':
-        return (
-          <DropdownMenuItem key={item} disabled={disabled} onClick={() => void onPin(!pinned)}>
-            <MenuGlyph icon={pinned ? PinOffIcon : PinIcon} />
-            {t(pinned ? 'project.menu.unpin' : 'project.menu.pin')}
-          </DropdownMenuItem>
-        )
-      case 'group':
-        return (
-          <ProjectGroupSubMenu
-            key={item}
-            groups={hostGroups}
-            currentGroupId={project.groupId ?? null}
-            disabled={disabled}
-            onAssign={(groupId) => onAssignGroup?.(groupId)}
-            onCreateGroup={() => onNewGroupForProject?.()}
-          />
-        )
-      case 'sortBy':
-        return (
-          <SessionSortSubMenu
-            key={item}
-            value={sortMode}
-            disabled={disabled}
-            onChange={(next) => onSortChange?.(next)}
-          />
-        )
-      case 'importSessions':
-        return (
-          <DropdownMenuItem key={item} disabled={disabled} onClick={onImport}>
-            <MenuGlyph icon={Download04Icon} />
-            {t('project.importSessions')}
-          </DropdownMenuItem>
-        )
       case 'openInTerminal':
         return (
           <DropdownMenuItem
@@ -244,11 +208,50 @@ export function ProjectMenuItems({
         return (
           <DropdownMenuItem
             key={item}
+            {...keys}
             disabled={disabled}
-            onClick={() => void window.kettu.shell.showItem(project.path)}
+            onClick={() => {
+              if (localProjectPath) void window.kettu.shell.showItem(localProjectPath)
+            }}
           >
-            <MenuGlyph icon={FolderOpenIcon} />
+            <MenuGlyph icon={Folder01Icon} />
             {t('project.menu.showIn', { name: fileManagerName() })}
+            {shortcut}
+          </DropdownMenuItem>
+        )
+      case 'copyPath':
+        return (
+          <DropdownMenuItem
+            key={item}
+            {...keys}
+            disabled={disabled}
+            onClick={() =>
+              copyWithToast(
+                projectCopyPathText({ path: project.path, folders: projectFolders(project) }),
+                t('project.copiedPath'),
+              )
+            }
+          >
+            <MenuGlyph icon={Copy01Icon} />
+            {t('project.menu.copyPath')}
+            {shortcut}
+          </DropdownMenuItem>
+        )
+      case 'openInEditor':
+        return localProjectPath && !disabled ? (
+          <OpenInEditorMenu key={item} path={localProjectPath} />
+        ) : null
+    }
+  }
+  const renderItem = (item: ProjectMenuItem) => {
+    const disabled = isProjectMenuItemDisabled(item, { gone, away, canChangeFolder })
+    switch (item) {
+      case 'newSession':
+        return (
+          <DropdownMenuItem key={item} disabled={disabled} onClick={() => newSession(project.path)}>
+            <MenuGlyph icon={PencilEdit02Icon} />
+            {t('project.menu.newSession')}
+            <DropdownMenuShortcut>{newSessionShortcut}</DropdownMenuShortcut>
           </DropdownMenuItem>
         )
       case 'approvals':
@@ -262,22 +265,62 @@ export function ProjectMenuItems({
             {t('project.menu.issues')}
           </DropdownMenuItem>
         )
-      case 'worktreeSettings':
+      case 'newRoutine':
         return (
           <DropdownMenuItem
             key={item}
             disabled={disabled}
-            onClick={() => openWorktreeSettings(project)}
+            onClick={() => openRoutine(null, { projectPath: project.path })}
           >
-            <MenuGlyph icon={GitBranchIcon} />
-            {t('project.menu.worktreeSettings')}
+            <MenuGlyph icon={Clock01Icon} />
+            {t('project.menu.newRoutine')}
+          </DropdownMenuItem>
+        )
+      case 'pin':
+        return (
+          <DropdownMenuItem key={item} disabled={disabled} onClick={() => void onPin(!pinned)}>
+            <MenuGlyph icon={pinned ? PinOffIcon : PinIcon} />
+            {t(pinned ? 'project.menu.unpin' : 'project.menu.pin')}
+          </DropdownMenuItem>
+        )
+      case 'group':
+        return (
+          <GroupSubMenu
+            key={item}
+            groups={hostGroups}
+            currentGroupId={project.groupId ?? null}
+            disabled={disabled}
+            onAssign={(groupId) => onAssignGroup?.(groupId)}
+            onCreateGroup={() => onNewGroupForProject?.()}
+          />
+        )
+      case 'openWith':
+        return (
+          <DropdownMenuSub key={item}>
+            <DropdownMenuSubTrigger disabled={disabled}>
+              <MenuGlyph icon={SquareArrowUpRightIcon} />
+              {t('project.menu.openWith')}
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}>
+              {projectOpenWithItems({ revealable, terminal, startAgent: local }).map(
+                renderOpenWithItem,
+              )}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )
+      case 'importSessions':
+        return (
+          <DropdownMenuItem key={item} disabled={disabled} onClick={onImport}>
+            <MenuGlyph icon={InboxDownloadIcon} />
+            {t('project.importSessions')}
           </DropdownMenuItem>
         )
       case 'archiveFinished':
         return (
           <DropdownMenuItem key={item} disabled={disabled} onClick={onArchiveFinished}>
-            <MenuGlyph icon={Archive01Icon} />
-            {t('project.menu.archiveFinished', { count: finishedCount })}
+            <MenuGlyph icon={Archive03Icon} />
+            {t('project.menu.archiveFinishedLabel')}
+            <DropdownMenuShortcut className="tabular-nums">{finishedCount}</DropdownMenuShortcut>
           </DropdownMenuItem>
         )
       case 'showArchived':
@@ -285,9 +328,11 @@ export function ProjectMenuItems({
           <DropdownMenuItem
             key={item}
             disabled={disabled}
-            onClick={() => openHostSettingsItem(hostId, 'archived', null)}
+            onClick={() =>
+              openHostSettingsItem(hostId, 'archived', null, { projectFilter: project.path })
+            }
           >
-            <MenuGlyph icon={Archive01Icon} />
+            <MenuGlyph icon={ViewIcon} />
             {t('project.menu.showArchived')}
           </DropdownMenuItem>
         )
@@ -303,17 +348,44 @@ export function ProjectMenuItems({
             {t('project.menu.showBin')}
           </DropdownMenuItem>
         )
+      case 'settings':
+        return (
+          <DropdownMenuItem key={item} disabled={disabled} onClick={onSettings}>
+            <MenuGlyph icon={Settings02Icon} />
+            {t('project.menu.settings')}
+          </DropdownMenuItem>
+        )
+      case 'changeFolder':
+        return (
+          <DropdownMenuItem
+            key={item}
+            disabled={disabled}
+            data-reason={canChangeFolder ? undefined : ''}
+            className={cn(!canChangeFolder && 'h-auto items-start py-1.5')}
+            onClick={() => void changeProjectFolder(project)}
+          >
+            <MenuGlyph icon={FolderEditIcon} />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate">{t('project.menu.changeFolder')}</span>
+              {!canChangeFolder && (
+                <span className="mt-0.5 text-caption leading-snug text-tertiary">
+                  {t('project.folder.needsVersion', { version: PROJECT_FOLDER_CHANGE_SINCE })}
+                </span>
+              )}
+            </span>
+          </DropdownMenuItem>
+        )
       case 'archive':
         return (
           <DropdownMenuItem key={item} disabled={disabled} onClick={onArchive}>
-            <MenuGlyph icon={Archive01Icon} />
+            <MenuGlyph icon={Archive03Icon} />
             {t('project.menu.archive')}
           </DropdownMenuItem>
         )
       case 'remove':
         return (
           <DropdownMenuItem key={item} variant="destructive" disabled={disabled} onClick={onRemove}>
-            <Glyph icon={FolderMinusIcon} size={15} />
+            <MenuGlyph icon={Delete02Icon} />
             {t('project.menu.remove')}
           </DropdownMenuItem>
         )
@@ -322,9 +394,17 @@ export function ProjectMenuItems({
 
   return (
     <>
+      <MenuWhat name={project.name} hostId={hostId} />
       {groups.map((group, index) => (
         <Fragment key={group[0]}>
           <DropdownMenuGroup>
+            {index === groups.length - 1 && (
+              <MenuSlot
+                place="project"
+                hostId={hostId}
+                subject={() => ({ kind: 'project', path: hostPath(project.path) })}
+              />
+            )}
             {index > 0 && <DropdownMenuSeparator />}
             {group.map(renderItem)}
           </DropdownMenuGroup>
@@ -386,33 +466,28 @@ function StartAgentMenu({ projectPath, disabled }: { projectPath: string; disabl
 export function NoProjectMenuItems({
   hostId,
   pinned,
-  sortMode,
-  canSort = false,
   finishedCount = 0,
   away,
   onPin,
-  onSortChange,
   orderItems,
   onArchiveFinished,
 }: {
   hostId: string | null
   pinned: boolean | undefined
-  sortMode?: SessionSortMode
-  canSort?: boolean
   finishedCount?: number
   away: boolean
   onPin: (pinned: boolean) => Promise<void>
-  onSortChange?: (sort: SessionSortMode) => void
   /** Huli: how its sessions go, after the pin (group-order-menu.tsx). */
   orderItems?: ReactNode
   onArchiveFinished?: () => void
 }) {
   const { t } = useTranslation('sidebar')
   const newSessionShortcut = useFormattedShortcut('newSession')
+  const hostVersion = useProjectHostVersion(hostId)
   const groups = noProjectMenuGroups({
     local: hostId === null,
     canPin: pinned !== undefined,
-    canSort: Boolean(onSortChange) && canSort,
+    canImport: hostImportsToNoProject(hostVersion),
     finishedCount: onArchiveFinished ? finishedCount : 0,
     away,
     bin: hostId === null,
@@ -440,20 +515,23 @@ export function NoProjectMenuItems({
             {t(pinned ? 'project.menu.unpinNoProject' : 'project.menu.pinNoProject')}
           </DropdownMenuItem>
         )
-      case 'sortBy':
+      case 'importSessions':
         return (
-          <SessionSortSubMenu
+          <DropdownMenuItem
             key={item}
-            value={sortMode ?? 'activity'}
             disabled={disabled}
-            onChange={(next) => onSortChange?.(next)}
-          />
+            onClick={() => openSessionImportDialog({ noProject: true, hostId })}
+          >
+            <MenuGlyph icon={InboxDownloadIcon} />
+            {t('project.importSessions')}
+          </DropdownMenuItem>
         )
       case 'archiveFinished':
         return (
           <DropdownMenuItem key={item} disabled={disabled} onClick={onArchiveFinished}>
-            <MenuGlyph icon={Archive01Icon} />
-            {t('project.menu.archiveFinished', { count: finishedCount })}
+            <MenuGlyph icon={Archive03Icon} />
+            {t('project.menu.archiveFinishedLabel')}
+            <DropdownMenuShortcut className="tabular-nums">{finishedCount}</DropdownMenuShortcut>
           </DropdownMenuItem>
         )
       case 'showArchived':
@@ -461,9 +539,13 @@ export function NoProjectMenuItems({
           <DropdownMenuItem
             key={item}
             disabled={disabled}
-            onClick={() => openHostSettingsItem(hostId, 'archived', null)}
+            onClick={() =>
+              openHostSettingsItem(hostId, 'archived', null, {
+                projectFilter: ARCHIVED_NO_PROJECT_KEY,
+              })
+            }
           >
-            <MenuGlyph icon={Archive01Icon} />
+            <MenuGlyph icon={ViewIcon} />
             {t('project.menu.showArchived')}
           </DropdownMenuItem>
         )
@@ -483,6 +565,7 @@ export function NoProjectMenuItems({
 
   return (
     <>
+      <MenuWhat name={t('project.noProject')} hostId={hostId} />
       {groups.map((group, index) => (
         <Fragment key={group[0]}>
           <DropdownMenuGroup>
@@ -493,95 +576,6 @@ export function NoProjectMenuItems({
         </Fragment>
       ))}
     </>
-  )
-}
-
-/** Submenu for moving a project into an existing group, creating a new group, or ungrouping it. */
-function ProjectGroupSubMenu({
-  groups,
-  currentGroupId,
-  disabled,
-  onAssign,
-  onCreateGroup,
-}: {
-  groups: readonly ProjectGroup[]
-  currentGroupId: string | null
-  disabled: boolean
-  onAssign: (groupId: string | null) => void
-  onCreateGroup: () => void
-}) {
-  const { t } = useTranslation('sidebar')
-  const inValidGroup =
-    currentGroupId !== null && groups.some((group) => group.id === currentGroupId)
-  return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger disabled={disabled}>
-        <MenuGlyph icon={Layers01Icon} />
-        {t('project.menu.moveToGroup')}
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent>
-        {groups.length > 0 && (
-          <>
-            <DropdownMenuRadioGroup
-              value={inValidGroup ? currentGroupId : ''}
-              onValueChange={(next) => {
-                if (next && next !== currentGroupId) onAssign(next)
-              }}
-            >
-              {groups.map((group) => (
-                <DropdownMenuRadioItem key={group.id} value={group.id}>
-                  <span className="truncate">{group.name}</span>
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-            <DropdownMenuSeparator />
-          </>
-        )}
-        {inValidGroup && (
-          <DropdownMenuItem onClick={() => onAssign(null)}>
-            <MenuGlyph icon={FolderMinusIcon} />
-            {t('project.menu.removeFromGroup')}
-          </DropdownMenuItem>
-        )}
-        <DropdownMenuItem onClick={onCreateGroup}>
-          <MenuGlyph icon={Add01Icon} />
-          {t('project.menu.newGroup')}
-        </DropdownMenuItem>
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
-  )
-}
-
-/** Submenu for choosing how a project or No project group sorts its sessions and tasks. */
-function SessionSortSubMenu({
-  value,
-  disabled,
-  onChange,
-}: {
-  value: SessionSortMode
-  disabled: boolean
-  onChange: (next: SessionSortMode) => void
-}) {
-  const { t } = useTranslation('sidebar')
-  return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger disabled={disabled}>
-        <MenuGlyph icon={ArrowUpDownIcon} />
-        {t('project.menu.sortBy')}
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent>
-        <DropdownMenuRadioGroup
-          value={value}
-          onValueChange={(next) => onChange(next as SessionSortMode)}
-        >
-          {SESSION_SORT_MODES.map((mode) => (
-            <DropdownMenuRadioItem key={mode} value={mode}>
-              {t(`sort.${mode}`)}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
   )
 }
 
@@ -633,32 +627,6 @@ export function ProjectSortMenuItems({
         {PROJECT_SORT_MODES.map((mode) => (
           <DropdownMenuRadioItem key={mode} value={mode} closeOnClick>
             {t(`projectSort.${mode}`)}
-          </DropdownMenuRadioItem>
-        ))}
-      </DropdownMenuRadioGroup>
-    </DropdownMenuGroup>
-  )
-}
-
-/** Direct single-level radio menu for choosing where multi-computer pinned items appear. */
-export function SidebarPinsMenuItems({
-  value,
-  onChange,
-}: {
-  value: SidebarPinsMode
-  onChange: (next: SidebarPinsMode) => void
-}) {
-  const { t } = useTranslation('sidebar')
-  return (
-    <DropdownMenuGroup>
-      <DropdownMenuLabel>{t('pinned.placementLabel')}</DropdownMenuLabel>
-      <DropdownMenuRadioGroup
-        value={value}
-        onValueChange={(next) => onChange(next as SidebarPinsMode)}
-      >
-        {SIDEBAR_PINS_MODES.map((mode) => (
-          <DropdownMenuRadioItem key={mode} value={mode} closeOnClick>
-            {t(`pinned.placement.${mode}`)}
           </DropdownMenuRadioItem>
         ))}
       </DropdownMenuRadioGroup>

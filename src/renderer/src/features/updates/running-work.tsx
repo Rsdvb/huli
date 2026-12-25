@@ -131,12 +131,12 @@ export function RunningWorkList({
           />
         </label>
       )}
-      <ul className="flex max-h-[min(22rem,38dvh)] min-w-0 flex-col overflow-y-auto overscroll-contain text-ui">
+      <ul className="flex max-h-[min(22rem,38dvh)] min-w-0 flex-col divide-y divide-border-soft overflow-y-auto overscroll-contain rounded-[8px] border border-border-soft bg-(--dialog-well) text-ui">
         {shown.map((group) => (
           <li key={group.key} className="flex min-w-0 flex-col">
             <GroupRow group={group} now={now} />
             {group.terminals.length > 0 && (
-              <ul className="flex min-w-0 flex-col">
+              <ul className="flex min-w-0 flex-col divide-y divide-border-soft border-t border-border-soft">
                 {group.terminals.map((terminal) => (
                   <TerminalRow key={terminal.id} terminal={terminal} now={now} />
                 ))}
@@ -145,7 +145,9 @@ export function RunningWorkList({
           </li>
         ))}
         {shown.length === 0 && (
-          <li className="flex h-8.5 items-center text-small text-tertiary">{t('quit.noMatch')}</li>
+          <li className="flex min-h-8 items-center px-3 py-1.5 text-small text-tertiary">
+            {t('quit.noMatch')}
+          </li>
         )}
       </ul>
     </div>
@@ -155,10 +157,7 @@ export function RunningWorkList({
 function Row({ children, className }: { children: ReactNode; className?: string }) {
   return (
     <div
-      className={cn(
-        'flex h-8.5 min-w-0 shrink-0 items-center gap-2.5 border-b border-border-soft',
-        className,
-      )}
+      className={cn('flex min-h-8 min-w-0 shrink-0 items-center gap-2.5 px-3 py-1.5', className)}
     >
       {children}
     </div>

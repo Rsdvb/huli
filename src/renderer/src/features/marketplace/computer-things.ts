@@ -1,14 +1,10 @@
 // What every computer has installed, read from each computer's own stores, in the one shape the
 // side-by-side Installed table, the item page's list of computers and "Set up like" all share.
 
+import { installedTextOf } from './installed-text'
 import { useEffect, useMemo } from 'react'
 import { listingIdOf } from '@shared/market-community'
-import {
-  displayTitle,
-  type MarketServer,
-  type MarketSkill,
-  type SkillSource,
-} from '@shared/marketplace'
+import { type MarketServer, type MarketSkill, type SkillSource } from '@shared/marketplace'
 import { formatCatalogPublisher } from '@shared/marketplace-discover'
 import {
   thingKey,
@@ -18,7 +14,7 @@ import {
   type ThingState,
 } from '@shared/marketplace-computers'
 import type { MarketplaceTargetHost } from '@shared/marketplace-multi-host'
-import { communityUpdateVersion } from '@shared/marketplace-updates'
+import { communityUpdateVersion, settledVersion } from '@shared/marketplace-updates'
 import { nativePluginLocaleText, type NativePluginId } from '@shared/native-plugins'
 import {
   missingSettings,
@@ -26,6 +22,7 @@ import {
   type InstalledKettuPlugin,
   type PluginSource,
 } from '@shared/plugins'
+import { LEGACY_OFFICIAL } from '@shared/workflow'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { LOCAL_SCOPE } from '@renderer/stores/host-scope'
@@ -40,10 +37,10 @@ import {
   type MultiHostChannel,
 } from './multi-host'
 import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
-import { pluginTitle } from './plugin-model'
+import { programDown } from './plugin-model'
 import { kettuPluginSubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
 import type { TileSubject } from './tile-art'
-import { listingOrigin, workflowName, workflowState } from './workflow-model'
+import { listingOrigin, workflowState } from './workflow-model'
 
 const tm = i18n.getFixedT(null, 'marketplace')
 
@@ -51,7 +48,7 @@ const tm = i18n.getFixedT(null, 'marketplace')
 export type ThingSource =
   | { kind: 'mcp'; server: MarketServer }
   | { kind: 'skill'; skill: MarketSkill; source: SkillSource | null }
-  | { kind: 'workflow'; listingId: string | null; entryId: string }
+  | { kind: 'workflow'; listingId: string | null; entryId: string; removable: boolean }
   | { kind: 'plugin'; plugin: InstalledKettuPlugin; source: PluginSource }
   | { kind: 'native'; id: NativePluginId }
 
@@ -141,6 +138,7 @@ function readHost(
   const settings = scope.useSettingsStore.getState().settings
   const market = scope.useMarketplaceStore.getState()
   const standings = market.communityInstalled?.standings
+  const texts = installedTextOf(scope, locale)
 
   for (const server of settings.marketplace.mcp) {
     // A plugin's servers come and go with the plugin, which is listed as one thing.
@@ -169,7 +167,7 @@ function readHost(
       thing: {
         key: thingKey('mcp', server.id),
         kind: 'mcp',
-        name: server.title,
+        name: texts.server(server).name,
         meta: serverMeta(server, entry ? formatCatalogPublisher(entry.publisher, entry.id) : null),
         state,
         version: server.version,
@@ -212,7 +210,7 @@ function readHost(
       thing: {
         key: thingKey('skills', skill.id),
         kind: 'skills',
-        name: displayTitle(skill.name),
+        name: texts.skill(skill).name,
         meta: skillMeta(skill),
         state: latest ? 'update' : skill.on ? 'ok' : 'off',
         version: skill.version,
@@ -229,7 +227,7 @@ function readHost(
     const state = pluginState(plugin)
     const latest = plugin.held?.version ?? plugin.availableUpdate?.version ?? null
     const hasUpdate = plugin.held !== null || Boolean(plugin.availableUpdate)
-    const title = pluginTitle(plugin.contents, locale)
+    const title = texts.plugin(plugin).name
     const own = plugin.contents.settings.some(
       (setting) => setting.type === 'secret' && setting.required,
     )
@@ -241,7 +239,8 @@ function readHost(
           : (plugin.contents.author ?? tm('computers.thing.addedByYou'))
     let shaped: ThingState = plugin.enabled ? 'ok' : 'off'
     if (hasUpdate) shaped = plugin.held ? 'review' : 'update'
-    if (plugin.enabled && state === 'error') shaped = 'failed'
+    if (state === 'recalled') shaped = 'recalled'
+    else if ((plugin.enabled && state === 'error') || programDown(plugin)) shaped = 'failed'
     else if (plugin.enabled && missingSettings(plugin).length > 0) shaped = 'setup'
     reads.push({
       thing: {
@@ -270,16 +269,17 @@ function readHost(
     const origin = listingOrigin(entry)
     const wfState = workflowState(entry)
     const latest = origin
-      ? communityUpdateVersion(standings?.[origin.listingId], origin.version)
+      ? communityUpdateVersion(standings?.[origin.listingId], settledVersion(entry))
       : null
     let state: ThingState = entry.enabled === false ? 'off' : 'ok'
-    if (latest) state = market.workflowUpdateRisks[entry.id] === 'review' ? 'review' : 'update'
+    // Every new workflow version waits for the user's approval.
+    if (latest || entry.pending) state = 'review'
     if (wfState !== 'ready') state = 'setup'
     reads.push({
       thing: {
         key: origin ? workflowListingKey(origin.listingId) : thingKey('workflows', entry.id),
         kind: 'workflows',
-        name: workflowName(entry, locale),
+        name: texts.workflow(entry).name,
         meta: origin
           ? (handleLabel(origin.listingId) ?? 'Kettu')
           : tm('computers.thing.addedByYou'),
@@ -289,7 +289,12 @@ function readHost(
         portable: origin !== null,
       },
       tile: workflowSubject(entry),
-      source: { kind: 'workflow', listingId: origin?.listingId ?? null, entryId: entry.id },
+      source: {
+        kind: 'workflow',
+        listingId: origin?.listingId ?? null,
+        entryId: entry.id,
+        removable: entry.source !== LEGACY_OFFICIAL && entry.origin?.kind !== 'plugin',
+      },
       page: origin
         ? { item: itemKey({ kind: 'community', id: origin.listingId }) }
         : { item: itemKey({ kind: 'workflow', id: entry.id }), hostId: computer.id },
@@ -309,7 +314,7 @@ function readHost(
           kind: 'plugins',
           name: text.title,
           meta: tm('computers.thing.desktopApp', { system: record.platformLabel }),
-          state: failed ? 'failed' : update ? 'update' : 'ok',
+          state: record.recall?.stopped ? 'recalled' : failed ? 'failed' : update ? 'update' : 'ok',
           version: record.installedVersion ?? record.manifest.version,
           latest: update ? (record.latestVersion ?? null) : null,
           portable: true,
@@ -347,7 +352,7 @@ const THINGS_CHANNELS: readonly MultiHostChannel[] = [
  * that is away shows what it had when it was last read, and nothing can be done to it.
  */
 export function useComputerThings(enabled = true): ComputerThings {
-  const { targetHosts } = useMarketplaceScopeInfo()
+  const { allHosts } = useMarketplaceScopeInfo()
   const computers = useComputerFacts()
   const { plugins: native } = useNativePlugins()
   const locale = currentLocale()
@@ -379,14 +384,14 @@ export function useComputerThings(enabled = true): ComputerThings {
           `${id ?? ''}[${list
             .map(
               ({ thing }) =>
-                `${thing.key}:${thing.state}:${thing.version ?? ''}:${thing.latest ?? ''}:${thing.account ?? ''}`,
+                `${thing.key}:${thing.name}:${thing.state}:${thing.version ?? ''}:${thing.latest ?? ''}:${thing.account ?? ''}`,
             )
             .join(',')}]`,
       )
       .join('|')
 
   const signal = useMultiHostSignal(
-    targetHosts as readonly MarketplaceTargetHost[],
+    allHosts as readonly MarketplaceTargetHost[],
     THINGS_CHANNELS,
     () => signature(readAll()),
     enabled,

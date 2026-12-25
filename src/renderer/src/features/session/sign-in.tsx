@@ -12,7 +12,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { AgentAuthMethod } from '@shared/agent-host'
 import { signsInWithKeyOnly } from '@shared/agents'
-import { resolveSignInRecovery } from '@shared/sign-in-recovery'
+import { orderSignInMethods, resolveSignInRecovery } from '@shared/sign-in-recovery'
 import type { AgentId } from '@shared/thread'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
@@ -30,7 +30,7 @@ import {
 import { Spinner } from '@renderer/components/ui/spinner'
 import { useSignInRecheck, useSignInWait } from '@renderer/features/agents/agent-sign-in'
 import { SignInActions } from '@renderer/features/agents/sign-in-actions'
-import { CopyButton } from '@renderer/features/git/branch-popover'
+import { CopyButton } from '@renderer/features/git/copy-button'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { errorMessage } from '@renderer/lib/host'
@@ -47,6 +47,8 @@ import {
   useSignInPage,
   useSignInStarted,
 } from '@renderer/stores/agents'
+import { signInAtHome } from '@renderer/stores/sign-in-terminal'
+import { hostWslDistroById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 
 const NO_METHODS: AgentAuthMethod[] = []
 
@@ -126,7 +128,10 @@ export function SignIn({
   agentId: AgentId
   /** The host the agent is on, null for this computer. */
   hostId: string | null
-  /** The side panel Sign in in terminal opens in; null before a No project session has a folder. */
+  /**
+   * The side panel Sign in in terminal opens in; null before a No project session has a folder,
+   * when it runs in the sign-in dialog instead.
+   */
   panel: string | null
   onRetry: () => void
 }) {
@@ -137,7 +142,11 @@ export function SignIn({
   const name = agentName(agentId, hostId)
   // An agent that signs in only with its key declares no method; its key is set on its page.
   const keyOnly = signsInWithKeyOnly(agentId)
-  const methods = useMemo<AgentAuthMethod[]>(
+  // A device, or this window on another host: an agent method that hands over no page opens its
+  // browser on the computer the agent runs on.
+  const remote = isWeb || hostId !== null
+  const wsl = useHostPlatformsStore((s) => hostWslDistroById(s, hostId) !== null)
+  const methods = useMemo<readonly AgentAuthMethod[]>(
     () =>
       keyOnly
         ? [
@@ -149,8 +158,8 @@ export function SignIn({
               envVars: [],
             },
           ]
-        : declared,
-    [keyOnly, declared, name, t],
+        : orderSignInMethods(declared, { remote, wsl }),
+    [keyOnly, declared, remote, wsl, name, t],
   )
   const [busy, setBusy] = useState<string | null>(null)
   const [clearing, setClearing] = useState(false)
@@ -169,9 +178,6 @@ export function SignIn({
   const opening = started && page === null && image === null
   const reading = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.readingSignIn === true)
   useSignInRecheck(hostId, agentId)
-  // A device, or this window on another host: an agent method that hands over no page opens its
-  // browser on the computer the agent runs on.
-  const remote = isWeb || hostId !== null
   const listed = page === null && image === null && !opening ? methods : NO_METHODS
   const recovery = useMemo(
     () =>
@@ -179,11 +185,11 @@ export function SignIn({
         status: agentStatus,
         methods,
         remote,
-        canRunTerminal: panel !== null,
+        canRunTerminal: true,
         keyOnly,
         modelProviders,
       }),
-    [agentStatus, methods, remote, panel, keyOnly, modelProviders],
+    [agentStatus, methods, remote, keyOnly, modelProviders],
   )
   const hasDirectAgentMethods = listed.some(
     (method) => method.type === 'agent' && (!remote || method.delegated),
@@ -221,6 +227,10 @@ export function SignIn({
     }
   }, [page, onRetry])
 
+  const runInTerminal = (command: string) => {
+    if (panel === null) void signInAtHome(hostId, agentId, command)
+    else emitAppEvent({ kind: 'sign-in-terminal', panel, command, agentId })
+  }
   const authenticate = async (method: AgentAuthMethod) => {
     setBusy(method.id)
     setClearedTarget(null)
@@ -242,13 +252,8 @@ export function SignIn({
       setClearedTarget(targetKey)
       if (recovery.postClearAction.kind === 'authenticate') {
         await authenticate(recovery.postClearAction.method)
-      } else if (recovery.postClearAction.kind === 'terminal' && panel !== null) {
-        emitAppEvent({
-          kind: 'sign-in-terminal',
-          panel,
-          command: recovery.postClearAction.command,
-          agentId,
-        })
+      } else if (recovery.postClearAction.kind === 'terminal') {
+        runInTerminal(recovery.postClearAction.command)
       }
     } catch (e) {
       setError(errorMessage(e))
@@ -289,7 +294,7 @@ export function SignIn({
             )}
           </EmptyDescription>
         </EmptyHeader>
-        <EmptyContent className="max-w-[440px] gap-3">
+        <EmptyContent className="max-w-[calc(440px*var(--ui-scale))] gap-3">
           {image !== null && (
             <div className="flex w-full flex-col items-center gap-2 rounded-xl bg-card p-3 text-center shadow-card">
               <img
@@ -413,33 +418,21 @@ export function SignIn({
                   <CopyButton text={method.command} label={t('signIn.copyCommand')} />
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {panel !== null && (
-                    <Button
-                      size="compact"
-                      onClick={() =>
-                        emitAppEvent({
-                          kind: 'sign-in-terminal',
-                          panel,
-                          command: method.command!,
-                          agentId,
-                        })
-                      }
-                    >
-                      <HugeiconsIcon
-                        icon={ComputerTerminal01Icon}
-                        strokeWidth={1.9}
-                        aria-hidden
-                        data-icon="inline-start"
-                      />
-                      {t(
-                        modelProviders
-                          ? 'signIn.configureInTerminal'
-                          : recovery.credentialExpired
-                            ? 'signIn.reSignInInTerminal'
-                            : 'signIn.inTerminal',
-                      )}
-                    </Button>
-                  )}
+                  <Button size="compact" onClick={() => runInTerminal(method.command!)}>
+                    <HugeiconsIcon
+                      icon={ComputerTerminal01Icon}
+                      strokeWidth={1.9}
+                      aria-hidden
+                      data-icon="inline-start"
+                    />
+                    {t(
+                      modelProviders
+                        ? 'signIn.configureInTerminal'
+                        : recovery.credentialExpired
+                          ? 'signIn.reSignInInTerminal'
+                          : 'signIn.inTerminal',
+                    )}
+                  </Button>
                   <Button variant="outline" size="compact" onClick={onRetry}>
                     <HugeiconsIcon
                       icon={RefreshIcon}

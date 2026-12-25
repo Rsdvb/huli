@@ -5,7 +5,12 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { isStrictDeclaration } from '@shared/artifact-capabilities'
-import type { CommentAnchor, CommentAuthor, CommentThread } from '@shared/artifact-comments'
+import type {
+  CommentAnchor,
+  CommentAuthor,
+  CommentThread,
+  SentThreadScope,
+} from '@shared/artifact-comments'
 import { ARTIFACT_ENTRY, DISK_FILE_BYTES, isHtmlPath } from '@shared/artifact-files'
 import { CANVAS_FILE, CANVAS_LIMITS, parseCanvasDoc } from '@shared/canvas-doc'
 import { DOCUMENT_ENTRY, findDocumentAnchor } from '@shared/artifact-document-anchors'
@@ -27,6 +32,7 @@ import type { CanvasEvent } from '@shared/artifact-canvas'
 import type { ArtifactBrief } from '@shared/host-control'
 import { withParamValues, type ParamValue } from '@shared/artifact-params'
 import { compareVersions, type ArtifactChanges } from '@shared/artifact-changes'
+import { DIAGRAM_FILE } from '@shared/diagram/format'
 import { HostError } from '../errors'
 import { t, tEnglish } from '../i18n'
 import type { LogFn } from '../storage'
@@ -35,6 +41,8 @@ import { contentPath, versionKey } from './content'
 import { editElement, EditError, type ElementChange } from './element-edit'
 import { newArtifactId, ulid } from './ids'
 import { LiveCanvases, type DetachedCanvas } from './live-canvas'
+import { ViewerEdits } from './viewer-edits'
+import { currentNodeAnchors } from './node-anchors'
 import { countPages } from './pages'
 import type {
   ArtifactCallName,
@@ -104,6 +112,10 @@ export interface ArtifactStoreDeps {
   unwatched?(id: string): void
   /** A canvas being worked on changed, for the ports watching the artifact. */
   canvas?(portIds: Iterable<string>, event: CanvasEvent): void
+  /** Asks a window on the port to save the edits its viewers hold, in no version yet. */
+  saveEdits?(portId: string, request: { id: string; client: string; ask: number }): void
+  /** How long the windows asked to save are waited for. */
+  editsWaitMs?: number
   /** How long a canvas stays quiet before the user's changes on it become a version. */
   canvasQuietMs?: number
   /** Initial retry backoff delay for failed live canvas saves. */
@@ -205,6 +217,8 @@ export class ArtifactStore {
   private readonly views = new Map<string, Map<string, string | null>>()
   /** The canvas documents clients are working on, with their changes not yet in a version. */
   readonly canvases: LiveCanvases
+  /** The edits open viewers hold, not yet in a version. */
+  readonly edits: ViewerEdits
   private readonly compared = new Map<string, Promise<ArtifactChanges | null>>()
   /** Highest version notified per artifact so delayed post-write work never sends older versions. */
   private readonly notifiedVersion = new Map<string, number>()
@@ -222,6 +236,11 @@ export class ArtifactStore {
       send: (ports, event) => deps.canvas?.(ports, event),
       ...(deps.canvasQuietMs !== undefined ? { quietMs: deps.canvasQuietMs } : {}),
       ...(deps.canvasRetryMs !== undefined ? { retryMs: deps.canvasRetryMs } : {}),
+    })
+    this.edits = new ViewerEdits({
+      ask: (portId, request) => deps.saveEdits?.(portId, request),
+      now: () => this.now(),
+      ...(deps.editsWaitMs !== undefined ? { waitMs: deps.editsWaitMs } : {}),
     })
   }
 
@@ -343,17 +362,17 @@ export class ArtifactStore {
   }
 
   /**
-   * Reads the latest version under an explicit account id without waiting on `accountTransition`.
+   * Reads a version, the latest by default, under an explicit account id without waiting on `accountTransition`.
    * Used by `LiveCanvases` after awaiting readiness or while flushing an outgoing account.
    */
   getForAccount(
     id: string,
     accountId: string | null,
-    { project }: Reach = {},
+    { project, version }: Reach & { version?: number } = {},
   ): Promise<FoundVersion> {
     return this.callRaw('get', {
       id,
-      version: null,
+      version: version ?? null,
       project: project ?? null,
       accountId,
     })
@@ -656,7 +675,7 @@ export class ArtifactStore {
 
   /**
    * A new version from `baseVersion`, which must be the latest: its files with `changes` made, the
-   * others as they were. `author` null is the user.
+   * others as they were. `author` null is the user, whose window `client` names where it is known.
    */
   async write(
     input: {
@@ -669,10 +688,11 @@ export class ArtifactStore {
       declaration?: Declaration
       type?: ArtifactTypeInfo | null
       unchecked?: string[]
+      client?: string
     } & Reach &
       Editing,
   ): Promise<{ version: number }> {
-    const { project, editor, focus, doing, ...rest } = input
+    const { project, editor, focus, doing, client, ...rest } = input
     checkCanvasFileSize(input.changes, input.type)
     const accountId = this.currentAccountId
     const epoch = this.accountEpoch
@@ -692,6 +712,7 @@ export class ArtifactStore {
       focus ? { doing: doing ?? 'write', focus } : undefined,
       pieces,
     )
+    if (client !== undefined) this.edits.landed(input.id, client)
     this.versioned(input.id, version)
     return { version }
   }
@@ -710,12 +731,18 @@ export class ArtifactStore {
     const { project, note, editor, ...rest } = input
     const accountId = this.currentAccountId
     const epoch = this.accountEpoch
-    const { version } = await this.call('restore', {
-      ...rest,
-      project: project ?? null,
-      accountId,
-      note: note ?? null,
-      at: this.now(),
+    const { version } = await this.canvases.restoring(rest, project, (baseVersion) => {
+      if (this.accountEpoch !== epoch) {
+        throw new HostError('conflict', 'Live canvas state was reset')
+      }
+      return this.callRaw('restore', {
+        ...rest,
+        baseVersion,
+        project: project ?? null,
+        accountId,
+        note: note ?? null,
+        at: this.now(),
+      })
     })
     if (this.accountEpoch !== epoch) return { version }
     const pieces = editor ? await this.written(input.id, version) : []
@@ -797,6 +824,7 @@ export class ArtifactStore {
     const { changed } = await this.call('undelete', { id, accountId: this.currentAccountId })
     if (!changed) return
     this.deps.changed()
+    this.canvases.undeleted(id)
     this.deps.binChanged?.()
   }
 
@@ -829,16 +857,23 @@ export class ArtifactStore {
    * later version has it again.
    */
   async threads(id: string, { project }: Reach = {}): Promise<CommentThread[]> {
-    const threads = await this.call('threads', {
+    const kept = await this.call('threads', {
       id,
       project: project ?? null,
       accountId: this.currentAccountId,
     })
-    const stale = threads.filter((t) => t.anchor.offset !== null)
-    if (stale.length === 0) return threads
+    const stale = kept.filter((t) => t.anchor.offset !== null)
+    const onNodes = kept.some((t) => t.anchor.nodes)
+    if (stale.length === 0 && !onNodes) return kept
     const found = await this.get(id, project ? { project } : {}).catch(() => null)
-    if (!found) return threads
+    if (!found) return kept
     const head = found.version.version
+    if (onNodes) {
+      const file = found.files.find((f) => f.path === DIAGRAM_FILE)
+      const text = file ? (await this.bytes(found, file)).toString('utf8') : null
+      return currentNodeAnchors(kept, text, head)
+    }
+    const threads = kept
     const texts = new Map<string, string | null>()
     // A frame removed from a canvas leaves its file in the version, so the file alone cannot tell.
     const sheet = found.type ? undefined : found.files.find((f) => f.path === CANVAS_FILE)
@@ -1011,12 +1046,18 @@ export class ArtifactStore {
   }
 
   /** The user sent the threads to the session; they wait no more until the user writes again. */
-  async markSent(id: string, threadIds: string[], sessionId: string): Promise<void> {
+  async markSent(
+    id: string,
+    threadIds: string[],
+    sessionId: string,
+    sentComments?: SentThreadScope[],
+  ): Promise<void> {
     await this.call('markSent', {
       id,
       threadIds,
       sessionId,
       at: this.now(),
+      ...(sentComments !== undefined ? { sentComments } : {}),
       accountId: this.currentAccountId,
     })
     this.commented(id)
@@ -1032,6 +1073,7 @@ export class ArtifactStore {
     path: string
     offset: number
     change: ElementChange
+    client?: string
   }): Promise<{ version: number }> {
     const found = await this.get(input.id)
     this.refuseDeleted(found)
@@ -1070,6 +1112,7 @@ export class ArtifactStore {
       pages: input.path === ARTIFACT_ENTRY ? countPages(edited) : found.version.pages,
       author: null,
       note: null,
+      client: input.client,
     })
   }
 
@@ -1088,6 +1131,7 @@ export class ArtifactStore {
     baseVersion: number
     path: string
     values: Record<string, ParamValue>
+    client?: string
   }): Promise<{ version: number }> {
     const found = await this.get(input.id)
     this.refuseDeleted(found)
@@ -1112,6 +1156,7 @@ export class ArtifactStore {
       pages: found.version.pages,
       author: null,
       note: null,
+      client: input.client,
     })
   }
 
@@ -1234,6 +1279,8 @@ export class ArtifactStore {
           return changes.sections.map(({ slug }) => ({ kind: 'section', slug: slug ?? '' }))
         case 'slides':
           return changes.slides.map(({ number }) => ({ kind: 'slide', number }))
+        case 'nodes':
+          return changes.nodes.map(({ page, id: node }) => ({ kind: 'node', page, id: node }))
         case 'ranges':
           // A workbook's cells move with the edits around them, so it is held whole.
           return [{ kind: 'whole' }]
@@ -1399,23 +1446,24 @@ export class ArtifactStore {
       ports.delete(portId)
       this.views.get(id)?.delete(portId)
     }
-    if (ports.size === 0) this.unwatched(id)
+    if (ports.size === 0) this.unwatched(id, portId)
     return true
   }
 
   portClosed(portId: string): void {
+    this.edits.portClosed(portId)
     for (const [id, ports] of [...this.watches]) {
       if (!ports.delete(portId)) continue
       this.views.get(id)?.delete(portId)
-      if (ports.size === 0) this.unwatched(id)
+      if (ports.size === 0) this.unwatched(id, null)
       else this.sendActivity(id)
     }
   }
 
-  private unwatched(id: string): void {
+  private unwatched(id: string, portId: string | null): void {
     this.watches.delete(id)
     this.views.delete(id)
-    this.canvases.closed(id)
+    this.canvases.closed(id, portId)
     this.deps.unwatched?.(id)
   }
 }
@@ -1451,6 +1499,8 @@ function pieceKey(piece: ArtifactPiece): string {
       return `section:${piece.slug}`
     case 'slide':
       return `slide:${piece.number}`
+    case 'node':
+      return `node:${piece.page}/${piece.id}`
     case 'whole':
       return 'whole'
   }

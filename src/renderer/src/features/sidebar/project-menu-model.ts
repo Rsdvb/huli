@@ -1,9 +1,15 @@
-import { compareVersions, VERSION } from '@shared/market-publish'
+import type { Project } from '@shared/agent-host'
+import { hostSupportsWorktreeSettings } from '@shared/project-menu'
 import { newSession } from '@renderer/app/actions'
 import { focusedPane } from '@renderer/features/split/layout'
+import { hostOfPath } from '@renderer/lib/host-paths'
+import { isWeb } from '@renderer/lib/platform'
+import { useGitStore } from '@renderer/stores/git'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
   createTerminal,
+  isTerminalCreating,
   loadTerminals,
   terminalsOf,
   useTerminalsStore,
@@ -16,65 +22,30 @@ import {
   toggleTerminal,
   useViewStore,
 } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
 
-/** First host version that implements `projects.worktreeSettings` and `projects.setWorktreeSettings`. */
-export const WORKTREE_SETTINGS_SINCE = '0.0.38'
+export {
+  WORKTREE_SETTINGS_SINCE,
+  hostChangesProjectFolder,
+  hostImportsToNoProject,
+  hostSupportsWorktreeSettings,
+  projectCopyPathText,
+} from '@shared/project-menu'
+import type {
+  NoProjectMenuContext as BaseNoProjectMenuContext,
+  NoProjectMenuItem as BaseNoProjectMenuItem,
+  ProjectMenuContext as BaseProjectMenuContext,
+  ProjectMenuItem as BaseProjectMenuItem,
+  ProjectOpenWithItem as BaseProjectOpenWithItem,
+} from '@shared/project-menu'
 
-/**
- * Whether a host reporting `version` implements worktree settings RPCs. Local desktop hosts (null),
- * dev/test builds (`0.0.0` / non-semver), and hosts at or above `WORKTREE_SETTINGS_SINCE` do; older
- * remote hosts hide the item instead of sending an unsupported RPC.
- */
-export function hostSupportsWorktreeSettings(version: string | null | undefined): boolean {
-  if (!version) return true
-  if (version === '0.0.0' || version.startsWith('0.0.0-')) return true
-  if (!VERSION.test(version)) return true
-  return compareVersions(version, WORKTREE_SETTINGS_SINCE) >= 0
-}
+export type ProjectMenuItem = BaseProjectMenuItem | 'approvals' | 'sandbox' | 'issues' | 'showBin'
 
-export type ProjectMenuItem =
-  | 'newSession'
-  | 'edit'
-  | 'pin'
-  | 'group'
-  | 'sortBy'
-  | 'importSessions'
-  | 'openInTerminal'
-  | 'startAgent'
-  | 'showInFileManager'
-  | 'approvals'
-  | 'sandbox'
-  | 'issues'
-  | 'worktreeSettings'
-  | 'archiveFinished'
-  | 'showArchived'
-  | 'showBin'
-  | 'archive'
-  | 'remove'
+export type ProjectOpenWithItem = BaseProjectOpenWithItem | 'startAgent'
 
-export interface ProjectMenuContext {
-  /** Whether the file manager on this computer can reveal the project folder (desktop + local). */
-  revealable: boolean
-  /** Whether opening a terminal in this project's folder is allowed. */
-  terminal: boolean
+export interface ProjectMenuContext extends BaseProjectMenuContext {
   /** Whether the project is not known to be outside a Git repository. */
-  git: boolean
-  /** Whether the project's host supports worktree settings RPCs. */
-  worktreeSettings: boolean
-  /** Whether the project's host supports pinning projects. */
-  canPin: boolean
-  /** Whether the project's host supports named sidebar project groups. */
-  canGroup?: boolean
-  /** Whether the project's host supports per-project session sorting. */
-  canSort?: boolean
-  /** Count of finished, archivable sessions in this project (enables one-click Archive finished). */
-  finishedCount?: number
-  /** Whether the project's host supports archiving projects. */
-  canArchive: boolean
-  /** Whether the project's folder is missing on disk. */
-  gone: boolean
-  /** Whether the project's remote host is offline / unreachable. */
-  away: boolean
+  git?: boolean
   /** Huli: this computer's agents with a CLI of their own can start in a terminal there. */
   startAgent?: boolean
   /** Huli: its own choice of what the host allows by itself, and its sandbox. */
@@ -86,65 +57,62 @@ export interface ProjectMenuContext {
   bin?: boolean
 }
 
-/**
- * The groups a project's menu shows, filtered by capabilities and permissions rather than host
- * locality, with no empty groups.
- */
 export function projectMenuGroups(ctx: ProjectMenuContext): ProjectMenuItem[][] {
   const groups: ProjectMenuItem[][] = [
-    [
-      'newSession',
-      'edit',
-      ...(ctx.canPin ? (['pin'] as const) : []),
-      ...(ctx.canGroup ? (['group'] as const) : []),
-    ],
-    ...(ctx.canSort ? [['sortBy' as const]] : []),
-    [
-      'importSessions',
-      ...(ctx.terminal ? (['openInTerminal'] as const) : []),
-      ...(ctx.terminal && ctx.startAgent ? (['startAgent'] as const) : []),
-      ...(ctx.revealable ? (['showInFileManager'] as const) : []),
-    ],
+    ['newSession', 'newRoutine'],
+    [...(ctx.canPin ? (['pin'] as const) : []), ...(ctx.canGroup ? (['group'] as const) : [])],
+    ['openWith', 'importSessions'],
     [
       ...(ctx.approvals ? (['approvals'] as const) : []),
       ...(ctx.sandbox ? (['sandbox'] as const) : []),
-      ...(ctx.git && ctx.issues ? (['issues'] as const) : []),
-      ...(ctx.git && ctx.worktreeSettings ? (['worktreeSettings'] as const) : []),
+      ...((ctx.git ?? true) && ctx.issues ? (['issues'] as const) : []),
     ],
     [
       ...((ctx.finishedCount ?? 0) > 0 ? (['archiveFinished'] as const) : []),
       'showArchived',
       ...(ctx.bin ? (['showBin'] as const) : []),
     ],
-    [...(ctx.canArchive ? (['archive'] as const) : []), 'remove'],
+    ['settings', 'changeFolder', ...(ctx.canArchive ? (['archive'] as const) : []), 'remove'],
   ]
   return groups.filter((group) => group.length > 0)
 }
 
-/**
- * Whether a project menu item is disabled. Actions that require the project folder on disk wait
- * while it is missing (`gone`) or its host is offline (`away`); host-level metadata and Settings
- * navigation only wait while the host is `away`.
- */
+export function projectOpenWithItems(
+  ctx: Pick<ProjectMenuContext, 'revealable' | 'terminal' | 'startAgent'>,
+): ProjectOpenWithItem[] {
+  return [
+    ...(ctx.terminal ? (['openInTerminal'] as const) : []),
+    ...(ctx.terminal && ctx.startAgent ? (['startAgent'] as const) : []),
+    ...(ctx.revealable ? (['showInFileManager'] as const) : []),
+    'copyPath',
+    ...(ctx.revealable ? (['openInEditor'] as const) : []),
+  ]
+}
+
 export function isProjectMenuItemDisabled(
-  item: ProjectMenuItem,
-  ctx: Pick<ProjectMenuContext, 'gone' | 'away'>,
+  item: ProjectMenuItem | ProjectOpenWithItem,
+  ctx: Pick<ProjectMenuContext, 'gone' | 'away' | 'canChangeFolder'>,
 ): boolean {
   switch (item) {
+    case 'copyPath':
+    case 'openWith':
+      return false
     case 'newSession':
+    case 'newRoutine':
     case 'importSessions':
     case 'openInTerminal':
     case 'startAgent':
     case 'showInFileManager':
+    case 'openInEditor':
     case 'approvals':
     case 'sandbox':
     case 'issues':
-    case 'worktreeSettings':
       return ctx.gone || ctx.away
-    case 'edit':
+    case 'changeFolder':
+      return ctx.away || ctx.canChangeFolder === false
+    case 'settings':
     case 'pin':
     case 'group':
-    case 'sortBy':
     case 'archiveFinished':
     case 'showArchived':
     case 'showBin':
@@ -154,29 +122,17 @@ export function isProjectMenuItemDisabled(
   }
 }
 
-export type NoProjectMenuItem =
-  'newSession' | 'pin' | 'sortBy' | 'archiveFinished' | 'showArchived' | 'showBin'
+export type NoProjectMenuItem = BaseNoProjectMenuItem | 'showBin'
 
-export interface NoProjectMenuContext {
-  /** True when the No project group belongs to this computer. */
-  local: boolean
-  /** Whether the host supports pinning the No project group. */
-  canPin: boolean
-  /** Whether the host supports sorting sessions inside the No project group. */
-  canSort?: boolean
-  /** Count of finished, archivable sessions in the No project group. */
-  finishedCount?: number
-  /** Whether the remote host is offline / unreachable. */
-  away: boolean
+export interface NoProjectMenuContext extends BaseNoProjectMenuContext {
   /** Huli: this computer's recycle bin, which Settings shows. */
   bin?: boolean
 }
 
-/** The groups a No project row's menu shows, with no empty groups. */
 export function noProjectMenuGroups(ctx: NoProjectMenuContext): NoProjectMenuItem[][] {
   const groups: NoProjectMenuItem[][] = [
     ['newSession', ...(ctx.canPin ? (['pin'] as const) : [])],
-    ...(ctx.canSort ? [['sortBy' as const]] : []),
+    ctx.canImport ? ['importSessions'] : [],
     [
       ...((ctx.finishedCount ?? 0) > 0 ? (['archiveFinished'] as const) : []),
       'showArchived',
@@ -186,7 +142,6 @@ export function noProjectMenuGroups(ctx: NoProjectMenuContext): NoProjectMenuIte
   return groups.filter((group) => group.length > 0)
 }
 
-/** Whether a No project menu item is disabled. */
 export function isNoProjectMenuItemDisabled(
   item: NoProjectMenuItem,
   ctx: Pick<NoProjectMenuContext, 'away'>,
@@ -194,7 +149,7 @@ export function isNoProjectMenuItemDisabled(
   switch (item) {
     case 'newSession':
     case 'pin':
-    case 'sortBy':
+    case 'importSessions':
     case 'archiveFinished':
     case 'showArchived':
     case 'showBin':
@@ -222,7 +177,36 @@ export async function openProjectTerminal(projectPath: string): Promise<void> {
   toggleTerminal(draft, true)
   // Shown together with its New session, the pane leaves starting one to whoever switched.
   await loadTerminals(projectPath, draft)
-  if (terminalsOf(useTerminalsStore.getState().byId, draft).length === 0) {
+  if (
+    terminalsOf(useTerminalsStore.getState().byId, draft).length === 0 &&
+    !isTerminalCreating(draft)
+  ) {
     await createTerminal(projectPath, draft)
   }
+}
+
+/** The version reported by a remote host (or the web client's host); null on the local desktop host. */
+export function useProjectHostVersion(hostId: string | null): string | null {
+  const other = useHostsStore((s) =>
+    hostId === null ? null : (s.status?.hosts?.find((h) => h.id === hostId)?.version ?? null),
+  )
+  const web = useWebHostStore((s) => s.host?.version ?? null)
+  if (hostId !== null) return other
+  return isWeb ? web : null
+}
+
+/**
+ * Whether a project offers worktree settings: it holds a Git repository and its host implements
+ * them.
+ */
+export function useProjectWorktreeSettings(project: Project): boolean {
+  // Left out once the project is known not to contain any Git repository.
+  const git = useGitStore((s) => {
+    if (project.repositories) {
+      return project.repositories.some((repo) => repo.git && !repo.missing)
+    }
+    return s.status[project.path]?.repo !== null
+  })
+  const hostVersion = useProjectHostVersion(hostOfPath(project.path))
+  return git && hostSupportsWorktreeSettings(hostVersion)
 }

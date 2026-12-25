@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { PendingProviderSwitch } from '@shared/agent-providers'
 import type { AgentId, SessionProviderView } from '@shared/thread'
 import type { OptionValues } from '@renderer/stores/agent-options'
 
@@ -28,9 +29,15 @@ interface AgentSwitchStore {
   pending: Record<string, PendingSwitch>
   /** The session whose composer is asked to open its agent menu, as a plan alert's action does. */
   asking: string | null
+  /** By session id: a change of model provider, staged for the next message or just made. */
+  providers: Record<string, PendingProviderSwitch>
 }
 
-export const useAgentSwitchStore = create<AgentSwitchStore>(() => ({ pending: {}, asking: null }))
+export const useAgentSwitchStore = create<AgentSwitchStore>(() => ({
+  pending: {},
+  asking: null,
+  providers: {},
+}))
 
 /** Opens the session's agent menu in its composer, which clears the ask once it has. */
 export function askAgentSwitch(sessionId: string | null): void {
@@ -44,6 +51,22 @@ export function setPendingSwitch(sessionId: string, next: PendingSwitch | null):
     else delete pending[sessionId]
     return { pending }
   })
+}
+
+export function setProviderSwitch(sessionId: string, next: PendingProviderSwitch | null): void {
+  useAgentSwitchStore.setState((s) => {
+    if (!next && !(sessionId in s.providers)) return s
+    const providers = { ...s.providers }
+    if (next) providers[sessionId] = next
+    else delete providers[sessionId]
+    return { providers }
+  })
+}
+
+/** The last choice wins: whatever was staged for the session's next message is not sent. */
+export function dropStagedSwitch(sessionId: string): void {
+  setPendingSwitch(sessionId, null)
+  setProviderSwitch(sessionId, null)
 }
 
 export function updatePendingSwitch(sessionId: string, changes: Partial<PendingSwitch>): void {

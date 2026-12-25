@@ -26,6 +26,8 @@ export interface FakeSessionState {
   outOfCredit: boolean
   /** The plan-limit scenario stopped it until then, in ms since the epoch; null when it did not. */
   limitedUntil: number | null
+  /** Its last prompt got the empty reply of the empty-reply scenario. */
+  emptyReply: boolean
   mode: string
   model: string
   thought: string

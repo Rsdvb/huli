@@ -9,18 +9,18 @@
 // Usage: node tools/install/cua-driver.mjs [--platform darwin|win32|linux] [--arch arm64|x64]
 
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { buildComputerHelper } from '../../native/computer-helper/build.mjs'
+import { download } from './download.mjs'
 
-const VERSION = '0.58.1'
+const VERSION = '0.79.3'
 const RELEASE = `https://github.com/trycua/cua/releases/download/cua-driver-rs-v${VERSION}`
 /** The commit the release's tag names, for its license files. */
-const COMMIT = '68210fe377a532e7e3b58fa03c95d7fe9d11339b'
+const COMMIT = 'eef1c31fdd28bd0d842539c8e2a903ccd8b0619c'
 const SOURCE = `https://raw.githubusercontent.com/trycua/cua/${COMMIT}`
 
 /** @type {Record<string, { asset: string, sha256: string, lipo?: string }>} */
@@ -28,29 +28,29 @@ const PROGRAMS = {
   // One universal program for both Mac architectures, cut down to the target's.
   'darwin-arm64': {
     asset: `cua-driver-rs-${VERSION}-darwin-universal-binary.tar.gz`,
-    sha256: '99b06af80422ba77be91932ce6c58fed4934a9565cb74bb5cde1fa0396ed1eb2',
+    sha256: '0988f1818c5c0f1be0cb559123842f2721e19a8af76c01ec3bd7a3472c6a44e8',
     lipo: 'arm64',
   },
   'darwin-x64': {
     asset: `cua-driver-rs-${VERSION}-darwin-universal-binary.tar.gz`,
-    sha256: '99b06af80422ba77be91932ce6c58fed4934a9565cb74bb5cde1fa0396ed1eb2',
+    sha256: '0988f1818c5c0f1be0cb559123842f2721e19a8af76c01ec3bd7a3472c6a44e8',
     lipo: 'x86_64',
   },
   'linux-x64': {
     asset: `cua-driver-rs-${VERSION}-linux-x86_64-binary.tar.gz`,
-    sha256: 'c6270d240330aa12a3d643689daec160ddd9cfd4b8ad85963158b5f281db317b',
+    sha256: '31b8f9d647087e6e6902b486f742610f17c8776c817e365085ddf71525389bb0',
   },
   'linux-arm64': {
     asset: `cua-driver-rs-${VERSION}-linux-arm64-binary.tar.gz`,
-    sha256: 'ced2aae2b75cf0e716fe70b778f66e19b2cd2772f990bd3442b3491365b46bd1',
+    sha256: 'eaf1479eb9804438527b3f0d614f5dd3b42fc2bce2946177081a31de293334d4',
   },
   'win32-x64': {
     asset: `cua-driver-rs-${VERSION}-windows-x86_64-binary.zip`,
-    sha256: '1fb6557e901300a7d045d1cc462ad1f4ad184ba88e3dcd2b673bc03948336466',
+    sha256: '667966bce189e6fe86032096f5a632bdc05508064a04062476e77a15aa01c10d',
   },
   'win32-arm64': {
     asset: `cua-driver-rs-${VERSION}-windows-arm64-binary.zip`,
-    sha256: '5ba0a610c20c642edf72d0828c8e1f4ce06a9eaa8f753c054e2020090190a613',
+    sha256: 'a8d774c838ab3aae1858012cc6c5e22884d52e145801f28f1aa8b15b192bf508',
   },
 }
 
@@ -63,31 +63,12 @@ const NOTICES = [
   {
     url: `${SOURCE}/libs/cua-driver/rust/THIRD_PARTY_NOTICES.md`,
     file: 'THIRD_PARTY_NOTICES.md',
-    sha256: '5860ee54b73d3d84f8af8a3c3fc996739755297d91e259314416378548ee8f6d',
+    sha256: '86c61ad1c9e8067994e6df89e50497dd70b83e8a82fd6d43b2e197814f4bd6fc',
   },
 ]
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const out = join(root, 'resources', 'cua-driver')
-
-/** @param {Buffer} bytes */
-function sha256(bytes) {
-  return createHash('sha256').update(bytes).digest('hex')
-}
-
-/**
- * The bytes at `url`, refused unless they hash to `expected`.
- * @param {string} url
- * @param {string} expected
- */
-async function download(url, expected) {
-  const response = await fetch(url)
-  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`)
-  const bytes = Buffer.from(await response.arrayBuffer())
-  const actual = sha256(bytes)
-  if (actual !== expected) throw new Error(`${url}: SHA-256 ${actual}, expected ${expected}`)
-  return bytes
-}
 
 /**
  * @param {string} command
@@ -128,7 +109,8 @@ if (
   const work = await mkdtemp(join(tmpdir(), 'kettu-cua-driver-'))
   try {
     const archive = join(work, program.asset)
-    await writeFile(archive, await download(`${RELEASE}/${program.asset}`, program.sha256))
+    const { sha256 } = program
+    await writeFile(archive, await download(`${RELEASE}/${program.asset}`, { sha256 }))
     const unpacked = join(work, 'unpacked')
     await mkdir(unpacked)
     // bsdtar, which macOS and Windows ship as tar, reads the Windows zip too. On Windows it is
@@ -152,7 +134,8 @@ if (
     }
     await chmod(target, 0o755)
     for (const notice of NOTICES) {
-      await writeFile(join(out, notice.file), await download(notice.url, notice.sha256))
+      const { url, file, sha256 } = notice
+      await writeFile(join(out, file), await download(url, { sha256 }))
     }
     await writeFile(stampFile, stamp)
     console.log(`Fetched Cua Driver ${VERSION} for ${key} into ${out}`)

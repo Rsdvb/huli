@@ -445,7 +445,7 @@ export class DoubaoConnection implements AgentConnection {
 
   // The models.
 
-  private refreshModels(force = false): Promise<void> {
+  refreshModels(force = false): Promise<void> {
     if (this.done) return Promise.resolve()
     if (this.modelsRun) return this.modelsRun
     const now = Date.now()

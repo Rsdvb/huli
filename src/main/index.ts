@@ -1,4 +1,4 @@
-// Electron loads main's entry file through Node's ESM loader, which keeps a second copy of the
-// file's text for as long as the app runs. So the entry holds only this, and the app is a chunk
-// that require() loads, which keeps one copy.
-void import('./app')
+// Electron's entry (boot.ts) loads this built file via require('./app.js') in the same tick after
+// enabling the V8 compile cache. Keeping the main logic in ./app preserves Kite's file layout while
+// still running top-level pre-ready setup (such as registerSchemesAsPrivileged) synchronously.
+import './app'

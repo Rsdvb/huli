@@ -7,21 +7,30 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import type { SelectedLineRange } from '@pierre/diffs'
+import type { FileDiffMetadata, SelectedLineRange } from '@pierre/diffs'
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
   AtIcon,
   BubbleChatIcon,
   File01Icon,
+  MoreHorizontalIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { FileDiff } from '@shared/git'
+import { prepareDiffTabView, type DiffTabView } from '@shared/inline-diff-model'
+import { TEXT_ENCODING_NAMES, type ShownDiffEncoding } from '@shared/text-encoding'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
+import { Button } from '@renderer/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { RenderCount } from '@renderer/features/diff-notes/notes'
 import { NotesLayer, type NoteEditing } from '@renderer/features/diff-notes/notes-layer'
 import { NotesTray } from '@renderer/features/diff-notes/notes-tray'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { LineCounts } from '@renderer/features/git/rows'
 import {
   FindingDetailLayer,
@@ -46,11 +55,13 @@ import {
   type DiffView,
 } from '@renderer/stores/files'
 import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
+import type { EncodingTarget } from '@renderer/stores/text-encodings'
 import type { DocTab } from '@renderer/stores/view'
+import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
 import { PathCopy } from './file-header'
 import type { AnchorRect } from './file-note-model'
 import { Lines, Notice } from './file-preview'
-import { stepChange, useParsedDiff } from './diff-nav'
+import { stepChange, useParsedDiffTab } from './diff-nav'
 import {
   extractDiffSelectionContext,
   measureSelectedDiffLinesRect,
@@ -87,26 +98,42 @@ export function DiffPreview({
     showOpenDiff(projectPath, { path, oldPath, ref, projectFile, ...(repoPath && { repoPath }) })
   }, [projectPath, path, oldPath, ref, projectFile, repoPath])
   const { result, error } = view
-  const drawn =
-    result && !result.binary && !result.tooLarge && result.oldText !== result.newText
-      ? result
-      : null
+  const tabView = useMemo(() => prepareDiffTabView(result, error), [result, error])
+  const parsed = useParsedDiffTab(result?.path ?? path, oldPath, tabView)
+  // A change too large to show has no text to read in another encoding.
+  const encoding = result && (result.binary || !result.tooLarge) ? result.encoding : undefined
+  const fallbackView: DiffTabView =
+    tabView.kind === 'patch' && !parsed
+      ? { kind: 'too-large', reason: result?.tooLargeReason ?? 'file-too-large' }
+      : tabView
   return (
-    <div className="kp-doc">
-      {drawn ? (
+    <div data-kettu-slot="diff-view" className="kp-doc">
+      {parsed ? (
         <Changes
-          key={`${drawn.path}\0${ref ?? ''}`}
+          key={`${result?.path ?? path}\0${ref ?? ''}`}
           projectPath={projectPath}
           panel={panel}
           diff={tab}
-          result={drawn}
+          fileDiff={parsed.fileDiff}
+          partialPatch={parsed.partialPatch}
+          encoding={result?.encoding}
+          newText={result?.newText ?? ''}
           sessionId={sessionId}
         />
       ) : (
         <>
-          <Bar projectPath={projectPath} diff={tab} sessionId={sessionId} />
+          <Bar projectPath={projectPath} diff={tab} sessionId={sessionId} encoding={encoding} />
+          <PassedOver projectPath={projectPath} diff={tab} encoding={encoding} />
           <div className="kp-doc__body">
-            <Body result={result} error={error} />
+            <Body
+              view={fallbackView}
+              encoding={encoding}
+              onOpenFile={
+                projectFile !== null
+                  ? () => openFile(projectPath, projectFile, null, FROM_PANEL)
+                  : undefined
+              }
+            />
           </div>
         </>
       )}
@@ -122,6 +149,7 @@ export function DiffPreview({
 function Bar({
   projectPath,
   diff,
+  encoding,
   counts,
   hunks = 0,
   scroller,
@@ -129,6 +157,7 @@ function Bar({
 }: {
   projectPath: string
   diff: DiffTarget
+  encoding?: ShownDiffEncoding
   counts?: ReactNode
   hunks?: number
   scroller?: RefObject<HTMLDivElement | null>
@@ -168,6 +197,7 @@ function Bar({
           >
             <PaneIcon icon={File01Icon} />
           </PanelButton>
+          {encoding && <More projectPath={projectPath} diff={diff} encoding={encoding} />}
         </>
       }
     >
@@ -178,6 +208,73 @@ function Bar({
       {diff.ref && <span className="kp-doc__ref">{diff.ref.slice(0, 7)}</span>}
       {counts}
     </PaneContext>
+  )
+}
+
+const encodingTargetOf = (projectPath: string, diff: DiffTarget): EncodingTarget => ({
+  projectPath: diff.repoPath ?? projectPath,
+  path: diff.path,
+  repository: true,
+})
+
+/** The diff's own menu, which has the encoding its text is shown in. */
+function More({
+  projectPath,
+  diff,
+  encoding,
+}: {
+  projectPath: string
+  diff: DiffTarget
+  encoding: ShownDiffEncoding
+}) {
+  const { t } = useTranslation('files')
+  return (
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <DropdownMenuTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={t('panel.more')}
+                  className="kp-tool app-region-no-drag"
+                />
+              }
+            />
+          }
+        >
+          <PaneIcon icon={MoreHorizontalIcon} />
+        </TooltipTrigger>
+        <TooltipContent>{t('panel.more')}</TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="end" className="w-56">
+        <EncodingSubmenu
+          target={encodingTargetOf(projectPath, diff)}
+          shown={encoding}
+          onChosen={() => showOpenDiff(projectPath, diff)}
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+function PassedOver({
+  projectPath,
+  diff,
+  encoding,
+}: {
+  projectPath: string
+  diff: DiffTarget
+  encoding?: ShownDiffEncoding
+}) {
+  if (!encoding?.passedOver) return null
+  return (
+    <EncodingPassedOver
+      target={encodingTargetOf(projectPath, diff)}
+      encoding={encoding.passedOver}
+      onChosen={() => showOpenDiff(projectPath, diff)}
+    />
   )
 }
 
@@ -200,37 +297,78 @@ function DiffStyleToggle() {
   )
 }
 
-function Body({ result, error }: DiffView) {
+function Body({
+  view,
+  encoding,
+  onOpenFile,
+}: {
+  view: DiffTabView
+  encoding?: ShownDiffEncoding
+  onOpenFile?: () => void
+}) {
   const { t } = useTranslation('files')
-  if (error && !result) return <Notice title={t('diff.failed')} description={error} />
-  if (!result) return <Lines />
-  if (result.binary) {
+  if (view.kind === 'error') return <Notice title={t('diff.failed')} description={view.error} />
+  if (view.kind === 'loading') return <Lines />
+  if (view.kind === 'binary') {
     return <Notice title={t('preview.binaryTitle')} description={t('diff.binaryDescription')} />
   }
-  if (result.tooLarge) {
-    return <Notice title={t('diff.tooLargeTitle')} description={t('diff.tooLargeDescription')} />
+  if (view.kind === 'too-large') {
+    const title =
+      view.reason === 'diff-too-large'
+        ? t('diff.tooLargeDiffTitle')
+        : view.reason === 'long-lines'
+          ? t('diff.tooLargeLongLinesTitle')
+          : t('diff.tooLargeTitle')
+    const description =
+      view.reason === 'diff-too-large'
+        ? t('diff.tooLargeDiffDescription')
+        : view.reason === 'long-lines'
+          ? t('diff.tooLargeLongLinesDescription')
+          : t('diff.tooLargeDescription')
+    return (
+      <Notice title={title} description={description}>
+        {onOpenFile && (
+          <Button variant="outline" size="sm" onClick={onOpenFile}>
+            {t('diff.openFile')}
+          </Button>
+        )}
+      </Notice>
+    )
   }
-  return <Notice title={t('diff.sameTitle')} description={t('diff.sameDescription')} />
+  const { before, after } = encoding ?? {}
+  const description =
+    before && after && before !== after
+      ? t('diff.sameEncoding', {
+          before: TEXT_ENCODING_NAMES[before],
+          after: TEXT_ENCODING_NAMES[after],
+        })
+      : t('diff.sameDescription')
+  return <Notice title={t('diff.sameTitle')} description={description} />
 }
 
 function Changes({
   projectPath,
   panel,
   diff,
-  result,
+  fileDiff,
+  partialPatch,
+  encoding,
+  newText,
   sessionId,
 }: {
   projectPath: string
   panel?: string
   diff: DiffTarget
-  result: FileDiff
+  fileDiff: FileDiffMetadata
+  partialPatch: boolean
+  encoding?: ShownDiffEncoding
+  newText: string
   sessionId: string | null
 }) {
   const { t } = useTranslation(['files', 'composer'])
   const bodyRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const floatingChat = usePreviewFloatingChat()
-  const fileDiff = useParsedDiff(result.path, result.oldText, result.newText ?? '')
   const [selected, setSelected] = useState<SelectedLineRange | null>(null)
   const [lineAnchor, setLineAnchor] = useState<AnchorRect | null>(null)
   const [domSelection, setDomSelection] = useState<DiffDomSelection | null>(null)
@@ -256,7 +394,7 @@ function Changes({
   const notePath = diff.projectFile ?? diff.path
   const notePlace = useMemo(() => ({ path: notePath, ref: diff.ref }), [notePath, diff.ref])
   // Huli: the session's review's findings on this file, on their lines and above the diff.
-  const findings = useDiffFindings(sessionId, notePath, result.newText ?? '', fileDiff)
+  const findings = useDiffFindings(sessionId, notePath, newText, fileDiff)
   const review = useReview(sessionId)
   // Lines of a commit are not the file as it is now, so only the working tree's are mentioned.
   const mentionable = diff.ref === null && diff.projectFile !== null
@@ -400,6 +538,7 @@ function Changes({
       <Bar
         projectPath={projectPath}
         diff={diff}
+        encoding={encoding}
         hunks={fileDiff.hunks.length}
         scroller={scroller}
         counts={
@@ -414,6 +553,7 @@ function Changes({
       {sessionId && (
         <FindingsStrip sessionId={sessionId} projectPath={projectPath} path={notePath} />
       )}
+      <PassedOver projectPath={projectPath} diff={diff} encoding={encoding} />
       <div
         ref={bodyRef}
         className="kp-doc__body flex flex-col"
@@ -426,61 +566,108 @@ function Changes({
           }
         }}
       >
-        {/* Focusable, so a click on a line focuses it and Esc reaches the handler above. Laid out
-            on its own: a change elsewhere in the window, such as the composer growing, would
-            otherwise lay out the diff's thousands of rows again. */}
-        <div
-          ref={scroller}
-          tabIndex={-1}
-          data-selectable=""
-          data-diff-scroller=""
-          className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain pb-9 outline-none [contain:layout_size]"
-        >
-          {sessionId && (
-            <FindingsAbove sessionId={sessionId} review={review} spots={findings.above} />
-          )}
-          {findings.provide(
-            <FilesDiff
-              fileDiff={fileDiff}
-              selected={selected}
-              onSelect={onSelect}
-              onRendered={renders.bump}
-              {...(findings.annotations && findings.renderAnnotation
-                ? { annotations: findings.annotations, renderAnnotation: findings.renderAnnotation }
-                : {})}
-            />,
-          )}
-          {sessionId && (
-            <>
-              <FindingFocus
-                sessionId={sessionId}
-                review={review}
-                spots={findings.spots}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          {/* Focusable, so a click on a line focuses it and Esc reaches the handler above. Laid out
+              on its own: a change elsewhere in the window, such as the composer growing, would
+              otherwise lay out the diff's thousands of rows again. */}
+          <div
+            ref={scroller}
+            tabIndex={-1}
+            data-selectable=""
+            data-diff-scroller=""
+            className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain pb-9 outline-none [contain:layout_size]"
+          >
+            {sessionId && (
+              <FindingsAbove sessionId={sessionId} review={review} spots={findings.above} />
+            )}
+            {findings.provide(
+              <FilesDiff
+                fileDiff={fileDiff}
+                selected={selected}
+                onSelect={onSelect}
+                onRendered={renders.bump}
+                {...(findings.annotations && findings.renderAnnotation
+                  ? {
+                      annotations: findings.annotations,
+                      renderAnnotation: findings.renderAnnotation,
+                    }
+                  : {})}
+              />,
+            )}
+            {sessionId && (
+              <>
+                <FindingFocus
+                  sessionId={sessionId}
+                  review={review}
+                  spots={findings.spots}
+                  scroller={scroller}
+                  renders={renders}
+                />
+                <FindingDetailLayer
+                  sessionId={sessionId}
+                  review={review}
+                  spots={findings.spots}
+                  scroller={scroller}
+                  renders={renders}
+                />
+              </>
+            )}
+            {sessionId && (
+              <NotesLayer
                 scroller={scroller}
-                renders={renders}
-              />
-              <FindingDetailLayer
+                fileDiff={fileDiff}
                 sessionId={sessionId}
-                review={review}
-                spots={findings.spots}
-                scroller={scroller}
+                place={notePlace}
+                selected={selected}
+                editing={editing}
+                onEditing={onEditing}
                 renders={renders}
+                onComment={onComment}
               />
-            </>
-          )}
-          {sessionId && (
-            <NotesLayer
-              scroller={scroller}
-              fileDiff={fileDiff}
-              sessionId={sessionId}
-              place={notePlace}
-              selected={selected}
-              editing={editing}
-              onEditing={onEditing}
-              renders={renders}
-              onComment={onComment}
-            />
-          )}
+            )}
+          </div>
+          {!floatingChat.active &&
+            (editing ? null : miss ? (
+              <span className="kp-doc__hint" data-tone="error">
+                {miss === 'full' ? t('composer:attachments.limit') : t('diff.noComposer')}
+              </span>
+            ) : selected && sessionId ? (
+              <span className="kp-lines-row">
+                {lines && (
+                  <button type="button" className="kp-lines" onClick={mention}>
+                    <PaneIcon icon={AtIcon} size={13} />
+                    {lines[0] === lines[1]
+                      ? t('diff.mentionLine', { line: lines[0] })
+                      : t('diff.mentionLines', { start: lines[0], end: lines[1] })}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="kp-lines"
+                  title={t('notes.commentTitle')}
+                  onClick={() => setEditing({ kind: 'new', range: selected })}
+                >
+                  <PaneIcon icon={BubbleChatIcon} size={13} />
+                  {t('notes.comment')}
+                </button>
+              </span>
+            ) : lines ? (
+              <button type="button" className="kp-lines" onClick={mention}>
+                <PaneIcon icon={AtIcon} size={13} />
+                {lines[0] === lines[1]
+                  ? t('diff.mentionLine', { line: lines[0] })
+                  : t('diff.mentionLines', { start: lines[0], end: lines[1] })}
+              </button>
+            ) : sessionId ? (
+              <NotesFoot
+                sessionId={sessionId}
+                hint={mentionable ? t('notes.hint') : t('diff.atCommit')}
+              />
+            ) : (
+              <span className="kp-doc__hint">
+                {mentionable ? t('diff.selectHint') : t('diff.atCommit')}
+              </span>
+            ))}
         </div>
         {activeToolbar && !editing && (
           <PreviewSelectionToolbar
@@ -490,48 +677,28 @@ function Changes({
             onQuoteToChat={() => attachToFloatingChat(false)}
           />
         )}
-        {!floatingChat.active &&
-          (editing ? null : miss ? (
-            <span className="kp-doc__hint" data-tone="error">
-              {miss === 'full' ? t('composer:attachments.limit') : t('diff.noComposer')}
-            </span>
-          ) : selected && sessionId ? (
-            <span className="kp-lines-row">
-              {lines && (
-                <button type="button" className="kp-lines" onClick={mention}>
-                  <PaneIcon icon={AtIcon} size={13} />
-                  {lines[0] === lines[1]
-                    ? t('diff.mentionLine', { line: lines[0] })
-                    : t('diff.mentionLines', { start: lines[0], end: lines[1] })}
-                </button>
-              )}
-              <button
-                type="button"
-                className="kp-lines"
-                title={t('notes.commentTitle')}
-                onClick={() => setEditing({ kind: 'new', range: selected })}
+        {partialPatch && (
+          <div
+            role="status"
+            data-partial-patch-footer=""
+            className="flex flex-none items-center justify-between gap-2 border-t border-subtle bg-subtle/60 px-3 py-1.5 text-small text-tertiary"
+          >
+            <span className="min-w-0 truncate">{t('files:diff.partialPatchNotice')}</span>
+            {diff.projectFile !== null && (
+              <Button
+                variant="quiet"
+                size="xs"
+                className="shrink-0"
+                onClick={() =>
+                  diff.projectFile !== null &&
+                  openFile(projectPath, diff.projectFile, null, FROM_PANEL)
+                }
               >
-                <PaneIcon icon={BubbleChatIcon} size={13} />
-                {t('notes.comment')}
-              </button>
-            </span>
-          ) : lines ? (
-            <button type="button" className="kp-lines" onClick={mention}>
-              <PaneIcon icon={AtIcon} size={13} />
-              {lines[0] === lines[1]
-                ? t('diff.mentionLine', { line: lines[0] })
-                : t('diff.mentionLines', { start: lines[0], end: lines[1] })}
-            </button>
-          ) : sessionId ? (
-            <NotesFoot
-              sessionId={sessionId}
-              hint={mentionable ? t('notes.hint') : t('diff.atCommit')}
-            />
-          ) : (
-            <span className="kp-doc__hint">
-              {mentionable ? t('diff.selectHint') : t('diff.atCommit')}
-            </span>
-          ))}
+                {t('files:diff.openFile')}
+              </Button>
+            )}
+          </div>
+        )}
       </div>
     </>
   )

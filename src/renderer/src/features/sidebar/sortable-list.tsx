@@ -45,7 +45,8 @@ export function SortableList({
   children,
 }: {
   className?: string
-  onMove: (from: number, to: number) => void
+  /** `id` is the group that moved, which `from` misses once the list changed during the drag. */
+  onMove: (from: number, to: number, id: string) => void
   /** A press held long enough to pick a group up and let go where it began, as a click. */
   onPress?: (id: string) => void
   /** Live drag position while dragging over the list; cleared on drag end. */
@@ -91,7 +92,7 @@ export function SortableList({
       setDrawn((value) => value + 1)
       return
     }
-    onMove(source.initialIndex, source.index)
+    onMove(source.initialIndex, source.index, String(source.id))
   }
   const body = (
     <ListType.Provider value={type}>
@@ -147,6 +148,7 @@ export function SortableGroup({
   label,
   chip = label,
   className,
+  host,
   children,
 }: {
   id: string
@@ -158,6 +160,8 @@ export function SortableGroup({
   /** Huli: the name the drag's chip shows under the pointer, where one shows; `label` else. */
   chip?: string
   className?: string
+  /** The computer the item lives on, which hovering a row in the Flat arrangement points out. */
+  host?: string
   children: (handleRef: (element: Element | null) => void) => ReactNode
 }) {
   const type = useContext(ListType)
@@ -178,6 +182,7 @@ export function SortableGroup({
       ref={ref}
       aria-label={label}
       className={className ?? 'kettu-side-sortable'}
+      data-row-host={host}
       data-dragging={lifted || undefined}
     >
       {children(handleRef)}

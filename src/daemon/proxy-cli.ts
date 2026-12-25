@@ -4,7 +4,7 @@
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { ProxySettings } from '@shared/settings'
-import { redactProxyCredentials } from '@shared/settings-catalog'
+import { redactProxyCredentials } from '@shared/proxy-text'
 import { applyProxy, extractNoProxyHost } from '../agent-host/shell-env'
 import { readJsonFile } from '../main/json-file'
 import { SettingsStore } from '../main/settings'
@@ -187,6 +187,9 @@ export async function runProxyCommand(
     if (!(error instanceof NotRunning)) throw error
     await prepareDataFolder(dataPath)
     const store = await SettingsStore.load(dataPath)
+    if (store.unread) {
+      throw new Error('Could not read settings.json, so nothing was changed.', { cause: error })
+    }
     store.update({ proxy: nextProxy })
     await store.flush()
     const current = store.get()

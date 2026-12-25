@@ -44,6 +44,7 @@ import {
   messageEntryId,
   rawInputText,
   repeatsFirstMessage,
+  sanitizeModelRetryError,
   titleWithoutAhead,
   toLf,
   toolEffects,
@@ -75,6 +76,7 @@ import type {
   ImageGenerationFailure,
   ThreadItem,
   ThreadTokenUsage,
+  TurnError,
   TurnPlanStep,
   UserInput,
 } from './protocol'
@@ -256,9 +258,20 @@ export function fileChangeContent(changes: readonly FileUpdateChange[]): ToolCon
 }
 
 function changedPaths(changes: readonly FileUpdateChange[]): ToolEntry['locations'] {
-  return changes.map((change) => ({
-    path: change.kind.type === 'update' ? (change.kind.move_path ?? change.path) : change.path,
-  }))
+  const locations: ToolEntry['locations'] = []
+  const seen = new Set<string>()
+  const push = (file: string | null | undefined): void => {
+    if (!file || seen.has(file)) return
+    seen.add(file)
+    locations.push({ path: file })
+  }
+  for (const change of changes) {
+    push(change.path)
+    if (change.kind.type === 'update' && change.kind.move_path) {
+      push(change.kind.move_path)
+    }
+  }
+  return locations
 }
 
 function webSearchFacts(item: Item<'webSearch'>): Pick<ToolEntry, 'title' | 'toolKind'> {
@@ -589,7 +602,9 @@ function agentStates(item: Item<'collabAgentToolCall'>): string | null {
 export const IMAGE_GENERATION_MAX_BYTES = CARRIED_MEDIA_BYTES
 
 const DATA_IMAGE_HEADER = /^data:image\/[a-z0-9][a-z0-9.+-]*(?:;[^;,]*)*;base64$/i
-const BASE64_BODY = /^[A-Za-z0-9+/]+={0,2}$/
+// A search for one stray character, not an anchored `^[...]+={0,2}$` match: on a payload of tens of
+// megabytes that pattern can overflow V8's regexp backtracking stack and throw a RangeError.
+const NON_BASE64 = /[^A-Za-z0-9+/]/
 
 export type ParsedGeneratedImage =
   | { ok: true; mimeType: Exclude<MediaImageType, 'image/svg+xml'>; data: string }
@@ -629,9 +644,11 @@ export function parseImageGenerationResult(
   }
 
   const compact = /\s/.test(payload) ? payload.replace(/\s+/g, '') : payload
-  if (compact.length === 0 || !BASE64_BODY.test(compact)) return { ok: false, reason: 'invalid' }
+  const trailing = compact.endsWith('==') ? 2 : compact.endsWith('=') ? 1 : 0
+  const body = compact.slice(0, compact.length - trailing)
+  if (body.length === 0 || NON_BASE64.test(body)) return { ok: false, reason: 'invalid' }
 
-  const hasPadding = compact.endsWith('=')
+  const hasPadding = trailing > 0
   const remainder = compact.length % 4
   if (remainder === 1 || (hasPadding && remainder !== 0)) return { ok: false, reason: 'invalid' }
   const normalized = remainder === 0 ? compact : compact + '='.repeat(4 - remainder)
@@ -762,6 +779,8 @@ export class ThreadMapper {
   private sentAt: number | null = null
   /** When the request running now first showed output, if it has. */
   private firstOutputAt: number | null = null
+  /** Whether that request's reasoning reached Kettu, so its tokens came after its first output. */
+  private reasoned = false
   /** Huli: the notice of the session's goal in its latest state. */
   private goal: { id: string; status: string } | null = null
   /** Huli: the stream Codex reconnects now, and the notice that says so. */
@@ -1471,7 +1490,7 @@ export class ThreadMapper {
     }
     // A message starts empty, and a review's own messages never get past that.
     if (text === '') return
-    const id = messageEntryId(ctx, 'agent', itemId)!
+    const id = messageEntryId(ctx, 'agent', itemId) ?? ctx.nextId()
     const streaming = !ctx.replaying && !done
     addEntry(ctx, out, {
       kind: 'agent',
@@ -1490,7 +1509,7 @@ export class ThreadMapper {
     delta: string,
   ): void {
     if (!delta) return
-    const id = messageEntryId(ctx, 'agent', itemId)!
+    const id = messageEntryId(ctx, 'agent', itemId) ?? ctx.nextId()
     if (ctx.thread.byId[id]?.kind === 'agent') {
       out.patches.push({ op: 'entry.appendText', id, text: delta })
       return
@@ -1595,7 +1614,7 @@ export class ThreadMapper {
 
   /** The first part keeps the item's entry id, so a thought of one part keeps the id it always had. */
   private partId(ctx: MapperContext, itemId: string, n: number): string {
-    const base = messageEntryId(ctx, 'thought', itemId)!
+    const base = messageEntryId(ctx, 'thought', itemId) ?? ctx.nextId()
     if (n === 0) return base
     const id = `${base}#part${n}`
     ctx.scope?.claimed?.add(id)
@@ -1782,12 +1801,14 @@ export class ThreadMapper {
       case 'item/reasoning/summaryTextDelta':
       case 'item/reasoning/textDelta':
         this.firstOutputAt ??= ctx.now
+        if (method.startsWith('item/reasoning/')) this.reasoned = true
         return
       case 'item/started': {
         // Any item the model writes, a tool call or hidden reasoning included, is its first output.
         const type = (p.item as ThreadItem | undefined)?.type
         if (type !== undefined && type !== 'userMessage' && type !== 'subAgentActivity') {
           this.firstOutputAt ??= ctx.now
+          if (type === 'reasoning') this.reasoned = true
         }
         return
       }
@@ -1801,11 +1822,14 @@ export class ThreadMapper {
         const last = (p.tokenUsage as ThreadTokenUsage | undefined)?.last
         const firstOutputAt = this.firstOutputAt
         const sentAt = latestTime(this.sentAt, ctx.thread.session.turnStartedAt)
+        const reasoned = this.reasoned
         this.firstOutputAt = null
+        this.reasoned = false
         this.sentAt = ctx.now
         // A compaction reports a total with no input or output.
         if (!last || ctx.cancelling || (last.inputTokens === 0 && last.outputTokens === 0)) return
-        const sample = timeRequest(last.outputTokens, sentAt, firstOutputAt, ctx.now)
+        const hidden = reasoned ? 0 : last.reasoningOutputTokens
+        const sample = timeRequest(last.outputTokens, sentAt, firstOutputAt, ctx.now, hidden)
         const session = ctx.thread.session
         const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
         // Codex counts the cached and cache-written input in its input.
@@ -1959,6 +1983,41 @@ function replayedInput(
     }
     default:
       return [{ type: 'ref', ref: { kind: 'unsupported', label: input.type } }]
+  }
+}
+
+const SIGN_IN_ERROR =
+  /\b(?:token_revoked|token_expired|token_invalidated|refresh_token_(?:reused|expired|invalidated)|invalid_grant)\b|\b401 Unauthorized\b/i
+
+/** Codex's HTTP status for a failed request, when it names one. */
+export function turnErrorStatus(error: TurnError | null): number | undefined {
+  const info = error?.codexErrorInfo
+  if (typeof info !== 'object' || info === null || Array.isArray(info)) return undefined
+  const status = (Object.values(info)[0] as { httpStatusCode?: unknown } | undefined)
+    ?.httpStatusCode
+  return typeof status === 'number' ? status : undefined
+}
+
+/**
+ * Whether the request failed for the sign-in, which no retry gets past. `ownSignIn`: the thread
+ * runs on Codex's own, so the error's text counts too; a provider's may be about its key.
+ */
+export function isSignInError(error: TurnError | null, ownSignIn: boolean): boolean {
+  if (!error) return false
+  if (error.codexErrorInfo === 'unauthorized' || turnErrorStatus(error) === 401) return true
+  return ownSignIn && SIGN_IN_ERROR.test(`${error.message} ${error.additionalDetails ?? ''}`)
+}
+
+/** Codex's notice that it lost the model's stream and asks again, as "Reconnecting... 2/5". */
+export function streamRetryEffect(error: TurnError | null | undefined, now: number): MapperEffect {
+  const notice = error?.message ?? ''
+  const count = /^Reconnecting\.\.\. (\d+)\/(\d+)$/.exec(notice.trim())
+  const cleaned = sanitizeModelRetryError(error?.additionalDetails || (count ? '' : notice))
+  return {
+    kind: 'modelRetry',
+    ...(count ? { attempt: Number(count[1]), maxAttempts: Number(count[2]) } : {}),
+    ...(cleaned ? { error: cleaned } : {}),
+    observedAt: now,
   }
 }
 

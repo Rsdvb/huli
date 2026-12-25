@@ -7,6 +7,7 @@ import { BrowserWindow, screen, type WebContents } from 'electron'
 import { desktopFile } from './desktop-output'
 import type { Locale } from '@shared/locale'
 import { sendEvent } from './events'
+import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { loadRenderer, rendererPage } from './renderer'
 import { backgroundPlace, keepInBackground, testInBackground } from './test-window'
@@ -33,14 +34,15 @@ export class MiniWindow {
 
   /** Whether `sender` is the mini window's own page, the only one its calls are taken from. */
   owns(sender: WebContents): boolean {
-    return this.window !== null && !this.window.isDestroyed() && sender === this.window.webContents
+    return liveContents(this.window) === sender
   }
 
   /** Shows the mini window on a session, made now if it is not open. */
   open(sessionId: string): void {
     this.sessionId = sessionId
     const window = this.window && !this.window.isDestroyed() ? this.window : this.create()
-    if (this.loaded) sendEvent(window.webContents, 'mini:target', { sessionId })
+    const contents = liveContents(window)
+    if (this.loaded && contents) sendEvent(contents, 'mini:target', { sessionId })
     if (window.isMinimized()) window.restore()
     window.showInactive()
   }
@@ -83,16 +85,18 @@ export class MiniWindow {
     markOwnPage(window, 'mini')
     if (testInBackground()) keepInBackground(window)
     window.setAlwaysOnTop(true, 'floating')
-    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    const contents = window.webContents
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
     // Its own page may reload, as the dev server asks after some changes; it goes nowhere else.
-    window.webContents.on('will-navigate', (event, url) => {
+    contents.on('will-navigate', (event, url) => {
       if (rendererPage(url) !== 'mini') event.preventDefault()
     })
-    window.webContents.on('render-process-gone', () => this.close())
-    window.webContents.on('did-finish-load', () => {
+    contents.on('render-process-gone', () => this.close())
+    contents.on('did-finish-load', () => {
       this.loaded = true
-      if (this.sessionId)
-        sendEvent(window.webContents, 'mini:target', { sessionId: this.sessionId })
+      if (this.sessionId && !contents.isDestroyed()) {
+        sendEvent(contents, 'mini:target', { sessionId: this.sessionId })
+      }
     })
     window.on('closed', () => {
       if (this.window === window) {

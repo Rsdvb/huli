@@ -25,9 +25,8 @@ import {
   AutoCollapseAfterTurn,
   AutoExpandDepthChoice,
   OutlineSummaries,
-  PromptCacheDropNotice,
   WebLinkPreviews,
-} from './sections'
+} from './conversation-controls'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { GroupNote } from './rows'
 
@@ -57,12 +56,6 @@ export function useFeaturesSection(): SectionDef {
       setting: 'general.outline-summaries',
       group: more,
       render: () => <OutlineSummaries label={t('general.outlineSummaries.name')} />,
-    },
-    {
-      id: 'prompt-cache-drop-notice',
-      setting: 'general.prompt-cache-drop-notice',
-      group: more,
-      render: () => <PromptCacheDropNotice label={t('general.promptCacheDropNotice.name')} />,
     },
     {
       id: 'auto-expand-depth',

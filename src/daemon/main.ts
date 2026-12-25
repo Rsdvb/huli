@@ -1,9 +1,8 @@
 // Entry of the `kettu` CLI under Node.js, built into out/daemon/main.cjs beside the hosts' bundles.
 
-import { logProcessFailures, openProcessLog } from '@shared/log/process-log'
+import { logProcessFailures, openProcessLog, writeLog } from '@shared/log/process-log'
 import { spawn } from 'node:child_process'
-import { constants } from 'node:fs'
-import { copyFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
@@ -49,8 +48,9 @@ import {
   type DaemonStatus,
 } from './control'
 import { AlreadyRunning, SERVICE_ENV, startDaemon } from './daemon'
+import { endWithOutput } from './closed-output'
 import { markDebugRun, unmarkDebugRun } from './debug'
-import { changePort, directReport } from './direct'
+import { changePort, directReport, showDirect } from './direct'
 import {
   addHostSsh,
   discoveredHostsReport,
@@ -58,25 +58,22 @@ import {
   pairHostDiscovered,
   pairHostLink,
 } from './host-cli'
-import { NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
-import { followLogs, parseTime, readLogs, type LogFilter } from './logs'
-import { pairDevice, sshTarget } from './pair'
+import { DataFolderError, NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
+import { followLogs, noRecordsText, parseTime, readLogs, type LogFilter } from './logs'
+import { forwardHost, pairDevice, sshTarget } from './pair'
 import { downloadVerifiedPackage, RESUME_CACHE_DIR_NAME } from './package-download'
-import { daemonPart, logsOnlyReport, reportsFolder, submitBundle } from './problem-report'
+import { daemonPart, logsOnlyReport, reportsFolder, submitCliBundle } from './problem-report'
+import { ReportOutputError, checkReportOutput, isDiskRefusal, saveReport } from './report-output'
 import { runRequestCommand, watchRequests } from './requests'
 import { DaemonSignIn } from './sign-in'
 import { ownRelayBypassUrls, proxiedFetch, type OwnRelayBypassInput } from './proxy'
 import { runProxyCommand, type ProxyCliCommand } from './proxy-cli'
 import { controlSocketPath, DATA_ENV, dataPath, logFolderPath } from './paths'
-import { terminalQuestions } from './questions'
-import {
-  devicesReport,
-  runningReport,
-  stoppedReport,
-  terminalReport,
-  webAdminReport,
-} from './report'
+import { terminalQuestions, type ConfirmTerminal } from './questions'
+import { devicesReport, runningReport, stoppedReport, webAdminReport } from './report'
 import { syncInitReport, syncStatusReport } from './sync-cli'
+import { guardStart } from './start-guard'
+import { terminalCommand } from './terminal'
 import { confirmDaemonRestart, type RestartGuardAction } from './restart-guard'
 import { resolveCliDaemonTarget, resolveServiceInstallTarget } from './runtime'
 import {
@@ -110,6 +107,12 @@ class Failure extends Error {
 const NOT_RUNNING = 3
 
 const out = (text: string): void => void process.stdout.write(text)
+/** How the commands that give access tell whether a person is at the terminal. */
+const confirmTerminal = (): ConfirmTerminal => ({
+  error: (message) => void process.stderr.write(`kettu: ${message}\n`),
+  stdinIsTTY: process.stdin.isTTY === true,
+  stdoutIsTTY: process.stdout.isTTY === true,
+})
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** The login name; none where the uid has no passwd entry, as in some containers. */
@@ -179,6 +182,12 @@ async function waitForRelay(client: ControlClient, signal: AbortSignal): Promise
 
 function relayPairingWarning(relay: RelayReport): string | null {
   if (relay.own) return null
+  if (relay.state === 'signed_out' && relay.accountProblem) {
+    return (
+      `Note: the daemon cannot use a Kettu account: ${relay.accountProblem}.\n` +
+      'This pairing code only works on the same local network or VPN.'
+    )
+  }
   if (relay.state === 'signed_out') {
     return (
       'Note: this computer is not signed in to a Kettu account and has no relay configured.\n' +
@@ -241,6 +250,7 @@ async function pair(
       directWeb && status?.state === 'listening'
         ? {
             port: status.port,
+            host: forwardHost(status),
             target: sshTarget(process.env, os.userInfo().username, os.hostname()),
           }
         : null
@@ -250,9 +260,18 @@ async function pair(
       SHORT_PAIRING && settings.cloud.enabled
         ? shortPairingConfig(settings.proxy, ownRelayBypassUrls(settings))
         : null
+    if (command.code && !shortConfig) {
+      out(
+        !SHORT_PAIRING
+          ? '8-character codes are not available here. Use the link instead.\n\n'
+          : settings.cloud.enabled
+            ? 'The Kettu account service URL is invalid, which 8-character codes need. Use the link instead.\n\n'
+            : "8-character codes need Kettu's cloud services, which are off here. Use the link instead.\n\n",
+      )
+    }
     return await pairDevice(
       client,
-      { write: out, live: process.stdout.isTTY === true, ask: questions.ask },
+      { ...confirmTerminal(), write: out, ask: questions.ask },
       stop.signal,
       {
         ssh,
@@ -263,7 +282,8 @@ async function pair(
         relayWarning: relayPairingWarning(relay),
         watchDiscovery: true,
         discoverable: relay.state === 'on',
-        ...(shortConfig
+        shortCodeOffered: shortConfig !== null && !command.code,
+        ...(command.code && shortConfig
           ? {
               createShortCode: async (link: string, expiresAt: number) =>
                 (
@@ -299,16 +319,21 @@ async function direct(
   socket: string,
   command: Extract<
     Command,
-    { kind: 'direct' | 'direct-port' | 'direct-add' | 'direct-remove' | 'direct-web' }
+    {
+      kind:
+        'direct' | 'direct-port' | 'direct-add' | 'direct-remove' | 'direct-listen' | 'direct-web'
+    }
   >,
 ): Promise<number> {
   try {
     switch (command.kind) {
       case 'direct': {
-        const report = await callControl(socket, 'direct.get', undefined)
-        out(directReport(report))
-        // As `kettu direct port` exits when its port cannot be opened.
-        return report.status?.state === 'failed' ? 1 : 0
+        const client = await connectControl(socket)
+        try {
+          return await showDirect(client, out)
+        } finally {
+          client.close()
+        }
       }
       case 'direct-port': {
         const client = await connectControl(socket)
@@ -338,6 +363,11 @@ async function direct(
         await callControl(socket, 'direct.remove', command.address)
         out(`Removed ${addressText(command.address)}.\n`)
         return 0
+      case 'direct-listen': {
+        const report = await callControl(socket, 'direct.listen', { listen: command.listen })
+        out(directReport(report))
+        return report.status?.state === 'failed' ? 1 : 0
+      }
       case 'direct-web': {
         const report = await callControl(socket, 'direct.web', { enabled: command.enabled })
         out(directReport(report))
@@ -420,17 +450,13 @@ async function webAdmin(
   }
 }
 
-/** `kettu terminal`, with `on` or `off` to change it, through the running daemon. */
+/** `kettu terminal`, through the running daemon. */
 async function terminal(
   socket: string,
   command: Extract<Command, { kind: 'terminal' | 'terminal-set' }>,
 ): Promise<number> {
   try {
-    const report =
-      command.kind === 'terminal'
-        ? await callControl(socket, 'terminal.get', undefined)
-        : await callControl(socket, 'terminal.set', { allowed: command.allowed })
-    out(terminalReport(report.allowed))
+    out(await terminalCommand(socket, command))
     return 0
   } catch (error) {
     if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
@@ -478,7 +504,9 @@ function formatOwnRelayLine(own: NonNullable<RelayReport['own']>): string {
 /** The relays as `kettu relay` says them. */
 function relayLine(report: RelayReport): string {
   const lines: string[] = []
-  if (report.state === 'signed_out') {
+  if (report.state === 'signed_out' && report.accountProblem) {
+    lines.push(`The Kettu relay: off, since no account can be used: ${report.accountProblem}.`)
+  } else if (report.state === 'signed_out') {
     lines.push('The Kettu relay, once this computer is signed in: run kettu login.')
   } else if (report.state === 'on') {
     const state = report.relays[0]?.connection.state ?? 'connecting'
@@ -740,6 +768,8 @@ async function report(
   let built: ReportBuildResult | null = null
   let scratch: string | null = null
   try {
+    const output = path.resolve(command.output ?? `kettu-report-${stamp(new Date())}.zip`)
+    await checkReportOutput(output)
     let description = command.description
     if (description === null) {
       if (!questions) throw new Failure('Say what happened with --message', 2)
@@ -757,7 +787,6 @@ async function report(
     } catch (error) {
       throw new Failure((error as Error).message, 2)
     }
-    const output = path.resolve(command.output ?? `kettu-report-${stamp(new Date())}.zip`)
     let from: string
     try {
       // A bundle with recent messages or crash dumps takes a while to pack.
@@ -790,14 +819,7 @@ async function report(
     if (path.dirname(path.resolve(built.file)) !== path.resolve(from)) {
       throw new Failure('The daemon put the report somewhere else')
     }
-    try {
-      await copyFile(built.file, output, constants.COPYFILE_EXCL)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-        throw new Failure(`${output} already exists; name another file with --output`)
-      }
-      throw error
-    }
+    await saveReport(built.file, output)
     const width = Math.max(...built.files.map((file) => file.path.length))
     out(
       `Saved the report to ${output} (${sizeText(built.size)}). It holds:\n` +
@@ -821,10 +843,14 @@ async function report(
       submit = /^y(es)?$/i.test(answer?.trim() ?? '')
     }
     if (!submit) return 0
-    const submitted = await submitBundle(built.file, request.description, version, signIn)
-    // Submitting from the CLI may have rotated or cleared the stored refresh token; notify a
-    // running daemon so it reloads the newest token instead of reusing the superseded one.
-    await callControl(socket, 'account.reload', undefined, 5000).catch(() => null)
+    const submitted = await submitCliBundle({
+      file: built.file,
+      description: request.description,
+      version,
+      signIn,
+      notifyDaemon: () => callControl(socket, 'account.reload', undefined, 5000),
+      warn: (message) => void process.stderr.write(`kettu: ${message}\n`),
+    })
     if (!submitted.ok) throw new Failure(NOT_SUBMITTED[submitted.reason])
     out(
       `Submitted as ${submitted.id}. To tell us what happened, open an issue with it:\n` +
@@ -865,6 +891,9 @@ function daemonSignIn(
   )
 }
 
+/** The lines `kettu logs` writes at once. */
+const LOG_LINES = 1000
+
 /** `kettu logs`: the records of the log folder, which need no running daemon. */
 async function logs(dir: string, command: Extract<Command, { kind: 'logs' }>): Promise<number> {
   const now = Date.now()
@@ -883,7 +912,15 @@ async function logs(dir: string, command: Extract<Command, { kind: 'logs' }>): P
     since: time(command.since, '--since'),
     until: time(command.until, '--until'),
   }
-  for (const line of await readLogs(dir, filter)) out(line)
+  const records = await readLogs(dir, filter)
+  // Each part is waited for: written all at once, long logs would pile up behind a slow reader.
+  for (let at = 0; at < records.length; at += LOG_LINES) {
+    const part = records.slice(at, at + LOG_LINES).join('')
+    await new Promise<void>((resolve) => process.stdout.write(part, () => resolve()))
+  }
+  const none = records.length === 0 ? noRecordsText(filter) : null
+  // Not on stdout, which holds records alone.
+  if (none) process.stderr.write(`kettu: ${none}\n`)
   if (!command.follow) return 0
   const stop = new AbortController()
   const abort = (): void => stop.abort()
@@ -1050,6 +1087,7 @@ async function run(
       )
     }
     const logDir = logFolderPath({ platform: process.platform, home, env: process.env, cwd })
+    const started = guardStart()
     openProcessLog({
       dir: logDir,
       name: 'daemon',
@@ -1066,7 +1104,11 @@ async function run(
       bundleDir: __dirname,
       env: process.env,
       debug: command.debug,
+    }).catch((error: unknown) => {
+      writeLog('error', 'daemon', `The daemon did not start: ${(error as Error)?.message ?? error}`)
+      throw error
     })
+    started()
     await new Promise<void>((resolve, reject) => {
       const stop = (): void => {
         void daemon.stop().then(resolve, reject)
@@ -1222,7 +1264,11 @@ async function run(
         command.kind === 'login' ? command.noQr : false,
       )
       // A running daemon signs in to the relay, or out of it, with the new sign-in at once.
-      await callControl(socket, 'account.reload', undefined, 5000).catch(() => null)
+      await callControl(socket, 'account.reload', undefined, 5000).catch((error: unknown) => {
+        if (error instanceof ControlError && error.code === 'unavailable') {
+          process.stderr.write(`kettu: ${error.message}\n`)
+        }
+      })
       return code
     }
 
@@ -1230,6 +1276,7 @@ async function run(
     case 'direct-port':
     case 'direct-add':
     case 'direct-remove':
+    case 'direct-listen':
     case 'direct-web':
       return direct(socket, command)
 
@@ -1448,8 +1495,18 @@ function mcpBridge(args: string[]): Promise<number> {
   })
 }
 
+/** Commands whose work does not stop half way when nothing reads their output any more. */
+const FINISHES: ReadonlySet<Command['kind']> = new Set([
+  'run',
+  'restart',
+  'service-install',
+  'service-uninstall',
+  'update',
+])
+
 async function main(argv: string[]): Promise<number> {
   const command = parseCommand(argv)
+  endWithOutput(FINISHES.has(command.kind))
   if (command.kind === 'help') {
     out(HELP)
     return 0
@@ -1522,9 +1579,12 @@ async function main(argv: string[]): Promise<number> {
   } catch (error) {
     const known =
       error instanceof Failure ||
+      error instanceof ReportOutputError ||
       error instanceof AlreadyRunning ||
+      error instanceof DataFolderError ||
       error instanceof ServiceError ||
-      error instanceof UpdateError
+      error instanceof UpdateError ||
+      isDiskRefusal(error)
     process.stderr.write(
       `kettu: ${known ? (error as Error).message : ((error as Error)?.stack ?? String(error))}\n`,
     )
@@ -1559,7 +1619,11 @@ async function requests(
     process.once('SIGINT', abort)
     const questions = terminalQuestions(process.stdin, process.stdout)
     try {
-      return await watchRequests(client, { write: out, ask: questions.ask }, stop.signal)
+      return await watchRequests(
+        client,
+        { ...confirmTerminal(), write: out, ask: questions.ask },
+        stop.signal,
+      )
     } catch (error) {
       if (error instanceof ControlError) throw new Failure(error.message)
       throw error
@@ -1734,7 +1798,14 @@ async function remoteHosts(
       if (command.kind === 'hosts') {
         out(hostsReport(await callControl(socket, 'hosts.list', undefined)))
       } else if (command.kind === 'hosts-discover') {
-        out(discoveredHostsReport(await callControl(socket, 'hosts.discover', undefined, 20_000)))
+        const found = await callControl(socket, 'hosts.discover', undefined, 20_000)
+        const relay =
+          found.state === 'signed_out' ? await callControl(socket, 'relay.get', undefined) : null
+        out(
+          relay?.state === 'signed_out' && relay.accountProblem
+            ? `The daemon cannot use a Kettu account to find hosts: ${relay.accountProblem}.\n`
+            : discoveredHostsReport(found),
+        )
       } else {
         await callControl(socket, 'hosts.remove', { id: command.id })
         out(`Removed the host ${command.id}.\n`)
@@ -1796,7 +1867,7 @@ async function remoteHosts(
         const messages = {
           invalid: 'That is not a valid 8-character short pairing code.',
           not_found:
-            'That pairing code is invalid, expired, or has already been used. Run `kettu pair` on the host for a new code.',
+            'That pairing code is invalid, expired, or has already been used. Run `kettu pair --code` on the host for a new code.',
           rate_limited: 'Too many pairing code attempts; wait a moment and try again.',
           unreachable: 'Could not reach Kettu to look up that pairing code. Check your connection.',
         } as const
@@ -1809,7 +1880,7 @@ async function remoteHosts(
         client,
         command.relayId,
         command.reverse,
-        terminal,
+        { ...confirmTerminal(), ...terminal },
         stop.signal,
       )
     }

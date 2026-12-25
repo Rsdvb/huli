@@ -132,9 +132,11 @@ vi.mock('@renderer/lib/platform', () => ({
   isLinux: false,
   isMod: () => false,
   isWeb: false,
+  multiHost: true,
   platform: 'darwin',
   hostPlatform: () => 'darwin',
-  hasBand: false,
+  hasCaptionButtons: false,
+  TITLE_ROW: 44,
   formatShortcut: (shortcut: string) => shortcut,
 }))
 

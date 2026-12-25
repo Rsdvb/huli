@@ -10,6 +10,7 @@ import type {
   PluginSyncBackendCall,
   PluginSyncBackendInfo,
 } from '@shared/plugin-sync'
+import type { PluginRecallList } from '@shared/plugin-recalls'
 // The daemon's side of the hosts, as main's AgentHost, TerminalHost and RemoteHost are the app's:
 // their init, what they ask of main, and what is left after a crash. The daemon has no windows,
 // notifications, tray or browser, so what serves those is not answered; remote access is always on,
@@ -17,10 +18,6 @@ import type {
 
 import type { HostEvent } from '@shared/agent-host'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
-import type {
-  ArchivedBotWorkPruneOptions,
-  ArchivedBotWorkPruneSummary,
-} from '@shared/storage-cleanup'
 import {
   DEVICE_CALL_TIMEOUT_MS,
   type DeviceCall,
@@ -29,7 +26,9 @@ import {
 import type { ExternalMcpStatus } from '@shared/external-mcp'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import { formatPortErrorMessage } from '@shared/port-rpc'
+import { isProjectMoves, type ProjectFolderMove } from '@shared/project-move'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
+import { withoutDesktop } from '@shared/plugin-system'
 import {
   TERMINAL_CALL_TIMEOUT_MS,
   type TerminalCall,
@@ -73,6 +72,8 @@ import {
   parseDiscoveredHosts,
   parseDiscoveryEvent,
   type DiscoveredHosts,
+  discoveryNow,
+  type DiscoveryApprover,
   type DiscoveryRequestEvent,
   type ReverseGrant,
   type ReverseHost,
@@ -104,6 +105,7 @@ import {
   type RelayReport,
   type RemoteStatus,
 } from '@shared/remote/status'
+import { withSessions } from '@shared/remote/sessions'
 import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from '@shared/market-publish'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
@@ -133,9 +135,11 @@ import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../main/bot-re
 import { handleHostBridgeCall } from '../main/host-bridge'
 import { t } from '../main/i18n'
 import { createLogger } from '../main/log'
+import { readRecallList } from '../agent-host/plugins/recall-match'
 import { protocolBridgeFailure } from '../main/native-plugins/protocol-bridge'
 import { marketCallOf } from '../main/market-api'
 import type { MarketKeysPush } from '../main/market-keys'
+import { ChangeHandover } from '../main/sync/change-handover'
 import {
   hostSettings,
   reachesHost,
@@ -152,11 +156,16 @@ import { ControlError, type DeviceSummary, type HostName, type HostStatus } from
 import { DEMO_FEATURES_OFF } from './demo'
 import { DaemonHostPool } from './host-pool'
 import { PluginHost } from './plugin-host'
-import { ForkedHost, type HostTimings } from './forked-host'
+import { ForkedHost, type HostState, type HostTimings } from './forked-host'
 import { daemonUserAgent } from './update'
 
 type Attention = Extract<HostToMain, { type: 'host:attention' }>
 type ReportParams = Omit<Extract<MainToHost, { type: 'host:report-request' }>, 'type' | 'requestId'>
+
+/** Host states with no live child process where empty busy work is confirmed rather than unknown. */
+function isInactiveHostState(state: HostState): boolean {
+  return state === 'idle' || state === 'stopped' || state === 'failed'
+}
 
 const log = createLogger('daemon')
 // What each host logs carries its own name, as in the app's log.
@@ -181,6 +190,8 @@ const MEASURE_TIMEOUT_MS = 20_000
 const MAX_ACTIVITY = 500
 /** How long the agent host may take to build a problem report, as in main. */
 const REPORT_TIMEOUT_MS = 120_000
+const MAX_PENDING_ENDED_DEVICE_SESSIONS = 2_000
+const DEVICE_LEASE_RECONCILE_TIMEOUT_MS = 5_000
 
 function isStringList(value: unknown): value is string[] {
   return (
@@ -249,6 +260,8 @@ export interface HostsOptions {
   onSshAudit?(record: SshAuditRecord): void
   /** Persists Managed SSH probe results emitted by agent-host into ssh-servers.json. */
   onSshProbeResults?(results: SshTestResult[]): void
+  /** Something cloud sync covers may have changed in the agent host's stores. */
+  onSyncedDataChanged?(): void
   /** The agent host asks to keep or clear a server's OAuth sign-in, checked against the settings. */
   marketOAuth?(serverId: unknown, state: unknown): void
   /** Huli: values a secret card saved or forgot for a project, unchecked. */
@@ -261,8 +274,10 @@ export interface HostsOptions {
   marketAccount(): MarketAccount | null
   /** Makes a Marketplace API call of the agent host's with the account's access token. */
   marketCall?(call: MarketCall): Promise<MarketCallAnswer>
+  /** Projects given another folder, for what the settings hold by the old one. */
+  projectMoves?(moves: ProjectFolderMove[]): void
   /** An agent's settings tool reads or changes the daemon's settings. */
-  settingsCall?(call: unknown): SettingsCallAnswer
+  settingsCall?(call: unknown): SettingsCallAnswer | Promise<SettingsCallAnswer>
   /** An agent's extension tools list, install, or undo themes via the daemon's ThemeStore. */
   themeCall?(call: unknown): Promise<ThemeCallAnswer>
   /** The installed protocol converter's binary, downloaded first when missing. */
@@ -275,11 +290,15 @@ export interface HostsOptions {
   /** Keeps a Bot webhook entry's secret in the key store, or clears it; null once it holds it. */
   botWebhookSecret?(entryId: unknown, value: unknown): Promise<string | null>
   botChannelSecret?(connectionId: unknown, values: unknown): Promise<string | null>
-  providerKey?(providerId: unknown, value: unknown): Promise<string | null>
+  providerKey?(providerId: unknown, value: unknown, addresses: unknown): Promise<string | null>
   /** The agent host's first start found the programs of these harnesses; the daemon adds their agents. */
   firstStart?(harnesses: unknown): void
+  /** The user started a session with this agent, or switched one to it. */
+  agentUsed?(agentId: unknown): void
   /** The themes plugins bring changed, so the daemon reads them again. */
   pluginThemes?(): void
+  /** The recalls of malicious plugins, for the native ones the daemon runs. */
+  pluginRecalls?(list: PluginRecallList): void
   /** The host's X25519 private key, in base64, for the remote host alone. */
   privateKey: string
   /** daemon 出向连接其他主机使用的独立设备 X25519 私钥（base64）；缺失时不启用出向客户端。 */
@@ -306,6 +325,8 @@ export interface HostsOptions {
   pushUrl: string
   /** Whether the daemon is signed in to a Kettu account now. */
   signedIn(): boolean
+  /** Why no Kettu account can be used here, null when one can. */
+  accountProblem?: string | null
   /** The id of the Kettu account the daemon is signed in to now, null for none. */
   accountId?(): string | null
   /** The system's name for this computer, which devices show unless the owner names it. */
@@ -424,7 +445,10 @@ export class Hosts {
   private nextCode = 1
   private readonly reportRequests = new Map<number, (result: ReportBuildResult) => void>()
   private nextReport = 1
-  private readonly agentBusyRequests = new Map<number, (sessions: BusySession[]) => void>()
+  private readonly agentBusyRequests = new Map<
+    number,
+    (result: { sessions: BusySession[]; covered: boolean }) => void
+  >()
   private nextAgentBusy = 1
   private readonly externalMcpRequests = new Map<
     number,
@@ -440,6 +464,17 @@ export class Hosts {
   private nextTerminalCall = 1
   private readonly deviceCalls = new Map<number, PendingSubhostCall<DeviceCallAnswer>>()
   private nextDeviceCall = 1
+  private readonly pendingEndedDeviceSessions = new Set<string>()
+  private readonly inflightEndedDeviceSessions = new Set<string>()
+  private readonly deferredDeviceReconciles = new Map<
+    number,
+    { sessionIds: string[]; active: boolean; retry: boolean }
+  >()
+  private readonly deviceLeaseReconcileRequests = new Map<
+    number,
+    (endedSessionIds: string[] | null) => void
+  >()
+  private nextDeviceLeaseReconcileId = 1
   private remoteGeneration = 0
   /** The agent host's log level since detailed records last changed; a restart takes it again. */
   private logLevel: { level: 'debug' | 'info'; verbose: boolean } | null = null
@@ -452,6 +487,9 @@ export class Hosts {
     (snapshot: HostSyncSnapshot | null) => void
   >()
   private nextSyncSnapshotId = 1
+  readonly syncedChanges = new ChangeHandover((requestId) =>
+    this.agent.post({ type: 'host:sync-changes-request', requestId }),
+  )
   private readonly syncApplyRequests = new Map<
     number,
     (result: HostSyncApplyResult | null) => void
@@ -467,11 +505,6 @@ export class Hosts {
     (result: { ok: boolean; error?: string }) => void
   >()
   private nextRebuildSearchId = 1
-  private readonly pruneBotWorkRequests = new Map<
-    number,
-    (result: { ok: boolean; summary?: ArchivedBotWorkPruneSummary; error?: string }) => void
-  >()
-  private nextPruneBotWorkId = 1
   private readonly ownRelayCaps: OwnRelayCapabilities
 
   constructor(private readonly options: HostsOptions) {
@@ -535,8 +568,12 @@ export class Hosts {
       shutdownMessage: { type: 'host:shutdown' },
       readyType: 'host:ready',
       stoppedType: 'host:stopped',
+      renewingType: 'host:renewing',
+      slowStartType: 'host:slow-start',
+      stuckType: 'host:stuck',
       onReady: () => {
         if (this.logLevel) this.agent.post({ type: 'host:log-level', ...this.logLevel })
+        this.flushDeferredDeviceReconciles()
       },
       onMessage: (message) => this.receive(message),
       onExit: (clean) => this.agentExited(clean),
@@ -588,6 +625,8 @@ export class Hosts {
             terminals: Array.isArray(message.terminals) ? message.terminals : [],
             covered: true,
           })
+        } else if (message.type === 'terminal-host:device-port-closed') {
+          // Desktop idle shutdown tracking only; daemon keeps socket-backed hosts running.
         } else {
           log.warn(`Ignored terminal host message "${message.type}"`)
         }
@@ -602,20 +641,34 @@ export class Hosts {
       env: options.env,
       inspector: (url) => options.inspector?.('device-host', url),
       timings: options.timings,
-      initMessage: (socketPath) => ({
-        type: 'device-host:init',
-        platform: process.platform,
-        appVersion: options.version,
-        locale: this.locale(),
-        nodeRuntime: { command: process.execPath, env: {} },
-        dataDir: options.dataPath,
-        resourcesPath: null,
-        allowDevices: true,
-        socketPath: socketPath ?? undefined,
-      }),
+      initMessage: (socketPath) => {
+        const endedSessionIds = [...this.pendingEndedDeviceSessions]
+        this.inflightEndedDeviceSessions.clear()
+        for (const sessionId of endedSessionIds) this.inflightEndedDeviceSessions.add(sessionId)
+        return {
+          type: 'device-host:init',
+          platform: process.platform,
+          appVersion: options.version,
+          locale: this.locale(),
+          nodeRuntime: { command: process.execPath, env: {} },
+          dataDir: options.dataPath,
+          resourcesPath: null,
+          allowDevices: true,
+          socketPath: socketPath ?? undefined,
+          ...(endedSessionIds.length > 0 ? { endedSessionIds } : {}),
+          reconcileLeases: true,
+        }
+      },
       shutdownMessage: { type: 'device-host:shutdown' },
       readyType: 'device-host:ready',
       stoppedType: 'device-host:stopped',
+      onReady: () => {
+        for (const sessionId of this.inflightEndedDeviceSessions) {
+          this.pendingEndedDeviceSessions.delete(sessionId)
+        }
+        this.inflightEndedDeviceSessions.clear()
+        this.flushPendingEndedDeviceSessions()
+      },
       onMessage: (message) => {
         if (message.type === 'device-host:answer') {
           this.deviceCalls.get(message.callId)?.settle(message.answer)
@@ -628,6 +681,17 @@ export class Hosts {
           ) {
             this.agent.post({ type: 'host:device-handed-back', sessionId, durationMs })
           }
+        } else if (message.type === 'device-host:reconcile-leases') {
+          const { requestId, sessionIds } = message
+          if (
+            Number.isSafeInteger(requestId) &&
+            Array.isArray(sessionIds) &&
+            sessionIds.every((id) => typeof id === 'string')
+          ) {
+            this.runDeviceLeaseReconcile(requestId, sessionIds)
+          }
+        } else if (message.type === 'device-host:device-port-closed') {
+          // Desktop idle shutdown tracking only; daemon keeps socket-backed hosts running.
         } else {
           log.warn(`Ignored device host message "${(message as { type: string }).type}"`)
         }
@@ -871,6 +935,7 @@ export class Hosts {
       systemName: this.options.hostName,
       devices: status?.devices ?? [],
       online: status?.online ?? [],
+      ...withSessions(status?.sessions),
       plainTextKey: true,
       service: true,
       direct: status?.direct ?? { state: 'off' },
@@ -920,6 +985,7 @@ export class Hosts {
       // The daemon has no switch for Kettu's services.
       cloud: true,
       signedIn: this.options.signedIn(),
+      accountProblem: this.options.accountProblem ?? null,
       relays: this.remoteStatus?.relays ?? [],
       ...(this.remoteStatus?.officialRelays
         ? { officialRelays: this.remoteStatus.officialRelays }
@@ -1090,41 +1156,6 @@ export class Hosts {
           error: 'Agent host is not ready',
         })
         this.rebuildSearchRequests.delete(requestId)
-      }
-    })
-  }
-
-  /** Asks agent-host to prune expired archived `bot_work` history safely beyond retention. */
-  pruneArchivedBotWork(
-    options?: ArchivedBotWorkPruneOptions,
-    timeoutMs = 120_000,
-  ): Promise<ArchivedBotWorkPruneSummary> {
-    if (this.agent.state !== 'ready') {
-      return Promise.reject(new Error('Agent host is not ready'))
-    }
-    const requestId = this.nextPruneBotWorkId++
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pruneBotWorkRequests.delete(requestId)
-        reject(new Error(`Archived bot_work retention prune timed out after ${timeoutMs} ms`))
-      }, timeoutMs)
-      this.pruneBotWorkRequests.set(requestId, (result) => {
-        clearTimeout(timer)
-        if (result.ok && result.summary) resolve(result.summary)
-        else reject(new Error(result.error ?? 'Failed to prune archived bot_work history'))
-      })
-      if (
-        !this.agent.post({
-          type: 'host:storage-prune-bot-work-request',
-          requestId,
-          ...(options ? { options } : {}),
-        })
-      ) {
-        this.pruneBotWorkRequests.get(requestId)?.({
-          ok: false,
-          error: 'Agent host is not ready',
-        })
-        this.pruneBotWorkRequests.delete(requestId)
       }
     })
   }
@@ -1430,6 +1461,7 @@ export class Hosts {
       isCustomDir: customDir !== null,
       freeBytes,
       requireConfirm: inbox.requireConfirm,
+      canAsk: false,
       minFreeBytes: inbox.minFreeBytes,
       activeTransfers: 0,
       recent: [...this.recentInboxItems],
@@ -1516,20 +1548,32 @@ export class Hosts {
     })
   }
 
-  /** Working sessions on the agent host, or none when unavailable or silent past `timeoutMs`. */
-  busySessions(timeoutMs: number): Promise<BusySession[]> {
-    if (this.agent.state !== 'ready') return Promise.resolve([])
+  /** 查询 agent-host 上的活跃会话，并标明本次探测是否完整确认（超时、过渡态或宿主退出时 covered 为 false）。 */
+  busySessionsChecked(timeoutMs: number): Promise<{ sessions: BusySession[]; covered: boolean }> {
+    if (isInactiveHostState(this.agent.state)) {
+      return Promise.resolve({ sessions: [], covered: true })
+    }
+    if (this.agent.state !== 'ready') {
+      return Promise.resolve({ sessions: [], covered: false })
+    }
     const requestId = this.nextAgentBusy++
     return new Promise((resolve) => {
-      const done = (sessions: BusySession[]): void => {
+      const done = (result: { sessions: BusySession[]; covered: boolean }): void => {
         clearTimeout(timer)
         this.agentBusyRequests.delete(requestId)
-        resolve(sessions)
+        resolve(result)
       }
-      const timer = setTimeout(() => done([]), timeoutMs)
+      const timer = setTimeout(() => done({ sessions: [], covered: false }), timeoutMs)
       this.agentBusyRequests.set(requestId, done)
-      if (!this.agent.post({ type: 'host:busy-request', requestId })) done([])
+      if (!this.agent.post({ type: 'host:busy-request', requestId })) {
+        done({ sessions: [], covered: false })
+      }
     })
+  }
+
+  /** Working sessions on the agent host, or none when unavailable or silent past `timeoutMs`. */
+  busySessions(timeoutMs: number): Promise<BusySession[]> {
+    return this.busySessionsChecked(timeoutMs).then((result) => result.sessions)
   }
 
   /** Busy foreground terminals and shell background children on the terminal host. */
@@ -1537,11 +1581,14 @@ export class Hosts {
     return this.busyTerminalsChecked(timeoutMs, excludePids).then((result) => result.terminals)
   }
 
-  /** 查询终端宿主上的活跃终端与后台子进程，并标明终端宿主是否已就绪应答（便于 cgroup 扫描去重）。 */
+  /** 查询终端宿主上的活跃终端与后台子进程，并标明本次探测是否完整覆盖（超时、过渡态或宿主退出时 covered 为 false）。 */
   busyTerminalsChecked(
     timeoutMs: number,
     excludePids?: readonly number[],
   ): Promise<{ terminals: BusyTerminal[]; covered: boolean }> {
+    if (isInactiveHostState(this.terminal.state)) {
+      return Promise.resolve({ terminals: [], covered: true })
+    }
     if (this.terminal.state !== 'ready') return Promise.resolve({ terminals: [], covered: false })
     const requestId = this.nextTerminalBusy++
     return new Promise((resolve) => {
@@ -1609,7 +1656,7 @@ export class Hosts {
 
   /** The request of a device of the account that waits now, if any. */
   pendingDiscovery(): DiscoveryRequestEvent | null {
-    return this.discoveryRequest
+    return discoveryNow(this.discoveryRequest)
   }
 
   /** Whether the owner already said add to the request that waits, so only its device is left. */
@@ -1631,7 +1678,7 @@ export class Hosts {
     discoveryId: number,
     add: boolean,
     name: string,
-    by: string | null = null,
+    by: DiscoveryApprover | null = null,
   ): Promise<boolean> {
     if (this.discoveryRequest?.requestId !== discoveryId) return false
     const answer = await this.request((requestId) => ({
@@ -1683,6 +1730,11 @@ export class Hosts {
     this.agent.post({ type: 'host:market-keys', ...contents })
   }
 
+  /** Ends the protocol bridge the host runs, whose component was recalled. */
+  stopProtocolBridge(): void {
+    this.agent.post({ type: 'protocol-bridge-stop' })
+  }
+
   /** Pushes updated Managed SSH topology snapshot to agent-host. */
   sshVaultChanged(vault: SshVaultSnapshot): void {
     this.agent.post({ type: 'host:ssh-vault', vault })
@@ -1698,7 +1750,8 @@ export class Hosts {
     const settings = this.settings()
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
     // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints`,
-    // `general.thinkingTranslationModel`, `general.scratchRoot` and the language, which `reachesHost` leaves.
+    // `general.thinkingTranslationModel`, `general.scratchRoot`, `general.scratchSessionSubdirs`,
+    // and the language, which `reachesHost` leaves.
     if (reachesHost(changed) || changed.has('general') || changed.has('remote')) {
       this.pushAgentSettings(settings)
     }
@@ -2541,6 +2594,11 @@ export class Hosts {
     ])
     this.terminalExited()
     this.deviceHostExited()
+    for (const answer of [...this.agentBusyRequests.values()]) {
+      answer({ sessions: [], covered: false })
+    }
+    for (const answer of [...this.deviceLeaseReconcileRequests.values()]) answer(null)
+    this.deviceLeaseReconcileRequests.clear()
   }
 
   private setRemoteStatus(status: RemoteHostStatus | null): void {
@@ -2716,6 +2774,12 @@ export class Hosts {
           )
         }
         break
+      case 'host:sync-local-changed':
+        this.options.onSyncedDataChanged?.()
+        break
+      case 'host:sync-changes':
+        this.syncedChanges.answered(message.requestId)
+        break
       case 'host:projects':
         if (isStringList(message.paths)) {
           this.projects = message.paths
@@ -2744,16 +2808,32 @@ export class Hosts {
       case 'host:first-start':
         this.options.firstStart?.(message.harnesses)
         break
+      case 'host:agent-used':
+        this.options.agentUsed?.(message.agentId)
+        break
       case 'host:sessions-ended':
         if (isStringList(message.sessionIds)) {
           this.terminal.post({
             type: 'terminal-host:sessions-ended',
             sessionIds: message.sessionIds,
           })
-          this.deviceHost.post({
-            type: 'device-host:sessions-ended',
-            sessionIds: message.sessionIds,
-          })
+          if (message.sessionIds.length > 0) {
+            const state = this.deviceHost.state
+            const posted =
+              (state === 'ready' || state === 'starting') &&
+              this.deviceHost.post({
+                type: 'device-host:sessions-ended',
+                sessionIds: message.sessionIds,
+              })
+            if (!posted) {
+              for (const sessionId of message.sessionIds) this.queueEndedDeviceSession(sessionId)
+            } else if (state === 'starting') {
+              for (const sessionId of message.sessionIds) {
+                this.queueEndedDeviceSession(sessionId)
+                this.inflightEndedDeviceSessions.add(sessionId)
+              }
+            }
+          }
         }
         break
       case 'host:plugin-host':
@@ -2763,6 +2843,11 @@ export class Hosts {
       case 'host:plugin-themes':
         this.options.pluginThemes?.()
         break
+      case 'host:plugin-recalls': {
+        const list = readRecallList(message.list)
+        if (list) this.options.pluginRecalls?.(list)
+        break
+      }
       case 'host:plugin-state':
         this.pluginSyncBackends = Array.isArray(message.syncBackends)
           ? message.syncBackends.filter(
@@ -2822,6 +2907,12 @@ export class Hosts {
           this.deviceHost.post({ type: 'device-host:turn-ended', sessionId: message.sessionId })
         }
         break
+      case 'host:device-leases-reconciled': {
+        const resolve = this.deviceLeaseReconcileRequests.get(message.requestId)
+        if (!resolve) break
+        resolve(isStringList(message.endedSessionIds) ? message.endedSessionIds : [])
+        break
+      }
       case 'host:terminal-call':
         if (
           Number.isSafeInteger(message.callId) &&
@@ -2863,12 +2954,21 @@ export class Hosts {
         break
       case 'host:settings-call':
         if (Number.isSafeInteger(message.callId)) {
+          const { callId } = message
           const run = this.options.settingsCall
-          this.agent.post({
-            type: 'settings-result',
-            callId: message.callId,
-            answer: run ? run(message.call) : { error: 'The daemon keeps no settings for agents.' },
-          })
+          void Promise.resolve(
+            run ? run(message.call) : { error: 'The daemon keeps no settings for agents.' },
+          )
+            .catch((error: unknown): SettingsCallAnswer => ({
+              error: error instanceof Error ? error.message : String(error),
+            }))
+            .then((answer) =>
+              this.agent.post({
+                type: 'settings-result',
+                callId,
+                answer,
+              }),
+            )
         }
         break
       case 'host:theme-call':
@@ -2987,7 +3087,7 @@ export class Hosts {
           const run = this.options.providerKey
           void (
             run
-              ? run(message.providerId, message.value)
+              ? run(message.providerId, message.value, message.addresses)
               : Promise.resolve('The daemon keeps no API keys for model providers.')
           ).then((error) => this.agent.post({ type: 'provider-key-result', callId, error }))
         }
@@ -3026,6 +3126,12 @@ export class Hosts {
               ok: ok === true,
             }),
           )
+        }
+        break
+      case 'host:plugin-system':
+        if (Number.isSafeInteger(message.callId)) {
+          const { callId, call } = message
+          this.agent.post({ type: 'plugin-system-result', callId, answer: withoutDesktop(call) })
         }
         break
       case 'host:focus-window':
@@ -3080,11 +3186,10 @@ export class Hosts {
         this.reportRequests.get(message.requestId)?.(reportBuildResult(message.result))
         break
       case 'host:busy': {
-        const resolve = this.agentBusyRequests.get(message.requestId)
-        if (resolve) {
-          this.agentBusyRequests.delete(message.requestId)
-          resolve(Array.isArray(message.sessions) ? message.sessions : [])
-        }
+        this.agentBusyRequests.get(message.requestId)?.({
+          sessions: Array.isArray(message.sessions) ? message.sessions : [],
+          covered: true,
+        })
         break
       }
       case 'host:external-mcp-status': {
@@ -3097,6 +3202,12 @@ export class Hosts {
       }
       case 'host:busy-changed':
         for (const listener of this.busyListeners) listener()
+        break
+      case 'host:project-moves':
+        if (isProjectMoves(message.moves)) {
+          this.options.projectMoves?.(message.moves)
+          this.terminal.post({ type: 'terminal-host:project-moves', moves: message.moves })
+        }
         break
       // The app's badge, tray, power saving, media and artifacts; the answers to requests only
       // main sends.
@@ -3147,18 +3258,6 @@ export class Hosts {
         }
         break
       }
-      case 'host:storage-prune-bot-work': {
-        const resolve = this.pruneBotWorkRequests.get(message.requestId)
-        if (resolve) {
-          this.pruneBotWorkRequests.delete(message.requestId)
-          resolve({
-            ok: message.ok,
-            ...(message.summary ? { summary: message.summary } : {}),
-            ...(message.error ? { error: message.error } : {}),
-          })
-        }
-        break
-      }
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)
     }
@@ -3175,10 +3274,101 @@ export class Hosts {
   }
 
   private deviceHostExited(): void {
+    this.inflightEndedDeviceSessions.clear()
+    this.deferredDeviceReconciles.clear()
     const answer: DeviceCallAnswer = {
       error: { code: 'unavailable', message: t('deviceHost.stopped') },
     }
     for (const call of [...this.deviceCalls.values()]) call.settle(answer)
+  }
+
+  private queueEndedDeviceSession(sessionId: string): void {
+    this.inflightEndedDeviceSessions.delete(sessionId)
+    this.pendingEndedDeviceSessions.delete(sessionId)
+    this.pendingEndedDeviceSessions.add(sessionId)
+    while (this.pendingEndedDeviceSessions.size > MAX_PENDING_ENDED_DEVICE_SESSIONS) {
+      const oldest = this.pendingEndedDeviceSessions.values().next().value
+      if (oldest === undefined) break
+      this.pendingEndedDeviceSessions.delete(oldest)
+    }
+  }
+
+  private flushPendingEndedDeviceSessions(): void {
+    if (this.pendingEndedDeviceSessions.size === 0) return
+    const sessionIds = [...this.pendingEndedDeviceSessions]
+    this.pendingEndedDeviceSessions.clear()
+    if (!this.deviceHost.post({ type: 'device-host:sessions-ended', sessionIds })) {
+      for (const sessionId of sessionIds) this.queueEndedDeviceSession(sessionId)
+    }
+  }
+
+  private reconcileDeviceLeasesWithAgent(sessionIds: string[]): Promise<string[] | null> {
+    if (sessionIds.length === 0) return Promise.resolve([])
+    if (this.agent.state !== 'ready') return Promise.resolve(null)
+    const requestId = this.nextDeviceLeaseReconcileId++
+    return new Promise((resolve) => {
+      const done = (result: string[] | null): void => {
+        clearTimeout(timer)
+        this.deviceLeaseReconcileRequests.delete(requestId)
+        resolve(result)
+      }
+      const timer = setTimeout(() => done(null), DEVICE_LEASE_RECONCILE_TIMEOUT_MS)
+      timer.unref?.()
+      this.deviceLeaseReconcileRequests.set(requestId, done)
+      if (!this.agent.post({ type: 'host:reconcile-device-leases', requestId, sessionIds })) {
+        done(null)
+      }
+    })
+  }
+
+  private runDeviceLeaseReconcile(requestId: number, sessionIds: string[]): void {
+    if (sessionIds.length === 0) {
+      this.deferredDeviceReconciles.delete(requestId)
+      this.deviceHost.post({
+        type: 'device-host:reconcile-leases-result',
+        requestId,
+        endedSessionIds: [],
+      })
+      return
+    }
+    const entry = { sessionIds, active: true, retry: false }
+    this.deferredDeviceReconciles.set(requestId, entry)
+    void this.reconcileDeviceLeasesWithAgent(sessionIds)
+      .catch(() => null)
+      .then((endedSessionIds) => {
+        if (this.deferredDeviceReconciles.get(requestId) !== entry) return
+        if (endedSessionIds === null) {
+          entry.active = false
+          if (this.deviceHost.state !== 'starting' && this.deviceHost.state !== 'ready') {
+            this.deferredDeviceReconciles.delete(requestId)
+            return
+          }
+          if (entry.retry) {
+            this.runDeviceLeaseReconcile(requestId, sessionIds)
+          }
+          return
+        }
+        this.deferredDeviceReconciles.delete(requestId)
+        const posted = this.deviceHost.post({
+          type: 'device-host:reconcile-leases-result',
+          requestId,
+          endedSessionIds,
+        })
+        if (!posted && endedSessionIds.length > 0) {
+          for (const sessionId of endedSessionIds) this.queueEndedDeviceSession(sessionId)
+        }
+      })
+  }
+
+  private flushDeferredDeviceReconciles(): void {
+    if (this.deferredDeviceReconciles.size === 0) return
+    for (const [requestId, entry] of [...this.deferredDeviceReconciles.entries()]) {
+      if (entry.active) {
+        entry.retry = true
+      } else {
+        this.runDeviceLeaseReconcile(requestId, entry.sessionIds)
+      }
+    }
   }
 
   private agentExited(clean: boolean): void {
@@ -3196,10 +3386,15 @@ export class Hosts {
     for (const answer of [...this.reportRequests.values()]) {
       answer({ ok: false, reason: 'failed', message: t('agentHost.exited') })
     }
-    for (const answer of [...this.agentBusyRequests.values()]) answer([])
+    for (const answer of [...this.agentBusyRequests.values()]) {
+      answer({ sessions: [], covered: false })
+    }
+    for (const answer of [...this.deviceLeaseReconcileRequests.values()]) answer(null)
+    this.deviceLeaseReconcileRequests.clear()
     for (const answer of [...this.externalMcpRequests.values()]) answer(null)
     for (const answer of [...this.syncSnapshotRequests.values()]) answer(null)
     this.syncSnapshotRequests.clear()
+    this.syncedChanges.end()
     for (const answer of [...this.syncApplyRequests.values()]) answer(null)
     this.syncApplyRequests.clear()
     for (const answer of [...this.syncBackendRequests.values()]) {
@@ -3210,10 +3405,6 @@ export class Hosts {
       answer({ ok: false, error: 'Agent host exited' })
     }
     this.rebuildSearchRequests.clear()
-    for (const answer of [...this.pruneBotWorkRequests.values()]) {
-      answer({ ok: false, error: 'Agent host exited' })
-    }
-    this.pruneBotWorkRequests.clear()
     if (this.pluginSyncBackends.length > 0) {
       this.pluginSyncBackends = []
       this.options.pluginSyncBackendsChanged?.()

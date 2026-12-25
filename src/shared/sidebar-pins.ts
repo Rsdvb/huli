@@ -14,37 +14,53 @@ export function readSidebarPinsMode(value: unknown): SidebarPinsMode {
   return value === 'global' ? 'global' : 'byHost'
 }
 
-/** Whether the sidebar currently renders per-computer host headings (2 or more shown hosts). */
+/**
+ * Whether the sidebar renders per-computer host headings: two or more hosts shown in the By computer
+ * arrangement. The Flat arrangement and a single shown host have none.
+ */
 export function hasMultiHostHeadings(
   hosts: readonly (string | null)[] | null | undefined,
+  flat = false,
 ): boolean {
-  return (hosts?.length ?? 0) > 1
+  return !flat && (hosts?.length ?? 0) > 1
 }
 
 /**
- * Resolves where pinned items appear for the currently shown hosts and `appearance.sidebarPins`
- * preference:
- * - `'byHost'`: 2+ hosts are shown and `sidebarPins` is `'byHost'` (pins sit under each host).
- * - `'top'`: single-host view (`hosts` absent or length <= 1) or `sidebarPins === 'global'`
- *   (pins collect into one top-level Pinned group above the host sections).
+ * Resolves where pinned items appear for the currently shown hosts, arrangement (`flat`), and
+ * `appearance.sidebarPins` preference:
+ * - `'byHost'`: 2+ hosts are shown By computer (`!flat`) and `sidebarPins` is `'byHost'` (pins sit
+ *   under each host).
+ * - `'top'`: single-host view (`hosts` absent or length <= 1), Flat arrangement (`flat === true`),
+ *   or `sidebarPins === 'global'` (pins collect into one top-level Pinned group above the hosts).
  */
 export function resolveSidebarPinsPlacement(params: {
   hosts: readonly (string | null)[] | null | undefined
   sidebarPins: SidebarPinsMode
+  flat?: boolean
 }): SidebarPinsPlacement {
-  return hasMultiHostHeadings(params.hosts) && params.sidebarPins !== 'global' ? 'byHost' : 'top'
+  return hasMultiHostHeadings(params.hosts, params.flat) && params.sidebarPins !== 'global'
+    ? 'byHost'
+    : 'top'
 }
 
 /**
- * Whether pinned items sit under each host's heading rather than in a top-level Pinned group.
- * Accepts either the raw `SidebarPinsMode` or a boolean `globalPins` flag.
+ * Whether pinned items sit under each host's heading rather than together above the projects.
+ * Supports both 2-arg callers (`(hosts, flat)` or `(hosts, sidebarPins)`) and 3-arg callers
+ * (`(hosts, flat, sidebarPinsOrGlobalPins)`).
  */
 export function pinsUnderHostHeadings(
   hosts: readonly (string | null)[] | null | undefined,
-  sidebarPins: SidebarPinsMode | boolean | undefined,
+  flatOrPins?: SidebarPinsMode | boolean,
+  sidebarPins?: SidebarPinsMode | boolean,
 ): boolean {
-  const globalPins = typeof sidebarPins === 'boolean' ? sidebarPins : sidebarPins === 'global'
-  return hasMultiHostHeadings(hosts) && !globalPins
+  if (sidebarPins !== undefined) {
+    const globalPins = typeof sidebarPins === 'boolean' ? sidebarPins : sidebarPins === 'global'
+    return hasMultiHostHeadings(hosts, Boolean(flatOrPins)) && !globalPins
+  }
+  if (typeof flatOrPins === 'string') {
+    return hasMultiHostHeadings(hosts, false) && flatOrPins !== 'global'
+  }
+  return hasMultiHostHeadings(hosts, Boolean(flatOrPins))
 }
 
 /**
@@ -120,6 +136,7 @@ export function partitionSidebarPins<
 >(params: {
   hosts: readonly (string | null)[] | null | undefined
   sidebarPins: SidebarPinsMode
+  flat?: boolean
   projects: readonly TProject[]
   sessions: readonly TSession[]
   tasks?: readonly TTask[]
@@ -134,6 +151,7 @@ export function partitionSidebarPins<
   const placement = resolveSidebarPinsPlacement({
     hosts: params.hosts,
     sidebarPins: params.sidebarPins,
+    flat: params.flat,
   })
 
   const visibleProjects = params.projects.filter(

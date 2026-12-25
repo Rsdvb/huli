@@ -380,6 +380,16 @@ function nextText(
   if (!next) return accepted ? '' : retry
   const list = (ids: string[]) => listOf(ids.map(nameOf))
   switch (next.kind) {
+    case 'user':
+      return '这一步在等你回答。'
+    case 'mixed':
+      return [
+        next.started?.length && `已开始${list(next.started)}。`,
+        next.waiting?.steps.length && `${list(next.waiting.steps)}在等待。`,
+        next.person?.length && `${list(next.person)}在等你。`,
+      ]
+        .filter(Boolean)
+        .join('')
     case 'review':
       return `${step ?? ''}现在等你审。`
     case 'pick':

@@ -12,6 +12,7 @@ import type { BotRequest, BotRequestStatus } from '@shared/bots'
 import type { BotReceiptJob } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Badge } from '@renderer/components/ui/badge'
+import { useNotCarried } from '@renderer/features/bots/bot-not-carried'
 import { botDeliveryOutcome } from '@renderer/features/bots/bot-tasks'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { botHost } from '@renderer/lib/host'
@@ -127,10 +128,11 @@ export function JobState({
 /** A row of a receipt or notice: opens the job in the Bot's Tasks. */
 export function JobRow({ botId, job: stored }: { botId: string; job: BotReceiptJob }) {
   const { t } = useTranslation('bots')
-  const { job, request } = useLiveJob(stored)
+  const { job, request } = useLiveJob(botId, stored)
   const bot = useBotsStore((s) => s.byId[botId])
   const botHome = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
   const targetHostName = useResolvedHostLabel(job.targetHostId, job.targetHostName, botHome)
+  const notCarried = useNotCarried(request, targetHostName)
   const place = job.workspace ? t('tasks.space', { name: bot?.name ?? '' }) : job.projectName
   const level = job.level ? t(`grants.levels.${job.level}`) : null
   const waiting = job.status === 'queued' && Boolean(request ? request.waitsFor : job.waitsFor)
@@ -175,6 +177,13 @@ export function JobRow({ botId, job: stored }: { botId: string; job: BotReceiptJ
             </>
           )}
         </span>
+        {notCarried && (
+          <span className="ks-botrow__meta">
+            <span className="ks-botrow__shrink" title={notCarried}>
+              {notCarried}
+            </span>
+          </span>
+        )}
       </span>
       <span className="ks-botrow__end">
         <JobState status={job.status} request={request} />

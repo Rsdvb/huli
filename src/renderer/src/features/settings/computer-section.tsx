@@ -6,9 +6,9 @@ import type { ComputerApp, ComputerUseStatus } from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
-import { hostPlatform, isMac, isWeb, isWindows, platform } from '@renderer/lib/platform'
+import { useHostPlatform } from '@renderer/lib/host-platform'
+import { isWeb, isWindows } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { useOtherHost } from '@renderer/stores/hosts'
 import { useViewStore } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { Pill } from './controls'
@@ -23,10 +23,8 @@ import {
   RemoteAgentAutomationControl,
   StopShortcut,
 } from './computer-rows'
-import type { GroupDef, RowDef, SectionDef } from './model'
+import { systemHas, type GroupDef, type RowDef, type SectionDef } from './model'
 import { GroupNote } from './rows'
-
-const isLinux = platform === 'linux'
 
 export type ComputerSupport = 'loading' | 'supported' | 'unsupported' | 'older'
 
@@ -96,13 +94,14 @@ export function linuxLine(status: ComputerUseStatus, t: TFunction<'settings'>): 
 
 export interface ComputerSectionInput {
   t: TFunction<'settings'>
-  /** 是否正在远程管理另一台主机（系统级权限授权仍需在目标主机本机完成，设置项可远程编辑） */
+  /** Whether computer use is currently turned on for this host. */
+  enabled?: boolean
+  /** Whether managing a remote host (system permission dialogs stay local, settings edit remotely). */
   remote: boolean
   support: ComputerSupport
   hostName: string
   hostParams: { context?: 'web'; host?: string }
   targetPlatform: Platform
-  knownRemotePlatform: Platform | null
   allowedApps: readonly ComputerApp[]
   status: ComputerUseStatus | null
   statusFailed: boolean
@@ -114,12 +113,12 @@ export interface ComputerSectionInput {
 /** 构建「设置 › Computer use」分区：本机与支持桌面控制的远程主机均支持编辑设置，仅系统权限弹窗限定在本机执行 */
 export function buildComputerUseSection({
   t,
+  enabled = true,
   remote,
   support,
   hostName,
   hostParams,
   targetPlatform,
-  knownRemotePlatform,
   allowedApps,
   status,
   statusFailed,
@@ -158,17 +157,14 @@ export function buildComputerUseSection({
   }
 
   const showMacPermissions =
-    Boolean(status?.accessibility && status.screenRecording) && (remote || isMac)
-  const showWindows = remote ? knownRemotePlatform === 'win32' : isWindows
-  const showLinux = remote
-    ? Boolean(status) &&
-      !showMacPermissions &&
-      (knownRemotePlatform === 'linux' || status!.sessionType !== null || status!.desktop !== null)
-    : isLinux && Boolean(status)
+    systemHas('computer-use.accessibility', targetPlatform) &&
+    Boolean(status?.accessibility && status.screenRecording)
+  const showWindows = systemHas('computer-use.windows', targetPlatform)
+  const showLinux = systemHas('computer-use.desktop', targetPlatform) && Boolean(status)
 
   const main = group('computer-use', t('computer.groups.use'), {
     unlabeled: true,
-    note: (
+    note: enabled ? (
       <>
         {remote && statusFailed && (
           <GroupNote>
@@ -183,7 +179,7 @@ export function buildComputerUseSection({
         {status && !status.driver && <GroupNote>{t('computer.noDriver')}</GroupNote>}
         <GroupNote>{t('computer.blocked')}</GroupNote>
       </>
-    ),
+    ) : undefined,
   })
   const permissions = group(
     'permissions',
@@ -208,62 +204,68 @@ export function buildComputerUseSection({
       group: main,
       render: () => <ComputerSwitch label={t('computer.enabled.name')} />,
     },
-    {
-      id: 'allow-remote-agent-automation',
-      setting: 'computer-use.allow-remote-agent-automation',
-      params: hostParams,
-      ...(remote
-        ? {
-            description: hostName
-              ? t('computer.allowRemoteAgentAutomation.localOnlyNote', { host: hostName })
-              : t('computer.allowRemoteAgentAutomation.localOnlyNoteGeneric'),
-          }
-        : {}),
-      group: main,
-      render: () => (
-        <RemoteAgentAutomationControl
-          label={t('computer.allowRemoteAgentAutomation.name')}
-          remote={remote}
-        />
-      ),
-    },
-    {
-      id: 'pause-on-use',
-      setting: 'computer-use.pause-on-use',
-      group: main,
-      render: () => <ComputerSwitch label={t('computer.pauseOnUse.name')} setting="pauseOnUse" />,
-    },
-    {
-      id: 'allow-foreground',
-      setting: 'computer-use.allow-foreground',
-      group: main,
-      // Huli: only the computer itself lets agents take the foreground; a paired host shows it.
-      render: () => (
-        <ComputerSwitch
-          label={t('computer.allowForeground.name')}
-          setting="allowForeground"
-          readOnly={remote}
-        />
-      ),
-    },
-    // Huli: the elevated helper is this computer's own, so a paired host's page leaves it out.
-    ...(isWindows && !remote
-      ? [
+    ...(enabled
+      ? ([
           {
-            id: 'elevated',
-            setting: 'computer-use.elevated',
+            id: 'allow-remote-agent-automation',
+            setting: 'computer-use.allow-remote-agent-automation',
+            params: hostParams,
+            ...(remote
+              ? {
+                  description: hostName
+                    ? t('computer.allowRemoteAgentAutomation.localOnlyNote', { host: hostName })
+                    : t('computer.allowRemoteAgentAutomation.localOnlyNoteGeneric'),
+                }
+              : {}),
             group: main,
-            layout: 'block',
-            render: (text) => <ElevatedChoice text={text} />,
-          } satisfies RowDef,
-        ]
+            render: () => (
+              <RemoteAgentAutomationControl
+                label={t('computer.allowRemoteAgentAutomation.name')}
+                remote={remote}
+              />
+            ),
+          },
+          {
+            id: 'pause-on-use',
+            setting: 'computer-use.pause-on-use',
+            group: main,
+            render: () => (
+              <ComputerSwitch label={t('computer.pauseOnUse.name')} setting="pauseOnUse" />
+            ),
+          },
+          {
+            id: 'allow-foreground',
+            setting: 'computer-use.allow-foreground',
+            group: main,
+            // Huli: only the computer itself lets agents take the foreground; a paired host shows it.
+            render: () => (
+              <ComputerSwitch
+                label={t('computer.allowForeground.name')}
+                setting="allowForeground"
+                readOnly={remote}
+              />
+            ),
+          },
+          // Huli: the elevated helper is this computer's own, so a paired host's page leaves it out.
+          ...(isWindows && !remote
+            ? ([
+                {
+                  id: 'elevated',
+                  setting: 'computer-use.elevated',
+                  group: main,
+                  layout: 'block',
+                  render: (text) => <ElevatedChoice text={text} />,
+                },
+              ] satisfies RowDef[])
+            : []),
+          {
+            id: 'stop-shortcut',
+            setting: 'computer-use.stop-shortcut',
+            group: main,
+            render: () => <StopShortcut targetPlatform={targetPlatform} />,
+          },
+        ] satisfies RowDef[])
       : []),
-    {
-      id: 'stop-shortcut',
-      setting: 'computer-use.stop-shortcut',
-      group: main,
-      render: () => <StopShortcut targetPlatform={targetPlatform} />,
-    },
     ...(showMacPermissions
       ? ([
           {
@@ -366,13 +368,9 @@ export function useComputerUseSection(): SectionDef {
           ? 'unsupported'
           : 'older'
   const { status, failed, reload } = useComputerStatus(support === 'supported')
+  const enabled = scope.useSettingsStore((s) => s.settings.computerUse.enabled)
   const allowedApps = scope.useSettingsStore((s) => s.settings.computerUse.allowedApps)
-  const webPlatform = useWebHostStore((s) => s.host?.platform ?? null)
-  const otherPlatform = useOtherHost(scope.hostId)?.platform ?? null
-  const knownRemotePlatform = scope.hostId !== null ? otherPlatform : webPlatform
-  const targetPlatform: Platform = !remote
-    ? platform
-    : (knownRemotePlatform ?? (isWeb ? hostPlatform() : 'linux'))
+  const targetPlatform = useHostPlatform()
   const [removeError, setRemoveError] = useState<string | null>(null)
   const remove = (id: string) => {
     setRemoveError(null)
@@ -384,12 +382,12 @@ export function useComputerUseSection(): SectionDef {
 
   return buildComputerUseSection({
     t,
+    enabled,
     remote,
     support,
     hostName,
     hostParams,
     targetPlatform,
-    knownRemotePlatform,
     allowedApps,
     status,
     statusFailed: failed,

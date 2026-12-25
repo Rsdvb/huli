@@ -1,39 +1,32 @@
 // Hook matching installed items across all kinds for the Search results page's Installed section.
 
+import { useInstalledListings, useInstalledText } from './use-item-text'
 import { useMemo, type ReactNode } from 'react'
 import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { displayTitle } from '@shared/marketplace'
 import { nativePluginLocaleText } from '@shared/native-plugins'
 import { pluginState } from '@shared/plugins'
 import { BUILTIN_THEME_ID } from '@shared/themes'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { toast } from '@renderer/components/ui/toast'
-import { SettingSwitch } from '@renderer/features/settings/controls'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
-import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { useSettingsStore } from '@renderer/stores/settings'
 import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace } from '@renderer/stores/view'
-import { setServerOn, setSkillOn } from './actions'
 import type { DiscoverKind } from './discover-model'
-import { GetPill } from './discover-views'
 import { useKeptServers } from './hooks'
 import { itemKey, keptItemKey, matchesText, oauthFlow } from './model'
 import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
-import { setPluginOn } from './plugin-actions'
 import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
 import { openPluginPage } from './plugin-landing'
-import { pluginDescription, pluginTitle } from './plugin-model'
+import { missingWords, waitingSecrets } from './plugin-model'
 import { useInstalledThemesForHost } from './theme-hooks'
 import { kettuPluginSubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
 import { ItemTile } from './tiles'
-import { setWorkflowEnabled, useWorkflows } from './workflow-actions'
-import { workflowMatches, workflowName, workflowState } from './workflow-model'
+import { useWorkflows } from './workflow-actions'
+import { workflowMatches, workflowState } from './workflow-model'
 
 export interface InstalledSearchItem {
   key: string
@@ -42,7 +35,6 @@ export interface InstalledSearchItem {
   tile: ReactNode
   status: ReactNode
   off: boolean
-  end: ReactNode
   onOpen: () => void
 }
 
@@ -60,6 +52,8 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
   const pluginPublisher = usePluginPublisher()
   const q = query.trim()
 
+  useInstalledListings(q !== '')
+  const texts = useInstalledText()
   const keptServers = useKeptServers(q)
   const mcpChecks = useMarketplaceStore((s) => s.mcpChecks)
   const connections = useMarketplaceStore((s) => s.connections)
@@ -89,18 +83,19 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
 
     // Installed Kettu plugins
     for (const plugin of installedPlugins ?? []) {
-      const title = pluginTitle(plugin.contents, locale)
-      const desc = pluginDescription(plugin.contents, locale)
+      const { name: title, description: desc } = texts.plugin(plugin)
       if (!matchesText([title, desc, plugin.contents.name, pluginPublisher(plugin)], q)) continue
       const state = pluginState(plugin)
       const warnText =
-        state === 'needsSetup'
-          ? t('redesign.installed.needsSetup')
-          : state === 'error'
-            ? t('redesign.installed.stopped')
-            : plugin.held
-              ? t('redesign.installed.updateNeedsReview')
-              : null
+        state === 'recalled'
+          ? t('recall.mark')
+          : state === 'needsSetup'
+            ? t('redesign.installed.needsSetup')
+            : state === 'error'
+              ? t('redesign.installed.stopped')
+              : plugin.held
+                ? t('redesign.installed.updateNeedsReview')
+                : null
       items.push({
         key: `plugin:${plugin.id}`,
         kind: 'plugins',
@@ -134,13 +129,6 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
             {t('kind.plugin')} · {t('mcp.page.off')}
           </span>
         ),
-        end: (
-          <SettingSwitch
-            label={title}
-            checked={plugin.enabled}
-            onChange={(on) => void setPluginOn(scope, plugin, on)}
-          />
-        ),
         onOpen: () => openPluginPage(plugin.id),
       })
     }
@@ -164,7 +152,8 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
         ) {
           continue
         }
-        const failed = native.runState.state === 'failed'
+        const recalled = native.recall?.stopped === true
+        const failed = recalled || native.runState.state === 'failed'
         items.push({
           key: `native:${native.id}`,
           kind: 'plugins',
@@ -175,7 +164,7 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
             <>
               <span className="mk4-r__warn">
                 <Icon icon={Alert02Icon} size={13} />
-                <span>{t('nativePlugins.state.failed')}</span>
+                <span>{t(recalled ? 'recall.mark' : 'nativePlugins.state.failed')}</span>
               </span>
               <span>· {t('kind.plugin')}</span>
             </>
@@ -190,23 +179,6 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
             <span>
               {t('kind.plugin')} · {t('mcp.page.off')}
             </span>
-          ),
-          end: (
-            <SettingSwitch
-              label={texts.title}
-              checked={native.enabled}
-              onChange={(on) => {
-                void window.kettu.nativePlugins
-                  .setEnabled(native.id, on)
-                  .catch((err) =>
-                    toast(
-                      t('nativePlugins.toast.failed', { error: errorMessage(err) }),
-                      undefined,
-                      { tone: 'warning' },
-                    ),
-                  )
-              }}
-            />
           ),
           onOpen: () =>
             openMarketplace({
@@ -232,15 +204,18 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
         (check?.state === 'needs-sign-in' ||
           (Boolean(oauthFlow(server.spec)) && Boolean(conn) && conn!.state !== 'connected'))
       const hasError = server.on && check?.state === 'error'
-      const warnText = hasError
-        ? t('redesign.installed.connError')
-        : needsSignIn
-          ? t(
-              conn?.state === 'needs-reconnect'
-                ? 'redesign.installed.signInExpired'
-                : 'redesign.installed.needsSignIn',
-            )
-          : null
+      const waiting = waitingSecrets(server, installedPlugins)
+      const warnText = waiting
+        ? t('redesign.installed.waitingFor', { what: missingWords(waiting.settings) })
+        : hasError
+          ? t('redesign.installed.connError')
+          : needsSignIn
+            ? t(
+                conn?.state === 'needs-reconnect'
+                  ? 'redesign.installed.signInExpired'
+                  : 'redesign.installed.needsSignIn',
+              )
+            : null
 
       const okDetails =
         toolCount > 0
@@ -271,20 +246,13 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
             {t('kind.mcp')} · {t('mcp.page.off')}
           </span>
         ),
-        end: (
-          <SettingSwitch
-            label={server.title}
-            checked={server.on}
-            onChange={(on) => void setServerOn(scope, server.id, on)}
-          />
-        ),
         onOpen: () => openMarketplace({ item: keptItemKey('mcp', server.id), tab: 'installed' }),
       })
     }
 
     // Installed skills
     for (const skill of keptSkills) {
-      const title = displayTitle(skill.name)
+      const title = texts.skill(skill).name
       if (!matchesText([title, skill.name, skill.description, skill.origin], q)) continue
       items.push({
         key: `skill:${skill.id}`,
@@ -304,21 +272,14 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
             {t('kind.skill')} · {t('mcp.page.off')}
           </span>
         ),
-        end: (
-          <SettingSwitch
-            label={title}
-            checked={skill.on}
-            onChange={(on) => void setSkillOn(scope, skill.id, on)}
-          />
-        ),
         onOpen: () => openMarketplace({ item: keptItemKey('skill', skill.id), tab: 'installed' }),
       })
     }
 
     // Installed workflows
     for (const entry of allWorkflows) {
-      if (!workflowMatches(entry, q, locale)) continue
-      const name = workflowName(entry, locale)
+      const { name } = texts.workflow(entry)
+      if (!workflowMatches(entry, q, locale) && !matchesText([name], q)) continue
       const wfState = workflowState(entry)
       const warnText = wfState !== 'ready' ? t(`workflow.state.${wfState}`) : null
       const workflowOn = entry.enabled !== false
@@ -348,26 +309,12 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
             {t('kind.workflow')} · {t('mcp.page.off')}
           </span>
         ),
-        end: (
-          <SettingSwitch
-            label={name}
-            checked={workflowOn}
-            onChange={(on) => void setWorkflowEnabled(scope, entry.id, on)}
-          />
-        ),
         onOpen: () =>
           openMarketplace({ item: itemKey({ kind: 'workflow', id: entry.id }), tab: 'installed' }),
       })
     }
 
-    // Installed themes (never a switch — In use / Use)
-    const applyTheme = (id: string) => {
-      void useSettingsStore
-        .getState()
-        .update({ appearance: { colorTheme: id } })
-        .catch((err) => toast(errorMessage(err), undefined, { tone: 'warning' }))
-    }
-
+    // Installed themes
     if (scope.hostId === null && matchesText(['Kettu', 'default'], q)) {
       const active = chosenThemeId === BUILTIN_THEME_ID
       items.push({
@@ -379,17 +326,8 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
         status: (
           <span>
             {t('kind.theme')} · {t('kettu.builtIn')}
+            {active ? ` · ${t('themes.inUse')}` : ''}
           </span>
-        ),
-        end: active ? (
-          <span className="mk4-inuse">{t('themes.inUse')}</span>
-        ) : (
-          <GetPill
-            state="use"
-            label={t('themes.use')}
-            ariaLabel={t('row.action', { action: t('themes.use'), name: 'Kettu' })}
-            onClick={() => applyTheme(BUILTIN_THEME_ID)}
-          />
         ),
         onOpen: () =>
           openMarketplace({
@@ -400,9 +338,11 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
     }
 
     for (const theme of installedThemes) {
+      const themeName = texts.theme(theme).name
       if (
         !matchesText(
           [
+            themeName,
             theme.theme.name,
             theme.theme.author,
             theme.theme.description,
@@ -418,7 +358,7 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
       items.push({
         key: `theme:${theme.id}`,
         kind: 'themes',
-        name: theme.theme.name,
+        name: themeName,
         tile: (
           <ThemePreview
             light={theme.theme.light?.colors}
@@ -434,22 +374,6 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
             {active ? ` · ${t('themes.inUse')}` : ''}
           </span>
         ),
-        end:
-          scope.hostId === null ? (
-            active ? (
-              <span className="mk4-inuse">{t('themes.inUse')}</span>
-            ) : (
-              <GetPill
-                state="use"
-                label={t('themes.use')}
-                ariaLabel={t('row.action', {
-                  action: t('themes.use'),
-                  name: theme.theme.name,
-                })}
-                onClick={() => applyTheme(theme.id)}
-              />
-            )
-          ) : null,
         onOpen: () =>
           openMarketplace({ item: itemKey({ kind: 'theme', id: theme.id }), tab: 'installed' }),
       })
@@ -479,5 +403,6 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
     pluginPublisher,
     scope,
     t,
+    texts,
   ])
 }

@@ -1,7 +1,8 @@
 import { Wifi01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
-import { isMac, isWeb, isWindows } from '@renderer/lib/platform'
+import { isWeb } from '@renderer/lib/platform'
+import { useRemoteDesktopRows } from '@renderer/features/remote-desktop/settings-rows'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
   isRemoteDataReadOnly,
@@ -9,15 +10,15 @@ import {
   useRemoteDataServicesStore,
 } from '@renderer/stores/remote-data-services'
 import { openSettingsItem } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
+import { systemHas, type GroupDef, type RowDef, type SectionDef } from './model'
 import { HostPage } from './host-page'
 import { ConnectPhoneButton } from './hosts-section'
-import type { GroupDef, RowDef, SectionDef } from './model'
 import { useComputerRows, useWebHostRows } from './remote-computers'
 import { DevicePage } from './remote-device'
 import { GuestsPanel } from './remote-guests'
 import { REMOTE_DESKTOP_OFFERED } from '@shared/native-plugins'
-import { RemoteDesktopManageRow } from './remote-desktop-row'
-import { DirectPortField, FoundAddresses, OwnAddresses } from './remote-direct'
+import { DirectPortField, FoundAddresses, ListenPlaces, OwnAddresses } from './remote-direct'
 import {
   ActiveUserForwardsRow,
   InboxConfirmRow,
@@ -33,6 +34,7 @@ import { hostOfItem } from './remote-places'
 import { ReachRoutes } from './remote-reach'
 import { DirectSwitch, DirectWebSwitch, DiscoverableSwitch, MeasureRelays } from './remote-relay'
 import { DevicesCliGuide } from './remote-cli-guide'
+import { ExpandTopology, TopologyCard } from '../topology/topology-card'
 import { useWebRemoteAdmin } from './remote-web-admin'
 import { RelayCard, RelayNote } from './remote-relay-choice'
 import { relayInUse } from './relay-text'
@@ -75,6 +77,7 @@ export function useRemoteSection(): SectionDef {
   const dataScopeKey = remoteDataScopeKey(isWeb, hostId)
   const enabled = useSettingsStore((s) => s.settings.remote.enabled)
   const allowUserForwards = useSettingsStore((s) => s.settings.remote.allowUserForwards)
+  const directEnabled = useSettingsStore((s) => s.settings.remote.direct.enabled)
   const officialRelay = useSettingsStore(
     (s) =>
       s.settings.remote.officialRelay ||
@@ -117,6 +120,19 @@ export function useRemoteSection(): SectionDef {
       </>
     ),
   })
+  const topologyGroup = group('topology', t('remote.topology.group'), {
+    description: t('remote.topology.description', onHost),
+    actions: <ExpandTopology />,
+    note: <GroupNote>{t('remote.topology.hint')}</GroupNote>,
+    card: () => <TopologyCard />,
+  })
+  const topologyRow: RowDef = {
+    id: 'topology',
+    setting: 'remote.topology',
+    group: topologyGroup,
+    layout: 'custom',
+    render: () => null,
+  }
   const switchRow: RowDef = {
     id: 'remote',
     setting: 'remote.remote',
@@ -136,16 +152,13 @@ export function useRemoteSection(): SectionDef {
     layout: 'custom',
     render: () => <ReachRoutes />,
   }
-  const remoteDesktopRow: RowDef | null =
-    REMOTE_DESKTOP_OFFERED && !readOnly && !isDaemon && (isMac || isWindows)
-      ? {
-          id: 'remote-desktop',
-          setting: 'remote.remote-desktop',
-          group: reach,
-          layout: 'custom',
-          render: () => <RemoteDesktopManageRow />,
-        }
-      : null
+  const remoteDesktopRows = useRemoteDesktopRows(
+    REMOTE_DESKTOP_OFFERED && local && !isDaemon && systemHas('remote.remote-desktop'),
+  )
+  const webHasConfigSync = useWebHostStore((s) => s.info?.configSync !== false)
+  const showSync = !isWeb || webHasConfigSync
+  const directFree = relayInUse(status) && (!cloudOff || ownRelayEnabled)
+  const directActive = !directFree || directEnabled
   const base = {
     id: 'remote' as const,
     title: t('sections.remote'),
@@ -169,13 +182,8 @@ export function useRemoteSection(): SectionDef {
         <StaleNote />
         <RemoteDevicesReadOnlyNote />
       </>
-    ) : enabled ? (
-      <StaleNote />
     ) : (
-      <>
-        <StaleNote />
-        <GroupNote>{t('remote.devices.addOff')}</GroupNote>
-      </>
+      <StaleNote />
     ),
   })
   const deviceRows: RowDef[] = [
@@ -220,7 +228,8 @@ export function useRemoteSection(): SectionDef {
   const head: RowDef[] = [
     ...(isWeb ? webHost : []),
     switchRow,
-    ...(remoteDesktopRow ? [remoteDesktopRow] : []),
+    topologyRow,
+    ...remoteDesktopRows,
     ...(enabled || local ? [routesRow] : []),
     ...(selfRow ? [selfRow] : []),
   ]
@@ -256,13 +265,13 @@ export function useRemoteSection(): SectionDef {
     'relay',
     advanced(t(multiRelay ? 'remote.relay.comboGroup' : 'remote.relay.group')),
     {
-      description: multiRelay ? t('remote.relay.comboDescription', onHost) : undefined,
+      description: enabled && multiRelay ? t('remote.relay.comboDescription', onHost) : undefined,
       actions:
-        multiRelay && relayInUse(status) ? (
+        enabled && multiRelay && relayInUse(status) ? (
           <MeasureRelays label={t('remote.relay.measureAll')} />
         ) : undefined,
-      note: <RelayNote />,
-      card: () => <RelayCard />,
+      note: <RelayNote enabled={enabled} />,
+      card: () => <RelayCard enabled={enabled} showSync={showSync} />,
     },
   )
   const tunnelsGroup = group('tunnels', advanced(t('remote.tunnels.group')), {
@@ -324,7 +333,6 @@ export function useRemoteSection(): SectionDef {
           } satisfies RowDef,
         ]
       : []),
-    ...(remoteDesktopRow ? [remoteDesktopRow] : []),
     ...deviceRows,
     ...guestRows,
     ...computerRows,
@@ -367,33 +375,45 @@ export function useRemoteSection(): SectionDef {
       group: direct,
       render: () => <DirectSwitch label={t('remote.direct.name')} />,
     },
-    {
-      id: 'direct-web',
-      setting: 'remote.direct-web',
-      group: direct,
-      render: () => <DirectWebSwitch label={t('remote.direct.web.name')} />,
-    },
-    {
-      id: 'direct-port',
-      setting: 'remote.direct-port',
-      group: direct,
-      render: () => <DirectPortField label={t('remote.direct.port.name')} />,
-    },
-    {
-      id: 'direct-found',
-      setting: 'remote.direct-found',
-      params: onHost,
-      group: direct,
-      layout: 'block',
-      render: (text) => <FoundAddresses text={text} />,
-    },
-    {
-      id: 'direct-own',
-      setting: 'remote.direct-own',
-      group: direct,
-      layout: 'block',
-      render: (text) => <OwnAddresses text={text} />,
-    },
+    ...(directActive
+      ? ([
+          {
+            id: 'direct-web',
+            setting: 'remote.direct-web',
+            group: direct,
+            render: () => <DirectWebSwitch label={t('remote.direct.web.name')} />,
+          },
+          {
+            id: 'direct-port',
+            setting: 'remote.direct-port',
+            group: direct,
+            render: () => <DirectPortField label={t('remote.direct.port.name')} />,
+          },
+          {
+            id: 'direct-listen',
+            setting: 'remote.direct-listen',
+            params: onHost,
+            group: direct,
+            layout: 'block',
+            render: (text) => <ListenPlaces text={text} />,
+          },
+          {
+            id: 'direct-found',
+            setting: 'remote.direct-found',
+            params: onHost,
+            group: direct,
+            layout: 'block',
+            render: (text) => <FoundAddresses text={text} />,
+          },
+          {
+            id: 'direct-own',
+            setting: 'remote.direct-own',
+            group: direct,
+            layout: 'block',
+            render: (text) => <OwnAddresses text={text} />,
+          },
+        ] satisfies RowDef[])
+      : []),
     {
       id: 'discoverable',
       setting: 'remote.discoverable',

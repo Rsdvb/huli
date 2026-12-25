@@ -178,6 +178,8 @@ export function isDefaultRoute(value: unknown): value is DefaultRoute {
  */
 export const NODE_NO_PROXY = [
   'localhost',
+  // Some clients compare hosts literally and do not parse CIDR in NO_PROXY.
+  '127.0.0.1',
   '127.0.0.0/8',
   '::1',
   '10.0.0.0/8',

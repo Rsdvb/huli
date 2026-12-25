@@ -24,6 +24,11 @@ import {
   type CpuSample,
   type CrashReport,
 } from './diagnostics'
+import {
+  classifyAndroidFailure,
+  detectSilentAndroidActionFailure,
+  extractAndroidDiagnosticLogPath,
+} from './android-diagnostics'
 import { run as runCommand, type FoundDevice, type Tools } from './discovery'
 import {
   classifyPhysicalIosRunnerFailure,
@@ -470,32 +475,27 @@ export class AgentActions {
       case 'tap': {
         const target = 'ref' in action ? [action.ref] : [String(action.x), String(action.y)]
         const verb = action.long ? 'longpress' : 'press'
-        return {
-          text: this.text(
-            await this.cli(
-              [verb, '--settle', ...digest, '--session', session, '--', ...target],
-              signal,
-              device,
-            ),
-          ),
-        }
+        return this.runInputAction(
+          [verb, '--settle', ...digest, '--session', session, '--', ...target],
+          action,
+          signal,
+          device,
+        )
       }
       case 'fill':
-        return {
-          text: this.text(
-            await this.cli(
-              ['fill', '--settle', ...digest, '--session', session, '--', action.ref, action.text],
-              signal,
-              device,
-            ),
-          ),
-        }
+        return this.runInputAction(
+          ['fill', '--settle', ...digest, '--session', session, '--', action.ref, action.text],
+          action,
+          signal,
+          device,
+        )
       case 'type':
-        return {
-          text: this.text(
-            await this.cli(['type', '--session', session, '--', action.text], signal, device),
-          ),
-        }
+        return this.runInputAction(
+          ['type', '--session', session, '--', action.text],
+          action,
+          signal,
+          device,
+        )
       case 'wait': {
         const timeout = action.timeoutMs === undefined ? [] : [String(action.timeoutMs)]
         const what =
@@ -622,34 +622,28 @@ export class AgentActions {
           ),
         }
       case 'scroll':
-        return {
-          text: this.text(
-            await this.cli(
-              ['scroll', action.direction, '--settle', '--session', session],
-              signal,
-              device,
-            ),
-          ),
-        }
+        return this.runInputAction(
+          ['scroll', action.direction, '--settle', '--session', session],
+          action,
+          signal,
+          device,
+        )
       case 'swipe':
-        return {
-          text: this.text(
-            await this.cli(
-              [
-                'gesture',
-                'pan',
-                String(action.from.x),
-                String(action.from.y),
-                String(action.to.x - action.from.x),
-                String(action.to.y - action.from.y),
-                '--session',
-                session,
-              ],
-              signal,
-              device,
-            ),
-          ),
-        }
+        return this.runInputAction(
+          [
+            'gesture',
+            'pan',
+            String(action.from.x),
+            String(action.from.y),
+            String(action.to.x - action.from.x),
+            String(action.to.y - action.from.y),
+            '--session',
+            session,
+          ],
+          action,
+          signal,
+          device,
+        )
       case 'button': {
         const args =
           action.button === 'home'
@@ -666,7 +660,7 @@ export class AgentActions {
                         ? 'volume-up'
                         : 'volume-down',
                   ]
-        return { text: this.text(await this.cli([...args, '--session', session], signal, device)) }
+        return this.runInputAction([...args, '--session', session], action, signal, device)
       }
       case 'rotate':
         return {
@@ -1483,6 +1477,20 @@ export class AgentActions {
     return `kettu-${hash}`
   }
 
+  private async runInputAction(
+    args: string[],
+    action: DeviceAction,
+    signal: AbortSignal,
+    device: FoundDevice,
+  ): Promise<DeviceActionResult> {
+    const out = await this.cli(args, signal, device)
+    if (device.platform === 'android') {
+      const silent = detectSilentAndroidActionFailure(action, out.stdout, out.stderr)
+      if (silent) throw new ActionError(silent.code, silent.message)
+    }
+    return { text: this.text(out) }
+  }
+
   private text(out: Output): string {
     const text = out.stdout.trim()
     return text.length > 0 ? text : 'Done.'
@@ -1501,6 +1509,22 @@ export class AgentActions {
         stderr: out.stderr,
         logTail,
       })
+    } else if (device.platform === 'android') {
+      let androidFailure = classifyAndroidFailure({ stdout: out.stdout, stderr: out.stderr })
+      if (!androidFailure) {
+        const logPath = extractAndroidDiagnosticLogPath(text)
+        const logTail = logPath ? await readRunnerLogTail(logPath, this.dataDir) : null
+        if (logTail) {
+          androidFailure = classifyAndroidFailure({
+            stdout: out.stdout,
+            stderr: out.stderr,
+            logTail,
+          })
+        }
+      }
+      if (androidFailure) {
+        return new ActionError(androidFailure.code, androidFailure.message, null)
+      }
     }
     // The diagnostics lines point at agent-device's own files; the agent needs only the error.
     const message = text

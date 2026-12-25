@@ -11,6 +11,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { isMod, isWeb } from '@renderer/lib/platform'
+import { withSiteDomains } from '@renderer/lib/site-domain'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { openBotBrowser } from '@renderer/stores/bot-panel'
 import { allPanes } from '@renderer/features/split/layout'
@@ -187,6 +188,8 @@ export interface OpenSessionLinkOptions {
   other?: boolean
   /** Explicit destination override, which still honors confirmation rules. */
   destination?: LinkDestination
+  /** Always asks first, for a link whose text may hide its address. */
+  ask?: boolean
 }
 
 /**
@@ -199,7 +202,15 @@ export function openSessionLink(
   options: OpenSessionLinkOptions = {},
 ): boolean {
   if (!isHttpUrl(url)) return false
-  const resolved = sessionId ?? null
+  withSiteDomains(() => openPlannedLink(url, sessionId ?? null, options))
+  return true
+}
+
+function openPlannedLink(
+  url: string,
+  resolved: string | null,
+  options: OpenSessionLinkOptions,
+): void {
   const canUseSession = hasSessionTarget(resolved)
   const context: LinkContext = { session: canUseSession }
   const prefs = useSettingsStore.getState().settings.thread
@@ -208,12 +219,11 @@ export function openSessionLink(
     ? planLinkOpenIn(url, prefs, context, known, options.destination)
     : planLinkOpen(url, prefs, context, known, options.other ?? false)
   const targetSession = canUseSession ? resolved : null
-  if (plan.ask) {
+  if (plan.ask || options.ask) {
     askLinkConfirm(url, plan.destination, targetSession)
   } else {
     openLinkIn(url, plan.destination, targetSession)
   }
-  return true
 }
 
 export interface SessionLinkOptions {

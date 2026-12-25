@@ -59,6 +59,7 @@ export type CapabilityNoteKey =
   | 'noSilentSessionDelete'
   | 'piExtensionRequired'
   | 'sideChatHiddenCopyOnly'
+  | 'zcodeMcpMinVersion'
 
 export interface HarnessCapabilityEntry {
   readonly status: CapabilitySupport
@@ -314,7 +315,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     fileRewind: UPSTREAM_UNAVAILABLE,
     fork: UPSTREAM_UNAVAILABLE,
     imageInput: SUPPORTED,
-    mcp: UPSTREAM_UNAVAILABLE,
+    mcp: SUPPORTED,
     additionalDirectories: UPSTREAM_UNAVAILABLE,
     contextBreakdown: UNAVAILABLE,
     usageHistory: UNAVAILABLE,
@@ -338,6 +339,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
       note: 'agySideCopyWiped',
     },
   }),
+  plugin: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   'fake-agent': acpProfile(SUPPORTED, {
     fork: SUPPORTED,
     contextBreakdown: SUPPORTED,
@@ -360,6 +362,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
   }),
   kilo: acpProfile(SUPPORTED),
   kimi: acpProfile(SUPPORTED),
+  kiro: acpProfile(SUPPORTED),
   minimax: acpProfile(SUPPORTED),
   'mistral-vibe': acpProfile(SUPPORTED),
   qoder: acpProfile(SUPPORTED),
@@ -388,12 +391,12 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
   autohand: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   bob: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   'corust-agent': acpProfile(LIMITS_NOT_YET_SUPPORTED),
+  deveco: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   dimcode: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   // Huli reads GLM Agent's Coding Plan quota (vendor-usage/glm.ts).
   glm: acpProfile(SUPPORTED),
   hermes: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   kimchi: acpProfile(LIMITS_NOT_YET_SUPPORTED),
-  kiro: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   nova: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   omp: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   stakpak: acpProfile(LIMITS_NOT_YET_SUPPORTED),
@@ -463,6 +466,10 @@ function refineWithRuntime(
 
   if (id === 'imageInput' && entry.note === 'dependsOnAcpAdapter' && runtime.prompt) {
     return runtime.prompt.image ? SUPPORTED : UPSTREAM_UNAVAILABLE
+  }
+
+  if (id === 'mcp' && harness === 'zcode' && runtime.mcpHttp === false) {
+    return { status: 'unavailable', gapReason: 'upstream', note: 'zcodeMcpMinVersion' }
   }
 
   if (

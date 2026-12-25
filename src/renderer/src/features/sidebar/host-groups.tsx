@@ -1,7 +1,7 @@
-// The sidebar with other hosts added: Needs you across the hosts, and each host's heading over
-// its Bots, pins and projects, which says whether it is online.
+// The sidebar with other hosts added: each host's heading over its Bots, pins and projects, which
+// says whether it is online.
 
-import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
   Alert02Icon,
@@ -21,18 +21,30 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { useListReads } from '@renderer/app/list-reads'
+import { computerNodeId } from '@shared/remote/topology'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { prefetchRemoteDesktopHostStatus } from '@renderer/features/remote-desktop/remote-desktop-client'
 import { HostIcon, OnlineDot } from '@renderer/features/settings/remote-parts'
 import { connectionText, routeName, routeTip } from '@renderer/features/settings/host-text'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { hostPlatform } from '@renderer/lib/platform'
+import { opens } from '@renderer/features/theme-components/active'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
+import { MenuPress, ThemedControl } from '@renderer/features/theme-components/themed-control'
+import { ThemedRowMenu } from './themed-row-menu'
+import { hostPlatform, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { switchHost } from '@renderer/stores/host-switch'
-import { isAway, useOtherHost, type OtherHost } from '@renderer/stores/hosts'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import {
+  isAway,
+  useHomeHost,
+  useHostsStore,
+  useOtherHost,
+  type OtherHost,
+} from '@renderer/stores/hosts'
 import {
   findProjectForPath,
   isProjectArchived,
@@ -50,6 +62,7 @@ import {
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { needingTasks, useTasksStore } from '@renderer/stores/tasks'
+import { openTopology } from '@renderer/stores/topology'
 import { useHostLabel } from './host-label'
 import { showsHostAcrossHosts } from './host-pill-model'
 import { GroupRenameHints } from './rename-hints'
@@ -158,6 +171,7 @@ export const HostHeading = memo(function HostHeading({
   open,
   onToggle,
   handleRef,
+  bots,
   status,
   menu,
   addMenu,
@@ -167,6 +181,8 @@ export const HostHeading = memo(function HostHeading({
   onToggle: () => void
   /** Where a drag picks the host's group up, with other hosts to move it among. */
   handleRef?: (element: Element | null) => void
+  /** The folded host's Bots, which stay in place on hover. */
+  bots?: ReactNode
   /** What the folded host holds that is most urgent, before how it is reached. */
   status?: ReactNode
   /** The host's menu, built when its More button or context menu opens. */
@@ -175,10 +191,16 @@ export const HostHeading = memo(function HostHeading({
   addMenu?: () => ReactNode
 }) {
   const { t } = useTranslation('sidebar')
-  const host = useOtherHost(hostId)
+  const other = useOtherHost(hostId)
+  const home = useHomeHost()
+  const host = hostId === null ? home : other
   const name = useHostLabel(hostId)
   const groupKey = hostGroup(hostId)
   const groupStop = useIsGroupTabStop(groupKey)
+  const themed = useThemeComponent('sidebar.host')
+  const rowRef = useRef<HTMLDivElement>(null)
+  const moreRef = useRef<HTMLElement>(null)
+  const addRef = useRef<HTMLElement>(null)
   const [ctxOpen, setCtxOpen] = useState(false)
   const [ctxMounted, setCtxMounted] = useState(false)
   if (ctxOpen && !ctxMounted) setCtxMounted(true)
@@ -188,12 +210,25 @@ export const HostHeading = memo(function HostHeading({
   const [addOpen, setAddOpen] = useState(false)
   const [addMounted, setAddMounted] = useState(false)
   if (addOpen && !addMounted) setAddMounted(true)
-  const stateText = host ? (
-    <HostStateText host={host} />
+  const state = host ? (
+    <span
+      className="kettu-host-label__state"
+      data-opens-topology=""
+      title={t('topology.open')}
+      onClick={(event) => {
+        // The connection's state opens Network topology at this computer, not the group.
+        event.preventDefault()
+        event.stopPropagation()
+        openTopology({ select: computerNodeId(hostId) })
+      }}
+    >
+      <HostStateText host={host} compact />
+    </span>
   ) : hostId === null ? (
-    <LocalStateText />
+    <span className="kettu-host-label__state">
+      <LocalStateText />
+    </span>
   ) : null
-  const state = stateText ? <span className="kettu-host-label__state">{stateText}</span> : null
   // 多机分组头中，本机与远端主机统一使用操作系统图标。
   const platform = hostId === null ? hostPlatform() : (host?.platform ?? 'linux')
   const row = (
@@ -222,13 +257,16 @@ export const HostHeading = memo(function HostHeading({
       <span className="kettu-host-row__logo" aria-hidden>
         <HostIcon platform={platform} className="size-[13.5px]" />
       </span>
-      <span className="ui-as-side__text">{name}</span>
+      <HostHeadingName name={name} host={host} />
       <span className="ui-as-chat-folder__arrow" aria-hidden>
         <Glyph icon={ArrowRight01Icon} size={13} />
       </span>
       <RowEnd empty={!status && !state}>
-        {status}
-        {state}
+        <AnimatePresence initial={false}>{bots}</AnimatePresence>
+        <span className="kettu-host-row__end">
+          {status}
+          {state}
+        </span>
       </RowEnd>
     </button>
   )
@@ -237,8 +275,47 @@ export const HostHeading = memo(function HostHeading({
       prefetchRemoteDesktopHostStatus(hostId)
     }
   }
+  const drawn = themed && (
+    <ThemedControl
+      of={themed}
+      control={row}
+      holds
+      roving
+      data={{
+        name,
+        platform,
+        local: hostId === null,
+        connection: host?.connection.state ?? 'local',
+        open,
+        canStart: Boolean(addMenu),
+        labels: {
+          more: t('row.moreFor', { title: name }),
+          new: t('hosts.newOn', { name }),
+          network: t('topology.open'),
+        },
+      }}
+      actions={{
+        more: opens((trigger) => (
+          <MenuPress trigger={trigger} open={moreOpen} onPress={setMoreOpen} ref={moreRef} />
+        )),
+        new: addMenu
+          ? opens((trigger) => (
+              <MenuPress trigger={trigger} open={addOpen} onPress={setAddOpen} ref={addRef} />
+            ))
+          : null,
+        network: host ? () => openTopology({ select: computerNodeId(hostId) }) : null,
+      }}
+      parts={{
+        icon: <HostIcon platform={platform} className="size-[13.5px]" />,
+        state: host && <HostStateText host={host} />,
+        status,
+        bots,
+      }}
+    />
+  )
   return (
     <div
+      ref={rowRef}
       className="ui-as-chat-folder-row kettu-host-row"
       data-has-tools=""
       data-menu={ctxOpen || moreOpen || addOpen || undefined}
@@ -251,42 +328,37 @@ export const HostHeading = memo(function HostHeading({
           if (!next) setCtxMounted(false)
         }}
       >
-        <ContextMenuTrigger render={row} />
-        {ctxMounted && <ContextMenuContent className="w-56">{menu()}</ContextMenuContent>}
+        <ContextMenuTrigger render={drawn ?? row} />
+        {ctxMounted && <ContextMenuContent>{menu()}</ContextMenuContent>}
       </ContextMenu>
-      <span className="ui-as-chat-row__tools">
-        <DropdownMenu
-          open={moreOpen}
-          onOpenChange={setMoreOpen}
-          onOpenChangeComplete={(next) => {
-            if (!next) setMoreMounted(false)
-          }}
-        >
-          <DropdownMenuTrigger
-            render={
-              <button
-                type="button"
-                tabIndex={-1}
-                aria-label={t('row.moreFor', { title: name })}
-                title={t('row.more')}
-                className="ui-as-chat-row__tool"
-              />
-            }
+      {drawn ? (
+        <>
+          <ThemedRowMenu
+            open={moreOpen}
+            onOpenChange={setMoreOpen}
+            onClosed={() => setMoreMounted(false)}
+            at={moreRef}
+            row={rowRef}
           >
-            <Glyph icon={MoreHorizontalIcon} size={15} />
-          </DropdownMenuTrigger>
-          {moreMounted && (
-            <DropdownMenuContent align="start" className="w-56">
-              {menu()}
-            </DropdownMenuContent>
-          )}
-        </DropdownMenu>
-        {addMenu && (
-          <DropdownMenu
+            {moreMounted && menu()}
+          </ThemedRowMenu>
+          <ThemedRowMenu
             open={addOpen}
             onOpenChange={setAddOpen}
+            onClosed={() => setAddMounted(false)}
+            at={addRef}
+            row={rowRef}
+          >
+            {addMounted && addMenu?.()}
+          </ThemedRowMenu>
+        </>
+      ) : (
+        <span className="ui-as-chat-row__tools">
+          <DropdownMenu
+            open={moreOpen}
+            onOpenChange={setMoreOpen}
             onOpenChangeComplete={(next) => {
-              if (!next) setAddMounted(false)
+              if (!next) setMoreMounted(false)
             }}
           >
             <DropdownMenuTrigger
@@ -294,32 +366,82 @@ export const HostHeading = memo(function HostHeading({
                 <button
                   type="button"
                   tabIndex={-1}
-                  aria-label={t('hosts.newOn', { name })}
-                  title={t('hosts.new')}
+                  aria-label={t('row.moreFor', { title: name })}
+                  title={t('row.more')}
                   className="ui-as-chat-row__tool"
                 />
               }
             >
-              <Glyph icon={Add01Icon} size={14} />
+              <Glyph icon={MoreHorizontalIcon} size={15} />
             </DropdownMenuTrigger>
-            {addMounted && <DropdownMenuContent align="start">{addMenu()}</DropdownMenuContent>}
+            {moreMounted && <DropdownMenuContent align="start">{menu()}</DropdownMenuContent>}
           </DropdownMenu>
-        )}
-      </span>
+          {addMenu && (
+            <DropdownMenu
+              open={addOpen}
+              onOpenChange={setAddOpen}
+              onOpenChangeComplete={(next) => {
+                if (!next) setAddMounted(false)
+              }}
+            >
+              <DropdownMenuTrigger
+                render={
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    aria-label={t('hosts.newOn', { name })}
+                    title={t('hosts.new')}
+                    className="ui-as-chat-row__tool"
+                  />
+                }
+              >
+                <Glyph icon={Add01Icon} size={14} />
+              </DropdownMenuTrigger>
+              {addMounted && <DropdownMenuContent align="start">{addMenu()}</DropdownMenuContent>}
+            </DropdownMenu>
+          )}
+        </span>
+      )}
     </div>
   )
 })
 
-/** 展示远端主机在线路由、连接中、离线时长或异常停止状态。 */
-export function HostStateText({ host }: { host: OtherHost }) {
+/** The route of a host online, else why or since when it is not. */
+function useHostStateLabel(host: OtherHost | null): string {
   const { t } = useTranslation('settings')
+  const needsRelayNodes =
+    host?.connection.state === 'online' && 'relay' in host.connection && !host.connection.own
+  const relayNodes = useHostsStore((s) => (needsRelayNodes ? (s.status?.relayNodes ?? null) : null))
   const now = useNow()
+  if (!host) return ''
+  return host.connection.state === 'online'
+    ? routeName(t, host, relayNodes)
+    : connectionText(t, host, now)
+}
+
+/** A heading's name. Its tooltip has it whole, with the state the row's end shortens. */
+function HostHeadingName({ name, host }: { name: string; host: OtherHost | null }) {
+  const state = useHostStateLabel(host)
+  return (
+    <span className="ui-as-side__text" title={state ? `${name} · ${state}` : name}>
+      {name}
+    </span>
+  )
+}
+
+/**
+ * 展示远端主机在线路由、连接中、离线时长或异常停止状态。
+ * With `compact` a host online shows its dot alone, and the route is left to screen readers.
+ */
+export function HostStateText({ host, compact = false }: { host: OtherHost; compact?: boolean }) {
+  const { t } = useTranslation('settings')
+  const label = useHostStateLabel(host)
   const { connection } = host
   if (connection.state === 'online') {
     return (
       <span className="inline-flex shrink-0 items-center gap-[5px]" title={routeTip(t, host)}>
         <OnlineDot />
-        <span>{routeName(t, host)}</span>
+        <span className={compact ? 'sr-only' : undefined}>{label}</span>
         <span className="sr-only">{t('hosts.state.online')}</span>
       </span>
     )
@@ -343,19 +465,25 @@ export function HostStateText({ host }: { host: OtherHost }) {
       {connection.state === 'stopped' && (
         <Glyph icon={Alert02Icon} size={14} className="shrink-0" />
       )}
-      <span className="truncate">{connectionText(t, host, now)}</span>
+      <span className="truncate">{label}</span>
     </span>
   )
 }
 
-/** In place of a host's projects while it lists no session, or why this computer lists none. */
+/** In place of a host's projects while it lists no session, unless its lists are not read or this computer has trouble. */
 export function HostEmpty({ hostId = null }: { hostId?: string | null }) {
   const { t } = useTranslation('sidebar')
   const trouble = useLocalTrouble()
+  const unread = useListReads((s) => s.failed[hostId ?? '']?.includes('lists') === true)
+  const home = useHomeHost()
+  const other = useOtherHost(hostId)
+  // A browser keeps no lists, so what a host it does not reach has is not known.
+  const away = isWeb && (hostId === null ? home : other)?.connection.state !== 'online'
   if (hostId === null && trouble) {
     return <span className="ui-as-side__empty">{trouble.reason}</span>
   }
-  return <span className="ui-as-side__empty">{t('hosts.empty')}</span>
+  if (unread) return null
+  return <span className="ui-as-side__empty">{t(away ? 'hosts.away' : 'hosts.empty')}</span>
 }
 
 interface LocalTrouble {

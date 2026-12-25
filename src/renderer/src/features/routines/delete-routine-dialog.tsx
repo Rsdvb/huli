@@ -1,6 +1,6 @@
 // The one confirmation a routine's deletion asks, naming the sessions that go with it.
 
-import { useState } from 'react'
+import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { binKey } from '@shared/recycle-bin'
 import type { RoutineView } from '@shared/routines'
@@ -14,9 +14,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { toast } from '@renderer/components/ui/toast'
 import { binnedToast, movedTitle } from '@renderer/features/recycle-bin/undo'
 import { useHostHasBin } from '@renderer/features/recycle-bin/support'
 import { errorMessage, routineHost } from '@renderer/lib/host'
+import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import { useRoutinesStore } from '@renderer/stores/routines'
 
 export function DeleteRoutineDialog({
@@ -32,35 +34,32 @@ export function DeleteRoutineDialog({
 }) {
   const { t } = useTranslation('routines')
   const binOn = useHostHasBin(routineHost(routine.id))
-  const [deleting, setDeleting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const synced = useConfigSyncStore(
+    ({ state }) => !!state?.enabled && state.keyInitialized && state.optionalDomains.routines,
+  )
+  const deletingRef = useRef(false)
 
   const remove = async () => {
-    setDeleting(true)
-    setError(null)
+    if (deletingRef.current) return
+    deletingRef.current = true
+    onOpenChange(false)
     try {
       const hostId = routineHost(routine.id)
       await useRoutinesStore.getState().remove(routine.id)
-      onOpenChange(false)
       onDeleted?.()
       // Huli: it waits in the recycle bin with its runs; Undo puts it back.
       binnedToast(movedTitle(routine.name), [binKey('routine', routine.id)], hostId)
     } catch (failure) {
-      setError(errorMessage(failure))
+      toast(t('routine.deleteFailed', { error: errorMessage(failure) }), undefined, {
+        tone: 'warning',
+      })
     } finally {
-      setDeleting(false)
+      deletingRef.current = false
     }
   }
 
   return (
-    <AlertDialog
-      open={open}
-      onOpenChange={(next) => {
-        if (deleting) return
-        if (!next) setError(null)
-        onOpenChange(next)
-      }}
-    >
+    <AlertDialog protected surface="confirm" open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('routine.deleteTitle', { name: routine.name })}</AlertDialogTitle>
@@ -72,20 +71,12 @@ export function DeleteRoutineDialog({
               : routine.sessions > 0
                 ? t('routine.deleteWithSessionsForGood', { count: routine.sessions })
                 : t('routine.deleteNoSessionsForGood')}
+            {synced && <span className="mt-1 block">{t('routine.deleteSynced')}</span>}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        {error && (
-          <p role="alert" className="text-xs text-danger">
-            {t('routine.deleteFailed', { error })}
-          </p>
-        )}
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={deleting}>{t('routine.cancel')}</AlertDialogCancel>
-          <AlertDialogAction
-            variant="destructive"
-            disabled={deleting}
-            onClick={() => void remove()}
-          >
+          <AlertDialogCancel>{t('routine.cancel')}</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" onClick={() => void remove()}>
             {t('routine.deleteConfirm')}
           </AlertDialogAction>
         </AlertDialogFooter>

@@ -128,7 +128,9 @@ export function ParkedGroup({
                 className="ui-as-side__item kettu-side-more"
               >
                 <span className="ui-as-side__text">
-                  {allShown ? t('list.showLess') : t('list.showMore', { count: limited.hidden })}
+                  {allShown
+                    ? t('rowMenu.showLess')
+                    : t('rowMenu.showMore', { count: limited.hidden })}
                 </span>
               </button>
             </li>

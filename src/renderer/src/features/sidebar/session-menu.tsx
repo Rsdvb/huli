@@ -1,7 +1,9 @@
-import { type CSSProperties, Fragment, useEffect, useRef, useState } from 'react'
+import { ReminderMenu } from '@renderer/features/reminders/reminder-menu'
+import { useRemindable } from '@renderer/features/reminders/use-remindable'
+import { type CSSProperties, Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
 import {
-  AlertCircleIcon,
-  Archive01Icon,
+  Add01Icon,
+  Archive03Icon,
   ArrowMoveDownRightIcon,
   ArrowMoveUpLeftIcon,
   Clock01Icon,
@@ -20,6 +22,7 @@ import {
   GitBranchIcon,
   Layout2ColumnIcon,
   LinkSquare02Icon,
+  MessageAdd01Icon,
   Notification03Icon,
   NotificationOff03Icon,
   PencilEdit02Icon,
@@ -33,14 +36,14 @@ import {
   SlidersHorizontalIcon,
   SparklesIcon,
   StopCircleIcon,
-  ViewIcon,
   ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
-import { isActiveBotRequest } from '@shared/bots'
+import { botWorkVisibility, isActiveBotRequest, resolveShownBotChatSession } from '@shared/bots'
+import { canStartNewSessionInWorktree } from '@shared/existing-worktree'
 import { sessionPinScope } from '@shared/session-pin'
 import type { SessionView } from '@shared/thread'
 import {
@@ -52,12 +55,14 @@ import {
   markSessionsRead,
   markSessionUnread,
   muteSession,
+  openNewSessionInWorktree,
   pinSession,
   regenerateSessionTitle,
   renameSession,
   retrySession,
   treeIds,
 } from '@renderer/app/actions'
+import { emitAppEvent } from '@renderer/app/events'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ForkIcon } from '@renderer/components/fork-icon'
 import {
@@ -70,6 +75,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { Button } from '@renderer/components/ui/button'
 import { RingSpinner, Spinner } from '@renderer/components/ui/spinner'
 import {
@@ -84,22 +90,33 @@ import {
   DropdownMenuSubTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
+import { mapWslPathToWindows } from '@shared/wsl-path'
 import { OpenInEditorMenu } from '@renderer/features/files/open-in-editor-menu'
 import { isLocalProject } from '@renderer/features/files/operations'
+import { useLocalWslDistroForPath } from '@renderer/features/files/wsl-local'
 import { PrIcon } from '@renderer/features/git/pr-icon'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { modelName } from '@renderer/features/session/conversation-markdown'
+import {
+  evaluateSessionsForComposer,
+  findFrontComposer,
+} from '@renderer/features/session/composer/composer-targets'
+import { exportedConversation } from '@renderer/features/session/export-conversation'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
+import { ExportFormats, MenuSlot } from '@renderer/features/slots/menu-slot'
 import { ProjectScriptsMenu } from '@renderer/features/session/project-scripts-menu'
 import type { SessionWorkspaceModel } from '@renderer/features/session/session-header-hooks'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
+import { copyWithToast } from '@renderer/lib/clipboard'
 import { basename, tokens } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { currentLocale } from '@renderer/lib/i18n'
 import { fileManagerName, formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
+import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { shortcutKeysOf } from '@renderer/lib/shortcut-keys'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -111,10 +128,11 @@ import {
 } from '@renderer/stores/agents'
 import { useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { pullRequestOf, useGitStore } from '@renderer/stores/git'
-import { useTerminalAllowed } from '@renderer/stores/hosts'
+import { useHostSupportsExistingWorktree, useTerminalAllowed } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { clearSelection } from '@renderer/stores/session-selection'
 import {
+  isMarkedUnread,
   hostOfSession,
   listedSubSessions,
   sessionTitle,
@@ -135,9 +153,12 @@ import {
   openInSplit,
   openNewSubSession,
   openSession,
+  shownBotId,
+  shownLayoutSessions,
   toggleTerminal,
   useViewStore,
 } from '@renderer/stores/view'
+import { askRestart, cancelRestart, continueInNewSession, useRestartOption } from './restart-model'
 import {
   ACCELERATORS,
   canArchiveSession,
@@ -149,8 +170,11 @@ import {
   PIN_SECONDARY,
   QUICK_DELETE,
   rootSessionIds,
+  rowCopyItems,
+  rowWorktreeItems,
   runSessionMenuAccelerator,
   sessionMenuGroups,
+  sessionPinItems,
   settle,
   SPLIT_ACCELERATORS,
   ARCHIVE_ALONE,
@@ -176,7 +200,9 @@ import { RunningWorkList } from './running-work-list'
 import { dissolveRows } from './row-dust'
 import { markReturning } from './row-exit'
 import { sessionPullRequests } from './session-prs'
+import { MenuWhat } from './sidebar-menu-parts'
 import { SubagentsMenu } from './subagents-menu'
+import { UnreadMenuItem } from './unread-menu-item'
 import { listedSubagents } from './subagents'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { copyResumeCommand, resumeInTerminal } from '@renderer/features/agents/agent-terminal'
@@ -204,7 +230,7 @@ function shortcutLabel(shortcut: string): string {
   return formatShortcut(shortcut)
 }
 
-/** Whether a session in a pane in view shows the given session, which keeps it read. */
+/** Whether a session in a pane in view shows the given session. */
 function useInFront(sessionId: string): boolean {
   return useViewStore(
     (s) =>
@@ -218,6 +244,16 @@ function useInFront(sessionId: string): boolean {
   )
 }
 
+/** The sessions the host counts as in view: those of the panes, and the chat a Bot's page shows. */
+function useShownSessions(): readonly string[] {
+  const panes = useViewStore(useShallow(shownLayoutSessions))
+  const botId = useViewStore(shownBotId)
+  const chat = useBotsStore((s) =>
+    botId === null ? null : resolveShownBotChatSession(s.byId[botId], s.chatShown),
+  )
+  return chat === null ? panes : [...panes, chat]
+}
+
 /** How many unselected sub-sessions in the list these sessions have, which archiving alone leaves there. */
 function useListedSubSessions(ids: readonly string[]): number {
   return useSessionsStore((s) => {
@@ -227,14 +263,6 @@ function useListedSubSessions(ids: readonly string[]): number {
       0,
     )
   })
-}
-
-/** Copies the text and says so in a toast. */
-function copyWithToast(text: string, done: string): void {
-  void navigator.clipboard.writeText(text).then(
-    () => toast(done),
-    (error: unknown) => toast(errorMessage(error)),
-  )
 }
 
 /**
@@ -250,9 +278,18 @@ export function SessionMenuItems({
   onDelete,
   subagents,
   scripts,
+  what = false,
+  onClose,
 }: {
   summary: SessionSummary
   place?: SessionMenuPlace
+  /** Starts the menu with the session's title and computer, as a sidebar row's menu does. */
+  what?: boolean
+  /**
+   * Closes the menu. Given, the pin keys run from the top level too, though their items sit in the
+   * Pin submenu.
+   */
+  onClose?: () => void
   /** The project's scripts, which the More menu runs and opens the workspace popover to manage. */
   scripts?: { model: SessionWorkspaceModel; onManage: () => void }
   /** Left out where nothing renames the session, which leaves Rename out of the menu. */
@@ -263,7 +300,7 @@ export function SessionMenuItems({
   /** The row's sub-agents, which the menu lists as its badge does; left out where it has none. */
   subagents?: readonly SessionSummary[]
 }) {
-  const { t } = useTranslation(['sidebar', 'common', 'session', 'shell', 'bots'])
+  const { t } = useTranslation(['sidebar', 'common', 'session', 'shell', 'bots', 'composer'])
   const pane = usePane()
   const canLeave = place === 'more' && !!pane && !pane.split && pane.view.kind === 'session'
   // The agents of the session's host that can run one now; More options opens New session with
@@ -280,10 +317,22 @@ export function SessionMenuItems({
   // Huli: every agent forks, one that cannot do it itself from Kettu's copy of the thread.
   const canFork = useAgentsStore((s) => !!agentsOn(s, hostId).byId[summary.agentId])
   const inFront = useInFront(summary.id)
+  const restart = useRestartOption(summary)
+  const frontComposer = place === 'row' ? findFrontComposer() : null
+  const isCurrentForReference =
+    frontComposer?.sessionId === summary.id || (frontComposer === null && inFront)
+  const referenceEval =
+    place === 'row' && !isCurrentForReference
+      ? evaluateSessionsForComposer([summary], frontComposer, (key, options) =>
+          String(t(key as never, options as never)),
+        )
+      : null
   // A session a pane shows already, in view or folded, has no Open in split view.
   const inSplit = useViewStore((s) => !!paneWithSession(s.layout, summary.id))
   const terminal = useTerminalAllowed(summary.projectPath)
-  const unread = summary.attention === 'unread'
+  const hostSupportsExistingWorktree = useHostSupportsExistingWorktree(hostId)
+  const unread = isMarkedUnread(summary)
+  const shownSessions = useShownSessions()
   const running = isRunning(summary)
   const botWorkActive = useBotsStore((s) =>
     summary.origin === 'bot_work'
@@ -291,6 +340,10 @@ export function SessionMenuItems({
       : false,
   )
   const botWorkVisibility = useBotWorkVisibility(summary)
+  const remind = useRemindable(
+    summary,
+    summary.origin === 'bot_work' && botWorkVisibility !== 'project',
+  )
   const canToggleBotWorkVisibility = useProjectsStore((s) =>
     Boolean(
       summary.origin === 'bot_work' &&
@@ -301,8 +354,15 @@ export function SessionMenuItems({
   const archiveDisabled =
     summary.origin === 'bot_work' &&
     !canArchiveSession(botWorkActive ? { ...summary, activeBotRequest: true } : summary)
-  // Only this computer's folders open in its file manager and its editors.
-  const local = isLocalProject(summary.projectPath)
+  // Only this computer's (and same-machine WSL 2 on Windows) folders open in its file manager and editors.
+  const sessionDir = sessionFolder(summary)
+  const wslDistro = useLocalWslDistroForPath(sessionDir)
+  const localSessionDir = isLocalProject(sessionDir)
+    ? sessionDir
+    : wslDistro
+      ? mapWslPathToWindows(hostPath(sessionDir), wslDistro)
+      : null
+  const local = localSessionDir !== null
   // Huli: its host writes the command, for any agent whose own CLI resumes its sessions.
   const resume = useAgentsStore((s) => {
     const agent = agentsOn(s, hostId).byId[summary.agentId]
@@ -332,15 +392,25 @@ export function SessionMenuItems({
   }, [terminal, summary.projectPath])
 
   const pinScope = sessionPinScope(summary)
+  const pinItems = sessionPinItems(summary)
+  const acceleratorOf = (name: SessionMenuItem) =>
+    name === 'pinProject' && pinScope === 'global' ? PIN_SECONDARY : ACCELERATORS[name]
+  const pin = (name: SessionMenuItem) => {
+    const run =
+      name === 'pinProject'
+        ? pinSession(id, true, 'project')
+        : name === 'pinGlobal'
+          ? pinSession(id, true, 'global')
+          : name === 'unpin'
+            ? pinSession(id, false)
+            : pinSession(id, !summary.pinnedAt)
+    void run.catch((error: unknown) => toast(errorMessage(error)))
+  }
 
-  const item = (name: SessionMenuItem) => {
+  const item = (name: SessionMenuItem): ReactNode => {
     // Huli: the terminal's item carries the terminal's keys as the user bound them.
     const accelerator =
-      name === 'openTerminal'
-        ? shortcutKeysOf('toggleTerminal')
-        : name === 'pinProject' && pinScope === 'global'
-          ? PIN_SECONDARY
-          : ACCELERATORS[name]
+      name === 'openTerminal' ? shortcutKeysOf('toggleTerminal') : acceleratorOf(name)
     const shortcut = accelerator && (
       <DropdownMenuShortcut>{shortcutLabel(accelerator)}</DropdownMenuShortcut>
     )
@@ -357,7 +427,9 @@ export function SessionMenuItems({
                 event?.preventBaseUIHandler?.()
                 return
               }
-              void host('sessions.cancel', { sessionId: id })
+              void host('sessions.cancel', { sessionId: id }).catch((error: unknown) =>
+                toast(errorMessage(error)),
+              )
             }}
           >
             <Glyph icon={StopCircleIcon} size={15} />
@@ -372,6 +444,50 @@ export function SessionMenuItems({
             {t('row.retry')}
             {shortcut}
           </DropdownMenuItem>
+        )
+      case 'restart':
+        if (!restart) return null
+        return (
+          <Fragment key={name}>
+            <DropdownMenuItem
+              {...props}
+              data-reason={restart.state === 'refused' ? '' : undefined}
+              disabled={restart.state === 'refused' || restart.state === 'running'}
+              title={restart.state === 'refused' ? restart.reason : undefined}
+              className={cn(restart.state === 'refused' && 'h-auto items-start py-1.5')}
+              onClick={() =>
+                restart.state === 'waiting' ? cancelRestart(id) : void askRestart(summary)
+              }
+            >
+              <Glyph
+                icon={RefreshIcon}
+                size={15}
+                className={cn('shrink-0 text-icon', restart.state === 'refused' && 'mt-0.5')}
+              />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate">
+                  {t(
+                    restart.state === 'waiting'
+                      ? 'restart.cancelLong'
+                      : restart.state === 'running'
+                        ? 'restart.running'
+                        : 'restart.menu',
+                  )}
+                </span>
+                {restart.state === 'refused' && (
+                  <span className="mt-0.5 text-caption leading-snug text-tertiary">
+                    {restart.reason}
+                  </span>
+                )}
+              </span>
+            </DropdownMenuItem>
+            {restart.state === 'refused' && restart.by === 'agent' && (
+              <DropdownMenuItem onClick={() => continueInNewSession(summary)}>
+                <MenuGlyph icon={MessageAdd01Icon} />
+                {t('restart.continueInNew')}
+              </DropdownMenuItem>
+            )}
+          </Fragment>
         )
       case 'open':
         return (
@@ -389,15 +505,7 @@ export function SessionMenuItems({
         )
       case 'pin':
         return (
-          <DropdownMenuItem
-            key={name}
-            {...props}
-            onClick={() =>
-              void pinSession(id, !summary.pinnedAt).catch((error: unknown) =>
-                toast(errorMessage(error)),
-              )
-            }
-          >
+          <DropdownMenuItem key={name} {...props} onClick={() => pin(name)}>
             {summary.pinnedAt ? <MenuGlyph icon={PinOffIcon} /> : <MenuGlyph icon={PinIcon} />}
             {summary.pinnedAt ? t('row.unpin') : t('row.pin')}
             {shortcut}
@@ -405,15 +513,7 @@ export function SessionMenuItems({
         )
       case 'pinProject':
         return (
-          <DropdownMenuItem
-            key={name}
-            {...props}
-            onClick={() =>
-              void pinSession(id, true, 'project').catch((error: unknown) =>
-                toast(errorMessage(error)),
-              )
-            }
-          >
+          <DropdownMenuItem key={name} {...props} onClick={() => pin(name)}>
             <MenuGlyph icon={FolderPinIcon} />
             {t('row.pinProject')}
             {shortcut}
@@ -421,15 +521,7 @@ export function SessionMenuItems({
         )
       case 'pinGlobal':
         return (
-          <DropdownMenuItem
-            key={name}
-            {...props}
-            onClick={() =>
-              void pinSession(id, true, 'global').catch((error: unknown) =>
-                toast(errorMessage(error)),
-              )
-            }
-          >
+          <DropdownMenuItem key={name} {...props} onClick={() => pin(name)}>
             <MenuGlyph icon={PinIcon} />
             {t('row.pinGlobal')}
             {shortcut}
@@ -437,13 +529,7 @@ export function SessionMenuItems({
         )
       case 'unpin':
         return (
-          <DropdownMenuItem
-            key={name}
-            {...props}
-            onClick={() =>
-              void pinSession(id, false).catch((error: unknown) => toast(errorMessage(error)))
-            }
-          >
+          <DropdownMenuItem key={name} {...props} onClick={() => pin(name)}>
             <MenuGlyph icon={PinOffIcon} />
             {t('row.unpin')}
             {shortcut}
@@ -460,26 +546,25 @@ export function SessionMenuItems({
             ? t('row.markChildrenRead', { count: unreadChildIds.length })
             : t('row.markUnread')
         return (
-          <DropdownMenuItem
+          <UnreadMenuItem
             key={name}
-            {...props}
-            disabled={!markReadAction && inFront}
-            onClick={() => {
-              if (unread && hasUnreadChildren) {
-                void markSessionsRead([id, ...unreadChildIds])
-              } else if (unread) {
-                void markSessionUnread(id, false)
-              } else if (hasUnreadChildren) {
-                void markSessionsRead(unreadChildIds)
-              } else {
-                void markSessionUnread(id, true)
-              }
+            targets={[{ hostId, shown: !markReadAction && shownSessions.includes(id) }]}
+            unread={!markReadAction}
+            label={label}
+            accelerator={accelerator}
+            shortcut={shortcut}
+            onMark={() => {
+              const run =
+                unread && hasUnreadChildren
+                  ? markSessionsRead([id, ...unreadChildIds])
+                  : unread
+                    ? markSessionUnread(id, false)
+                    : hasUnreadChildren
+                      ? markSessionsRead(unreadChildIds)
+                      : markSessionUnread(id, true)
+              void run.catch((error: unknown) => toast(errorMessage(error)))
             }}
-          >
-            <MenuGlyph icon={ViewIcon} />
-            {label}
-            {shortcut}
-          </DropdownMenuItem>
+          />
         )
       }
       case 'mute':
@@ -609,6 +694,23 @@ export function SessionMenuItems({
             {t('session:handoff.menu')}
           </DropdownMenuItem>
         )
+      case 'newInWorktree':
+        return (
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            onClick={() => {
+              if (!summary.worktree) return
+              openNewSessionInWorktree(summary.projectPath, {
+                path: summary.worktree.path,
+                branch: summary.worktree.branch,
+              })
+            }}
+          >
+            <MenuGlyph icon={Add01Icon} />
+            {t('worktree.newSession')}
+          </DropdownMenuItem>
+        )
       case 'removeWorktree':
         return (
           <DropdownMenuItem key={name} {...props} onClick={() => void askRemoveWorktree(summary)}>
@@ -657,10 +759,123 @@ export function SessionMenuItems({
             </DropdownMenuSubContent>
           </DropdownMenuSub>
         )
+      case 'pinMenu':
+        return (
+          <Fragment key={name}>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <MenuGlyph icon={PinIcon} />
+                {t('row.pin')}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent
+                onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
+              >
+                {pinItems.map(item)}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            {/* The pin keys work from the top level as well, through these inert stand-ins. */}
+            {onClose &&
+              pinItems.map((pinItem) => (
+                <span
+                  key={pinItem}
+                  hidden
+                  data-accelerator={acceleratorOf(pinItem)}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    pin(pinItem)
+                    onClose()
+                  }}
+                />
+              ))}
+          </Fragment>
+        )
+      case 'worktreeMenu':
+        return (
+          <DropdownMenuSub key={name}>
+            <DropdownMenuSubTrigger>
+              <MenuGlyph icon={GitBranchIcon} />
+              {t('worktree.worktreeMeta')}
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>{worktreeItems.map(item)}</DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )
+      case 'remindMenu':
+        return <ReminderMenu key={name} summary={summary} />
+      case 'copyMenu':
+        return (
+          <DropdownMenuSub key={name}>
+            <DropdownMenuSubTrigger>
+              <MenuGlyph icon={Copy01Icon} />
+              {t('rowMenu.copy')}
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}>
+              {copyItems.map((copyItem) =>
+                copyItem === 'copyResume' ? (
+                  resume && (
+                    <DropdownMenuItem
+                      key={copyItem}
+                      onClick={() => void copyResumeCommand(summary, t('row.copiedResume'))}
+                    >
+                      <MenuGlyph icon={ComputerTerminal01Icon} />
+                      {t('rowMenu.copyResume')}
+                    </DropdownMenuItem>
+                  )
+                ) : copyItem === 'copySessionId' ? (
+                  <DropdownMenuItem
+                    key={copyItem}
+                    onClick={() =>
+                      copyWithToast(summary.acpSessionId ?? summary.id, t('row.copiedSessionId'))
+                    }
+                  >
+                    <MenuGlyph icon={Copy01Icon} />
+                    {t('rowMenu.copySessionId')}
+                  </DropdownMenuItem>
+                ) : (
+                  item(copyItem)
+                ),
+              )}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )
       case 'subagents':
         return (
           <SubagentsMenu key={name} parent={summary} listed={listed} showFinished={showFinished} />
         )
+      case 'referenceInConversation': {
+        const disabled = !referenceEval || !referenceEval.ok
+        const reason = referenceEval && !referenceEval.ok ? referenceEval.message : null
+        return (
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            data-reason={reason ? '' : undefined}
+            disabled={disabled}
+            title={reason ?? undefined}
+            className={cn(reason && 'h-auto items-start py-1.5')}
+            onClick={() => {
+              if (!frontComposer || !referenceEval?.ok) return
+              emitAppEvent({
+                kind: 'session-into-composer',
+                draft: frontComposer.draft,
+                paneId: frontComposer.paneId,
+                sessions: referenceEval.refs,
+              })
+            }}
+          >
+            <Glyph
+              icon={MessageAdd01Icon}
+              size={15}
+              className={cn('shrink-0 text-icon', reason && 'mt-0.5')}
+            />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate">{t('shell:surfaces.reference')}</span>
+              {reason && (
+                <span className="mt-0.5 text-caption leading-snug text-tertiary">{reason}</span>
+              )}
+            </span>
+          </DropdownMenuItem>
+        )
+      }
       case 'openInSplit':
         return <OpenInSplit summary={summary} key={name} />
       case 'pullRequest': {
@@ -702,13 +917,15 @@ export function SessionMenuItems({
         )
       }
       case 'openInEditor':
-        return <OpenInEditorMenu key={name} path={sessionFolder(summary)} />
+        return localSessionDir ? <OpenInEditorMenu key={name} path={localSessionDir} /> : null
       case 'showInFolder':
         return (
           <DropdownMenuItem
             key={name}
             {...props}
-            onClick={() => void window.kettu.shell.showItem(sessionFolder(summary))}
+            onClick={() => {
+              if (localSessionDir) void window.kettu.shell.showItem(localSessionDir)
+            }}
           >
             <MenuGlyph icon={FolderOpenIcon} />
             {t('row.showIn', { name: fileManagerName() })}
@@ -811,6 +1028,7 @@ export function SessionMenuItems({
               <DropdownMenuItem onClick={() => exportAs(summary, 'md')}>
                 {t('session:export.asMarkdown')}
               </DropdownMenuItem>
+              <ExportFormats hostId={hostId} exported={() => exportedConversation(summary)} />
               <DropdownMenuSeparator />
               <DropdownMenuItem onClick={() => askExport(summary)}>
                 {t('session:export.more')}
@@ -841,7 +1059,7 @@ export function SessionMenuItems({
               const parent = summary.parentId
                 ? useSessionsStore.getState().byId[summary.parentId]
                 : undefined
-              if (parent) openSession(parent.id, parent.projectPath)
+              if (parent) openSessionHome(parent)
             }}
           >
             <MenuGlyph icon={ArrowMoveDownRightIcon} />
@@ -882,7 +1100,7 @@ export function SessionMenuItems({
               disabled
               title={t('row.archiveBotWorkRunningTooltip')}
             >
-              <MenuGlyph icon={Archive01Icon} />
+              <MenuGlyph icon={Archive03Icon} />
               {t('row.archive')}
               <span className="ml-auto pl-3 text-xs text-tertiary">
                 {t('row.archiveBotWorkRunningHint')}
@@ -894,7 +1112,7 @@ export function SessionMenuItems({
         const archiveIcon = archivePending ? (
           <RingSpinner aria-hidden className="size-3.5" />
         ) : (
-          <MenuGlyph icon={Archive01Icon} />
+          <MenuGlyph icon={Archive03Icon} />
         )
         if (subSessions === 0) {
           return (
@@ -996,6 +1214,7 @@ export function SessionMenuItems({
   const context = {
     canFork,
     shown: inSplit,
+    current: isCurrentForReference,
     place,
     local,
     terminal,
@@ -1004,6 +1223,7 @@ export function SessionMenuItems({
     terminalResume: terminal && !running,
     rename: onRename !== undefined,
     worktree: hasLiveWorktree(summary),
+    newInWorktree: canStartNewSessionInWorktree(summary, hostSupportsExistingWorktree),
     removeWorktree: canRemoveWorktree(summary),
     exportable: canExport(),
     movable: canMove() && !summary.scratch && summary.origin !== 'subagent',
@@ -1014,16 +1234,50 @@ export function SessionMenuItems({
     botWorkActive,
     botWorkVisibility,
     canToggleBotWorkVisibility,
+    restart: restart !== null,
     scripts: place === 'more' && scripts !== undefined,
+    remind,
   }
-  return sessionMenuGroups(summary, context).map((group, index) => (
-    <DropdownMenuGroup key={group[0]}>
-      {index > 0 && <DropdownMenuSeparator />}
-      {group.map(item)}
-      {group.includes('pin') && <MoveToFolderMenu ids={[id]} />}
-      {group.includes('pin') && place === 'row' && <RowOrderItems sessionId={id} />}
-    </DropdownMenuGroup>
-  ))
+  const worktreeItems = rowWorktreeItems({
+    topLevel: summary.parentId === null && summary.origin !== 'task',
+    canFork,
+    worktree: context.worktree,
+    newInWorktree: context.newInWorktree,
+    removeWorktree: context.removeWorktree,
+  })
+  const copyItems = rowCopyItems({ resume: context.resume, exportable: context.exportable })
+  const groups = sessionMenuGroups(summary, context)
+  return (
+    <>
+      {what && <MenuWhat name={sessionTitle(summary)} hostId={hostId} />}
+      {groups.map((group, index) => {
+        const hasPinGroup = group.some(
+          (entry) =>
+            entry === 'pin' ||
+            entry === 'pinMenu' ||
+            entry === 'pinProject' ||
+            entry === 'pinGlobal' ||
+            entry === 'unpin',
+        )
+        return (
+          <DropdownMenuGroup key={group[0]}>
+            {index === groups.length - 1 && (
+              <MenuSlot
+                place="session"
+                hostId={hostId}
+                sessionId={id}
+                subject={() => ({ kind: 'session', id })}
+              />
+            )}
+            {index > 0 && <DropdownMenuSeparator />}
+            {group.map(item)}
+            {hasPinGroup && <MoveToFolderMenu ids={[id]} />}
+            {hasPinGroup && place === 'row' && <RowOrderItems sessionId={id} />}
+          </DropdownMenuGroup>
+        )
+      })}
+    </>
+  )
 }
 
 /**
@@ -1081,24 +1335,15 @@ export function MultiSessionMenuItems({
   ids: readonly string[]
   onDelete: () => void
 }) {
-  const { t } = useTranslation('sidebar')
+  const { t } = useTranslation(['sidebar', 'composer'])
   const summaries = useSessionsStore(
     useShallow((s) => ids.map((id) => s.byId[id]).filter((x): x is SessionSummary => !!x)),
   )
-  const front = useViewStore(
-    useShallow((s) =>
-      summaries.map(
-        (summary) =>
-          !s.settings.open &&
-          allPanes(s.layout).some(
-            (pane) =>
-              s.visiblePanes.includes(pane.id) &&
-              pane.view.kind === 'session' &&
-              pane.view.sessionId === summary.id,
-          ),
-      ),
-    ),
+  const frontComposer = findFrontComposer()
+  const referenceEval = evaluateSessionsForComposer(summaries, frontComposer, (key, options) =>
+    String(t(key as never, options as never)),
   )
+  const shownSessions = useShownSessions()
   const openedAtRef = useRef<number | null>(null)
   useEffect(() => {
     openedAtRef.current = performance.now()
@@ -1120,13 +1365,22 @@ export function MultiSessionMenuItems({
       ),
     ),
   )
+  const projectBotWork = useBotsStore(
+    useShallow((s) =>
+      summaries.map(
+        (summary) =>
+          summary.origin === 'bot_work' &&
+          botWorkVisibility(summary, s.byId[summary.bot?.botId ?? '']) === 'project',
+      ),
+    ),
+  )
   const listed = summaries.map((s) => s.id)
   const subSessions = useListedSubSessions(listed)
   const archiveChecking = useAnyArchiveChecking(listed)
   const archivePending = useAnyArchivePending(listed)
   const groups = multiSessionMenuGroups(
     summaries,
-    (index) => front[index] ?? false,
+    (index) => projectBotWork[index] ?? false,
     (index) => activeBotWork[index] ?? false,
   )
   const shortcut = (accelerator: string | undefined) =>
@@ -1146,6 +1400,44 @@ export function MultiSessionMenuItems({
             const accelerator = MULTI_ACCELERATORS[name]
             const props = { 'data-accelerator': accelerator }
             switch (name) {
+              case 'referenceInConversation': {
+                const disabled = !referenceEval.ok
+                const reason = !referenceEval.ok ? referenceEval.message : null
+                return (
+                  <DropdownMenuItem
+                    key={name}
+                    {...props}
+                    data-reason={reason ? '' : undefined}
+                    disabled={disabled}
+                    title={reason ?? undefined}
+                    className={cn(reason && 'h-auto items-start py-1.5')}
+                    onClick={() => {
+                      if (!frontComposer || !referenceEval.ok) return
+                      clearSelection()
+                      emitAppEvent({
+                        kind: 'session-into-composer',
+                        draft: frontComposer.draft,
+                        paneId: frontComposer.paneId,
+                        sessions: referenceEval.refs,
+                      })
+                    }}
+                  >
+                    <Glyph
+                      icon={MessageAdd01Icon}
+                      size={15}
+                      className={cn('shrink-0 text-icon', reason && 'mt-0.5')}
+                    />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate">{t('row.referenceCount', { count })}</span>
+                      {reason && (
+                        <span className="mt-0.5 text-caption leading-snug text-tertiary">
+                          {reason}
+                        </span>
+                      )}
+                    </span>
+                  </DropdownMenuItem>
+                )
+              }
               case 'stop':
                 return (
                   <DropdownMenuItem
@@ -1170,14 +1462,17 @@ export function MultiSessionMenuItems({
               case 'read':
               case 'unread':
                 return (
-                  <DropdownMenuItem
+                  <UnreadMenuItem
                     key={name}
-                    {...props}
-                    onClick={each((s) => markSessionUnread(s.id, name === 'unread'))}
-                  >
-                    <MenuGlyph icon={ViewIcon} />
-                    {name === 'read' ? t('row.markRead') : t('row.markUnread')}
-                  </DropdownMenuItem>
+                    targets={listed.map((id) => ({
+                      hostId: sessionHost(id),
+                      shown: shownSessions.includes(id),
+                    }))}
+                    unread={name === 'unread'}
+                    accelerator={accelerator}
+                    shortcut={shortcut(accelerator)}
+                    onMark={each((s) => markSessionUnread(s.id, name === 'unread'))}
+                  />
                 )
               case 'pin':
               case 'pinProject':
@@ -1227,7 +1522,7 @@ export function MultiSessionMenuItems({
                 const archiveIcon = archivePending ? (
                   <RingSpinner aria-hidden className="size-3.5" />
                 ) : (
-                  <MenuGlyph icon={Archive01Icon} />
+                  <MenuGlyph icon={Archive03Icon} />
                 )
                 if (subSessions === 0) {
                   return (
@@ -1346,18 +1641,27 @@ function OpenInSplitItem({
   const { t } = useTranslation('sidebar')
   const accelerator = SPLIT_ACCELERATORS[side]
   return (
-    <DropdownMenuItem disabled={reason !== null} onClick={onClick} data-accelerator={accelerator}>
-      {side === 'right' ? (
-        <MenuGlyph icon={SidebarRightIcon} />
-      ) : (
-        <MenuGlyph icon={SidebarBottomIcon} />
-      )}
-      {label}
-      {reason ? (
-        <span className="ml-auto pl-3 text-xs text-tertiary">{t(`row.noRoom.${reason}`)}</span>
-      ) : (
-        <DropdownMenuShortcut>{shortcutLabel(accelerator)}</DropdownMenuShortcut>
-      )}
+    <DropdownMenuItem
+      data-accelerator={accelerator}
+      data-reason={reason ? '' : undefined}
+      disabled={reason !== null}
+      className={cn(reason && 'h-auto items-start py-1.5')}
+      onClick={onClick}
+    >
+      <Glyph
+        icon={side === 'right' ? SidebarRightIcon : SidebarBottomIcon}
+        size={15}
+        className={cn('shrink-0 text-icon', reason && 'mt-0.5')}
+      />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate">{label}</span>
+        {reason && (
+          <span className="mt-0.5 text-caption leading-snug text-tertiary">
+            {t(`row.noRoom.${reason}`)}
+          </span>
+        )}
+      </span>
+      {!reason && <DropdownMenuShortcut>{shortcutLabel(accelerator)}</DropdownMenuShortcut>}
     </DropdownMenuItem>
   )
 }
@@ -1370,12 +1674,15 @@ function OpenInSplitItem({
  */
 export function SessionTitleField({
   summary,
+  caretAt,
   onDone,
   className,
   style,
   suggest = false,
 }: {
   summary: SessionSummary
+  /** Where the title was pressed to rename it. */
+  caretAt: CaretPoint | null
   onDone: (restoreFocus: boolean) => void
   className?: string
   style?: CSSProperties
@@ -1386,7 +1693,6 @@ export function SessionTitleField({
   const [error, setError] = useState<string | null>(null)
   const [writing, setWriting] = useState(false)
   const field = useRef<HTMLInputElement>(null)
-
   const regenerate = async (): Promise<void> => {
     if (writing) return
     setWriting(true)
@@ -1405,6 +1711,7 @@ export function SessionTitleField({
       setWriting(false)
     }
   }
+  useRenameCaret(field, caretAt)
   // Enter, Esc and the blur that follows can all land on one edit; only the first counts.
   const settled = useRef(false)
 
@@ -1437,7 +1744,6 @@ export function SessionTitleField({
       spellCheck={false}
       className={cn('min-w-0 outline-none', className)}
       style={style}
-      onFocus={(event) => event.currentTarget.select()}
       onChange={() => setError(null)}
       // Leaving a field that failed to save gives up instead of trying again.
       onBlur={(event) => void finish(error ? null : event.currentTarget.value, false)}
@@ -1690,97 +1996,78 @@ function DeleteSessionDialogInner({
     }
   }
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className="gap-3.5 px-5.5 data-[size=default]:sm:max-w-105">
+    <AlertDialog protected surface="confirm" open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {several
               ? t('row.deleteCountTitle', { count: targets.length })
               : t('row.deleteTitle', { title })}
           </AlertDialogTitle>
+          <AlertDialogDescription>
+            {binOn
+              ? count > 0
+                ? t('row.deleteBodyWithSub', { count })
+                : several
+                  ? t('row.deleteBodyCount')
+                  : t('row.deleteBody')
+              : count > 0
+                ? t('row.deleteBodyWithSubForGood', { count })
+                : several
+                  ? t('row.deleteBodyCountForGood')
+                  : t('row.deleteBodyForGood')}
+            {copies.removed &&
+              ` ${t(binOn ? 'row.deleteRemovesAgentCopy' : 'row.deleteRemovesAgentCopyNow', {
+                agent: names(copies.removed),
+                count: targets.length,
+              })}`}
+            {copies.kept && ` ${t('row.deleteKeepsAppCopy', { agent: names(copies.kept) })}`}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         {stake &&
           [...stake.entries()]
             .filter(([path, { files }]) => files !== 0 || branches.has(path))
             .map(([path, { files, worktree }]) => (
-              <div
-                key={path}
-                className="flex gap-2.5 rounded-[10px] bg-(--shell-chip) px-3 py-2.5 text-control leading-normal text-secondary"
-              >
-                <Glyph
-                  icon={GitBranchIcon}
-                  size={15}
-                  className="mt-0.5 size-3.75 shrink-0 text-icon"
+              <DialogNote key={path} tone="warn">
+                {/* A folder the host could not read says so, as the reason this asks. */}
+                <Trans
+                  t={t}
+                  i18nKey={
+                    files === null
+                      ? 'row.atStakeUnknown'
+                      : branches.has(path)
+                        ? files === 0
+                          ? 'row.inWorktree'
+                          : 'row.atStakeWorktreeBranch'
+                        : worktree
+                          ? 'row.atStakeWorktree'
+                          : 'row.atStakeFolder'
+                  }
+                  count={files ?? undefined}
+                  values={{ name: basename(hostPath(path)), branch: branches.get(path) ?? '' }}
+                  components={{
+                    name: <span className="font-mono text-xs text-primary" />,
+                    files: <b className="font-semibold text-primary" />,
+                  }}
                 />
-                <span>
-                  {/* A folder the host could not read says so, as the reason this asks. */}
-                  <Trans
-                    t={t}
-                    i18nKey={
-                      files === null
-                        ? 'row.atStakeUnknown'
-                        : branches.has(path)
-                          ? files === 0
-                            ? 'row.inWorktree'
-                            : 'row.atStakeWorktreeBranch'
-                          : worktree
-                            ? 'row.atStakeWorktree'
-                            : 'row.atStakeFolder'
-                    }
-                    count={files ?? undefined}
-                    values={{ name: basename(hostPath(path)), branch: branches.get(path) ?? '' }}
-                    components={{
-                      name: <span className="font-mono text-xs text-primary" />,
-                      files: <b className="font-semibold text-primary" />,
-                    }}
-                  />
-                </span>
-              </div>
+              </DialogNote>
             ))}
         {work && work.items.length > 0 && (
-          <div className="text-control leading-normal text-secondary">
-            {t('row.deleteStops')}
-            <RunningWorkList items={work.items} className="mt-1.5" />
+          <div className="flex flex-col gap-1.5 text-control leading-normal text-secondary">
+            <span>{t('row.deleteStops')}</span>
+            <RunningWorkList items={work.items} />
           </div>
         )}
         {work?.unverified && (
-          <div className="flex gap-2.5 rounded-[10px] bg-(--shell-chip) px-3 py-2.5 text-control leading-normal text-secondary">
-            <Glyph
-              icon={AlertCircleIcon}
-              size={15}
-              className="mt-0.5 size-3.75 shrink-0 text-warning"
-            />
-            <span>
-              {work.items.length > 0
-                ? t('row.deleteWorkPartialUnknown')
-                : t('row.deleteWorkUnknown')}
-            </span>
-          </div>
+          <DialogNote tone="warn">
+            {work.items.length > 0 ? t('row.deleteWorkPartialUnknown') : t('row.deleteWorkUnknown')}
+          </DialogNote>
         )}
-        <AlertDialogDescription className="text-small text-tertiary">
-          {binOn
-            ? count > 0
-              ? t('row.deleteBodyWithSub', { count })
-              : several
-                ? t('row.deleteBodyCount')
-                : t('row.deleteBody')
-            : count > 0
-              ? t('row.deleteBodyWithSubForGood', { count })
-              : several
-                ? t('row.deleteBodyCountForGood')
-                : t('row.deleteBodyForGood')}
-          {copies.removed &&
-            ` ${t(binOn ? 'row.deleteRemovesAgentCopy' : 'row.deleteRemovesAgentCopyNow', {
-              agent: names(copies.removed),
-              count: targets.length,
-            })}`}
-          {copies.kept && ` ${t('row.deleteKeepsAppCopy', { agent: names(copies.kept) })}`}
-        </AlertDialogDescription>
-        <AlertDialogFooter className="pt-1">
+        <AlertDialogFooter>
           {canArchive && (
             <Button
               variant="outline"
-              size="dialog"
+              size="md"
               className="sm:mr-auto"
               disabled={archiveChecking}
               onClick={() => {

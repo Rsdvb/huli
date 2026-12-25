@@ -1,3 +1,4 @@
+import { AddWorkspaceButton, HostWorkspacesCard } from './host-workspaces'
 // Huli: the rows of Settings › 远程与电脑 that were Settings › Computers: the computers this one
 // connects to, the account's computers it may add, the relay nodes it uses for them and the SSH
 // daemons' updates; in a browser, the computer that served the page.
@@ -26,13 +27,14 @@ import {
   HostsLoading,
   HostsNote,
   NoComputers,
+  ThisComputerNameChoice,
   OtherAccountHosts,
   SelfRow,
 } from './hosts-section'
 import { openHostPage } from './remote-places'
 import { ClientRelayNodesSummary } from './client-relay-nodes'
 import type { GroupDef, RowDef } from './model'
-import { BrowserNameField, ForgetHost, OtherWebHosts, WebHostRow } from './web-host-section'
+import { BrowserNameField, ForgetHost, AddWebHost, WebHostRow } from './web-host-section'
 
 function group(id: string, label: string, extra?: Omit<GroupDef, 'id' | 'label'>): GroupDef {
   return { id, label, ...extra }
@@ -112,13 +114,9 @@ export function useWebHostRows(): RowDef[] {
           {
             id: 'others',
             setting: 'hosts.others',
-            description: t(
-              isRelayPage ? 'hosts.web.others.descriptionRelay' : 'hosts.web.others.description',
-              { name },
-            ),
             group: group('others', t('hosts.web.others.name')),
             layout: 'custom' as const,
-            render: () => <OtherWebHosts />,
+            render: () => <AddWebHost />,
           },
         ] satisfies RowDef[])
       : []),
@@ -138,6 +136,7 @@ export interface ComputerRows {
 /** The computers part of 远程与电脑, read only while the section shows. */
 export function useComputerRows(): ComputerRows {
   const { t } = useTranslation('settings')
+  const workspaceCount = useSettingsStore((s) => s.settings.hostWorkspaces.length)
   const active = useViewStore((s) => s.settings.open && s.settings.section === 'remote')
   const status = useHostsStore((s) => s.status)
   const relayPreference = useSettingsStore((s) => s.settings.remote.relayPreference)
@@ -177,7 +176,7 @@ export function useComputerRows(): ComputerRows {
       setting: 'hosts.hosts',
       item: {
         name: hostDisplayName(host),
-        description: hostLine(t, host, mainRelayOrigin(status?.relayNodes)),
+        description: hostLine(t, host, mainRelayOrigin(status?.relayNodes), status?.relayNodes),
       },
       group: list,
       layout: 'custom',
@@ -296,6 +295,24 @@ export function useComputerRows(): ComputerRows {
       render: () => <AutoUpdateSshDaemonsSwitch label={t('hosts.sshUpdates.autoUpdate.name')} />,
     })
   }
+  const workspacesGroup = group('workspaces', t('hosts.workspaces.group'), {
+    count: workspaceCount > 0 ? workspaceCount : undefined,
+    actions: <AddWorkspaceButton />,
+    note: <GroupNote>{t('hosts.workspaces.note')}</GroupNote>,
+  })
+  rows.push({
+    id: 'workspaces',
+    setting: 'hosts.workspaces',
+    group: workspacesGroup,
+    layout: 'custom',
+    render: () => <HostWorkspacesCard />,
+  })
+  rows.push({
+    id: 'this-computer-name',
+    setting: 'hosts.this-computer-name',
+    group: group('naming', t('hosts.naming.group')),
+    render: () => <ThisComputerNameChoice label={t('hosts.naming.name')} />,
+  })
   const self: RowDef | null = {
     id: 'this-computer',
     setting: 'hosts.this-computer',

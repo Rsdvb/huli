@@ -24,6 +24,7 @@
 // held back. A turn the device itself started a moment ago, while the app is still open, ends
 // without a notification: the user is looking.
 
+import type { AttentionParts } from '@shared/attention-parts'
 import type { SessionProgress } from '@shared/host-control'
 import type {
   DevicePush,
@@ -57,8 +58,12 @@ export interface Attention {
   limitLevel?: 'warning' | 'reached'
   /** The files a turn that ended changed. */
   changedFiles?: number
+  /** A session's reminder came due: told as a request that waits is, until it is handled. */
+  reminder?: boolean
   title: string
   body: string
+  /** What the title and body are made of. */
+  parts?: AttentionParts
   /** The request that waits, which the waiting list names until it is answered or withdrawn. */
   requestId?: string
   /** The one-time answers a notification may offer, when the request fits in one. */
@@ -194,6 +199,13 @@ export const PROGRESS_SUBJECT = 'progress'
 /** The subject of the notice of a device of the account that asks to be added. */
 export const DEVICE_REQUEST_SUBJECT = 'device-request'
 
+const REMINDER_SUBJECT = 'reminder:'
+
+const reminderSubject = (sessionId: string): string => `${REMINDER_SUBJECT}${sessionId}`
+
+/** Whether a push is about a session's reminder, not a turn of it. */
+export const isReminderSubject = (subject: string): boolean => subject.startsWith(REMINDER_SUBJECT)
+
 /** A notice about devices, which goes out at once to each device that wants it. */
 export interface DeviceNotice {
   subject: string
@@ -283,10 +295,13 @@ const subjectOf = (attention: Attention): string =>
     ? `routines:${attention.agentId}`
     : attention.kind === 'plan-limit'
       ? `limits:${attention.agentId}:${attention.window}`
-      : attention.sessionId!
+      : attention.reminder
+        ? reminderSubject(attention.sessionId!)
+        : attention.sessionId!
 
-function wants(choices: NotificationChoices, kind: AttentionKind): boolean {
-  switch (kind) {
+function wants(choices: NotificationChoices, attention: Attention): boolean {
+  if (attention.reminder) return choices.permission
+  switch (attention.kind) {
     case 'permission':
       return choices.permission
     case 'turn-ended':
@@ -318,6 +333,7 @@ function pushEvent(attention: Attention): PushEvent {
         ...(attention.actions ? { actions: attention.actions } : {}),
         ...(attention.question ? { question: attention.question } : {}),
         ...(attention.actionKind ? { actionKind: attention.actionKind } : {}),
+        ...(attention.parts ? { parts: attention.parts } : {}),
       }
     case 'turn-ended':
       return {
@@ -325,6 +341,7 @@ function pushEvent(attention: Attention): PushEvent {
         sessionId: attention.sessionId!,
         ...(attention.agentId ? { agentId: attention.agentId } : {}),
         ...(attention.changedFiles ? { changedFiles: attention.changedFiles } : {}),
+        ...(attention.parts ? { parts: attention.parts } : {}),
       }
     case 'error':
       return {
@@ -409,9 +426,11 @@ export class Notifier {
     if (ofAgent(attention.kind) ? !attention.agentId : !attention.sessionId) return
     if (attention.kind === 'plan-limit' && !attention.window) return
     // A turn that ended in front of a local window or an actively foregrounded device was seen there.
-    if (attention.kind === 'turn-ended' && this.seenInFront(attention)) return
+    if (attention.kind === 'turn-ended' && !attention.reminder && this.seenInFront(attention)) {
+      return
+    }
     // Huli: one notice per turn of the user's: a sub-session's or sub-agent's end reports to it.
-    if (attention.kind === 'turn-ended' && attention.subtask) return
+    if (attention.kind === 'turn-ended' && !attention.reminder && attention.subtask) return
     const subject = subjectOf(attention)
     const now = this.now()
     this.pruneStaleOpen(now)
@@ -491,17 +510,19 @@ export class Notifier {
 
   /** A session was seen: its turn's notifications no longer apply. */
   seen(sessionId: string): void {
-    const entry = this.open.get(sessionId)
-    if (entry && entry.attention.kind !== 'permission') this.open.delete(sessionId)
-    for (const [key, queued] of this.queued) {
-      if (subjectOf(queued.attention) === sessionId && queued.attention.kind !== 'permission') {
-        clearTimeout(queued.timer)
-        this.queued.delete(key)
+    for (const subject of [sessionId, reminderSubject(sessionId)]) {
+      const entry = this.open.get(subject)
+      if (entry && entry.attention.kind !== 'permission') this.open.delete(subject)
+      for (const [key, queued] of this.queued) {
+        if (subjectOf(queued.attention) === subject && queued.attention.kind !== 'permission') {
+          clearTimeout(queued.timer)
+          this.queued.delete(key)
+        }
       }
-    }
-    for (const [deviceId, told] of this.told) {
-      const what = told.get(sessionId)
-      if (what && what.kind !== 'permission') this.withdraw(deviceId, sessionId, told)
+      for (const [deviceId, told] of this.told) {
+        const what = told.get(subject)
+        if (what && what.kind !== 'permission') this.withdraw(deviceId, subject, told)
+      }
     }
   }
 
@@ -525,7 +546,13 @@ export class Notifier {
     }
     for (const device of this.options.devices()) {
       for (const [subject, { attention, at }] of this.open) {
-        if (attention.kind !== 'permission' && now - at > AWAY_CATCHUP_MAX_AGE_MS) continue
+        if (
+          attention.kind !== 'permission' &&
+          !attention.reminder &&
+          now - at > AWAY_CATCHUP_MAX_AGE_MS
+        ) {
+          continue
+        }
         const what = this.told.get(device.id)?.get(subject)
         if (what?.kind === attention.kind && what.requestId === attention.requestId) continue
         this.consider(device, subject, attention, at)
@@ -552,7 +579,11 @@ export class Notifier {
       return event.requestId === undefined || ids.has(event.requestId)
     }
     if (event.kind === 'turn-ended' || event.kind === 'routine-ended' || event.kind === 'error') {
-      if (job.occurredAt !== undefined && this.now() - job.occurredAt > STALE_TURN_ALERT_MS) {
+      if (
+        !isReminderSubject(job.subject) &&
+        job.occurredAt !== undefined &&
+        this.now() - job.occurredAt > STALE_TURN_ALERT_MS
+      ) {
         return false
       }
       return this.open.has(job.subject)
@@ -725,7 +756,8 @@ export class Notifier {
   /** Forgets turns' ends and failures not seen that are too old to send. */
   private pruneStaleOpen(now: number): void {
     for (const [subject, entry] of this.open) {
-      if (entry.attention.kind !== 'permission' && now - entry.at > STALE_TURN_ALERT_MS) {
+      if (entry.attention.kind === 'permission' || entry.attention.reminder) continue
+      if (now - entry.at > STALE_TURN_ALERT_MS) {
         this.open.delete(subject)
       }
     }
@@ -739,7 +771,7 @@ export class Notifier {
     occurredAt: number,
   ): void {
     const { choices } = device.push
-    if (!reachable(device.push) || !wants(choices, attention.kind) || this.held(choices)) return
+    if (!reachable(device.push) || !wants(choices, attention) || this.held(choices)) return
     if (this.options.notifiesItself?.(device.id)) return
     const { sessionId } = attention
     if (sessionId !== undefined) {
@@ -815,7 +847,7 @@ export class Notifier {
    * rest of the subject's cooldown, or until the device's window has room. Requests never wait.
    */
   private roomIn(deviceId: string, subject: string, kind: AttentionKind): number {
-    if (urgent(kind)) return 0
+    if (urgent(kind) || isReminderSubject(subject)) return 0
     const now = this.now()
     const last = this.told.get(deviceId)?.get(subject)?.at
     const cooldown = last === undefined ? 0 : last + this.pacing.cooldownMs - now
@@ -864,7 +896,10 @@ export class Notifier {
     told.delete(subject)
     const event: PushEvent = subject.startsWith('routines:')
       ? { kind: 'withdraw' }
-      : { kind: 'withdraw', sessionId: subject }
+      : {
+          kind: 'withdraw',
+          sessionId: isReminderSubject(subject) ? subject.slice(REMINDER_SUBJECT.length) : subject,
+        }
     this.options.send({ deviceId, subject, type: 'background', event })
   }
 

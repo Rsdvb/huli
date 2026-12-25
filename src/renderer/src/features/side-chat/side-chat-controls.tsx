@@ -13,6 +13,7 @@ import {
 import { harnessOf } from '@shared/agents'
 import type { AgentId, ConfigOption, SessionProviderView, SideChatRoute } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { ChooseModelsItems } from '@renderer/components/providers/choose-models'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -26,6 +27,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { dialStops, shownLevel } from '@renderer/features/session/composer/levels'
 import {
   modelLists,
@@ -86,6 +88,7 @@ export const SideChatControls = memo(function SideChatControls({
 }: SideChatControlsProps) {
   const { t } = useTranslation('session')
   const { t: tc } = useTranslation('composer')
+  const levelName = useLevelName()
   const allOptions = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
   const providerById = useMemo(
@@ -101,10 +104,13 @@ export const SideChatControls = memo(function SideChatControls({
   const ownCached = allOptions[sessionAgentId]
   const targetCached = effectiveAgent ? allOptions[effectiveAgent] : undefined
 
-  const ownModelOption = useMemo(
-    () => modelOptionOf(sessionConfig) ?? modelOptionOf(ownCached?.config),
-    [sessionConfig, ownCached?.config],
-  )
+  const onProvider = sessionProvider !== null
+  // On a model provider the session's own list names the provider's model in place of the agent's.
+  const ownModelOption = useMemo(() => {
+    const session = modelOptionOf(sessionConfig)
+    const cached = modelOptionOf(ownCached?.config)
+    return onProvider ? (cached ?? session) : (session ?? cached)
+  }, [onProvider, sessionConfig, ownCached?.config])
   const ownModels = useMemo(
     () =>
       buildSideAgentModels({
@@ -311,11 +317,19 @@ export const SideChatControls = memo(function SideChatControls({
   const dial = effortOption
     ? dialStops(effortOption, effectiveEffortOverride ?? inheritedEffortValue)
     : null
-  const inheritedEffortLabel = effortOption ? shownLevel(effortOption, inheritedEffortValue) : null
+  // The first row already is the agent's default when the chat does not follow the session.
+  const effortStops = dial?.stops.filter(
+    (s) => effortFollowsSession || !s.isDefault || s.value === effectiveEffortOverride,
+  )
+  const inheritedLevel = effortOption ? shownLevel(effortOption, inheritedEffortValue) : null
+  const inheritedEffortLabel =
+    inheritedLevel && levelName(inheritedLevel.value, inheritedLevel.name)
   const activeEffortStop = dial?.stops.find((s) => s.value === dial.shown)
   const effortTriggerText =
     effectiveEffortOverride !== null
-      ? (activeEffortStop?.name ?? effectiveEffortOverride)
+      ? activeEffortStop
+        ? levelName(activeEffortStop.value, activeEffortStop.name)
+        : levelName(effectiveEffortOverride)
       : (inheritedEffortLabel ?? t('sideChat.controls.effortAuto'))
   const effortTip =
     effectiveEffortOverride !== null
@@ -393,7 +407,10 @@ export const SideChatControls = memo(function SideChatControls({
   )
 
   const hasModelChoices =
-    (route !== 'none' && (ownOfficialLists.all.length > 0 || ownProviderLists.all.length > 0)) ||
+    (route !== 'none' &&
+      (ownOfficialLists.all.length > 0 ||
+        ownProviderLists.all.length > 0 ||
+        ownModels.cleared.length > 0)) ||
     visibleOtherAgents.length > 0
 
   return (
@@ -427,7 +444,6 @@ export const SideChatControls = memo(function SideChatControls({
                   providerIcon={effectiveProviderRecord?.icon}
                   presetId={effectiveProviderRecord?.presetId}
                   isLocal={effectiveProviderRecord?.isLocal}
-                  agentId={effectiveAgent}
                   size={13}
                 />
               ) : targetLists.chosen ? (
@@ -559,7 +575,6 @@ export const SideChatControls = memo(function SideChatControls({
                                 providerIcon={provider?.icon}
                                 presetId={provider?.presetId}
                                 isLocal={provider?.isLocal}
-                                agentId={sessionAgentId}
                                 size={14}
                               />
                             ) : (
@@ -572,6 +587,16 @@ export const SideChatControls = memo(function SideChatControls({
                     </DropdownMenuGroup>
                   </Fragment>
                 ))}
+                {ownModels.cleared.length > 0 && (
+                  <>
+                    {(showFollowSession ||
+                      ownMainModels.length > 0 ||
+                      ownProviderGroups.length > 0) && <DropdownMenuSeparator />}
+                    <DropdownMenuGroup>
+                      <ChooseModelsItems providers={ownModels.cleared} hostId={hostId} />
+                    </DropdownMenuGroup>
+                  </>
+                )}
               </>
             )}
             {visibleOtherAgents.length > 0 && (
@@ -608,7 +633,8 @@ export const SideChatControls = memo(function SideChatControls({
                     const activeOther = override.agentId === other.agentId
                     const hasSubModels =
                       Boolean(otherOfficialLists && otherOfficialLists.all.length > 0) ||
-                      Boolean(otherProviderLists && otherProviderLists.all.length > 0)
+                      Boolean(otherProviderLists && otherProviderLists.all.length > 0) ||
+                      otherModels.cleared.length > 0
                     if (hasSubModels) {
                       const officialGroups = otherOfficialLists
                         ? groupByProvider(moreInOrder(otherOfficialLists.all))
@@ -688,7 +714,6 @@ export const SideChatControls = memo(function SideChatControls({
                                           providerIcon={provider?.icon}
                                           presetId={provider?.presetId}
                                           isLocal={provider?.isLocal}
-                                          agentId={other.agentId}
                                           size={14}
                                         />
                                       ) : (
@@ -700,6 +725,15 @@ export const SideChatControls = memo(function SideChatControls({
                                 })}
                               </DropdownMenuGroup>
                             ))}
+                            {otherModels.cleared.length > 0 && (
+                              <DropdownMenuGroup>
+                                <DropdownMenuSeparator />
+                                <ChooseModelsItems
+                                  providers={otherModels.cleared}
+                                  hostId={hostId}
+                                />
+                              </DropdownMenuGroup>
+                            )}
                           </DropdownMenuSubContent>
                         </DropdownMenuSub>
                       )
@@ -744,9 +778,7 @@ export const SideChatControls = memo(function SideChatControls({
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top" align="start" sideOffset={6} className="w-52">
             <DropdownMenuGroup>
-              <DropdownMenuLabel>
-                {effortOption.name || t('sideChat.controls.effort')}
-              </DropdownMenuLabel>
+              <DropdownMenuLabel>{t('sideChat.controls.effort')}</DropdownMenuLabel>
               <DropdownMenuItem onClick={() => setSideOverride(sessionId, { effort: null })}>
                 <span className="kc-menu-check">
                   {effectiveEffortOverride === null && <PaneIcon icon={Tick02Icon} size={13} />}
@@ -760,7 +792,7 @@ export const SideChatControls = memo(function SideChatControls({
                 </span>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              {dial.stops.map((stop) => {
+              {effortStops?.map((stop) => {
                 const selected = effectiveEffortOverride === stop.value
                 return (
                   <DropdownMenuItem
@@ -770,7 +802,7 @@ export const SideChatControls = memo(function SideChatControls({
                     <span className="kc-menu-check">
                       {selected && <PaneIcon icon={Tick02Icon} size={13} />}
                     </span>
-                    <span className="truncate">{stop.name}</span>
+                    <span className="truncate">{levelName(stop.value, stop.name)}</span>
                   </DropdownMenuItem>
                 )
               })}

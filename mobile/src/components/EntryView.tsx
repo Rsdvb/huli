@@ -381,6 +381,14 @@ export const EntryView = memo(function EntryView(props: {
     case 'file_access':
     case 'extension_change':
       return <ComputerOnlyEntry entry={entry} place="thread" />
+    case 'plugin_approval':
+      return (
+        <Note
+          icon={G.shieldCheck}
+          text={`${entry.plugin} 已按规则批准操作`}
+          detail={entry.request}
+        />
+      )
     case 'git':
       // In the desktop's words: 已提交, 已推送, 已切换到, 已创建 PR.
       if (entry.event === 'commit') {

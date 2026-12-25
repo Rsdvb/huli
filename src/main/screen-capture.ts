@@ -17,6 +17,7 @@ import { desktopFile } from './desktop-output'
 import { parseCaptureRegion, type CaptureShot } from '@shared/capture'
 import { screenshotAccelerator } from '@shared/shortcuts'
 import { sendEvent } from './events'
+import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { loadRenderer, rendererPage } from './renderer'
 import { testInBackground } from './test-window'
@@ -53,7 +54,7 @@ export class ScreenCapture {
 
   /** Whether `sender` is the overlay's page, the only one its answers are taken from. */
   owns(sender: WebContents): boolean {
-    return this.pending !== null && sender === this.pending.window.webContents
+    return this.pending !== null && liveContents(this.pending.window) === sender
   }
 
   /** The overlay's page sent the region it was dragged over. */
@@ -142,20 +143,21 @@ export class ScreenCapture {
       window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
     }
     this.pending = { window, display, image }
-    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    window.webContents.on('will-navigate', (event, url) => {
+    const contents = window.webContents
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    contents.on('will-navigate', (event, url) => {
       if (rendererPage(url) !== 'capture') event.preventDefault()
     })
-    window.webContents.on('render-process-gone', () => this.close())
+    contents.on('render-process-gone', () => this.close())
     window.on('blur', () => this.close())
     window.on('closed', () => {
       if (this.pending?.window === window) this.pending = null
     })
-    window.webContents.once('did-finish-load', () => {
-      if (this.pending?.window !== window) return
+    contents.once('did-finish-load', () => {
+      if (this.pending?.window !== window || window.isDestroyed() || contents.isDestroyed()) return
       // A JPEG to look at, far smaller than the PNG; the crop is taken from the capture itself.
       const url = `data:image/jpeg;base64,${image.toJPEG(85).toString('base64')}`
-      sendEvent(window.webContents, 'capture:image', { url })
+      sendEvent(contents, 'capture:image', { url })
       window.setBounds(display.bounds)
       window.show()
       window.focus()

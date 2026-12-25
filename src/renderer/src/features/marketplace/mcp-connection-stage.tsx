@@ -15,21 +15,25 @@ import { useTranslation } from 'react-i18next'
 import type { MarketServer } from '@shared/marketplace'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { Bar } from '@renderer/components/ui/bar'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useHostName } from '@renderer/stores/window-host'
 import {
   cancelConnect,
   connectServer,
-  disconnectServer,
   dismissConnect,
   openPage,
   opensBrowserOnHost,
   reopenConnect,
 } from './actions'
+import { useSignOut } from './sign-out'
 import { useConnectFlow, useConnection } from './hooks'
+import { glideListRows } from './list-glide'
 import { oauthFlow } from './model'
 import { onSignInRequest, signInRequested, takeSignInRequest } from './sign-in-request'
+import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 
 function serverHostOf(server: MarketServer): string {
   if (server.spec.type !== 'http') return ''
@@ -54,8 +58,8 @@ function useRemainingMs(expiresAt: number | undefined): number | null {
     if (!expiresAt) return
     const tick = (): void => setNow(Date.now())
     tick()
-    const timer = setInterval(tick, 1000)
-    return () => clearInterval(timer)
+    const timer = setBeatInterval(tick, 1000)
+    return () => clearBeat(timer)
   }, [expiresAt])
   if (!expiresAt) return null
   return Math.max(0, expiresAt - now)
@@ -78,7 +82,7 @@ function InlineCopyButton({
       variant={variant}
       icon={<Icon icon={Copy01Icon} size={14} />}
       onClick={() => {
-        void navigator.clipboard.writeText(text).then(() => {
+        void copyOrTell(text, () => {
           setCopied(true)
           setTimeout(() => setCopied(false), 1600)
         })
@@ -108,6 +112,7 @@ export function McpConnectionStage({
   const connection = useConnection(server.id)
   const [reopening, setReopening] = useState(false)
   const [copiedAndOpened, setCopiedAndOpened] = useState(false)
+  const signOut = useSignOut(server, connection?.state === 'connected' ? connection.account : null)
 
   const kind = oauthFlow(server.spec)
   const host = serverHostOf(server)
@@ -266,9 +271,10 @@ export function McpConnectionStage({
       deviceRemaining !== null ? Math.min(100, Math.max(4, (deviceRemaining / 900_000) * 100)) : 100
 
     const copyAndOpen = (): void => {
-      void navigator.clipboard.writeText(userCode).catch(() => {})
-      setCopiedAndOpened(true)
-      setTimeout(() => setCopiedAndOpened(false), 1800)
+      void copyOrTell(userCode, () => {
+        setCopiedAndOpened(true)
+        setTimeout(() => setCopiedAndOpened(false), 1800)
+      })
       openPage(verificationUri)
     }
 
@@ -280,9 +286,7 @@ export function McpConnectionStage({
             <code className="mx-conn-device__code" data-selectable="">
               {userCode}
             </code>
-            <div className="mx-conn-device__bar" aria-hidden="true">
-              <div className="mx-conn-device__fill" style={{ width: `${pct}%` }} />
-            </div>
+            <Bar className="mx-conn-device__bar" value={pct} />
             {countdown && (
               <span className="mx-conn-stage__meta">
                 {t('connect.stage.expiresIn', { time: countdown })}
@@ -347,17 +351,20 @@ export function McpConnectionStage({
           </div>
         </div>
         <div className="mx-row__end">
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => void disconnectServer(scope, server)}
-          >
+          <Button size="sm" variant="secondary" onClick={signOut.ask}>
             {t('mcp.signOut')}
           </Button>
+          {signOut.dialog}
         </div>
       </div>
     )
-    return compactConnected ? row : <div className="mx-list">{row}</div>
+    return compactConnected ? (
+      row
+    ) : (
+      <div ref={glideListRows} className="mx-list">
+        {row}
+      </div>
+    )
   }
 
   // 4. Failed / Needs reconnect / Error
@@ -390,13 +397,12 @@ export function McpConnectionStage({
           </div>
           <div className="mx-conn-stage__acts">
             {isExpired && (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => void disconnectServer(scope, server)}
-              >
-                {t('mcp.signOut')}
-              </Button>
+              <>
+                <Button size="sm" variant="secondary" onClick={signOut.ask}>
+                  {t('mcp.signOut')}
+                </Button>
+                {signOut.dialog}
+              </>
             )}
             <Button
               size="sm"

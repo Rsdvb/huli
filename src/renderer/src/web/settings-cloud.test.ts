@@ -88,7 +88,7 @@ describe('WebSettings host cloud.enabled sync', () => {
     expect(changes).toEqual([true, false])
 
     // Saving a client setting does not persist cloud into browser localStorage.
-    await web.update({ appearance: { codeSize: 'large' } })
+    await web.update({ appearance: { codeSize: 16 } })
     expect(JSON.parse(storage.getItem('kettu.settings') ?? '{}')).not.toHaveProperty('cloud')
   })
 

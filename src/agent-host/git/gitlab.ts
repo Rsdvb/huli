@@ -2,6 +2,7 @@
 
 import { parse as parseYaml } from 'yaml'
 import {
+  gitlabFullPath,
   TRANSIENT_GH_NETWORK_ERROR,
   type CheckRun,
   type GitLabRepository,
@@ -145,6 +146,9 @@ function effectiveGitlabTarget(
   for (const candidate of [baseEnv?.GITLAB_HOST, baseEnv?.GITLAB_URI]) {
     if (!candidate) continue
     const parsed = parseKnownGitlabHost(candidate)
+    // A port the remote names itself is another server than one on another port.
+    const ownPort = /:\d+$/.exec(remote.glabHost)?.[0]
+    if (ownPort && parsed?.hostPort !== `${remote.host}${ownPort}`) continue
     if (parsed && parsed.host === remote.host) {
       const trimmed = candidate.trim().replace(/\/+$/, '')
       const repoOrigin = parsed.webOrigin ?? `https://${parsed.host}`
@@ -181,7 +185,7 @@ export function listBranchMergeRequestsArgs(
     `--source-branch=${branch}`,
     '--per-page=10',
     '--output=json',
-    `--repo=${repoOrigin}/${remote.projectPath}`,
+    `--repo=${repoOrigin}/${gitlabFullPath(remote)}`,
   ]
 }
 
@@ -195,7 +199,13 @@ export function viewMergeRequestArgs(
     throw new LocalizedError({ key: 'git.unexpected.mergeRequestObject' })
   }
   const { repoOrigin } = effectiveGitlabTarget(remote, baseEnv)
-  return ['mr', 'view', String(iid), '--output=json', `--repo=${repoOrigin}/${remote.projectPath}`]
+  return [
+    'mr',
+    'view',
+    String(iid),
+    '--output=json',
+    `--repo=${repoOrigin}/${gitlabFullPath(remote)}`,
+  ]
 }
 
 /**
@@ -258,6 +268,33 @@ export function parseMergeRequestUrl(
   const repo = segments[segments.length - 1]!
   const owner = segments.slice(0, -1).join('/')
   return { owner, repo, number }
+}
+
+/**
+ * The project's path as the API takes it. On a server that lives below a path of its host the web
+ * URL starts with that path too, so GitLab's own reference (`group/app!5`) goes first.
+ */
+function referencedProject(
+  raw: Json,
+  parts: { owner: string; repo: string; number: number },
+): { owner: string; repo: string } {
+  const references = isObject(raw.references) ? raw.references : null
+  const match = /^(.+)\/([^/]+)!(\d+)$/.exec(references ? text(references.full) : '')
+  if (!match || Number(match[3]) !== parts.number) return parts
+  const [, owner, repo] = match as unknown as [string, string, string]
+  return `/${parts.owner}/${parts.repo}`.endsWith(`/${owner}/${repo}`) ? { owner, repo } : parts
+}
+
+/** Whether `pr` is a merge request of the project `remote` names. */
+export function isProjectOf(
+  remote: GitLabRepository,
+  pr: Pick<PullRequest, 'url' | 'owner' | 'repo'>,
+): boolean {
+  const path = gitlabFullPath(remote).toLowerCase()
+  // An HTTPS remote has the path its server lives below, as the web URL does.
+  return [pr, parseMergeRequestUrl(pr.url)].some(
+    (one) => one !== null && `${one.owner}/${one.repo}`.toLowerCase() === path,
+  )
 }
 
 function mergeRequestState(json: Json, title: string): PullRequestState {
@@ -459,6 +496,8 @@ export interface MapMergeRequestOptions {
    * confirmed no-CI.
    */
   pipelineConfirmed?: boolean
+  /** Takes only merge requests from another project, or only those of the project itself. */
+  crossProject?: boolean | null
 }
 
 /** Maps a GitLab REST/glab Merge Request JSON object to Kettu's shared PullRequest model. */
@@ -478,6 +517,7 @@ export function mapMergeRequest(
       params: { url: url || '(none)' },
     })
   }
+  const project = referencedProject(raw, parts)
   const iid = positiveInt(raw.iid) ?? parts.number
   const title = text(raw.title)
   const state = mergeRequestState(raw, title)
@@ -488,8 +528,8 @@ export function mapMergeRequest(
   return {
     provider: 'gitlab',
     url,
-    owner: parts.owner || remote?.namespace || '',
-    repo: parts.repo || remote?.repo || '',
+    owner: project.owner || remote?.namespace || '',
+    repo: project.repo || remote?.repo || '',
     number: iid,
     title,
     state,
@@ -542,6 +582,15 @@ export function pickBranchMergeRequestEntry(
     if (!isObject(item)) continue
     const sourceBranch = text(item.source_branch)
     if (sourceBranch && sourceBranch !== branch) continue
+    const [source, target] = [item.source_project_id, item.target_project_id]
+    if (
+      typeof options?.crossProject === 'boolean' &&
+      typeof source === 'number' &&
+      typeof target === 'number' &&
+      (source !== target) !== options.crossProject
+    ) {
+      continue
+    }
     let candidate: PullRequest
     try {
       candidate = mapMergeRequest(item, remote, options)

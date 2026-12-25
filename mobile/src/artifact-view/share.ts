@@ -25,6 +25,9 @@ export const FORMAT_TEXT: Record<ArtifactExportFormat, string> = {
   xlsx: 'Excel 表格（.xlsx）',
   csv: 'CSV（.csv）',
   pdf: 'PDF',
+  svg: 'SVG 矢量图',
+  png: 'PNG 图片',
+  mmd: 'Mermaid 源文件（.mmd）',
 }
 
 /** What the phone can share a typed version as: the type's formats but a deck's PDF. */

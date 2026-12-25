@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Setting07Icon } from '@hugeicons/core-free-icons'
+import { SlidersHorizontalIcon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { DiagnosticsStatus, HostInfo } from '@shared/remote/host-admin'
@@ -18,14 +18,16 @@ import {
   DataFolderText,
   DetailedRecords,
   LogsFolderActions,
-  Proxy,
   RecordSteps,
-  RemoveAll,
   ReportProblem,
-  WebhookPort,
   ScratchRootLocation,
-} from './sections'
+  ScratchSessionSubdirs,
+} from './data-controls'
+import { HardwareAcceleration } from './graphics-row'
+import { Proxy } from './proxy-control'
+import { RemoveAll } from './browser-controls'
 import { StorageRow } from './storage-rows'
+import { WebhookPort } from './kite-controls'
 
 function group(id: string, label: string): GroupDef {
   return { id, label }
@@ -41,6 +43,7 @@ export interface AdvancedSectionInput {
   webhooks?: boolean
   /** Huli: whether the host moves removed sessions to the recycle bin rather than deleting them. */
   bin?: boolean
+  hasCustomScratchRoot?: boolean
 }
 
 /** Builds Settings › Advanced, exposing host diagnostics to paired devices when supported. */
@@ -52,6 +55,7 @@ export function buildAdvancedSection({
   diagnostics,
   webhooks = false,
   bin = false,
+  hasCustomScratchRoot = false,
 }: AdvancedSectionInput): SectionDef {
   const data = group('data', t('advanced.groups.data'))
   const supportsDiagnostics = !remote || info?.diagnostics === true
@@ -65,7 +69,7 @@ export function buildAdvancedSection({
     id: 'advanced',
     title: t('sections.advanced'),
     description: t('pages.advanced', onHost),
-    icon: Setting07Icon,
+    icon: SlidersHorizontalIcon,
     rows: [
       {
         id: 'proxy',
@@ -84,6 +88,18 @@ export function buildAdvancedSection({
             } satisfies RowDef,
           ]
         : []),
+      ...(remote
+        ? []
+        : [
+            {
+              id: 'hardware-acceleration',
+              setting: 'advanced.hardware-acceleration',
+              group: group('graphics', t('advanced.groups.graphics')),
+              render: () => (
+                <HardwareAcceleration label={t('advanced.hardwareAcceleration.name')} />
+              ),
+            } satisfies RowDef,
+          ]),
       {
         id: 'report',
         setting: 'advanced.report',
@@ -143,6 +159,17 @@ export function buildAdvancedSection({
         layout: 'bare',
         render: (text) => <ScratchRootLocation text={text} />,
       },
+      ...(hasCustomScratchRoot
+        ? [
+            {
+              id: 'scratch-session-subdirs',
+              setting: 'advanced.scratch-session-subdirs',
+              group: data,
+              layout: 'bare' as const,
+              render: (text: ReactNode) => <ScratchSessionSubdirs text={text} />,
+            } satisfies RowDef,
+          ]
+        : []),
       {
         id: 'data-folder',
         setting: 'advanced.data-folder',
@@ -205,5 +232,17 @@ export function useAdvancedSection(): SectionDef {
   const diagnostics = scope.useDiagnosticsStore((s) => s.status)
   const webhooks = useEntry('settings.webhookPort')
   const bin = useHostHasBin(scope.hostId)
-  return buildAdvancedSection({ t, onHost, remote, info, diagnostics, webhooks, bin })
+  const hasCustomScratchRoot = scope.useSettingsStore((s) =>
+    Boolean(s.settings?.general.scratchRoot),
+  )
+  return buildAdvancedSection({
+    t,
+    onHost,
+    remote,
+    info,
+    diagnostics,
+    webhooks,
+    bin,
+    hasCustomScratchRoot,
+  })
 }

@@ -6,6 +6,7 @@
 // plugins.inspect and the consent card, with what this says of the plugin as its hint.
 
 import path from 'node:path'
+import { hostFetch } from '../network'
 import type {
   CatalogPluginRef,
   ListedPlugin,
@@ -270,7 +271,7 @@ export class PluginDirectory {
 
   constructor(private readonly deps: PluginDirectoryDeps) {
     this.now = deps.now ?? Date.now
-    this.fetcher = deps.fetch ?? fetch
+    this.fetcher = deps.fetch ?? hostFetch
   }
 
   private get specs(): readonly PluginSourceSpec[] {
@@ -311,11 +312,7 @@ export class PluginDirectory {
     const ref = github.ref ?? 'HEAD'
     const head = SHA.test(ref)
       ? null
-      : await branchHead(
-          { owner: github.owner, repo: github.repo, branch: ref },
-          null,
-          this.fetcher,
-        )
+      : await branchHead({ owner: github.owner, repo: github.repo, branch: ref }, this.fetcher)
     const at: RepoAt = {
       owner: github.owner,
       repo: github.repo,
@@ -428,7 +425,7 @@ export class PluginDirectory {
     const id = sourceId(spec)
     try {
       const copy = (await this.load()).sources[id]
-      const head = await branchHead(spec, copy?.etag ?? null, this.fetcher)
+      const head = await branchHeadWithEtag(spec, copy?.etag ?? null, this.fetcher)
       if (copy && head.kind === 'unchanged') {
         this.saveCopy(id, { ...copy, fetchedAt: this.now() })
       } else if (copy && head.kind === 'commit' && head.commit === copy.commit) {
@@ -583,4 +580,45 @@ function listed(source: string, entry: CatalogEntry): ListedPlugin {
     pluginId: pluginId({ kind: 'github', url: entry.url }),
     icon: entry.icon,
   }
+}
+
+type BranchHeadWithEtag =
+  | { kind: 'commit'; commit: string; etag: string | null }
+  | { kind: 'unchanged' }
+  | { kind: 'unknown'; reason: string }
+
+const HEAD_TIMEOUT_MS = 15_000
+
+/**
+ * Huli: asks GitHub for a branch's commit with the last answer's ETag so unchanged directory
+ * refreshes answer 304 without downloading lists again.
+ */
+async function branchHeadWithEtag(
+  source: { owner: string; repo: string; branch: string },
+  etag: string | null,
+  fetcher: typeof fetch = hostFetch,
+): Promise<BranchHeadWithEtag> {
+  const url = `https://api.github.com/repos/${source.owner}/${source.repo}/commits/${encodeURIComponent(source.branch)}`
+  let response: Response
+  try {
+    response = await fetcher(url, {
+      signal: AbortSignal.timeout(HEAD_TIMEOUT_MS),
+      headers: {
+        accept: 'application/vnd.github.sha',
+        'user-agent': 'Kettu',
+        'x-github-api-version': '2022-11-28',
+        ...(etag ? { 'if-none-match': etag } : {}),
+      },
+    })
+  } catch (error) {
+    return { kind: 'unknown', reason: (error as Error).message }
+  }
+  if (response.status === 304) return { kind: 'unchanged' }
+  if (!response.ok) {
+    void response.body?.cancel()
+    return { kind: 'unknown', reason: `GitHub answered ${response.status}` }
+  }
+  const commit = (await response.text().catch(() => '')).trim()
+  if (!/^[0-9a-f]{40}$/.test(commit)) return { kind: 'unknown', reason: 'GitHub sent no commit' }
+  return { kind: 'commit', commit, etag: response.headers.get('etag') }
 }

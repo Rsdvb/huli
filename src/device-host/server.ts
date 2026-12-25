@@ -25,6 +25,7 @@ export class PortServer {
   private readonly listening = new Set<string>()
   /** Huli: ports of no window, as a paired device's, which want the list as long as they are open. */
   private readonly others = new Set<string>()
+  private readonly devicePortIds = new Map<string, number>()
   private inFlight = 0
   /** Huli: the host agreed to stop while unused: requests go unanswered, and clients send them again. */
   private resting = false
@@ -34,7 +35,7 @@ export class PortServer {
   constructor(
     private readonly handlers: Handlers,
     private readonly onOpen: () => void,
-    private readonly onClose: (port: string) => void,
+    private readonly onClose: (port: string, devicePortId?: number) => void,
     private readonly warn: (message: string) => void,
     /** Huli: a request was answered. */
     private readonly onAnswered: () => void = () => undefined,
@@ -94,13 +95,21 @@ export class PortServer {
     return false
   }
 
-  attach(port: Port, windowId: number, device: PortDevice | null = null): void {
+  attach(
+    port: Port,
+    windowId: number,
+    device: PortDevice | null = null,
+    devicePortId?: number,
+  ): void {
     const id = `${windowId}:${this.nextPort++}`
     this.ports.set(id, port)
-    if (device) this.devices.set(id, device)
+    if (device) {
+      this.devices.set(id, device)
+      if (devicePortId !== undefined) this.devicePortIds.set(id, devicePortId)
+    }
     if (device || windowId < 0) this.others.add(id)
-    port.onMessage((data) => void this.receive(id, port, data))
     port.onClose(() => this.closed(id))
+    port.onMessage((data) => void this.receive(id, port, data))
     this.onOpen()
   }
 
@@ -125,11 +134,13 @@ export class PortServer {
   }
 
   closeAll(): void {
-    for (const port of this.ports.values()) port.close()
+    const ports = [...this.ports.values()]
     this.ports.clear()
     this.devices.clear()
     this.listening.clear()
     this.others.clear()
+    this.devicePortIds.clear()
+    for (const port of ports) port.close()
   }
 
   private async receive(portId: string, port: Port, data: unknown): Promise<void> {
@@ -183,7 +194,10 @@ export class PortServer {
     this.devices.delete(id)
     this.listening.delete(id)
     this.others.delete(id)
-    this.onClose(id)
+    const devicePortId = this.devicePortIds.get(id)
+    this.devicePortIds.delete(id)
+    if (devicePortId !== undefined) this.onClose(id, devicePortId)
+    else this.onClose(id)
   }
 
   private reply(port: Port, id: number, error: PortError): void {

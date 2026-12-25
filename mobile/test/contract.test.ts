@@ -120,6 +120,7 @@ const ENTRY_KINDS = {
   memory: true,
   notice: true,
   plan: true,
+  plugin_approval: true,
   plugin_denial: true,
   problem_report: true,
   project_hooks: true,

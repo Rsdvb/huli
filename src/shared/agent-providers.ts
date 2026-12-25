@@ -2,11 +2,20 @@
 // 仅直连上游（或用户自用的本地反代如 Magpie / CLIProxy），不包含内置本地网关概念。
 
 import { canonicalClaudeModel, harnessOf } from './agents'
+import { documentedClaudeEfforts } from './claude-efforts'
 import { carriedEffort, modelHasNoLevels } from './effort'
 import {
+  hasOwnLevels,
+  listedByOpenCode,
+  providerStartLevels,
+  type EffortProvider,
+} from './provider-start-levels'
+import {
+  defaultProviderModelId,
   isLoopbackUrl,
   modelProtocols,
   PROVIDER_PROTOCOLS,
+  providerModelsCleared,
   providerProtocols,
   splitGeminiEndpoint,
   type DiscoveredConfigProvider,
@@ -16,6 +25,7 @@ import {
   type ProviderBalanceSpec,
   type ProviderEndpoints,
   type ProviderModel,
+  type ProviderModelSelection,
   type ProviderProtocol,
   type ProviderProtocolTestResult,
   type ProviderStatus,
@@ -45,6 +55,11 @@ export interface AgentProviderBinding {
   terminal?: AgentProviderTerminalConfig
   /** Whether Kettu converts protocols locally when agent and provider differ; defaults to true when absent. */
   convert?: boolean
+  /**
+   * Turned on by a version that did so for every provider, not by the user, so nothing automatic
+   * picks from it. No longer set.
+   */
+  auto?: boolean
 }
 
 /** 智能体设置页中配置的新建会话默认来源（官方账号或某个已绑定服务商）。 */
@@ -790,13 +805,25 @@ export function resolveProviderRoute(
   }
 }
 
-/** Returns whether `agent` has at least one bound provider with a usable route. */
+/** The agent's default source, left out when it is a provider that offers no model any more. */
+export function effectiveDefaultSelection(
+  config: AgentProvidersConfig | null | undefined,
+  providers: readonly (Pick<ModelProvider, 'id'> & Partial<ProviderModelSelection>)[],
+): AgentProvidersConfig['defaultSelection'] {
+  const selection = config?.defaultSelection
+  if (selection?.kind !== 'provider') return selection
+  const provider = providers.find((p) => p.id === selection.providerId)
+  return provider && providerModelsCleared(provider) ? undefined : selection
+}
+
+/** Returns whether `agent` has at least one bound provider with a usable route and a model. */
 export function hasUsableBoundProvider(
   agent: AgentId | HarnessId,
   config: Pick<AgentProvidersConfig, 'bindings'> | null | undefined,
-  providers: readonly (Pick<ModelProvider, 'id' | 'endpoints'> & {
-    status?: Pick<ProviderStatus, 'protocols'> | null
-  })[],
+  providers: readonly (Pick<ModelProvider, 'id' | 'endpoints'> &
+    Partial<ProviderModelSelection> & {
+      status?: Pick<ProviderStatus, 'protocols'> | null
+    })[],
 ): boolean {
   const harnessId = harnessOf(agent)
   if (!supportsModelProviders(harnessId)) return false
@@ -804,7 +831,7 @@ export function hasUsableBoundProvider(
   const byId = new Map(providers.map((provider) => [provider.id, provider]))
   for (const binding of config.bindings) {
     const provider = byId.get(binding.providerId)
-    if (!provider) continue
+    if (!provider || providerModelsCleared(provider)) continue
     if (resolveProviderRoute(harnessId, provider, binding).kind !== 'unavailable') {
       return true
     }
@@ -866,8 +893,8 @@ export const CONTEXT_WINDOW_PRESETS: readonly number[] = [
 /** 将 token 数格式化为界面紧凑标签（如 "128K"、"256K"、"1M"）。 */
 export function formatContextTokens(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return ''
-  if (tokens >= 1_000_000 && tokens % 1_000_000 === 0) {
-    return `${tokens / 1_000_000}M`
+  if (tokens >= 1_000_000) {
+    return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
   }
   if (tokens >= 1_000) {
     return `${Math.round(tokens / 1_000)}K`
@@ -899,12 +926,15 @@ export function isProviderKeyQuota(
   return balanceSpec?.reader === 'new-api' || balanceSpec?.reader === 'sub2api'
 }
 
-/** Format a provider balance in its own currency without exchange conversion. */
+/**
+ * Format a provider balance in its own currency without exchange conversion. One whose last read
+ * failed keeps the amount read before, so show when that was beside it.
+ */
 export function formatProviderBalance(
   balance: ProviderBalance | null | undefined,
   unlimitedLabel?: string,
 ): string | null {
-  if (!balance || balance.error) return null
+  if (!balance) return null
   if (balance.unlimited) return unlimitedLabel ?? '∞'
   if (balance.total === null || !Number.isFinite(balance.total)) return null
   const code = balance.currency.trim().toUpperCase()
@@ -940,6 +970,92 @@ export function decodeProviderModelChoice(
   } catch {
     return null
   }
+}
+
+/**
+ * Points every reference to a model provider in stored data at its new id: `providerId` fields and
+ * encoded model choices, also those that are keys. Returns `value` itself when it holds none.
+ */
+export function moveProviderRefs<T>(value: T, fromId: string, toId: string): T {
+  const fromPrefix = encodeProviderModelChoice(fromId, '')
+  const visit = (node: unknown): unknown => {
+    if (typeof node === 'string') {
+      return node.startsWith(fromPrefix)
+        ? encodeProviderModelChoice(toId, node.slice(fromPrefix.length))
+        : node
+    }
+    if (Array.isArray(node)) {
+      const next = node.map(visit)
+      return next.some((item, index) => item !== node[index]) ? next : node
+    }
+    if (typeof node !== 'object' || node === null) return node
+    let changed = false
+    const next: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(node)) {
+      const at = visit(key) as string
+      next[at] = key === 'providerId' && item === fromId ? toId : visit(item)
+      if (at !== key || next[at] !== item) changed = true
+    }
+    return changed ? next : node
+  }
+  return visit(value) as T
+}
+
+/** How much of a binding is the user's own: all of it, settings on one added by default, or none. */
+function ownChoice(binding: AgentProviderBinding): number {
+  if (!binding.auto) return 2
+  const { mainModel, fastModel, subagentModel, contextWindow, convert, terminal } = binding
+  const set = mainModel || fastModel || subagentModel || contextWindow || terminal?.enabled
+  return set || convert !== undefined ? 1 : 0
+}
+
+/**
+ * Leaves one binding for each provider id, the user's own rather than one added by default, where
+ * it stood. Providers that only share a name or an address are different ones and all stay.
+ */
+export function mergeProviderBindings(
+  bindings: readonly AgentProviderBinding[],
+): AgentProviderBinding[] {
+  const kept = new Map<string, AgentProviderBinding>()
+  for (const binding of bindings) {
+    const other = kept.get(binding.providerId)
+    if (!other || ownChoice(binding) > ownChoice(other)) kept.set(binding.providerId, binding)
+  }
+  return bindings.filter((binding) => kept.get(binding.providerId) === binding)
+}
+
+const HERMES_KETTU_MODEL_PREFIX = 'custom:kettu:'
+/** The one model in the config of a Kimi Code process that runs on a model provider. */
+export const KIMI_KETTU_MODEL = 'kettu-model'
+
+/**
+ * Whether a raw model identifier comes from a Kettu-managed synthetic provider injection
+ * (e.g. `kettu_*` for Pi/OpenCode/Codex/DeepSeek, `custom:kettu:*` for Hermes, `custom:kettu`
+ * for Junie/ZCode, `custom:kettu-*` for Droid, `kettu-model` for Kimi Code) rather than an
+ * agent's own native catalog.
+ */
+export function isKettuManagedModelValue(value: string): boolean {
+  const lower = value.trim().toLowerCase()
+  return (
+    lower.startsWith('kettu_') ||
+    lower === 'custom:kettu' ||
+    lower === KIMI_KETTU_MODEL ||
+    lower.startsWith(HERMES_KETTU_MODEL_PREFIX) ||
+    lower.startsWith('custom:kettu-')
+  )
+}
+
+/**
+ * Whether a model choice comes from a Kettu-managed synthetic provider injection, matching both
+ * synthetic value prefixes (`kettu_*`, `custom:kettu:*`, etc.) and Hermes's temporary mirrored
+ * provider group (`group: "kettu"`).
+ */
+export function isKettuManagedModelChoice(choice: {
+  value: string
+  group?: string | null
+}): boolean {
+  if (isKettuManagedModelValue(choice.value)) return true
+  return choice.group?.trim().toLowerCase() === 'kettu'
 }
 
 export interface AgentProviderImportResult {
@@ -1032,6 +1148,42 @@ const KIMCHI_EFFORT_LEVELS: readonly string[] = ['off', 'minimal', 'low', 'mediu
 const KIMCHI_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const VIBE_EFFORT_LEVELS: readonly string[] = ['off', 'low', 'medium', 'high', 'max']
 const VIBE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'max']
+const HERMES_EFFORT_LEVELS: readonly string[] = [
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
+const HERMES_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
+
+/**
+ * Built-in Antigravity (`agy`) gateway models whose `-<level>` variants `agy` groups under the
+ * bare model id, strips back to that bare id on upstream requests, and maps to real
+ * `thinkingLevel` / `reasoning_effort` parameters. Any other model or suffix is forwarded verbatim
+ * on the wire (e.g. `gpt-5.2-high` or `gemini-4-neon-max`), which upstream APIs reject.
+ */
+const ANTIGRAVITY_CATALOG_EFFORT_LEVELS: Readonly<Record<string, readonly string[]>> = {
+  'gemini-4-neon': ['low', 'medium', 'high', 'xhigh'],
+  'gemini-4-hydrogen': ['low', 'medium', 'high', 'xhigh'],
+  'gemini-4-carbon': ['low', 'medium', 'high'],
+  'gemini-4-argon': ['low', 'medium', 'high'],
+  'gemini-3.8-flash': ['low', 'medium', 'high'],
+}
+
+/**
+ * Returns the ordered effort levels that Antigravity (`agy`) natively supports as `-<level>`
+ * gateway variants for `modelId` while stripping the suffix back to the bare `modelId` on
+ * upstream requests, or an empty array when `modelId` is outside `agy`'s stripped catalog.
+ */
+export function antigravityCatalogEffortLevels(
+  modelId: string | null | undefined,
+): readonly string[] {
+  if (!modelId) return []
+  return ANTIGRAVITY_CATALOG_EFFORT_LEVELS[modelId.trim()] ?? []
+}
 
 function capitalizeEffort(level: string): string {
   return level.charAt(0).toUpperCase() + level.slice(1)
@@ -1045,6 +1197,7 @@ export function providerEffortOptionId(harnessId: HarnessId): string | null {
     case 'claude-code':
       return 'effort'
     case 'pi':
+    case 'antigravity':
       return 'thought_level'
     case 'omp':
       return 'thinking'
@@ -1071,6 +1224,7 @@ export function providerEffortOptionId(harnessId: HarnessId): string | null {
     case 'kimi':
       return 'thinking'
     case 'droid':
+    case 'hermes':
       return 'reasoning_effort'
     case 'dimcode':
       return 'thought_level'
@@ -1117,7 +1271,9 @@ export function providerModelEffortLevels(
         const levels = normalize(model.reasoningLevels, CLAUDE_EFFORT_LEVELS)
         if (levels.length > 0) return levels
       }
-      return [...CLAUDE_DEFAULT_EFFORT_LEVELS]
+      // A gateway lists Claude's own models by their names, mostly without their levels.
+      const documented = documentedClaudeEfforts(model?.id)
+      return documented?.length ? documented : [...CLAUDE_DEFAULT_EFFORT_LEVELS]
     }
     case 'pi':
     case 'omp': {
@@ -1127,7 +1283,7 @@ export function providerModelEffortLevels(
         })
         if (levels.length > 0) return levels
       }
-      return [...PI_DEFAULT_EFFORT_LEVELS]
+      return [...(harnessId === 'omp' ? PI_EFFORT_LEVELS : PI_DEFAULT_EFFORT_LEVELS)]
     }
     case 'opencode':
     case 'kilo': {
@@ -1226,6 +1382,24 @@ export function providerModelEffortLevels(
       if (model?.reasoning === true) return [...VIBE_DEFAULT_EFFORT_LEVELS]
       return []
     }
+    case 'hermes': {
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, HERMES_EFFORT_LEVELS)
+        if (levels.length > 0) return levels
+      }
+      if (model?.reasoning === true) return [...HERMES_DEFAULT_EFFORT_LEVELS]
+      return []
+    }
+    case 'antigravity': {
+      const catalog = antigravityCatalogEffortLevels(model?.id)
+      if (catalog.length < 2) return []
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, catalog)
+        // agy only groups >= 2 `-<level>` gateway variants under the bare model id to expose thought_level.
+        return levels.length >= 2 ? levels : []
+      }
+      return [...catalog]
+    }
     default:
       return []
   }
@@ -1271,11 +1445,15 @@ const CLAUDE_PROVIDER_DEFAULT_EFFORT: readonly [pattern: RegExp, level: string][
   [/opus-4-7/, 'xhigh'],
 ]
 
+/** The choice of an agent that picks the level itself while none is chosen. */
+const UNSET_EFFORT = 'default'
+
 function defaultProviderEffort(
   harnessId: HarnessId,
   model: Pick<ProviderModel, 'id'> | null | undefined,
   levels: readonly string[],
 ): string {
+  if (levels.includes(UNSET_EFFORT)) return UNSET_EFFORT
   if (harnessId === 'claude-code') {
     const normalized = model?.id ? canonicalClaudeModel(model.id).replace(/[\s.]+/g, '-') : ''
     const documented =
@@ -1292,50 +1470,89 @@ function defaultProviderEffort(
 
 /**
  * Builds a `thought_level` `ConfigOption` for a third-party provider model on `harnessId`,
- * carrying `currentValue` when supported (or lowering to the nearest supported tier).
+ * carrying `currentValue` when supported (or lowering to the nearest supported tier). OpenCode is
+ * sent no level until one is chosen and then runs at its own, which only its session can tell, so
+ * its option has a choice for that, as the ones its sessions report do.
  */
 export function buildProviderEffortOption(
   harnessId: HarnessId,
   model?: Pick<ProviderModel, 'id' | 'reasoning' | 'reasoningLevels'> | null,
   currentValue?: string | null,
+  levels: readonly string[] = providerModelEffortLevels(harnessId, model),
 ): ConfigOption | null {
   const optionId = providerEffortOptionId(harnessId)
   if (!optionId) return null
-  const levels = providerModelEffortLevels(harnessId, model)
   if (levels.length === 0) return null
-  const carried = currentValue ? carriedEffort(levels, currentValue) : null
-  const value = carried ?? defaultProviderEffort(harnessId, model, levels)
+  const offered =
+    harnessId === 'opencode' && !levels.includes(UNSET_EFFORT) ? [UNSET_EFFORT, ...levels] : levels
+  const carried = currentValue ? carriedEffort(offered, currentValue) : null
+  const value = carried ?? defaultProviderEffort(harnessId, model, offered)
   return {
     id: optionId,
     name: harnessId === 'codex' ? 'Reasoning effort' : harnessId === 'pi' ? 'Thinking' : 'Effort',
     category: 'thought_level',
     type: 'select',
     value,
-    choices: levels.map((level) => ({
-      value: level,
-      name: harnessId === 'pi' ? `Thinking: ${level}` : capitalizeEffort(level),
-    })),
+    choices: offered.map((level) => ({ value: level, name: capitalizeEffort(level) })),
   }
 }
 
 export interface ResolveProviderEffortParams {
   harnessId: HarnessId | null
   providerView: SessionProviderView | null
-  providerRecord: Pick<ModelProvider, 'models'> | undefined
+  providerRecord: EffortProvider | undefined
   knownLevels: Readonly<Record<string, ConfigOption>> | undefined
   fallbackOption: SelectConfigOption | undefined
   pickedValue: string | undefined
+  /**
+   * The options an open session reported, when the levels are for that session as it runs. It takes
+   * no other levels, so its own show whatever the provider or another session lists for the model.
+   */
+  sessionConfig?: readonly ConfigOption[]
 }
 
 /**
  * Resolves the effective `thought_level` select option for a model:
  * - Official/built-in models (`providerView === null`) return `fallbackOption` untouched.
+ * - An open session that reported its options (`sessionConfig`) shows its own levels.
  * - Custom provider models with `reasoning: false` return `undefined`.
  * - Custom provider models with explicit `reasoningLevels` always synthesize from those levels.
+ * - Pi's come from what its launch sets, OpenCode's from its earlier session on the same model.
  * - Otherwise reuses cached `knownLevels[model]` only when it exposes usable tunable levels
  *   (ignoring empty or single-choice `none`/`off`/`default` placeholders), falling back to
  *   `buildProviderEffortOption`.
  */
+export function stripHermesKettuPrefix(modelId: string): string {
+  return modelId.toLowerCase().startsWith(HERMES_KETTU_MODEL_PREFIX)
+    ? modelId.slice(HERMES_KETTU_MODEL_PREFIX.length)
+    : modelId
+}
+
+function findKnownProviderLevels(
+  knownLevels: Readonly<Record<string, ConfigOption>> | undefined,
+  harnessId: HarnessId,
+  modelId: string,
+): ConfigOption | undefined {
+  if (!knownLevels) return undefined
+  const direct = knownLevels[modelId]
+  if (direct) return direct
+  if (harnessId === 'hermes') {
+    const bare = stripHermesKettuPrefix(modelId)
+    if (bare !== modelId && knownLevels[bare]) return knownLevels[bare]
+    const prefixed = `${HERMES_KETTU_MODEL_PREFIX}${bare}`
+    if (knownLevels[prefixed]) return knownLevels[prefixed]
+    for (const [key, option] of Object.entries(knownLevels)) {
+      if (
+        key.toLowerCase().startsWith(HERMES_KETTU_MODEL_PREFIX) &&
+        key.slice(HERMES_KETTU_MODEL_PREFIX.length) === bare
+      ) {
+        return option
+      }
+    }
+  }
+  return undefined
+}
+
 export function resolveProviderEffortOption({
   harnessId,
   providerView,
@@ -1343,17 +1560,35 @@ export function resolveProviderEffortOption({
   knownLevels,
   fallbackOption,
   pickedValue,
+  sessionConfig,
 }: ResolveProviderEffortParams): SelectConfigOption | undefined {
   if (!harnessId || !providerView) return fallbackOption
-  const modelMeta = providerRecord?.models.find((m) => m.id === providerView.model) ?? null
+  if (sessionConfig?.some((o) => o.category === 'model' || o.category === 'thought_level')) {
+    return findSelectByCategory(sessionConfig, 'thought_level')
+  }
+  const lookupModel =
+    harnessId === 'hermes' ? stripHermesKettuPrefix(providerView.model) : providerView.model
+  const modelMeta =
+    providerRecord?.models.find((m) => m.id === providerView.model || m.id === lookupModel) ?? null
   if (modelMeta?.reasoning === false) return undefined
   const fallbackValue =
     hasUsableEffortChoices(fallbackOption) && fallbackOption.value !== undefined
       ? String(fallbackOption.value)
       : undefined
   const effectivePicked = pickedValue ?? fallbackValue
-  if (harnessId !== 'deepseek' && !modelMeta?.reasoningLevels?.length) {
-    const known = knownLevels?.[providerView.model]
+  // These take the levels Kettu starts them with, so what they listed for an official model of the
+  // same name never applies.
+  if (
+    harnessId !== 'claude-code' &&
+    harnessId !== 'deepseek' &&
+    harnessId !== 'antigravity' &&
+    harnessId !== 'pi' &&
+    !hasOwnLevels(modelMeta)
+  ) {
+    const known =
+      harnessId === 'opencode'
+        ? listedByOpenCode(providerView, knownLevels)
+        : findKnownProviderLevels(knownLevels, harnessId, providerView.model)
     if (hasUsableEffortChoices(known)) {
       const levels = known.choices.map((c) => c.value)
       const carried = effectivePicked ? carriedEffort(levels, effectivePicked) : null
@@ -1363,7 +1598,15 @@ export function resolveProviderEffortOption({
       }
     }
   }
-  const built = buildProviderEffortOption(harnessId, modelMeta, effectivePicked)
+  const effectiveModelMeta = modelMeta ?? { id: providerView.model }
+  const built = buildProviderEffortOption(
+    harnessId,
+    effectiveModelMeta,
+    effectivePicked,
+    harnessId === 'pi'
+      ? providerStartLevels(harnessId, providerView, providerRecord, undefined)
+      : undefined,
+  )
   return built && built.type === 'select' && built.choices
     ? (built as SelectConfigOption)
     : undefined
@@ -1387,6 +1630,7 @@ export function resolvePickerEffortOption({
   knownLevels,
   fallbackOption,
   pickedValue,
+  sessionConfig,
   officialDisabled = false,
 }: ResolvePickerEffortParams): SelectConfigOption | undefined {
   const effectiveFallback =
@@ -1398,6 +1642,7 @@ export function resolvePickerEffortOption({
     knownLevels,
     fallbackOption: effectiveFallback,
     pickedValue,
+    sessionConfig,
   })
 }
 
@@ -1575,6 +1820,7 @@ export function resolveSideChatEffort({
       knownLevels: targetCached?.levels,
       fallbackOption: isOwnAgent ? liveEffortOpt : undefined,
       pickedValue: undefined,
+      ...(isOwnAgent && providerTarget === sessionProvider ? { sessionConfig } : {}),
     })
     if (!resolved) {
       return { option: null, followsSession: false, effectiveOverride: null }
@@ -1662,7 +1908,10 @@ export function resolveSideChatEffort({
   }
 }
 
-type ProviderRouteCandidate = Pick<ModelProvider, 'id' | 'endpoints' | 'models'> & {
+type ProviderRouteCandidate = Pick<
+  ModelProvider,
+  'id' | 'endpoints' | 'models' | 'modelsPicked'
+> & {
   status?: Pick<ProviderStatus, 'protocols'> | null
 }
 
@@ -1673,18 +1922,12 @@ function pickBindingProviderView(
   preferredModel?: string | null,
 ): SessionProviderView | null {
   const provider = providers.find((p) => p.id === binding.providerId)
-  if (!provider) return null
+  if (!provider || providerModelsCleared(provider)) return null
   const route = resolveProviderRoute(harnessId, provider, binding)
   const protocol = routeUpstreamProtocol(route)
   if (!protocol) return null
-  const available = provider.models.filter((m) => !m.missingUpstream)
   const model =
-    preferredModel?.trim() ||
-    binding.mainModel?.trim() ||
-    available.find((m) => m.enabled)?.id ||
-    available[0]?.id ||
-    provider.models[0]?.id ||
-    ''
+    preferredModel?.trim() || binding.mainModel?.trim() || defaultProviderModelId(provider)
   if (!model) return null
   return { providerId: provider.id, protocol, model }
 }
@@ -1707,7 +1950,7 @@ export function resolveAgentDefaultProviderView({
 }): SessionProviderView | null {
   if (!harnessId || !supportsModelProviders(harnessId)) return null
   if (!providerConfig || providerConfig.bindings.length === 0) return null
-  const def = providerConfig.defaultSelection
+  const def = effectiveDefaultSelection(providerConfig, providers)
   if (def?.kind === 'provider') {
     const binding = providerConfig.bindings.find((b) => b.providerId === def.providerId)
     const picked = binding
@@ -1783,7 +2026,7 @@ export function resolveBotActiveProvider({
   if (!providerConfig || providerConfig.bindings.length === 0) return null
   const officialDisabled = providerConfig.officialDisabled === true
   const officialSet = new Set(
-    (officialModelValues ?? []).filter((value) => !value.startsWith('kettu_')),
+    (officialModelValues ?? []).filter((value) => !isKettuManagedModelValue(value)),
   )
   const isKnownOfficial = officialSet.has(trimmed)
   if (!officialDisabled && (isKnownOfficial || (officialSet.size === 0 && !missingNativeSignIn))) {
@@ -1801,14 +2044,15 @@ export function resolveBotActiveProvider({
     : providerConfig.bindings
   for (const binding of orderedBindings) {
     const provider = providers.find((p) => p.id === binding.providerId)
-    if (!provider || !provider.models.some((m) => m.id === trimmed)) continue
+    if (!provider || providerModelsCleared(provider)) continue
+    if (!provider.models.some((m) => m.id === trimmed)) continue
     const protocol = routeUpstreamProtocol(resolveProviderRoute(harnessId, provider, binding))
     if (protocol) return { providerId: provider.id, protocol, model: trimmed }
   }
   if (officialDisabled || missingNativeSignIn) {
     for (const binding of orderedBindings) {
       const provider = providers.find((p) => p.id === binding.providerId)
-      if (!provider) continue
+      if (!provider || providerModelsCleared(provider)) continue
       const protocol = routeUpstreamProtocol(resolveProviderRoute(harnessId, provider, binding))
       if (protocol) return { providerId: provider.id, protocol, model: trimmed }
     }

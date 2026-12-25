@@ -13,10 +13,12 @@ import {
   type ToolContent,
   type ToolEntry,
   type ToolKind,
+  type TurnWaitState,
 } from '@shared/thread'
 import { turnDoing, type TurnDoing, type TurnPhaseName } from '@shared/turn-phase'
 
 export { writingId } from '@shared/turn-phase'
+import { modelWaitText } from '../../modelWait'
 import { changedTools } from '../../threadChanges'
 import { diffTexts } from '../../diff'
 import { baseName, durationText, relativePath } from './format'
@@ -532,8 +534,9 @@ export function phaseText(phase: Phase, count: number): string {
  * ssh mac」, 「正在搜索“tok/s”」, 「正在思考：额度为什么查不到」; the phase alone when there is
  * nothing to name.
  */
-export function doingText(doing: TurnDoing): string {
+export function doingText(doing: TurnDoing & { modelWait?: TurnWaitState | null }): string {
   const { phase, count, detail, quoted } = doing
+  if (phase === 'waiting_model') return modelWaitText(doing.modelWait)
   if (detail === null) return phaseText(phase, count)
   switch (phase) {
     case 'thinking':

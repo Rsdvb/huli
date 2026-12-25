@@ -9,9 +9,11 @@ import { botChatOfSession, botSessionTitle } from '@shared/bots'
 import type { Locale } from '@shared/locale'
 import { eventToast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { noticeOfReminder } from '@renderer/features/reminders/notices'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { taskGone } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
   openSession,
@@ -123,6 +125,10 @@ export function buildAttentionToastContent(
 }
 
 export function noticeOf(notice: AttentionNotice): void {
+  if (!isTaskAttentionNotice(notice) && notice.reminder) {
+    noticeOfReminder(notice, notice.sessionId, notice.reminder)
+    return
+  }
   const view = useViewStore.getState()
   if (isTaskAttentionNotice(notice)) {
     if (shownTaskId(view) === notice.taskId) return
@@ -145,10 +151,7 @@ export function noticeOf(notice: AttentionNotice): void {
       label: i18n.t('shell:turnNotice.open'),
       onClick: () => {
         if (command.kind === 'open-task') {
-          const tasks = useTasksStore.getState()
-          if (tasks.summaries[command.taskId] || tasks.views[command.taskId]) {
-            openTask(command.taskId)
-          }
+          if (!taskGone(command.taskId)) openTask(command.taskId)
           return
         }
         const summary = useSessionsStore.getState().byId[command.sessionId]

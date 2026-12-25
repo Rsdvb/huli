@@ -216,6 +216,7 @@ const selectSession = (thread: ThreadState | null) => thread?.session
 const selectHasThread = (thread: ThreadState | null) => thread !== null
 const selectTurn = (thread: ThreadState | null) => ({
   ...turnDoing(thread),
+  modelWait: thread?.session.modelWait,
   asked: askedText(thread),
   writing: writingId(thread) !== null,
 })
@@ -295,7 +296,7 @@ const live = (status: string | undefined) =>
   status === 'running' || status === 'awaiting_permission' || status === 'starting'
 
 // Phases in which the agent thinks or writes rather than works in the app it uses.
-const QUIET_PHASES = new Set(['thinking', 'writing', 'compacting', 'approval'])
+const QUIET_PHASES = new Set(['thinking', 'writing', 'compacting', 'approval', 'waiting_model'])
 
 export { RouteError as ErrorBoundary } from '../../ui/RouteError'
 

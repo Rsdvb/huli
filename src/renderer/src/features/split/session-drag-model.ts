@@ -1,7 +1,18 @@
 import { createContext, useId, useMemo } from 'react'
 import { useDraggable } from '@dnd-kit/react'
 import { create } from 'zustand'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import type { SessionSummary } from '@shared/agent-host'
+import { emitAppEvent } from '@renderer/app/events'
+import {
+  evaluateSessionsForComposer,
+  findMountedComposers,
+  type MountedComposerTarget,
+} from '@renderer/features/session/composer/composer-targets'
+import type { AddSessionMentionInput } from '@renderer/features/session/composer/session-mentions'
+import { i18n } from '@renderer/lib/i18n'
+import { clearSelection, useSessionSelection } from '@renderer/stores/session-selection'
+import { prefersReducedMotion } from '@renderer/stores/settings'
+import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { useViewStore } from '@renderer/stores/view'
 import {
@@ -51,16 +62,137 @@ export function splitSize(): { width: number; height: number } | null {
   return { width, height }
 }
 
+export interface EligibleComposerRing {
+  draft: string
+  paneId: string | null
+  rect: Box
+}
+
+export interface SessionComposerDrop {
+  draft: string
+  paneId: string | null
+  rect: Box
+  refs: AddSessionMentionInput[]
+}
+
+export interface SessionComposerBlocked {
+  reason: string
+  x: number
+  y: number
+}
+
+export interface SessionComposerSettling {
+  id: number
+  draft: string
+  paneId: string | null
+  title: string
+  count: number
+  fromX: number
+  fromY: number
+  beforeChips: Set<Element>
+}
+
 interface SessionDragStore {
   dragging: SessionDragData | null
   /** Where the drop would go, and the room the hint covers, in the window's coordinates. */
   drop: { place: Place; box: Box } | null
+  /** Dragged session ids (supports multi-select sidebar drags). */
+  dragSessionIds: string[]
+  /** Display title of the primary dragged session (used in composer ring badge & chip). */
+  dragTitle: string
+  /** All mounted composers that can accept the dragged session(s). */
+  eligibleComposers: EligibleComposerRing[]
+  /** Eligible composer currently hovered by the pointer (wins over split-view drop zones). */
+  composerDrop: SessionComposerDrop | null
+  /** Ineligible composer currently hovered by the pointer (shows cursor reason tooltip). */
+  composerBlocked: SessionComposerBlocked | null
+  /** Post-drop settle glide into the newly inserted session chip. */
+  composerSettling: SessionComposerSettling | null
 }
 
 export const useSessionDragStore = create<SessionDragStore>()(() => ({
   dragging: null,
   drop: null,
+  dragSessionIds: [],
+  dragTitle: '',
+  eligibleComposers: [],
+  composerDrop: null,
+  composerBlocked: null,
+  composerSettling: null,
 }))
+
+const COMPOSER_HIT_PAD = 8
+let sessionSettlingSeq = 0
+let lastPointer = { x: 0, y: 0 }
+
+export function clearSessionComposerSettling(id: number): void {
+  useSessionDragStore.setState((s) =>
+    s.composerSettling?.id === id ? { composerSettling: null } : s,
+  )
+}
+
+function pointInBox(point: { x: number; y: number }, box: Box, pad = 0): boolean {
+  return (
+    point.x >= box.left - pad &&
+    point.x <= box.right + pad &&
+    point.y >= box.top - pad &&
+    point.y <= box.bottom + pad
+  )
+}
+
+function toBox(rect: DOMRect): Box {
+  return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+}
+
+function translateKey(key: string, options?: Record<string, unknown>): string {
+  return String(i18n.t(key as never, options as never))
+}
+
+function resolveDraggedSessions(data: SessionDragData): {
+  ids: string[]
+  summaries: SessionSummary[]
+  title: string
+} {
+  if (data.paneId || !data.sessionId) return { ids: [], summaries: [], title: '' }
+  const selected = useSessionSelection.getState().ids
+  const ids =
+    selected.length > 1 && selected.includes(data.sessionId) ? [...selected] : [data.sessionId]
+  const byId = useSessionsStore.getState().byId
+  const summaries = ids
+    .map((id) => byId[id])
+    .filter((summary): summary is SessionSummary => Boolean(summary))
+  const primary = byId[data.sessionId] ?? summaries[0]
+  const title = primary ? sessionTitle(primary) : ''
+  return { ids, summaries, title }
+}
+
+interface EvaluatedComposers {
+  eligible: (EligibleComposerRing & { element: HTMLElement; refs: AddSessionMentionInput[] })[]
+  blocked: { rect: Box; reason: string }[]
+}
+
+function evaluateMountedComposersForDrag(summaries: readonly SessionSummary[]): EvaluatedComposers {
+  if (summaries.length === 0) return { eligible: [], blocked: [] }
+  const mounted: MountedComposerTarget[] = findMountedComposers()
+  const eligible: EvaluatedComposers['eligible'] = []
+  const blocked: EvaluatedComposers['blocked'] = []
+  for (const target of mounted) {
+    const res = evaluateSessionsForComposer(summaries, target, translateKey)
+    const box = toBox(target.rect)
+    if (res.ok) {
+      eligible.push({
+        draft: target.draft,
+        paneId: target.paneId,
+        rect: box,
+        element: target.element,
+        refs: res.refs,
+      })
+    } else {
+      blocked.push({ rect: box, reason: res.message })
+    }
+  }
+  return { eligible, blocked }
+}
 
 const rectOf = (element: Element): Box => {
   const { left, top, right, bottom } = element.getBoundingClientRect()
@@ -183,24 +315,211 @@ function sameDrop(
   )
 }
 
+function sameRings(
+  a: readonly EligibleComposerRing[],
+  b: readonly EligibleComposerRing[],
+): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!
+    const y = b[i]!
+    if (
+      x.draft !== y.draft ||
+      x.paneId !== y.paneId ||
+      Math.abs(x.rect.left - y.rect.left) > 0.5 ||
+      Math.abs(x.rect.top - y.rect.top) > 0.5 ||
+      Math.abs(x.rect.right - y.rect.right) > 0.5 ||
+      Math.abs(x.rect.bottom - y.rect.bottom) > 0.5
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function setSessionDragState(
+  dragging: SessionDragData | null,
+  nextDrop: { place: Place; box: Box } | null,
+  composerState?: {
+    dragSessionIds: string[]
+    dragTitle: string
+    eligibleComposers: EligibleComposerRing[]
+    composerDrop: SessionComposerDrop | null
+    composerBlocked: SessionComposerBlocked | null
+  },
+): void {
+  const prev = useSessionDragStore.getState()
+  const drop = sameDrop(prev.drop, nextDrop) ? prev.drop : nextDrop
+  const eligibleComposers = composerState
+    ? sameRings(prev.eligibleComposers, composerState.eligibleComposers)
+      ? prev.eligibleComposers
+      : composerState.eligibleComposers
+    : prev.eligibleComposers
+  const composerDrop = composerState ? composerState.composerDrop : null
+  const composerBlocked = composerState ? composerState.composerBlocked : null
+  const dragSessionIds = composerState ? composerState.dragSessionIds : prev.dragSessionIds
+  const dragTitle = composerState ? composerState.dragTitle : prev.dragTitle
+  if (
+    prev.dragging === dragging &&
+    prev.drop === drop &&
+    prev.eligibleComposers === eligibleComposers &&
+    prev.composerDrop === composerDrop &&
+    prev.composerBlocked === composerBlocked &&
+    prev.dragTitle === dragTitle
+  ) {
+    return
+  }
+  useSessionDragStore.setState({
+    dragging,
+    drop,
+    dragSessionIds,
+    dragTitle,
+    eligibleComposers,
+    composerDrop,
+    composerBlocked,
+  })
+}
+
+let activeComposerElement: HTMLElement | null = null
+
+function updateDragPointer(
+  data: SessionDragData,
+  point: { x: number; y: number },
+  elsewhere = false,
+): void {
+  lastPointer = point
+  const dragged = resolveDraggedSessions(data)
+  const evaluated = evaluateMountedComposersForDrag(dragged.summaries)
+  const rings: EligibleComposerRing[] = evaluated.eligible.map(({ draft, paneId, rect }) => ({
+    draft,
+    paneId,
+    rect,
+  }))
+  if (elsewhere) {
+    activeComposerElement = null
+    setSessionDragState(data, null, {
+      dragSessionIds: dragged.ids,
+      dragTitle: dragged.title,
+      eligibleComposers: rings,
+      composerDrop: null,
+      composerBlocked: null,
+    })
+    return
+  }
+
+  // Sidebar session drags check mounted composers first: over a composer, the composer always
+  // wins over split-view drop zones.
+  const hitEligible = evaluated.eligible.find((item) =>
+    pointInBox(point, item.rect, COMPOSER_HIT_PAD),
+  )
+  if (hitEligible) {
+    activeComposerElement = hitEligible.element
+    setSessionDragState(data, null, {
+      dragSessionIds: dragged.ids,
+      dragTitle: dragged.title,
+      eligibleComposers: rings,
+      composerDrop: {
+        draft: hitEligible.draft,
+        paneId: hitEligible.paneId,
+        rect: hitEligible.rect,
+        refs: hitEligible.refs,
+      },
+      composerBlocked: null,
+    })
+    return
+  }
+
+  activeComposerElement = null
+  const hitBlocked = evaluated.blocked.find((item) =>
+    pointInBox(point, item.rect, COMPOSER_HIT_PAD),
+  )
+  if (hitBlocked) {
+    setSessionDragState(data, null, {
+      dragSessionIds: dragged.ids,
+      dragTitle: dragged.title,
+      eligibleComposers: rings,
+      composerDrop: null,
+      composerBlocked: { reason: hitBlocked.reason, x: point.x, y: point.y },
+    })
+    return
+  }
+
+  setSessionDragState(data, placeUnderPointer(data, point), {
+    dragSessionIds: dragged.ids,
+    dragTitle: dragged.title,
+    eligibleComposers: rings,
+    composerDrop: null,
+    composerBlocked: null,
+  })
+}
+
 /** Opens the drag: the chip shows, the browser pane takes its still, and the hint finds its pane. */
 export function dragStarted(data: SessionDragData, point: { x: number; y: number }): void {
-  useSessionDragStore.setState({ dragging: data, drop: placeUnderPointer(data, point) })
+  updateDragPointer(data, point, false)
   useOverlayStore.getState().set(DRAG_LAYER, true)
 }
 
 /** Huli: `elsewhere` while the pointer is over what takes the drop itself, such as the sidebar. */
 export function dragMoved(point: { x: number; y: number }, elsewhere = false): void {
-  const { dragging, drop } = useSessionDragStore.getState()
+  const { dragging } = useSessionDragStore.getState()
   if (!dragging) return
-  const next = elsewhere ? null : placeUnderPointer(dragging, point)
-  if (!sameDrop(next, drop)) useSessionDragStore.setState({ drop: next })
+  updateDragPointer(dragging, point, elsewhere)
 }
 
-/** Ends the drag with the drop it made, or with nothing when it was canceled or left the panes. */
+/** Ends the drag, committing a composer reference drop or returning a split drop to apply. */
 export function dragEnded(canceled: boolean): { data: SessionDragData; place: Place } | null {
-  const { dragging, drop } = useSessionDragStore.getState()
-  useSessionDragStore.setState({ dragging: null, drop: null })
+  const { dragging, drop, composerDrop, composerBlocked, dragTitle, dragSessionIds } =
+    useSessionDragStore.getState()
+  const composerEl = activeComposerElement
+  activeComposerElement = null
   useOverlayStore.getState().set(DRAG_LAYER, false)
+
+  if (!canceled && dragging && composerDrop) {
+    const beforeChips = new Set<Element>(
+      composerEl ? composerEl.querySelectorAll('[data-chip]') : [],
+    )
+    if (dragSessionIds.length > 1) clearSelection()
+    emitAppEvent({
+      kind: 'session-into-composer',
+      draft: composerDrop.draft,
+      paneId: composerDrop.paneId,
+      sessions: composerDrop.refs,
+    })
+    const settling: SessionComposerSettling | null = prefersReducedMotion()
+      ? null
+      : {
+          id: ++sessionSettlingSeq,
+          draft: composerDrop.draft,
+          paneId: composerDrop.paneId,
+          title: dragTitle,
+          count: composerDrop.refs.length,
+          fromX: lastPointer.x,
+          fromY: lastPointer.y,
+          beforeChips,
+        }
+    useSessionDragStore.setState({
+      dragging: null,
+      drop: null,
+      dragSessionIds: [],
+      dragTitle: '',
+      eligibleComposers: [],
+      composerDrop: null,
+      composerBlocked: null,
+      composerSettling: settling,
+    })
+    return null
+  }
+
+  useSessionDragStore.setState({
+    dragging: null,
+    drop: null,
+    dragSessionIds: [],
+    dragTitle: '',
+    eligibleComposers: [],
+    composerDrop: null,
+    composerBlocked: null,
+  })
+
+  if (!canceled && dragging && composerBlocked) return null
   return !canceled && dragging && drop ? { data: dragging, place: drop.place } : null
 }

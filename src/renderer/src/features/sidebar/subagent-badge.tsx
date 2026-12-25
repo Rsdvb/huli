@@ -23,6 +23,7 @@ import { useSessionView } from '@renderer/features/session/use-thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { duration } from '@renderer/lib/format'
 import { isMac } from '@renderer/lib/platform'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import { openSession, setShowFinishedSubagents, useViewStore } from '@renderer/stores/view'
@@ -30,6 +31,8 @@ import { SessionMenuItems } from './session-menu'
 import { runSessionMenuAccelerator } from './session-menu-model'
 import { SubagentStatus } from './subagent-status'
 import { listedSubagents, subagentFailed } from './subagents'
+
+const glideSubagents = rowGlide('li > button', '[data-popup-open]')
 
 const nothing = () => {}
 
@@ -42,17 +45,15 @@ const FOLD_FINISHED = 3
 const ROOM_BELOW = 300
 
 /**
- * A session's sub-agents on its row: a count with a spinner while any runs, and on hover the list,
- * each jumping to its block in the session's thread, or to its own page while it waits for you.
- * Finished ones show only when chosen.
+ * The sub-agents of a row's session, or of all the chats a folded Bot's row stands for: a count
+ * with a spinner while any runs, and on hover the list, each jumping to its block in its session's
+ * thread, or to its own page while it waits for you. Finished ones show only when chosen.
  */
 export function SubagentBadge({
-  parent,
   subagents,
   onOpen,
   onPopupOpenChange,
 }: {
-  parent: SessionSummary
   subagents: SessionSummary[]
   /** The badge's list opened, taking the place of the row's own card. */
   onOpen: () => void
@@ -64,7 +65,6 @@ export function SubagentBadge({
   if (listed.length === 0) return null
   return (
     <BadgeCard
-      parent={parent}
       listed={listed}
       showFinished={showFinished}
       onOpen={onOpen}
@@ -74,13 +74,11 @@ export function SubagentBadge({
 }
 
 function BadgeCard({
-  parent,
   listed,
   showFinished,
   onOpen,
   onPopupOpenChange,
 }: {
-  parent: SessionSummary
   listed: SessionSummary[]
   showFinished: boolean
   onOpen: () => void
@@ -138,7 +136,7 @@ function BadgeCard({
   }
   const item = (child: SessionSummary) => (
     <li key={child.id}>
-      <SubagentItem parent={parent} child={child} onOpened={close} onMenu={onMenu} />
+      <SubagentItem child={child} onOpened={close} onMenu={onMenu} />
     </li>
   )
 
@@ -172,17 +170,24 @@ function BadgeCard({
           // As an image, its label goes into the name of the row's button around it.
           <span
             role="img"
+            data-kettu-slot="row-badge"
             data-subagent-badge=""
-            className="kettu-subagent-badge inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full bg-subtle pr-[5px] pl-1 text-[11px] font-medium text-secondary tabular-nums shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)] hover:bg-selected data-popup-open:bg-selected"
+            className="kettu-subagent-badge inline-flex h-[calc(18px*var(--ui-scale))] shrink-0 items-center gap-1 rounded-full bg-subtle pr-[5px] pl-1 text-[calc(11px*var(--ui-scale))] font-medium text-secondary tabular-nums shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)] hover:bg-selected data-popup-open:bg-selected"
           />
         }
       >
-        <Glyph icon={SUBAGENT_ICON} size={11} className="size-[11px]! text-tertiary" />
+        <Glyph
+          icon={SUBAGENT_ICON}
+          size={11}
+          className="kettu-subagent-badge__icon size-[11px]! text-tertiary"
+        />
         {count}
         {waiting ? (
           <span aria-hidden className="mx-px size-1.5 rounded-full bg-attention-dot" />
         ) : (
-          running.length > 0 && <RingSpinner aria-hidden className="size-[9px] border-[1.25px]" />
+          running.length > 0 && (
+            <RingSpinner data-running-mark aria-hidden className="size-[9px] border-[1.25px]" />
+          )
         )}
       </HoverCardTrigger>
       {mounted && (
@@ -194,7 +199,7 @@ function BadgeCard({
           // Huli: on the side picked as it opens, never beside the badge, where a long list was moved
           // up over the sidebar, nor flipping as it grows; it scrolls within the room there.
           collisionAvoidance={{ side: 'none', align: 'shift' }}
-          className="flex max-h-[min(60vh,var(--available-height))] w-[300px] flex-col p-[5px]"
+          className="flex max-h-[min(60vh,var(--available-height))] w-[calc(300px*var(--ui-scale))] flex-col p-[5px]"
           // Huli: an item's own menu, not the row's as well, which holds this list in React's tree;
           // and focus coming back to an item from its menu must not open the row's card.
           onContextMenu={(event) => event.stopPropagation()}
@@ -211,18 +216,33 @@ function BadgeCard({
             )}
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-            <ul className="flex flex-col">{running.map(item)}</ul>
+            <ul
+              ref={glideSubagents}
+              className="relative isolate flex flex-col [--glide-fill-bg:var(--bg-selected)]"
+            >
+              {running.map(item)}
+            </ul>
             {finished.length > 0 &&
               (running.length > 0 ? (
                 <FinishedSection count={finished.length}>
-                  <ul className="flex flex-col">{finished.map(item)}</ul>
+                  <ul
+                    ref={glideSubagents}
+                    className="relative isolate flex flex-col [--glide-fill-bg:var(--bg-selected)]"
+                  >
+                    {finished.map(item)}
+                  </ul>
                 </FinishedSection>
               ) : (
-                <ul className="flex flex-col">{finished.map(item)}</ul>
+                <ul
+                  ref={glideSubagents}
+                  className="relative isolate flex flex-col [--glide-fill-bg:var(--bg-selected)]"
+                >
+                  {finished.map(item)}
+                </ul>
               ))}
           </div>
           <div role="separator" className="mx-[3px] my-[5px] h-px shrink-0 bg-(--border-subtle)" />
-          <label className="flex h-[30px] shrink-0 items-center gap-[9px] rounded-tile px-2 text-[13.5px] text-primary">
+          <label className="flex h-[calc(30px*var(--ui-scale))] shrink-0 items-center gap-[9px] rounded-tile px-2 text-[calc(13.5px*var(--ui-scale))] text-primary">
             <span className="min-w-0 flex-1 truncate">{t('subagents.showFinished')}</span>
             <Switch size="sm" checked={showFinished} onCheckedChange={setShowFinishedSubagents} />
           </label>
@@ -312,12 +332,10 @@ function useCloseWhenAway(
 }
 
 function SubagentItem({
-  parent,
   child,
   onOpened,
   onMenu,
 }: {
-  parent: SessionSummary
   child: SessionSummary
   /** The item took the user to the sub-agent. */
   onOpened: () => void
@@ -327,7 +345,8 @@ function SubagentItem({
   useLoadSubagent(child, true)
   const digest = useSubagentDigest(child.id)
   const progress = useProgressOf(child, digest)
-  const parentConfig = useSessionView(parent.id)?.config
+  const parentId = child.parentId ?? child.id
+  const parentConfig = useSessionView(parentId)?.config
   const model = subagentModelName(parentConfig, digest?.model)
   const agent = agentName(child.agentId, hostOfSession(child))
   const running = subagentRunning(child)
@@ -352,18 +371,18 @@ function SubagentItem({
             // Huli: one that waits for you opens on its own page, where its request is answered.
             onClick={() => {
               if (waiting) openSession(child.id, child.projectPath)
-              else revealSubagent(parent.id, child.id)
+              else revealSubagent(parentId, child.id)
               onOpened()
             }}
-            className="flex min-h-10 w-full items-center gap-[9px] rounded-lg px-2 py-[5px] text-left outline-none hover:bg-selected focus-ring data-popup-open:bg-selected"
+            className="flex min-h-10 w-full items-center gap-[9px] rounded-lg px-2 py-[5px] text-left outline-none focus-ring data-popup-open:bg-selected"
           />
         }
       >
-        <span className="grid size-[22px] shrink-0 place-items-center rounded-tile bg-subtle text-secondary">
+        <span className="grid size-[calc(22px*var(--ui-scale))] shrink-0 place-items-center rounded-tile bg-subtle text-secondary">
           <Glyph icon={SUBAGENT_ICON} size={13} />
         </span>
         <span className="flex min-w-0 flex-1 flex-col leading-[1.3]">
-          <span className="truncate text-[13px] text-primary">
+          <span className="truncate text-[calc(13px*var(--ui-scale))] text-primary">
             {sessionTitle(child)}
             {child.description && <span className="text-tertiary"> · {child.description}</span>}
           </span>

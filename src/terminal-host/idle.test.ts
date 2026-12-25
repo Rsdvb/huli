@@ -3,6 +3,7 @@ import type { Platform } from '@shared/platform'
 import type { ClosedTerminal } from '@shared/terminal-idle'
 import type { ProcessRow } from './processes'
 import { ProjectRegistry } from './projects'
+import { READY_LIMIT_MS } from './shell-ready'
 import { isTyping, type PtyProcess, TerminalManager } from './terminals'
 
 // Huli: agents' terminals that sit idle are closed, and only those: never one with a program
@@ -364,7 +365,8 @@ describe('the prompt of an agent terminal on Windows', () => {
     })
     const pty = ptys[0]!
     pty.emit('Windows PowerShell\r\nCopyright (C) Microsoft Corporation.')
-    await vi.advanceTimersByTimeAsync(500)
+    // Banner alone is held back until READY_LIMIT_MS before typing without a recognized prompt.
+    await vi.advanceTimersByTimeAsync(READY_LIMIT_MS + 500)
     expect(pty.written).toEqual(['echo hi\r'])
     pty.emit('\r\nPS C:\\work\\app> \x1b[93mecho\x1b[0m hi\r\nhi\r\nPS C:\\work\\app> ')
     manager.turnEnded('s1')

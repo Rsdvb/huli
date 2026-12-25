@@ -1,9 +1,12 @@
 import type { MessagePortMain, UtilityProcess, WebContents } from 'electron'
+import { STOP_TIMEOUT_MS } from '@shared/host-stop'
 import type { HostResetEvent } from '@shared/ipc'
 import { withoutConsoleListNoise } from '@shared/log/console-list-noise'
 import { isInspectorMessage } from '@shared/log/debug-inspector'
 import { logEnvironment } from '@shared/log/process-log'
+import { flowAnswer } from '@shared/paced-port'
 import { createLogger, type Logger } from './log'
+import { onPageGone } from './page-cleanup'
 import { RestartPolicy } from './restart-policy'
 
 export type UtilityHostState =
@@ -111,6 +114,12 @@ export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> 
   shutdownMessage: ToChild
   readyType: FromChild['type']
   stoppedType: FromChild['type']
+  /** Says that the process ends itself and wants another in its place at once, which is no crash. */
+  renewingType?: FromChild['type']
+  /** Says that this start does long work first, so it gets `SLOW_START_MS` to be ready. */
+  slowStartType?: FromChild['type']
+  /** Carries a `message` for the user on why it cannot run, shown once it stays down. */
+  stuckType?: FromChild['type']
   onMessage(message: FromChild): void
   /** Called each time a process reports ready, after the pages waiting for it got their ports. */
   onReady?(): void
@@ -121,7 +130,8 @@ export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> 
 }
 
 const READY_TIMEOUT_MS = 20_000
-const STOP_TIMEOUT_MS = 6000
+/** Long enough to move a very large history, and still an end for one that hangs. */
+const SLOW_START_MS = 30 * 60_000
 const KILL_GRACE_MS = 2000
 const HISTORY_LIMIT = 100
 
@@ -145,6 +155,9 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
   private idleTimer: NodeJS.Timeout | null = null
   private exited: Promise<void> | null = null
   private cleanStop = false
+  private renewing = false
+  /** Why the last process said it cannot run. */
+  private stuck: string | null = null
   private shutDown = false
   private idleStopping = false
   private restartAfterIdleStop = false
@@ -216,7 +229,7 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     this.clearIdleTimer()
     if (!this.watchedClients.has(webContents)) {
       this.watchedClients.add(webContents)
-      webContents.once('destroyed', () => {
+      onPageGone(webContents, () => {
         this.watchedClients.delete(webContents)
         const hadConnection = this.detachClient(webContents)
         if (
@@ -448,6 +461,8 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
   private spawn(): void {
     this.clearIdleTimer()
     this.cleanStop = false
+    this.renewing = false
+    this.stuck = null
     this.idleStopping = false
     this.restartAfterIdleStop = false
     this.status = 'starting'
@@ -484,15 +499,26 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     })
     child.postMessage(this.config.initMessage())
     for (const message of this.config.startMessages?.() ?? []) child.postMessage(message)
+    this.awaitReady(child, READY_TIMEOUT_MS)
+  }
+
+  private awaitReady(child: UtilityProcess, timeoutMs: number): void {
+    if (this.readyTimer) clearTimeout(this.readyTimer)
     this.readyTimer = setTimeout(() => {
-      this.log.error(`No ready message within ${READY_TIMEOUT_MS} ms; killing it`)
+      this.log.error(`No ready message within ${timeoutMs} ms; killing it`)
       child.kill()
-    }, READY_TIMEOUT_MS)
+    }, timeoutMs)
   }
 
   private receive(child: UtilityProcess, message: unknown): void {
     if (child !== this.child) return
     if (typeof message !== 'object' || message === null) return
+    // Whatever its state, or a process that is stopping would hold back its last messages.
+    const confirmed = flowAnswer(message)
+    if (confirmed) {
+      child.postMessage(confirmed)
+      return
+    }
     if (isInspectorMessage(message)) {
       this.runtime.onInspector(this.config.label, message.url)
       return
@@ -517,6 +543,19 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
         this.log.error('Ready handler failed', error)
       }
       this.scheduleIdleCheck()
+      return
+    }
+    if (typed.type === this.config.slowStartType) {
+      if (this.status === 'starting') this.awaitReady(child, SLOW_START_MS)
+      return
+    }
+    if (typed.type === this.config.renewingType) {
+      this.renewing = true
+      return
+    }
+    if (typed.type === this.config.stuckType) {
+      const { message: reason } = message as { message?: unknown }
+      if (typeof reason === 'string') this.stuck = reason
       return
     }
     if (typed.type === this.config.stoppedType) {
@@ -568,6 +607,13 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
       const wanted = this.wantedAfterStop
       this.wantedAfterStop = false
       if (!this.shutDown && !this.parked && (this.pendingConnects.size > 0 || wanted)) this.spawn()
+      return
+    }
+    if (this.renewing && clean) {
+      this.record('exit', 'renewing')
+      this.log.info('Starting it again, as it asked')
+      this.resetClients(false)
+      this.spawn()
       return
     }
     this.record('crash', `code ${code}`)
@@ -622,11 +668,12 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     idle = false,
   ): void {
     if (webContents.isDestroyed() || !this.config.channel) return
-    const event: HostResetEvent = revoked
-      ? { failed, revoked: true }
-      : idle
-        ? { failed, idle: true }
-        : { failed }
+    const event: HostResetEvent = {
+      failed,
+      ...(revoked ? { revoked: true } : {}),
+      ...(idle && !revoked ? { idle: true } : {}),
+      ...(failed && !revoked && this.stuck !== null ? { reason: this.stuck } : {}),
+    }
     webContents.send(`${this.config.channel}:reset`, event)
   }
 

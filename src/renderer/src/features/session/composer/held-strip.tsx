@@ -15,6 +15,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { Notice } from './notice'
 
 /** The note at the top of the composer's box while a program outside Kettu has the session open. */
 export function HeldStrip({ by, busy }: { by: OutsideKind; busy: boolean }) {
@@ -27,13 +28,15 @@ export function HeldStrip({ by, busy }: { by: OutsideKind; busy: boolean }) {
         ? t(busy ? 'heldOutside.desktopBusy' : 'heldOutside.desktop')
         : t(busy ? 'heldOutside.otherBusy' : 'heldOutside.other')
   return (
-    <motion.div
-      exit={fadeExit}
-      className="kettu-switch flex w-full animate-in items-center gap-x-2.5 fade-in animation-duration-(--duration-fast)"
-    >
-      <Glyph icon={ComputerTerminal01Icon} className="size-4 shrink-0 text-tertiary" />
-      <p className="min-w-0 flex-1 text-primary">{text}</p>
-    </motion.div>
+    <Notice kind="held" place="box" icon={ComputerTerminal01Icon} title={text}>
+      <motion.div
+        exit={fadeExit}
+        className="kettu-switch flex w-full animate-in items-center gap-x-2.5 fade-in animation-duration-(--duration-fast)"
+      >
+        <Glyph icon={ComputerTerminal01Icon} className="size-4 shrink-0 text-tertiary" />
+        <p className="min-w-0 flex-1 text-primary">{text}</p>
+      </motion.div>
+    </Notice>
   )
 }
 

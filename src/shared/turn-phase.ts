@@ -2,7 +2,7 @@
 // desktop's working row and the thread's nine dots show it, and the agent host puts it in a
 // session's summary, so a device, its Live Activity and the notch island can say it too.
 
-import type { Patch, ThreadState, ToolEntry, ToolKind } from './thread'
+import type { Patch, ThreadState, ToolEntry, ToolKind, TurnWaitState } from './thread'
 
 export type TurnPhaseName =
   | 'thinking'
@@ -65,6 +65,7 @@ const QUIET = new Set([
   'control_note',
   'task_delivery',
   'plugin_denial',
+  'plugin_approval',
   'remote_delegation',
   'ssh_alert',
 ])
@@ -88,9 +89,11 @@ function readTurn(state: ThreadState | null | undefined): TurnRead {
     return quiet({ phase: 'approval', count: 1, step: null })
   }
   const modelWait = state.session.status === 'running' ? (state.session.modelWait ?? null) : null
-  const waitingModel: TurnWork | null = modelWait
+  const silent: TurnWork | null = modelWait
     ? { phase: 'waiting_model', count: modelWait.attempt ?? 1, step: null }
     : null
+  const waitingModel: TurnWork | null =
+    silent ?? (estimatesThought(state) ? { phase: 'thinking', count: 1, step: null } : null)
   // Waiting only on background work, the turn does nothing of its own: work for the summary.
   if (state.session.waitingBackground) return quiet(WORKING)
   const { order, byId } = state
@@ -259,6 +262,66 @@ export function turnPhase(state: ThreadState | null | undefined): TurnPhase {
     : { phase, count }
 }
 
+function estimatesThought({ session }: ThreadState): boolean {
+  return session.status === 'running' && (session.thinkingTokens ?? null) !== null
+}
+
+/** What a `waiting_model` phase says, on every surface that names it. */
+export type ModelWaitKind = 'waiting' | 'preparing' | 'retrying'
+
+/**
+ * Whether the quiet turn retries, prepares its next step after a thought or reply, or still waits
+ * for the first output of a response.
+ */
+export function modelWaitKind(wait: TurnWaitState | null | undefined): ModelWaitKind {
+  if (wait?.attempt !== undefined) return 'retrying'
+  return wait?.responded ? 'preparing' : 'waiting'
+}
+
+/** A step of the model's response: a thought or text it wrote, or work that a new response follows. */
+export type ResponseStep = 'output' | 'work'
+
+// Entries whose changes say nothing of where the response stands.
+const ASIDE = new Set(['notice', 'git', 'turn_end'])
+
+/**
+ * The latest step `patches` carry, given the thread after them: `output` for a thought, which some
+ * agents keep empty, or reply text, `work` for a tool call or anything else in the turn, null when
+ * neither moved.
+ */
+export function latestResponseStep(
+  thread: Pick<ThreadState, 'byId'>,
+  patches: readonly Patch[],
+): ResponseStep | null {
+  for (let i = patches.length - 1; i >= 0; i--) {
+    const patch = patches[i]!
+    if (patch.op === 'entry.appendOutput') return 'work'
+    let text: string | undefined
+    let id: string
+    if (patch.op === 'entry.add') {
+      id = patch.entry.id
+      if (patch.entry.kind === 'thought') return 'output'
+      text = patch.entry.kind === 'agent' ? patch.entry.markdown : undefined
+    } else if (patch.op === 'entry.appendText') {
+      id = patch.id
+      text = patch.text
+    } else if (patch.op === 'entry.update') {
+      id = patch.id
+      text =
+        'markdown' in patch.changes && typeof patch.changes.markdown === 'string'
+          ? patch.changes.markdown
+          : undefined
+    } else {
+      continue
+    }
+    const kind = patch.op === 'entry.add' ? patch.entry.kind : thread.byId[id]?.kind
+    if (kind === undefined || ASIDE.has(kind)) continue
+    if (kind !== 'agent' && kind !== 'thought') return 'work'
+    if (text) return 'output'
+  }
+  return null
+}
+
 /**
  * The streaming agent message that currently owns the turn's `writing` phase, or null when another
  * phase owns the turn. Shares `turnPhase`'s quiet-entry and boundary rules so an active running
@@ -269,7 +332,8 @@ export function writingEntryId(state: ThreadState | null | undefined): string | 
   if (
     state.session.status !== 'running' ||
     state.session.waitingBackground ||
-    state.session.modelWait != null
+    state.session.modelWait != null ||
+    estimatesThought(state)
   ) {
     return null
   }

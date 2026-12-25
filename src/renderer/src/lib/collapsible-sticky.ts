@@ -7,6 +7,7 @@ import {
   shouldEnableCollapsibleSticky,
   type CollapsibleBlockKind,
 } from '@shared/collapsible-sticky'
+import { shouldUseInstantDisclosure } from '@shared/thought-disclosure'
 import {
   createShellResizeDeferrer,
   type ShellResizeDeferrer,
@@ -306,9 +307,11 @@ export function useCollapsibleSticky({
   rootRef: RefObject<HTMLDivElement | null>
   headerRef: RefObject<HTMLDivElement | null>
   contentRef: RefObject<HTMLDivElement | null>
-}): { sticky: boolean; stuck: boolean } {
+}): { sticky: boolean; stuck: boolean; large: boolean } {
   const active = open && enabled
   const [measuredSticky, setMeasuredSticky] = useState(false)
+  const [cachedSticky, setCachedSticky] = useState(false)
+  const [large, setLarge] = useState(false)
   const [stuckState, setStuckState] = useState(false)
   const [prevActive, setPrevActive] = useState(active)
   if (active !== prevActive) {
@@ -316,9 +319,14 @@ export function useCollapsibleSticky({
     if (!active) {
       setMeasuredSticky(false)
       setStuckState(false)
+    } else if (cachedSticky) {
+      // Seed sticky chrome from the last measured open height so re-expanding a tall card
+      // avoids a second mid-open render when ResizeObserver confirms the same height.
+      setMeasuredSticky(true)
     }
   }
   const stickyRef = useRef(false)
+  const largeRef = useRef(false)
 
   const sticky = active && measuredSticky
   const [prevSticky, setPrevSticky] = useState(sticky)
@@ -359,6 +367,16 @@ export function useCollapsibleSticky({
       if (next !== stickyRef.current) {
         stickyRef.current = next
         setMeasuredSticky(next)
+        setCachedSticky(next)
+      }
+      const nextLarge = shouldUseInstantDisclosure({
+        contentHeight,
+        viewportHeight,
+        previouslyLarge: largeRef.current,
+      })
+      if (nextLarge !== largeRef.current) {
+        largeRef.current = nextLarge
+        setLarge(nextLarge)
       }
       if (kind === 'group') {
         const headerHeight = observedHeaderH ?? Math.round(header.offsetHeight)
@@ -449,5 +467,5 @@ export function useCollapsibleSticky({
     }
   }, [sticky, rootRef, headerRef])
 
-  return { sticky, stuck }
+  return { sticky, stuck, large }
 }

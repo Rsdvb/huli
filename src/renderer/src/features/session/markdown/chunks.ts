@@ -1,3 +1,5 @@
+import { fenceBareMathIncremental } from '@shared/markdown-bare-tex'
+import { maskTableMathPipesIncremental } from '@shared/markdown-table-math'
 import { fenceInlineSvgFrom, SVG_START, type SvgState } from './inline-svg'
 import { BRACKET_START, fenceBracketMathFrom, type BracketState } from './maths'
 import { chunkBlocks, referencesFor, type References } from './references'
@@ -44,6 +46,12 @@ export interface Chunks {
   references: References
   /** The text length at which the tail is looked at again. */
   retryAt: number
+  /** KaTeX validator used for bare-TeX paragraph detection, if loaded. */
+  validateBareTex?: (tex: string) => boolean
+  /** Whether any settled chunk had a bare-TeX candidate awaiting a validator. */
+  settledNeedsValidator?: boolean
+  /** Whether any chunk in this split has a bare-TeX candidate awaiting a validator. */
+  needsBareTexValidator?: boolean
 }
 
 /** The chunks' count: the settled ones and the tail. */
@@ -63,13 +71,17 @@ function prepare(
   live: boolean,
   from: Rewrites,
   withState: boolean,
-): { text: string; rewrites: Rewrites; open: boolean } {
+  validateBareTex?: (tex: string) => boolean,
+): { text: string; rewrites: Rewrites; open: boolean; needsValidator: boolean } {
   const svg = fenceInlineSvgFrom(text, live, from.svg, withState)
   const math = fenceBracketMathFrom(svg.text, live, from.math, withState)
+  const bare = fenceBareMathIncremental(math.text, live, undefined, false, validateBareTex)
+  const table = maskTableMathPipesIncremental(bare.output, live)
   return {
-    text: math.text,
+    text: table.output,
     rewrites: { svg: svg.state, math: math.state },
     open: svg.open || math.open,
+    needsValidator: bare.needsValidator,
   }
 }
 
@@ -90,32 +102,42 @@ export function splitIntoChunks(
   live: boolean,
   previous?: Chunks,
   appended?: string,
+  validateBareTex?: (tex: string) => boolean,
 ): Chunks {
-  if (appended === undefined && previous?.markdown === text && previous.live === live)
+  const sameValidator = previous?.validateBareTex === validateBareTex
+  if (
+    appended === undefined &&
+    previous?.markdown === text &&
+    previous.live === live &&
+    sameValidator
+  )
     return previous
-  const grown = previous !== undefined && appended !== undefined
-  const kept = grown || (previous !== undefined && keepsSettled(text, previous))
+  const grown = previous !== undefined && sameValidator && appended !== undefined
+  const kept = grown || (previous !== undefined && sameValidator && keepsSettled(text, previous))
   const settled = kept ? previous!.settled : NONE
   let extended: string[] | undefined
   let offset = kept ? previous!.settledLength : 0
   let rewrites = kept ? previous!.rewrites : START
+  let settledNeedsValidator = kept ? Boolean(previous!.settledNeedsValidator) : false
   let rest = grown ? previous!.rest + appended : text.slice(offset)
   const retry = kept && text.length < previous!.retryAt && text.length >= previous!.markdown.length
   while (!retry) {
     const from = rewrites
     const cut = nextCut(rest, (length) => {
-      const chunk = prepare(rest.slice(0, length), live, from, true)
+      const chunk = prepare(rest.slice(0, length), live, from, true, validateBareTex)
       return chunk.open ? null : chunk
     })
     if (!cut) break
     // Copy the previous immutable prefix only once when opening a long reply.
     extended ??= [...settled]
     extended.push(own(cut.chunk.text))
+    settledNeedsValidator ||= cut.chunk.needsValidator
     offset += cut.length
     rewrites = cut.chunk.rewrites
     rest = rest.slice(cut.length)
   }
-  const tail = prepare(rest, live, rewrites, false).text
+  const tailPrepared = prepare(rest, live, rewrites, false, validateBareTex)
+  const tail = tailPrepared.text
   const chunks = extended ?? settled
   return {
     markdown: text,
@@ -126,6 +148,9 @@ export function splitIntoChunks(
     rewrites,
     rest,
     tail,
+    validateBareTex,
+    settledNeedsValidator,
+    needsBareTexValidator: settledNeedsValidator || tailPrepared.needsValidator,
     // A tail too long to settle is one large block still arriving; it is looked at again after
     // half a chunk more.
     retryAt: retry

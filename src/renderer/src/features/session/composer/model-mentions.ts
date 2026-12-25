@@ -19,12 +19,15 @@ import {
   MODEL_MENTION_LIMIT,
   modelMentionToken,
   resolveTargetAgentModes as resolveSharedTargetAgentModes,
+  splitModelMentionsPrompt,
   type MatchedModelMentionCandidate,
   type ModelMentionCandidate,
   type ModelMentionRef,
+  type ParsedModelMentionsPrompt,
   type TargetAgentModes,
 } from '@shared/model-mentions'
-import type { ModelProvider } from '@shared/providers'
+import { offeredProviderModels, type ModelProvider } from '@shared/providers'
+import { randomId } from '@shared/random-id'
 import type { ConfigOption } from '@shared/thread'
 import { host } from '@renderer/lib/host'
 import { botPickerLevelsOn, resolveSavedModel } from '@renderer/lib/bot-ui-state'
@@ -37,6 +40,7 @@ import { readDraftModelMentions, writeDraftModelMentions } from './drafts'
 import { dialStops, type SelectOption } from './levels'
 import { modelLists } from './model-list'
 import { isSelect } from './options'
+import { addStoredRefs } from './stored-refs'
 
 interface ModelMentionsStore {
   byDraft: Record<string, readonly ModelMentionRef[]>
@@ -86,10 +90,7 @@ export function restoreDraftModelMentions(draft: string, items: readonly ModelMe
 
 function nextModelTokenId(used: ReadonlySet<string>): string {
   for (let attempt = 0; attempt < 8; attempt++) {
-    const random =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID().replace(/-/g, '').slice(0, 8)
-        : Math.random().toString(36).slice(2, 10)
+    const random = randomId().replace(/-/g, '').slice(0, 8)
     const id = `m${random}`
     if (!used.has(id)) return id
   }
@@ -98,15 +99,9 @@ function nextModelTokenId(used: ReadonlySet<string>): string {
   return `m${n}`
 }
 
-function pruneOverflow(items: readonly ModelMentionRef[], text: string): ModelMentionRef[] {
-  if (items.length <= MAX_STORED_MODEL_MENTIONS) return [...items]
-  const referenced = new Set<string>()
-  TOKEN_RE.lastIndex = 0
-  for (const match of text.matchAll(TOKEN_RE)) referenced.add(match[1]!)
-  const kept = items.filter((item) => referenced.has(item.id))
-  const unreferenced = items.filter((item) => !referenced.has(item.id))
-  const budget = Math.max(0, MAX_STORED_MODEL_MENTIONS - kept.length)
-  return [...unreferenced.slice(-budget), ...kept]
+/** Splits a sent message for editing, with ids no chip already in the draft has. */
+export function splitEditableModelMentions(text: string): ParsedModelMentionsPrompt | null {
+  return splitModelMentionsPrompt(text, `${nextModelTokenId(new Set())}_`)
 }
 
 export type AddModelMentionInput = Omit<ModelMentionRef, 'kind' | 'id'>
@@ -130,7 +125,10 @@ export function addDraftModelMention(
   for (const match of currentText.matchAll(TOKEN_RE)) used.add(match[1]!)
   const id = nextModelTokenId(used)
   const created: ModelMentionRef = { kind: 'model', id, ...input }
-  setDraftModelMentions(draft, pruneOverflow([...current, created], currentText))
+  setDraftModelMentions(
+    draft,
+    addStoredRefs(current, [created], currentText, TOKEN_RE, MAX_STORED_MODEL_MENTIONS),
+  )
   return modelMentionToken(id)
 }
 
@@ -230,7 +228,7 @@ export function resolveModelMentionMetadata(input: {
         // Check bound custom providers if official list is empty
         const bound = usableBoundProvidersFor(harnessId, providerConfig, providers)
         const firstProv = bound[0]
-        const firstProvModel = firstProv?.provider.models[0]
+        const firstProvModel = firstProv && offeredProviderModels(firstProv.provider)[0]
         if (firstProv && firstProvModel) {
           providerId = firstProv.provider.id
           providerName = firstProv.provider.name
@@ -409,7 +407,7 @@ export function useModelMentionCandidates({
       if (supportsModelProviders(harnessId)) {
         const bound = usableBoundProvidersFor(harnessId, providerConfig, hostProviders)
         for (const item of bound) {
-          for (const provModel of item.provider.models) {
+          for (const provModel of offeredProviderModels(item.provider)) {
             candidates.push({
               agentId: status.id,
               agentName: status.name,

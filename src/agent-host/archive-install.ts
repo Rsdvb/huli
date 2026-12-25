@@ -4,8 +4,8 @@
 // .tar.bz2 archives, and bare executables for a few entries, so the extraction is not the system
 // `tar`, which reads neither .zip nor, without bzip2, .tar.bz2 on Linux.
 
-import { randomBytes } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { createReadStream, createWriteStream } from 'node:fs'
 import {
   chmod,
   lstat,
@@ -23,6 +23,8 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import { crc32, createGunzip, createInflateRaw } from 'node:zlib'
 import type { DecompressFile } from 'decompress'
 import JSZip from 'jszip'
@@ -36,8 +38,11 @@ import {
   renameWithRetry,
 } from './adapter-install'
 import { discard, TRASH_PREFIX, type DiscardDeps } from './discard'
+import { DownloadError, downloadError, downloadFailure } from './download-failure'
+import type { Env } from './find-command'
 import { staleInstalls } from './harness-versions'
 import { t } from './i18n'
+import { fetchThrough, type Fetch } from './network'
 import { HttpStatusError, StalledError, type Transport } from './node-runtime/transport'
 
 const MIB = 1024 * 1024
@@ -82,9 +87,13 @@ export interface ArchiveInstallOptions {
   /** The download is the program itself, so nothing is extracted. */
   bare?: true
   platform: Platform
+  /** The agents' environment, whose proxy variables the download takes, as npm and git do. */
+  env?: Env
+  /** The host's fetch; by default through the proxy `env` names when `transport` is not given. */
+  fetch?: Fetch
   timeoutMs: number
   /** Kite's own requests, through Advanced › Proxy or the environment's proxy. */
-  transport: Transport
+  transport?: Transport
   /** `ARCHIVE_STALL_MS` unless a test gives another. */
   stallMs?: number
   signal?: AbortSignal
@@ -1622,19 +1631,61 @@ async function download(
   )
   let reported = 0
   let sha256: string
-  try {
-    const downloaded = await options.transport.file(options.url, file, {
-      signal,
-      stallMs: options.stallMs ?? ARCHIVE_STALL_MS,
-      onBytes: (bytes) => {
-        if (bytes - reported < REPORT_BYTES) return
-        reported = bytes
-        options.onOutput?.(`${t('agent.binaryInstall.downloading', { size: formatSize(bytes) })}\n`)
-      },
+  if (options.transport) {
+    try {
+      const downloaded = await options.transport.file(options.url, file, {
+        signal,
+        stallMs: options.stallMs ?? ARCHIVE_STALL_MS,
+        onBytes: (bytes) => {
+          if (bytes - reported < REPORT_BYTES) return
+          reported = bytes
+          options.onOutput?.(
+            `${t('agent.binaryInstall.downloading', { size: formatSize(bytes) })}\n`,
+          )
+        },
+      })
+      sha256 = downloaded.sha256
+    } catch (error) {
+      throw failedDownload(options, timeout, error)
+    }
+  } else {
+    let response: Response
+    try {
+      response = await (options.fetch ?? fetchThrough(() => options.env ?? {}, options.platform))(
+        options.url,
+        {
+          signal,
+          redirect: 'follow',
+        },
+      )
+    } catch (error) {
+      throw failedDownload(options, timeout, error)
+    }
+    if (!response.ok || !response.body) {
+      void response.body?.cancel()
+      throw new Error(
+        t('agent.binaryInstall.downloadFailed', {
+          url: options.url,
+          status: String(response.status),
+        }),
+      )
+    }
+    const hash = createHash('sha256')
+    let bytes = 0
+    const source = Readable.fromWeb(response.body as WebReadableStream<Uint8Array>)
+    source.on('data', (chunk: Buffer) => {
+      hash.update(chunk)
+      bytes += chunk.length
+      if (bytes - reported < REPORT_BYTES) return
+      reported = bytes
+      options.onOutput?.(`${t('agent.binaryInstall.downloading', { size: formatSize(bytes) })}\n`)
     })
-    sha256 = downloaded.sha256
-  } catch (error) {
-    throw downloadFailure(options, timeout, error)
+    try {
+      await pipeline(source, createWriteStream(file, { mode: 0o600 }))
+    } catch (error) {
+      throw failedDownload(options, timeout, error, response)
+    }
+    sha256 = hash.digest('hex')
   }
   const expected = options.sha256?.toLowerCase()
   if (expected && sha256 !== expected) {
@@ -1647,15 +1698,16 @@ async function download(
  * Why a download stopped: the user cancelled it, it ran past the limit, nothing arrived for a
  * while, the server refused it, or the network failed.
  */
-function downloadFailure(
+function failedDownload(
   options: ArchiveInstallOptions,
   timeout: AbortSignal,
   error: unknown,
+  answer?: Response,
 ): Error {
   const name = downloadName(options.url)
   if (options.signal?.aborted) return new Error(t('agent.installStopped'))
   if (timeout.aborted) {
-    return new Error(
+    return new DownloadError(
       t('agent.binaryInstall.downloadTimedOut', {
         name,
         seconds: formatSeconds(options.timeoutMs),
@@ -1663,17 +1715,22 @@ function downloadFailure(
     )
   }
   if (error instanceof StalledError) {
-    return new Error(
+    return new DownloadError(
       t('agent.binaryInstall.downloadStalled', { name, seconds: formatSeconds(error.stallMs) }),
+      { cause: error },
     )
   }
   if (error instanceof HttpStatusError) {
     return new Error(
       t('agent.binaryInstall.downloadFailed', { url: options.url, status: String(error.status) }),
+      { cause: error },
     )
   }
-  return new Error(
-    t('agent.binaryInstall.downloadError', { name, reason: (error as Error).message }),
+  const failure = downloadFailure(error, options.url, answer)
+  return downloadError(
+    t('agent.binaryInstall.downloadError', { name, reason: failure.message }),
+    failure,
+    error,
   )
 }
 

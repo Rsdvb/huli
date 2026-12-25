@@ -344,8 +344,8 @@ function FolderGroup({
               >
                 <span className="ui-as-side__text">
                   {allShown
-                    ? t('sidebar:list.showLess')
-                    : t('sidebar:list.showMore', { count: limited.hidden })}
+                    ? t('sidebar:rowMenu.showLess')
+                    : t('sidebar:rowMenu.showMore', { count: limited.hidden })}
                 </span>
               </button>
             </li>

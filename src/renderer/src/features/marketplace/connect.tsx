@@ -17,13 +17,14 @@ import { useTranslation } from 'react-i18next'
 import type { CatalogServer, MarketConnection, MarketServer } from '@shared/marketplace'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { RingSpinner } from '@renderer/components/ui/spinner'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useHostName } from '@renderer/stores/window-host'
 import {
   cancelConnect,
   connectServer,
-  disconnectServer,
   dismissConnect,
   openPage,
   opensBrowserOnHost,
@@ -32,6 +33,7 @@ import {
   type AgentChoice,
 } from './actions'
 import { AgentsDialog, UninstallDialog } from './dialogs'
+import { useSignOut } from './sign-out'
 import { useConnectFlow, useConnection } from './hooks'
 import { AgentPicker } from './install'
 import { oauthFlow } from './model'
@@ -46,7 +48,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
       size="sm"
       variant="secondary"
       onClick={() => {
-        void navigator.clipboard.writeText(text).then(() => {
+        void copyOrTell(text, () => {
           setCopied(true)
           setTimeout(() => setCopied(false), 1500)
         })
@@ -113,7 +115,7 @@ function ConnectPanel({
       <div className="k-mkt-connect" role="status">
         <b>{t('connect.title', { name })}</b>
         <span className="k-mkt-connect__wait">
-          <span className="ui-as-spinner" aria-hidden />
+          <RingSpinner aria-hidden className="size-3.5" />
           {onHost
             ? t('connect.browserWaitingOnHost', { host: hostLabel })
             : t('connect.browserWaiting')}
@@ -158,7 +160,7 @@ function ConnectPanel({
             variant="primary"
             icon={<Icon icon={Link04Icon} size={14} />}
             onClick={() => {
-              void navigator.clipboard.writeText(userCode).catch(() => {})
+              void copyOrTell(userCode)
               openPage(verificationUri)
             }}
           >
@@ -167,7 +169,7 @@ function ConnectPanel({
           <CopyButton text={userCode} label={t('connect.copyCode')} />
         </div>
         <span className="k-mkt-connect__wait">
-          <span className="ui-as-spinner" aria-hidden />
+          <RingSpinner aria-hidden className="size-3.5" />
           {t('connect.deviceWaiting', { service: name })}
         </span>
         <div className="k-mkt-connect__actions">
@@ -333,7 +335,7 @@ export function ConnectButton({
           variant={variant ?? (big ? 'primary' : 'secondary')}
           aria-label={t('row.action', { action: t('row.connect'), name: server.title })}
           aria-expanded={open}
-          icon={busy ? <span className="ui-as-spinner" aria-hidden /> : undefined}
+          icon={busy ? <RingSpinner aria-hidden className="size-3.5" /> : undefined}
           onClick={() => setOpen(!open)}
         >
           {busy ? t('row.connecting') : (label ?? t('row.connect'))}
@@ -400,6 +402,7 @@ export function ConnectionControls({
   const [dialog, setDialog] = useState<'agents' | 'remove' | null>(null)
   const busy = flow !== null && flow.phase !== 'failed'
   const connected = connection?.state === 'connected'
+  const signOut = useSignOut(server, connected ? connection.account : null)
   const reconnect = () => {
     void connectServer(scope, server, server.agents)
     setOpen(true)
@@ -420,7 +423,7 @@ export function ConnectionControls({
             size="sm"
             variant="secondary"
             className={connection?.state === 'needs-reconnect' ? 'k-mkt-attention' : undefined}
-            icon={busy ? <span className="ui-as-spinner" aria-hidden /> : undefined}
+            icon={busy ? <RingSpinner aria-hidden className="size-3.5" /> : undefined}
             aria-expanded={open}
             onClick={() => (busy ? setOpen(!open) : reconnect())}
           >
@@ -449,9 +452,9 @@ export function ConnectionControls({
           ...(connected
             ? [
                 {
-                  label: t('connection.disconnect'),
+                  label: t('get.signOut.action'),
                   icon: Unlink04Icon,
-                  onSelect: () => void disconnectServer(scope, server),
+                  onSelect: signOut.ask,
                 },
               ]
             : []),
@@ -489,6 +492,7 @@ export function ConnectionControls({
         onOpenChange={close}
         onUninstalled={() => onRemoved?.()}
       />
+      {signOut.dialog}
     </span>
   )
 }

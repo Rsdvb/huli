@@ -9,7 +9,7 @@ import {
   type CustomProxyUrlIssue,
   type ProxySettings,
 } from '@shared/settings'
-import { redactProxyCredentials } from '@shared/settings-catalog'
+import { redactProxyCredentials } from '@shared/proxy-text'
 
 export interface BrowserProxyDraft {
   /** 输入框中的自定义代理 URL（保留最近一次输入，便于误切后切回无需重填）。 */
@@ -183,7 +183,7 @@ export function chooseBrowserProxyMode(
   }
 }
 
-/** 「设置 › 浏览器 › 代理」在不同模式下的说明状态。 */
+/** 「设置 › 高级 › 内置浏览器代理」在不同模式下的说明状态。 */
 export type BrowserProxyStatusNotice =
   | { kind: 'follow-global-custom'; redactedUrl: string }
   | { kind: 'follow-system' }
@@ -193,7 +193,7 @@ export type BrowserProxyStatusNotice =
   | { kind: 'custom-draft' }
   | { kind: 'custom-active' }
 
-/** 计算「设置 › 浏览器 › 代理」当前应当展示的状态说明。 */
+/** 计算「设置 › 高级 › 内置浏览器代理」当前应当展示的状态说明。 */
 export function browserProxyStatusNotice(
   globalProxy: ProxySettings,
   browserProxy: BrowserProxySettings,

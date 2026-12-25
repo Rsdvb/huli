@@ -8,7 +8,7 @@ import {
 } from '@shared/plan-limits'
 import type { TokenUnit } from '@shared/settings'
 import { formatCompactAgo } from '@shared/sidebar-activity-time'
-import { formatCostAxis } from '@shared/usage-trend-layout'
+import { formatCostAxis, USD_FORMAT } from '@shared/usage-trend-layout'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { currentLocale, i18n } from './i18n'
 import { hostPath } from './host-paths'
@@ -63,32 +63,27 @@ function makeFormatters(locale: string) {
     tenths: new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }),
     percent: new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 }),
     usdCents: new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency: 'USD',
+      ...USD_FORMAT,
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     }),
     usdTurn: new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency: 'USD',
+      ...USD_FORMAT,
       minimumFractionDigits: 2,
       maximumFractionDigits: 3,
     }),
     usdMicro: new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency: 'USD',
+      ...USD_FORMAT,
       minimumFractionDigits: 2,
       maximumFractionDigits: 4,
     }),
     usdExact: new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency: 'USD',
+      ...USD_FORMAT,
       minimumFractionDigits: 2,
       maximumFractionDigits: 5,
     }),
     usdWhole: new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency: 'USD',
+      ...USD_FORMAT,
       maximumFractionDigits: 0,
     }),
   }
@@ -375,6 +370,8 @@ const IN_TEXT_WINDOW_KINDS: ReadonlySet<WindowKind> = new Set([
   'budget',
   'usage',
   'unlimited',
+  'resource_pack',
+  'org_resource_pack',
 ])
 
 /** Concise notice naming exhausted secondary model pools, or null when none are exhausted. */
@@ -529,7 +526,10 @@ export function money(amount: number, currency: string): string {
   const upper = trimmed.toUpperCase()
   if (isIsoCurrencyCode(upper)) {
     try {
-      return new Intl.NumberFormat(locale, { style: 'currency', currency: upper }).format(amount)
+      return new Intl.NumberFormat(
+        locale,
+        upper === 'USD' ? USD_FORMAT : { style: 'currency', currency: upper },
+      ).format(amount)
     } catch {
       return `${formatDecimalAmount(amount, locale)} ${upper}`
     }
@@ -565,9 +565,13 @@ const BALANCE_LABELS = {
   'Prepaid balance': 'usage:limits.prepaidBalance',
   'Extra usage': 'usage:limits.extraUsage',
   'Add-on credits': 'usage:limits.addOnCredits',
+  'Org resource pack': 'usage:limits.orgResourcePack',
+  'Dedicated credits': 'usage:limits.dedicatedCredits',
   'Workspace AI Credits': 'usage:limits.workspaceAiCredits',
   'Recharge balance': 'usage:limits.rechargeBalance',
   'Bonus balance': 'usage:limits.bonusBalance',
+  'Bonus credits': 'usage:limits.bonusCredits',
+  'Paid overage on': 'usage:limits.paidOverage',
 } as const
 
 /** A balance's name in the interface language. */

@@ -193,7 +193,7 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
         : { showWorkInProjects: botWorkShowInProjects },
     ) === 'bot_private'
   const bot = botOfPanel(panel) !== null || origin === 'bot_main'
-  // Bot main chats and New session views always dock Board in the side panel.
+  // Bot main chats always dock Board in the side panel.
   const boardFloating = useViewStore((s) => !bot && isBoardFloatingNow(s, panel, phone))
 
   const applies: Record<SurfaceRowId, boolean> = {
@@ -367,7 +367,7 @@ export function startSurface(panel: string, projectPath: string | null, id: Surf
     if (sessionId) toggleSidePane(panel, id, true)
   } else if (id === 'board') {
     if (!sessionId && !projectPath) return
-    if (botMain || isNewSessionPanel(panel)) toggleBoard(panel, true, { allowFloating: false })
+    if (botMain) toggleBoard(panel, true, { allowFloating: false })
     else toggleBoard(panel, true)
   } else toggleSidePane(panel, id, true)
 }

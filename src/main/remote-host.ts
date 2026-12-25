@@ -23,7 +23,7 @@ import type {
   SessionProgress,
 } from '@shared/host-control'
 import type { MainToRemoteHost, RemoteHostToMain } from '@shared/remote/desktop-control'
-import type { InboxRecentItem } from '@shared/remote/inbox'
+import type { InboxAsk, InboxRecentItem } from '@shared/remote/inbox'
 import type { RemoteDesktopBinaryViewerOpenParams } from '@shared/remote-desktop'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
 import type { ClientForwardTunnel, RemoteTransferItem } from '@shared/remote/transfers'
@@ -37,6 +37,8 @@ import {
   parseDiscoveryEvent,
   parseReverseGrant,
   type DiscoveredHosts,
+  discoveryNow,
+  type DiscoveryApprover,
   type DiscoveryRequestEvent,
   type PairGroup,
   type ReverseGrant,
@@ -209,6 +211,8 @@ export interface RemoteHostDeps {
   fileTransferEvent?(item: RemoteTransferItem): void
   /** 主机收件箱成功接收并校验通过一个文件时的通知。 */
   inboxReceived?(item: InboxRecentItem): void
+  /** The inbox offers that wait for the user changed: all of them, the first to answer first. */
+  inboxAsksChanged?(asks: InboxAsk[]): void
   /** 收到同账号在线主机热推的配置同步通知。 */
   syncPeerNotified?(notification: RemoteSyncPeerNotificationWire): void
   /** 收到新设备发起的 Noise 密钥交接确认请求。 */
@@ -351,6 +355,8 @@ export class RemoteHost {
   private measuring = 0
   /** The discovery request the owner is asked about now. */
   private discoveryRequest: DiscoveryRequestEvent | null = null
+  /** The inbox offers that wait for the user, in the order they came. */
+  private inboxAsks: InboxAsk[] = []
   /** The account's access token, which the process signs in to the relay and other hosts with. */
   private token: string | null = null
   /** The relay token the relays get in its place, once the main relay takes them. */
@@ -369,6 +375,8 @@ export class RemoteHost {
   private launchRead: Promise<void> | null = null
   private known = false
   private hostList: HostStatus[] | null = null
+  /** The hosts the user disconnected, told to the process when it starts again. */
+  private disconnectedHosts: string[] = []
   private relayNodesState: ClientRelayNodes | undefined = undefined
   /**
    * True after a fresh process starts while a retained relay snapshot exists, until that process
@@ -446,7 +454,26 @@ export class RemoteHost {
 
   /** The discovery request the owner is asked about now, if any. */
   pendingDiscovery(): DiscoveryRequestEvent | null {
-    return this.discoveryRequest
+    return discoveryNow(this.discoveryRequest)
+  }
+
+  /** The inbox offers that wait for the user, the first to answer first. */
+  pendingInboxAsks(): InboxAsk[] {
+    return this.inboxAsks
+  }
+
+  /** Takes or declines an offer; nothing when it was answered already or withdrawn. */
+  answerInboxAsk(askId: string, receive: boolean): void {
+    if (!this.inboxAsks.some((ask) => ask.askId === askId)) return
+    this.host?.post({ type: 'remote-host:inbox-answer', askId, receive })
+    this.closeInboxAsk(askId)
+  }
+
+  private closeInboxAsk(askId: string): void {
+    const left = this.inboxAsks.filter((ask) => ask.askId !== askId)
+    if (left.length === this.inboxAsks.length) return
+    this.inboxAsks = left
+    this.deps.inboxAsksChanged?.(left)
   }
 
   /**
@@ -536,6 +563,14 @@ export class RemoteHost {
   ): Promise<boolean> {
     const answer = await this.request((requestId) => ({ type, id, requestId }))
     return answer?.type === 'remote-host:removed' && answer.removed === true
+  }
+
+  /**
+   * Ends a device's connections without unpairing it; false while the host serves none. Only this
+   * app's own window asks for it: `HostAdmin` refuses it to every device.
+   */
+  disconnectDevice(id: string): boolean {
+    return this.toServer({ type: 'remote-host:disconnect-device', id })
   }
 
   /** Passes the direct connections' settings on when they changed; each start reads them anew. */
@@ -928,7 +963,7 @@ export class RemoteHost {
     discoveryId: number,
     add: boolean,
     name: string,
-    by: string | null = null,
+    by: DiscoveryApprover | null = null,
   ): Promise<boolean> {
     if (this.discoveryRequest?.requestId !== discoveryId || !this.serving) return false
     const answer = await this.request((requestId) => ({
@@ -1277,6 +1312,7 @@ export class RemoteHost {
     const window = BrowserWindow.fromWebContents(webContents)
     if (!window) return
     const windowId = window.id
+    // A reloaded page connects again in the same window.
     if (this.eventWindows.get(windowId) !== webContents) {
       this.eventWindows.set(windowId, webContents)
       bindPagePort(webContents, 'host-events', () => {
@@ -1609,6 +1645,12 @@ export class RemoteHost {
     return this.host?.post({ type: 'remote-host:remove-host', id }) ?? false
   }
 
+  /** Disconnects from a host until the user reconnects it; false when it is not known. */
+  disconnectHost(id: string): boolean {
+    if (!this.hostList?.some((entry) => entry.id === id)) return false
+    return this.host?.post({ type: 'remote-host:disconnect-host', id }) ?? false
+  }
+
   /** A device's activity, newest first; none when it cannot be read. */
   async activity(id: string): Promise<DeviceActivity[]> {
     if (!this.serving) return this.stored?.activity(id) ?? []
@@ -1894,6 +1936,7 @@ export class RemoteHost {
       guestSessions: this.guestSessions,
       reverseHosts: true,
       directWindowEvents: true,
+      ...(this.disconnectedHosts.length > 0 ? { disconnectedHosts: this.disconnectedHosts } : {}),
       ...(this.clientPaceMs > 0 ? { clientPaceMs: this.clientPaceMs } : {}),
       ...(this.device
         ? { device: { privateKey: this.device.privateKey, platform: this.platform } }
@@ -2040,6 +2083,10 @@ export class RemoteHost {
     if (request) {
       const { requestId } = request
       this.deps.discoveryChanged?.({ requestId, request: { state: 'closed', reason: 'stopped' } })
+    }
+    if (this.inboxAsks.length > 0) {
+      this.inboxAsks = []
+      this.deps.inboxAsksChanged?.([])
     }
   }
 
@@ -2334,6 +2381,9 @@ export class RemoteHost {
           if (parsedNodes) this.applyRelayNodes(parsedNodes)
         }
         this.hostList = hosts as HostStatus[]
+        this.disconnectedHosts = this.hostList
+          .filter((host) => host.connection.state === 'offline' && host.connection.disconnected)
+          .map((host) => host.id)
         const known = this.hostList.length > 0
         const forgotten = this.known && !known
         this.known = known
@@ -2382,6 +2432,15 @@ export class RemoteHost {
         if (this.host === host && message.item) {
           this.deps.inboxReceived?.(message.item)
         }
+        break
+      case 'remote-host:inbox-ask':
+        if (this.host === host && message.ask) {
+          this.inboxAsks = [...this.inboxAsks, message.ask]
+          this.deps.inboxAsksChanged?.(this.inboxAsks)
+        }
+        break
+      case 'remote-host:inbox-ask-closed':
+        if (this.host === host) this.closeInboxAsk(message.askId)
         break
       case 'remote-host:file-transfer-event':
         if (this.host === host && message.item) {

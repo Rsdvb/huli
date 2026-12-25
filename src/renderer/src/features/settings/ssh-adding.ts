@@ -7,6 +7,7 @@ import {
   parseIdentityFile,
   parseSshPort,
   parseSshTarget,
+  sshTargetProblem,
   type HostPairingFailure,
   type HostPairingState,
   type HostStatus,
@@ -15,6 +16,7 @@ import {
   type SshConfigHosts,
   type SshStep,
 } from '@shared/remote/hosts'
+import { errorMessage } from '@renderer/lib/host'
 
 /** `user@hostname`, the port when it is not 22, and the jump hosts. */
 export function machineLine(t: TFunction<'settings'>, host: SshConfigHost): string {
@@ -107,11 +109,19 @@ export function sshDraftOf(text: string): SshDraft | null {
 }
 
 /** What is wrong with each field of the form, apart from being left empty. */
-export function draftProblems(draft: SshDraft): { address: boolean; port: boolean; key: boolean } {
+export function draftProblems(draft: SshDraft): {
+  address: boolean
+  /** The address is an `ssh://` one, and its port is what is wrong. */
+  addressPort: boolean
+  port: boolean
+  key: boolean
+} {
+  const address = draft.address.trim() === '' ? null : sshTargetProblem(draft.address)
   const port = draft.port.trim()
   const key = draft.keyFile.trim()
   return {
-    address: draft.address.trim() !== '' && parseSshTarget(draft.address) === null,
+    address: address !== null,
+    addressPort: address === 'port',
     port: port !== '' && (!/^\d+$/.test(port) || parseSshPort(Number(port)) === null),
     key: draft.signIn === 'key' && key !== '' && parseIdentityFile(key) === null,
   }
@@ -344,7 +354,7 @@ export function useSshAdding({
     try {
       result = await window.kettu.hosts.sshConfig()
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error)
+      const detail = errorMessage(error)
       result = { state: 'failed', reason: 'unreadable', path: '~/.ssh/config', detail }
     }
     if (round === readRound.current) setConfig(result)

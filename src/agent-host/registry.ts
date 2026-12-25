@@ -3,10 +3,12 @@
 // taken, and an update's archive only with the SHA-256 its download is checked against.
 
 import type { Platform } from '@shared/platform'
+import { hostFetch } from './network'
 import { archiveKey, type ArchiveEntry } from './binary-install'
 import type { AgentDefinition } from './catalog'
 import { t } from './i18n'
 import { HttpStatusError, TooLargeError, type Transport } from './node-runtime/transport'
+import type { Fetch } from './proxy-fetch'
 
 /** The listing, at the address the registry's documentation gives clients. */
 export const REGISTRY_URL = 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json'
@@ -198,10 +200,12 @@ export function listingEntries(agents: RegistryAgents): unknown[] {
 export interface RegistryFetchOptions {
   timeoutMs: number
   /** Kite's own requests, through Advanced › Proxy or the environment's proxy. */
-  transport: Transport
+  transport?: Transport
   signal?: AbortSignal
   /** The listing's address; the registry's own by default. */
   url?: string
+  /** The host's fetch, through the agents' proxy; the platform's by default when no transport is given. */
+  fetch?: Fetch
 }
 
 /** The body, refused once it grows past `maxBytes`, what a listing can be by default. */
@@ -232,26 +236,55 @@ export async function fetchRegistry(options: RegistryFetchOptions): Promise<Regi
   const timeout = AbortSignal.timeout(options.timeoutMs)
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
   let text: string | null
-  try {
-    text = await options.transport.text(url, { signal, maxBytes: MAX_BYTES })
-  } catch (error) {
-    if (options.signal?.aborted) throw new Error(t('agent.update.stopped'), { cause: error })
-    if (error instanceof HttpStatusError) {
+  if (options.transport) {
+    try {
+      text = await options.transport.text(url, { signal, maxBytes: MAX_BYTES })
+    } catch (error) {
+      if (options.signal?.aborted) throw new Error(t('agent.update.stopped'), { cause: error })
+      if (error instanceof HttpStatusError) {
+        throw new Error(
+          t('agent.binaryInstall.downloadFailed', { url, status: String(error.status) }),
+          { cause: error },
+        )
+      }
+      if (timeout.aborted) {
+        throw new Error(
+          t('agent.update.registryTimeout', { seconds: String(options.timeoutMs / 1000) }),
+          { cause: error },
+        )
+      }
+      if (!(error instanceof TooLargeError)) {
+        throw new Error(t('agent.update.registryOffline'), { cause: error })
+      }
+      text = null
+    }
+  } else {
+    const failure = (): Error => {
+      if (options.signal?.aborted) return new Error(t('agent.update.stopped'))
+      if (timeout.aborted) {
+        return new Error(
+          t('agent.update.registryTimeout', { seconds: String(options.timeoutMs / 1000) }),
+        )
+      }
+      return new Error(t('agent.update.registryOffline'))
+    }
+    let response: Response
+    try {
+      response = await (options.fetch ?? hostFetch)(url, { signal, redirect: 'follow' })
+    } catch {
+      throw failure()
+    }
+    if (!response.ok) {
+      void response.body?.cancel()
       throw new Error(
-        t('agent.binaryInstall.downloadFailed', { url, status: String(error.status) }),
-        { cause: error },
+        t('agent.binaryInstall.downloadFailed', { url, status: String(response.status) }),
       )
     }
-    if (timeout.aborted) {
-      throw new Error(
-        t('agent.update.registryTimeout', { seconds: String(options.timeoutMs / 1000) }),
-        { cause: error },
-      )
+    try {
+      text = await readLimited(response)
+    } catch {
+      throw failure()
     }
-    if (!(error instanceof TooLargeError)) {
-      throw new Error(t('agent.update.registryOffline'), { cause: error })
-    }
-    text = null
   }
   let agents: RegistryAgents | null
   try {

@@ -3,7 +3,8 @@
 // as everywhere on the island.
 
 import type { AgentStatus } from '@shared/agent-host'
-import { updateOffer } from '@shared/agent-update-offer'
+import { updateAgents, updateOffer } from '@shared/agent-update-offer'
+import { sharesEmailAcrossWorkspaces } from '@shared/plan-accounts'
 import {
   limitHoldsUntil,
   limitLevel,
@@ -14,14 +15,20 @@ import {
   type LimitView,
 } from '@shared/plan-limits'
 import { newestLimits, newestReadings, type PlanReading } from '@shared/plan-readings'
-import type { UpdateStatus } from '@shared/updates'
+import type { PlacedEntry } from '@shared/plugin-placed'
+import type { PluginSlotKey } from '@shared/plugin-slot-key'
+import { isUpdateSilenced, type UpdateStatus } from '@shared/updates'
 import { islandT, locale } from '../i18n'
 import type { IslandMark, IslandNotice } from './protocol'
 import type { HostState } from './view'
 import { exhaustedSecondaryText, limitCompactLabel, limitLabel } from './windows'
 
-/** What a notice does when clicked: restart into the downloaded update, or open a page. */
-export type NoticeAction = 'restart' | 'updates' | 'usage'
+/**
+ * What a notice does when clicked: restart into the downloaded update, open a page, or go where a
+ * plugin's line leads.
+ */
+export type NoticeAction =
+  'restart' | 'updates' | 'usage' | { kind: 'plugin'; entry: PluginSlotKey; item?: string }
 
 export interface BuiltNotices {
   notices: IslandNotice[]
@@ -31,14 +38,14 @@ export interface BuiltNotices {
 /** The marks a notice about agents leads with, as many as the island stacks. */
 const MAX_MARKS = 3
 
-/** The update Kettu offers now, unless its notice was dismissed: downloaded, or a step of the user's. */
+/** The update Kettu offers now, unless it was dismissed or skipped: downloaded, or a step of the user's. */
 export function appUpdate(status: UpdateStatus | null): { version: string; ready: boolean } | null {
   if (!status) return null
   const { state } = status
-  if (state.kind === 'ready' && status.dismissed !== state.version) {
+  if (state.kind === 'ready' && !isUpdateSilenced(status, state.version)) {
     return { version: state.version, ready: true }
   }
-  if (state.kind === 'available' && status.dismissed !== state.version) {
+  if (state.kind === 'available' && !isUpdateSilenced(status, state.version)) {
     return { version: state.version, ready: false }
   }
   return null
@@ -78,9 +85,9 @@ function agentNotice(hosts: readonly HostState[]): [IslandNotice, NoticeAction] 
   const seen = new Set<string>()
   const offering: AgentStatus[] = []
   for (const state of ordered) {
-    for (const status of state.agents.values()) {
+    if (state.host?.offline) continue
+    for (const status of updateAgents(state.agents.values())) {
       if (
-        !status.isDefault ||
         status.updateSkipped ||
         (status.task?.kind === 'update' && status.task.state === 'running') ||
         updateOffer(status) === null ||
@@ -149,12 +156,21 @@ export function limitsChangeAt(
   return at
 }
 
+/** The account's plan, with the agent's name when its email has another workspace. */
+function limitAccountName(status: AgentStatus, hosts: readonly HostState[]): string {
+  const label = status.account?.label || status.name
+  const shared = hosts.some(({ agents }) =>
+    [...agents.values()].some((other) => sharesEmailAcrossWorkspaces(status, other)),
+  )
+  return shared ? `${label} · ${status.name}` : label
+}
+
 /**
- * The highest-priority plan limit notice across every host's agents, using the unified summary
- * selector: a genuinely exhausted or near-limit primary pool ranks ahead of a secondary-pool-only
- * exhaustion warning (such as Antigravity's Claude/GPT pool while Gemini still has quota).
- * Expired windows are excluded. Huli: each account's limits are its newest reading on any host,
- * as the window shows them, so an older reading another agent or host kept never stands in.
+ * The highest-priority plan limit notice across every online host's agents, using the unified
+ * summary selector: a genuinely exhausted or near-limit primary pool ranks ahead of a
+ * secondary-pool-only exhaustion warning (such as Antigravity's Claude/GPT pool while Gemini still
+ * has quota). Expired windows are excluded. Huli: each account's limits are its newest reading on
+ * any host, as the window shows them, so an older reading another agent or host kept never stands in.
  */
 function limitNotice(
   hosts: readonly HostState[],
@@ -168,6 +184,7 @@ function limitNotice(
     rank: number
   } | null = null
   for (const state of hosts) {
+    if (state.host?.offline) continue
     for (const status of state.agents.values()) {
       if (status.disabled || status.registered === false || status.officialDisabled === true) {
         continue
@@ -211,7 +228,7 @@ function limitNotice(
       key: 'limit',
       kind: 'limit',
       marks: [markOf(status)],
-      title: status.account?.label || status.name,
+      title: limitAccountName(status, hosts),
       detail: secondaryNote ? limitCompactLabel(primary) : limitLabel(primary),
       meter: {
         percent: reached ? 100 : shown,
@@ -232,17 +249,50 @@ function limitNotice(
   ]
 }
 
+/**
+ * A plugin's line. It leads with no mark of an agent, so the plugin's name always stands beside its
+ * words: nothing a script says may pass for Kettu's own.
+ */
+function lineNotice({
+  key,
+  title,
+  plugin,
+  shows,
+}: PlacedEntry): [IslandNotice, NoticeAction] | null {
+  const item = shows?.ok ? shows.items[0] : undefined
+  if (!shows || (shows.ok && !item)) return null
+  const value =
+    item?.value ?? (item?.progress === undefined ? undefined : `${Math.round(item.progress)}%`)
+  const says = item ? value : islandT('notice.pluginFailed')
+  return [
+    {
+      key,
+      kind: 'app_update',
+      marks: [],
+      title: item?.text ?? title,
+      detail: [says, plugin].filter(Boolean).join(' · '),
+      meter: null,
+      trailing: null,
+      button: null,
+      link: islandT('notice.view'),
+    },
+    { kind: 'plugin', entry: key, ...(item?.id === undefined ? {} : { item: item.id }) },
+  ]
+}
+
 export function buildNotices(
   update: UpdateStatus | null,
   hosts: readonly HostState[],
   readings: ReadonlyMap<string, PlanReading>,
   now: number,
   limitView: LimitView = 'used',
+  lines: readonly PlacedEntry[] = [],
 ): BuiltNotices {
   const built = [
     appNotice(update),
     agentNotice(hosts),
     limitNotice(hosts, readings, now, limitView),
+    ...lines.map(lineNotice),
   ].filter((entry) => entry !== null)
   return {
     notices: built.map(([notice]) => notice),

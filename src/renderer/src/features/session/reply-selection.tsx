@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
+import { randomId } from '@shared/random-id'
 import {
   firstLineSelectionRect,
   type SelectionBounds,
@@ -10,6 +11,8 @@ import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent } from '@renderer/components/ui/popover'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { textSubject, useSlotActions } from '@renderer/features/slots/slot-actions'
+import { SlotButtons } from '@renderer/features/slots/slot-buttons'
 import { usePane } from '@renderer/features/split/pane-context'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -18,7 +21,10 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { openSideChat } from '@renderer/stores/side-chat'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { isBotBoardPanel, useViewStore } from '@renderer/stores/view'
+import { useSessionHost } from './entries/session-host'
 import { getCachedOutline } from './outline/outline-cache'
+import { wholeOffsets } from './markdown/chunk-window'
+import { readFormulas } from './markdown/formula-copy'
 import { passageOffsets } from './passage-range'
 import { normalizeQuoteText, turnNumberOfEntry } from './selection-quote'
 
@@ -51,14 +57,16 @@ function isSelectableTarget(el: Element): boolean {
 
 /** A passage selected inside one agent message. */
 interface Passage {
+  /** The passage as it is quoted, with formulas as their LaTeX source. */
   text: string
+  /** The browser's own text of the selection, which tells whether it changed. */
+  selected: string
   range: Range
   source: HTMLElement
   viewport: HTMLElement | null
   /** The message's entry, and where in its text the passage lies. */
   entryId: string
-  start: number
-  end: number
+  place: () => { start: number; end: number }
   /** The range's full bounding rectangle, kept for visibility checks if streaming collapses it. */
   rect: DOMRect
   /** The first-line fragment rectangle, kept for popover anchoring if streaming collapses it. */
@@ -98,19 +106,21 @@ function readSelection(root: HTMLElement, scroller: HTMLElement | null): Passage
   )
   const entryId = source?.dataset.entryId
   if (!source || !entryId || !root.contains(source)) return null
-  const text = selection.toString().trim()
-  if (!text) return null
-  const copy = range.cloneRange()
-  const { start, end } = passageOffsets(source, copy)
+  const selected = selection.toString().trim()
+  if (!selected) return null
+  const formulas = readFormulas(range)
+  const text = formulas?.plain.trim() ?? selected
+  const copy = formulas?.range ?? range.cloneRange()
+  const place = wholeOffsets(source, copy, passageOffsets(source, copy))
   const bounds = scroller?.isConnected ? scroller.getBoundingClientRect() : null
   return {
     text,
+    selected,
     range: copy,
     source,
     viewport: scroller,
     entryId,
-    start,
-    end,
+    place,
     rect: copy.getBoundingClientRect(),
     anchorRect: rangeAnchorRect(copy, bounds),
   }
@@ -132,8 +142,9 @@ function anchorRectOf(passage: Passage): DOMRect {
 /**
  * Selection action pills beside text selected in an agent's message: Quote inserts the passage as
  * an inline atomic quote chip at the composer's caret, Reply opens an inline comment box whose
- * note joins the composer's comments, and Side chat asks about the passage aside. Without
- * `commenting`, as in a session without a composer, only Side chat is offered.
+ * note joins the composer's comments, and Side chat asks about the passage aside. Plugins' actions
+ * on text come after. Without `commenting`, as in a session without a composer, the first two are
+ * left out.
  */
 export function ReplyToSelection({
   sessionId,
@@ -177,7 +188,7 @@ export function ReplyToSelection({
   }
 
   const dismissOutsidePress = (event: Event | undefined) => {
-    const currentText = passageRef.current?.text ?? ''
+    const currentText = passageRef.current?.selected ?? ''
     if (currentText) dismissed.current = currentText
 
     const selection = window.getSelection()
@@ -207,6 +218,13 @@ export function ReplyToSelection({
   const sideOn = useThreadsStore(
     (s) => sidePanelAvailable && !!s.replicas[sessionId]?.state?.session.sideChat,
   )
+  const { hostId } = useSessionHost(sessionId)
+  const actions = useSlotActions('message.action', {
+    hostId,
+    facts: { from: 'agent', on: 'selection' },
+    subject: () => textSubject(passage?.text ?? ''),
+    sessionId,
+  })
   const askAside = () => {
     if (!passage) return
     const text = passage.text
@@ -233,8 +251,7 @@ export function ReplyToSelection({
       quote: {
         text,
         entryId: passage.entryId,
-        start: passage.start,
-        end: passage.end,
+        ...passage.place(),
         ...(turnNumber !== undefined ? { turnNumber } : {}),
       },
     })
@@ -248,15 +265,17 @@ export function ReplyToSelection({
     setWriting(true)
   }
 
-  // The box hands the focus back to what had it, or else to the composer, never to nothing; a
-  // focus the user moved elsewhere stays there, and the Reply button alone never took it.
+  // The box hands the focus back to the control that had it, or else to the composer, where the
+  // comment waits to be sent: selecting with the mouse leaves the focus on the thread's scroll
+  // area. A focus the user moved elsewhere stays there, and the Reply button alone never took it.
   const returnFocus = () => {
     const back = opener.current
     opener.current = null
     const at = document.activeElement
     if (!back || (at && at !== document.body && !box.current?.contains(at))) return false
-    if (back.isConnected && back !== document.body) return back
-    emitAppEvent({ kind: 'focus-composer' })
+    const page = back === document.body || back.contains(viewport.current)
+    if (back.isConnected && !page) return back
+    emitAppEvent({ kind: 'focus-composer', sessionId, paneId })
     return false
   }
 
@@ -270,7 +289,7 @@ export function ReplyToSelection({
       frame = requestAnimationFrame(() => {
         if (writingRef.current) return
         const found = readSelection(root, viewport.current)
-        if (found?.text === dismissed.current) return
+        if (found?.selected === dismissed.current) return
         setPassage(found)
         setOpen(found !== null)
       })
@@ -279,12 +298,12 @@ export function ReplyToSelection({
       if (writingRef.current) return
       const text = window.getSelection()?.toString().trim()
       if (text !== dismissed.current) dismissed.current = ''
-      if (text !== passageRef.current?.text) setOpen(false)
+      if (text !== passageRef.current?.selected) setOpen(false)
     }
     // The button never takes focus, so the popover's own Esc handling does not see the key.
     const escape = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape' || writingRef.current) return
-      dismissed.current = passageRef.current?.text ?? ''
+      dismissed.current = passageRef.current?.selected ?? ''
       setOpen(false)
     }
     document.addEventListener('pointerup', settle)
@@ -336,11 +355,10 @@ export function ReplyToSelection({
     const comment = answer.trim()
     if (!passage || !comment) return
     addComment(sessionId, {
-      id: crypto.randomUUID(),
+      id: randomId(),
       entryId: passage.entryId,
       passage: passage.text,
-      start: passage.start,
-      end: passage.end,
+      ...passage.place(),
       comment,
     })
     answerFor.current = ''
@@ -365,7 +383,7 @@ export function ReplyToSelection({
 
   return (
     <Popover
-      open={open && (writing || visible) && (commenting || sideOn)}
+      open={open && (writing || visible) && (commenting || sideOn || actions.length > 0)}
       onOpenChange={(next, details) => {
         if (next) return
         // A click elsewhere must not lose what was typed, and Esc keeps it for the same passage.
@@ -468,6 +486,7 @@ export function ReplyToSelection({
                 {t('reply.side')}
               </Button>
             )}
+            <SlotButtons bar="selection" actions={actions} />
           </div>
         )}
       </PopoverContent>

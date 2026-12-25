@@ -446,8 +446,9 @@ describe('a refusal', () => {
     expect(notices(run)).toMatchObject([
       {
         severity: 'info',
-        title: 'claude-opus-5 refused, so Claude Code asked claude-sonnet-5 instead',
-        description: 'The request asked for a working exploit.',
+        title: 'Claude switched from Opus 5 to Sonnet 5',
+        description:
+          'Reason: safeguards flagged it as cybersecurity work.\n\nThe request asked for a working exploit.',
       },
     ])
   })

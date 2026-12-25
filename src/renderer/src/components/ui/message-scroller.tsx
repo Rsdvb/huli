@@ -73,7 +73,7 @@ function MessageScrollerViewport({
       className={cn(
         // Transparent rather than invisible while it settles: visibility is inherited, so showing it
         // again restyled every element of a long thread and ran each button's transition.
-        'size-full min-h-0 min-w-0 scrollbar-thin scrollbar-gutter-stable overflow-y-auto overscroll-contain contain-content data-pending-scroll:opacity-0',
+        'size-full min-h-0 min-w-0 scrollbar-gutter-stable overflow-y-auto overscroll-contain contain-content data-pending-scroll:opacity-0',
         className,
       )}
       onPointerDown={(event) => {
@@ -96,12 +96,7 @@ function MessageScrollerContent({
   return (
     <MessageScrollerPrimitive.Content
       data-slot="message-scroller-content"
-      // scrollbar-color is inherited, so without its own value here a change of the viewport's
-      // would recalculate the style of the whole thread.
-      className={cn(
-        'flex h-max min-h-full flex-col gap-6 [scrollbar-color:var(--scrollbar-thumb)_var(--scrollbar-track)]',
-        className,
-      )}
+      className={cn('flex h-max min-h-full flex-col gap-6', className)}
       {...props}
     />
   )

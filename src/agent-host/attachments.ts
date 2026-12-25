@@ -2,9 +2,9 @@
 // paths main granted for picked and dropped files or an `@` mention named, and the image, pasted
 // text and other file bytes they were read as or a window or device handed over in attachments/,
 // named by SHA-256 and extension,
-// until a prompt sends them or the user removes them; and in attachments/sent/, the copies that
-// links sent to an agent point to. A device's upload comes as a file of the remote host's upload
-// folder, moved in here rather than passed through memory.
+// until a prompt sends them or the user removes them. The copies that links sent to an agent point
+// to are `SentCopies`' own. A device's upload comes as a file of the remote host's upload folder,
+// moved in here rather than passed through memory.
 
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -21,7 +21,6 @@ import {
   rename,
   rm,
   stat,
-  utimes,
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
@@ -39,6 +38,7 @@ import {
   UPLOAD_FILE_BYTES,
   type AttachmentGrant,
 } from '@shared/attachments'
+import { isAnimatedGif } from '@shared/image-info'
 import type { Platform } from '@shared/platform'
 import { UPLOAD_FILE_NAME, UPLOADS_FOLDER } from '@shared/remote/streams'
 import type { Attachment } from '@shared/thread'
@@ -48,11 +48,13 @@ import { HostError, invalidParams, isHostError, notFound } from './errors'
 import { t } from './i18n'
 import { canonicalizePath, folderName, isAbsolutePath, isInside } from './paths'
 import { JsonFile, notifyStorageWrite, type LogFn } from './storage'
+import { SentCopies } from './sent-copies'
 import type { StoredBlob } from './threads/model'
+import { addSentHashes } from './threads/sent-refs'
 
 /**
- * A record nothing sent, removed or named in a draft in this long, or a sent copy this old, goes
- * when the host starts.
+ * A record nothing sent, removed or named in a draft in this long goes when the host starts, and
+ * soon after it a sent copy this old that no session refers to.
  */
 export const ATTACHMENT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 
@@ -82,6 +84,8 @@ export interface AttachmentRecord {
   heldAt?: number
   /** A text's saved extension, from its type; a text saved before texts took one is `.txt`. */
   extension?: string
+  /** True for multi-frame animated images (such as animated GIFs) kept unflattened. */
+  animated?: true
 }
 
 export interface AttachmentsFile {
@@ -343,7 +347,8 @@ function attachmentRecord(value: unknown): AttachmentRecord | null {
     (value.extension !== undefined &&
       (value.type !== 'text' ||
         typeof value.extension !== 'string' ||
-        !PLAIN_EXTENSION.test(value.extension)))
+        !PLAIN_EXTENSION.test(value.extension))) ||
+    (value.animated !== undefined && (value.type !== 'image' || value.animated !== true))
   ) {
     return null
   }
@@ -376,6 +381,7 @@ function attachmentRecord(value: unknown): AttachmentRecord | null {
     addedAt: value.addedAt,
     ...(value.heldAt !== undefined ? { heldAt: value.heldAt as number } : {}),
     ...(value.extension !== undefined ? { extension: value.extension as string } : {}),
+    ...(value.animated === true ? { animated: true as const } : {}),
   }
 }
 
@@ -401,10 +407,25 @@ export class Attachments {
   private readonly records = new Map<string, AttachmentRecord>()
   private readonly grants = new Map<string, AttachmentGrant & { at: number }>()
   private readonly fileLocks = new Map<string, Promise<void>>()
+  /** The copies that links sent to an agent point to. */
+  readonly sent: SentCopies
 
   constructor(private readonly options: AttachmentsOptions) {
     this.now = options.now ?? Date.now
     this.dir = path.join(options.userDataPath, 'attachments')
+    this.sent = new SentCopies({
+      dir: this.sentDir,
+      maxAgeMs: ATTACHMENT_MAX_AGE_MS,
+      log: options.log,
+      now: this.now,
+      drafts: () => {
+        const hashes = new Set<string>()
+        for (const { path: added } of this.records.values()) {
+          if (added) addSentHashes(added, hashes)
+        }
+        return hashes
+      },
+    })
     this.file = new JsonFile<AttachmentsFile>({
       file: path.join(options.userDataPath, 'state', 'attachments.json'),
       version: 1,
@@ -416,7 +437,7 @@ export class Attachments {
     })
   }
 
-  /** Reads the records, dropping old ones, the saved bytes no record holds, and old sent copies. */
+  /** Reads the records, dropping old ones and the saved bytes no record holds. */
   async load(): Promise<void> {
     const data = await this.file.load()
     const cutoff = this.now() - ATTACHMENT_MAX_AGE_MS
@@ -430,14 +451,6 @@ export class Attachments {
       await this.withFileLock(name, async () => {
         if (!this.isNameHeld(name)) await this.removeFile(path.join(this.dir, name))
       })
-    }
-    for (const name of await this.files(this.sentDir)) {
-      const file = path.join(this.sentDir, name)
-      const old = await stat(file).then(
-        (info) => info.mtimeMs < cutoff,
-        () => false,
-      )
-      if (old) await this.removeFile(file)
     }
   }
 
@@ -463,6 +476,7 @@ export class Attachments {
       if (text !== null) return this.addTextBytes({ name: source.name, mimeType }, data, text)
     }
     const image = MODEL_IMAGE_TYPES.includes(mimeType)
+    const animated = image && mimeType === 'image/gif' && isAnimatedGif(data)
     const named: Omit<Named, 'hash'> = {
       type: image ? 'image' : 'file',
       name: source.name,
@@ -476,6 +490,7 @@ export class Attachments {
       path: null,
       thumb: image ? thumb : null,
       addedAt: this.now(),
+      ...(animated ? { animated: true as const } : {}),
     }))
     return attachmentOf(record)
   }
@@ -647,6 +662,7 @@ export class Attachments {
     const named = OTHER_TYPES[extension] ?? null
     const image = read && named && MODEL_IMAGE_TYPES.includes(named) ? modelImageType(read) : null
     if (read && image) {
+      const animated = image === 'image/gif' && isAnimatedGif(read)
       return this.addSavedRecord(read, { type: 'image', name, mimeType: image }, (hash) => ({
         ...base,
         type: 'image',
@@ -654,6 +670,7 @@ export class Attachments {
         size: read.byteLength,
         hash,
         thumb,
+        ...(animated ? { animated: true as const } : {}),
       }))
     }
     // Found to be text or not when it was small enough to read; otherwise named by its extension.
@@ -827,7 +844,8 @@ export class Attachments {
     const record = this.get(id)
     if (record.type !== 'image') throw invalidParams(`${record.name} is not an image`)
     let next: AttachmentRecord = { ...record, thumb }
-    if (!scaled) {
+    // Never overwrite preserved animated GIF bytes with a flattened scaled copy.
+    if (!scaled || record.animated) {
       this.records.set(id, next)
       this.save()
       return attachmentOf(next)
@@ -914,49 +932,44 @@ export class Attachments {
 
   /**
    * A link for an agent that is sent one rather than the bytes: to a copy of its own, which stays
-   * 30 days after it was last sent, however the draft's record and bytes go.
+   * as long as a session refers to it, however the draft's record and bytes go. `sessionId` is
+   * the session it is sent in, none for a workflow task's.
    */
-  async sentLink(record: AttachmentRecord, data: Uint8Array): Promise<string> {
-    const file = path.join(this.sentDir, fileName(record))
-    try {
-      await mkdir(this.sentDir, { recursive: true, mode: 0o700 })
-      await writeFile(file, data, { mode: 0o600 })
-      notifyStorageWrite(file, true)
-    } catch (error) {
-      notifyStorageWrite(file, false, error)
-      throw error
-    }
-    const at = new Date(this.now())
-    await utimes(file, at, at)
-    return pathToFileURL(file).href
+  async sentLink(
+    record: AttachmentRecord,
+    data: Uint8Array,
+    sessionId: string | null = null,
+  ): Promise<string> {
+    return pathToFileURL(await this.sent.write(fileName(record), data, sessionId)).href
   }
 
   /**
    * As `sentLink`, for a file handed over as bytes, which may be gigabytes: the copy is a second
    * link to the saved file where the disk takes one, or a copy the system makes, never read here.
    */
-  async sentFile(record: AttachmentRecord): Promise<string> {
-    const file = path.join(this.sentDir, fileName(record))
-    await mkdir(this.sentDir, { recursive: true, mode: 0o700 })
-    const same = await stat(file).then(
-      (info) => info.isFile() && info.size === record.size,
-      () => false,
-    )
-    if (!same) {
-      const from = this.bytesPath(record)
-      await rm(file, { force: true })
-      try {
-        await link(from, file)
-      } catch {
+  async sentFile(record: AttachmentRecord, sessionId: string | null = null): Promise<string> {
+    const file = await this.sent.write(
+      fileName(record),
+      async (dest) => {
+        const same = await stat(dest).then(
+          (info) => info.isFile() && info.size === record.size,
+          () => false,
+        )
+        if (same) return
+        const from = this.bytesPath(record)
+        await rm(dest, { force: true })
         try {
-          await copyFile(from, file)
+          await link(from, dest)
         } catch {
-          throw notFound(t('session.attachmentGone', { name: record.name }))
+          try {
+            await copyFile(from, dest)
+          } catch {
+            throw notFound(t('session.attachmentGone', { name: record.name }))
+          }
         }
-      }
-    }
-    const at = new Date(this.now())
-    await utimes(file, at, at)
+      },
+      sessionId,
+    )
     return pathToFileURL(file).href
   }
 
@@ -1168,7 +1181,7 @@ export function grantedUri(record: Pick<AttachmentRecord, 'type' | 'path'>): str
 /** How an attachment goes to an agent, what its ref says once sent, and the bytes kept for it. */
 export interface SentAttachment {
   block: PromptBlock
-  changes: Pick<Attachment, 'uri' | 'sent' | 'size' | 'blob'>
+  changes: Pick<Attachment, 'uri' | 'sent' | 'size' | 'blob' | 'animated'>
   blob: StoredBlob | null
 }
 
@@ -1182,6 +1195,8 @@ export async function sendAttachment(
   record: AttachmentRecord,
   prompt: PromptCapabilities | null,
   options?: {
+    /** The session it is sent in. */
+    sessionId?: string
     /**
      * On macOS without Full Disk Access, copies a protected path-only file into attachment storage
      * before sending so the agent can read the copy without hitting EPERM.
@@ -1197,7 +1212,7 @@ export async function sendAttachment(
     const blob = { hash: record.hash!, mime: record.mimeType!, data: new Uint8Array(data) }
     // 兜底保护历史遗留的超大 text 草稿：超过内联阈值时落盘并以文件链接发送，避免撑爆上下文或触发消息体积上限。
     if (data.byteLength > EMBED_BYTES) {
-      const uri = await store.sentLink(record, data)
+      const uri = await store.sentLink(record, data, options?.sessionId)
       return {
         block: linkBlock(uri, record.name, record.mimeType, record.size),
         changes: { uri, sent: 'linked', size: record.size, blob: blob.hash },
@@ -1206,7 +1221,7 @@ export async function sendAttachment(
     }
     if (prompt?.embeddedContext) {
       // Under a copy of its own, which stays after the draft's goes, so the URI still opens.
-      const uri = await store.sentLink(record, data)
+      const uri = await store.sentLink(record, data, options?.sessionId)
       return {
         block: pastedTextBlock(data.toString('utf8'), uri, record.mimeType!),
         changes: { uri, sent: 'embedded', size: record.size, blob: blob.hash },
@@ -1223,7 +1238,9 @@ export async function sendAttachment(
     const data = await store.bytes(record)
     const blob = { hash: record.hash!, mime: record.mimeType!, data: new Uint8Array(data) }
     const original = grantedUri(record)
-    if (prompt?.image) {
+    const animated =
+      record.animated === true || (record.mimeType === 'image/gif' && isAnimatedGif(data))
+    if (prompt?.image && !animated) {
       const block: PromptBlock = {
         type: 'image',
         mimeType: record.mimeType!,
@@ -1236,18 +1253,42 @@ export async function sendAttachment(
         blob,
       }
     }
-    // A pasted image has no file of its own, so the link goes to a copy.
-    const uri = original ?? (await store.sentLink(record, data))
+    // Animated GIFs and non-image agents receive a file link: prefer the original disk file when
+    // still present (copying protected macOS paths when needed), else write a durable sent copy.
+    let uri: string | null = null
+    if (original && record.path) {
+      const exists = await stat(record.path).then(
+        (info) => info.isFile(),
+        () => false,
+      )
+      if (exists) {
+        if (options?.copyProtectedPath) {
+          const copiedPath = await options
+            .copyProtectedPath(record.path, store.sentFolder)
+            .catch(() => null)
+          uri = copiedPath ? pathToFileURL(copiedPath).href : original
+        } else {
+          uri = original
+        }
+      }
+    }
+    uri ??= await store.sentLink(record, data, options?.sessionId)
     return {
       block: linkBlock(uri, record.name, record.mimeType, record.size),
-      changes: { uri, sent: 'linked', size: record.size, blob: blob.hash },
+      changes: {
+        uri,
+        sent: 'linked',
+        size: record.size,
+        blob: blob.hash,
+        ...(animated ? { animated: true as const } : {}),
+      },
       blob,
     }
   }
   if (record.type === 'file' && record.hash) {
     // Handed over as bytes, it has no file of its own, so the link goes to a copy, made without
     // reading it: only a small media file is read, to embed it.
-    const uri = await store.sentFile(record)
+    const uri = await store.sentFile(record, options?.sessionId)
     if (
       record.size !== null &&
       record.size !== undefined &&
@@ -1395,6 +1436,7 @@ function attachmentOf(record: AttachmentRecord): Attachment {
     sent: null,
     thumb: record.thumb,
     blob: null,
+    ...(record.animated ? { animated: true as const } : {}),
   }
 }
 

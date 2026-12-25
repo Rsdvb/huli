@@ -5,25 +5,34 @@ import {
   type TerminalOwner,
   type TerminalWaitingSource,
 } from '@shared/terminal-host'
+import type { SessionSummary } from '@shared/agent-host'
 import type { BackgroundTaskView, ComputerUseView } from '@shared/thread'
 import { timeLeft } from '@renderer/lib/format'
 
 export type DockPriority = 1 | 2 | 3 | 4 | 5
 export type DockTone = 'agent' | 'asks' | 'you' | 'computer' | 'neutral' | 'danger'
-export type DockGroupKind = 'terminals' | 'devices'
+export type DockGroupKind = 'terminals' | 'devices' | 'background'
 export type DockPopoverMode = null | 'rest' | 'primary-group'
 
 export interface BackgroundWork {
   commands: number
   subagents: number
   monitors: number
+  workflows: number
   scheduled: number
-  /** Huli: workflows at work, and their agents that work or wait for their turn. */
-  workflows?: number
+  /** Huli: workflow agents that work or wait for their turn. */
   workflowAgents?: number
   reportsBack: boolean
   unnamed: boolean
 }
+
+/** One running task or sub-agent the dock lists, with its own stop control. */
+export type BackgroundItem =
+  | { kind: 'task'; id: string; task: BackgroundTaskView }
+  | { kind: 'agent'; id: string; child: SessionSummary; startedAt: number | null }
+
+/** Past this long, a running task's time turns to the warning color. */
+export const LONG_RUNNING_MS = 10 * 60_000
 
 export interface ScheduleHint {
   /** Nearest fire timestamp (ms) when a single one-shot timer is running and no cron runs. */
@@ -64,6 +73,8 @@ export interface DockInput {
   devices: readonly DockDeviceInput[]
   terminals: readonly DockTerminalInput[]
   background: BackgroundWork | null
+  /** What `background` counts, as far as the dock can name it. */
+  backgroundItems?: readonly BackgroundItem[]
   hasAgent: boolean
 }
 
@@ -220,12 +231,70 @@ export type DockEntry =
       priority: 5
       tone: 'neutral'
       work: BackgroundWork
+      items: readonly BackgroundItem[]
     }
 
 export type DockGroupEntry = Extract<DockEntry, { kind: 'terminal-group' | 'device-group' }>
 
 export function isDockGroupEntry(entry: DockEntry | null | undefined): entry is DockGroupEntry {
   return entry?.kind === 'terminal-group' || entry?.kind === 'device-group'
+}
+
+/** How many tasks and sub-agents the host counts as running. */
+function backgroundTotal(work: BackgroundWork): number {
+  return work.commands + work.subagents + work.monitors + work.workflows + work.scheduled
+}
+
+/** The only thing running in the background, when the dock can name it. */
+export function soleBackgroundItem(
+  entry: Extract<DockEntry, { kind: 'background' }>,
+): BackgroundItem | null {
+  return entry.items.length === 1 && backgroundTotal(entry.work) <= 1 ? entry.items[0]! : null
+}
+
+/** The group a row opens in place, null for a row that stands for one thing. */
+export function dockGroupKind(entry: DockEntry | null | undefined): DockGroupKind | null {
+  if (isDockGroupEntry(entry)) return entry.groupKind
+  if (entry?.kind !== 'background' || entry.items.length === 0) return null
+  return soleBackgroundItem(entry) ? null : 'background'
+}
+
+/**
+ * The running tasks and sub-agents behind the host's counts, the longest running first. Like the
+ * counts, it leaves out daemons and, once a Swarm's workers are idle, its preview servers.
+ */
+export function listBackgroundItems(
+  work: BackgroundWork,
+  tasks: readonly BackgroundTaskView[],
+  agents: readonly { child: SessionSummary; startedAt: number | null }[],
+  hasSwarm: boolean,
+): BackgroundItem[] {
+  const items: BackgroundItem[] = []
+  if (work.subagents > 0) {
+    for (const { child, startedAt } of agents) {
+      items.push({ kind: 'agent', id: child.id, child, startedAt })
+    }
+  }
+  for (const task of tasks) {
+    if (task.status !== 'running') continue
+    if (!task.schedule) {
+      if (task.daemon === true && task.kind !== 'monitor') continue
+      if (hasSwarm && work.subagents === 0 && task.kind === 'shell') continue
+    }
+    items.push({ kind: 'task', id: task.id, task })
+  }
+  const order = (item: BackgroundItem) => runningSince(item) ?? Number.POSITIVE_INFINITY
+  return items.sort((a, b) => {
+    const [left, right] = [order(a), order(b)]
+    return left === right ? 0 : left - right
+  })
+}
+
+/** When an item started; null for a timer or cron, which waits rather than runs. */
+export function runningSince(item: BackgroundItem): number | null {
+  if (item.kind === 'agent') return item.startedAt
+  const mode = item.task.schedule?.mode
+  return mode === 'timer' || mode === 'cron' ? null : item.task.startedAt
 }
 
 /**
@@ -274,9 +343,8 @@ export function formatBackgroundDisplay(
   hint: ScheduleHint,
   nowMs?: number,
 ): BackgroundDisplay {
-  const { commands, subagents, monitors, scheduled } = work
-  const workflows = work.workflows ?? 0
-  const total = commands + subagents + monitors + scheduled + workflows
+  const { commands, subagents, monitors, workflows, scheduled } = work
+  const total = backgroundTotal(work)
   const reportsHint = work.reportsBack ? t('stillRunning.reportsBack') : null
   // Huli: a workflow leads, with its agents: "a workflow · 12 sub-agents".
   const flowPart = workflows > 0 ? workflowText(t, workflows, work.workflowAgents ?? 0) : null
@@ -396,6 +464,7 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
     devices,
     terminals,
     background,
+    backgroundItems = [],
     hasAgent,
   } = input
 
@@ -620,6 +689,7 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
       priority: 5,
       tone: 'neutral',
       work: background,
+      items: backgroundItems,
     })
   }
 
@@ -642,7 +712,8 @@ export function reconcilePopoverState(
     if (rest.length === 0) return { mode: null, expandedGroups: new Set() }
     const available = new Set<DockGroupKind>()
     for (const entry of rest) {
-      if (isDockGroupEntry(entry)) available.add(entry.groupKind)
+      const kind = dockGroupKind(entry)
+      if (kind) available.add(kind)
     }
     const nextExpanded = new Set<DockGroupKind>()
     for (const kind of expandedGroups) {
@@ -652,7 +723,7 @@ export function reconcilePopoverState(
   }
 
   if (mode === 'primary-group') {
-    if (!isDockGroupEntry(primary)) return { mode: null, expandedGroups: new Set() }
+    if (!dockGroupKind(primary)) return { mode: null, expandedGroups: new Set() }
     return { mode: 'primary-group', expandedGroups: new Set() }
   }
 

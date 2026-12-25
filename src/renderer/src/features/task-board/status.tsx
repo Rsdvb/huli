@@ -35,7 +35,7 @@ const BOARD_ICONS: Record<BoardStatus, IconSvgElement> = {
 /** Each column's color: what is still to come faint, what is done green. */
 const BOARD_TONES: Record<BoardStatus, string> = {
   todo: 'text-(--faint)',
-  in_progress: 'text-(--primary-foreground)',
+  in_progress: 'text-(--control-on)',
   review: 'text-warning',
   done: 'text-(--thread-done)',
 }

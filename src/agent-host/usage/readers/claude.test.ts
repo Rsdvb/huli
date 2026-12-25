@@ -64,7 +64,7 @@ it('gives each request the images its context held, until a compaction drops the
     ['claude:m4', 0, 0],
     ['claude:m5', 0, 0],
   ])
-  expect(first.cursor.state).toBeNull()
+  expect(JSON.parse(first.cursor.state ?? '{}')).not.toHaveProperty('images')
 
   // A later read goes on from what the context held where the last one stopped.
   appendFileSync(file, lines(user([image('D'.repeat(800))]), assistant('m6')))

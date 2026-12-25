@@ -1,7 +1,9 @@
 // OpenCode provider usage: the Console limits it reports itself, and the balance endpoints of the
 // vendors whose keys it stores. Secrets stay in the request headers and never reach a result.
 
+import { createHash } from 'node:crypto'
 import type { AgentProvider, PlanLimit, ProviderBalance } from '@shared/agent-host'
+import { hostFetch } from '../network'
 import { t } from '../i18n'
 import { amountLimit, readBody } from '../vendor-usage/common'
 import { DEEPSEEK_API, parseDeepSeekKeyBalance } from '../vendor-usage/deepseek'
@@ -112,6 +114,11 @@ function goLimits(go: Record<string, unknown>, now: number): PlanLimit[] {
   return limits
 }
 
+/** Tells one OpenCode workspace on any computer, without its id leaving this one. */
+function workspaceHash(id: string): string {
+  return createHash('sha256').update(['opencode', id].join('\0')).digest('hex')
+}
+
 /** The Go allowance and Console budgets from OpenCode's own usage route. */
 export function mapNativeUsage(value: unknown, now: number): ProviderUsage {
   if (value === null) return unsupportedUsage(now)
@@ -140,7 +147,10 @@ export function mapNativeUsage(value: unknown, now: number): ProviderUsage {
       ),
     )
   }
-  return readyUsage(now, limits)
+  return {
+    ...readyUsage(now, limits),
+    ...(workspace.id ? { workspace: workspaceHash(workspace.id) } : {}),
+  }
 }
 
 interface Endpoint {
@@ -382,7 +392,7 @@ export async function readProviderUsage(query: UsageQuery): Promise<ProviderUsag
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), query.timeoutMs ?? DEFAULT_TIMEOUT)
   try {
-    const response = await (query.fetch ?? globalThis.fetch)(endpoint.url, {
+    const response = await (query.fetch ?? hostFetch)(endpoint.url, {
       method: 'GET',
       headers: {
         accept: 'application/json',

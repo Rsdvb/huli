@@ -7,6 +7,7 @@ import { isWeb } from '@renderer/lib/platform'
 import {
   resolveSyncPageMode,
   shouldShowOnboardingBackendRow,
+  shouldShowSyncRelayPushRow,
   useConfigSyncStore,
 } from '@renderer/stores/config-sync'
 import { Pill, SettingSwitch } from './controls'
@@ -18,11 +19,11 @@ import {
   SyncExecutableGateRow,
   SyncFreeHeroCard,
   SyncFreePluginBackendRow,
-  SyncFreeRelayRow,
   SyncIncomingHandoffRow,
   SyncMasterKeyRow,
   SyncMasterStatusRow,
   SyncOnboardingHeroCard,
+  SyncPausedItemsRow,
   SyncPendingConflictsRow,
   SyncPendingGateRow,
   SyncQuotaRow,
@@ -144,13 +145,6 @@ export function useSyncSection(): SectionDef {
         render: () => null,
       },
       {
-        id: 'relay-push',
-        setting: 'sync.relay-push',
-        group: freeOptionsGroup,
-        layout: 'custom',
-        render: () => <SyncFreeRelayRow />,
-      },
-      {
         id: 'backend',
         setting: 'sync.backend',
         group: freeOptionsGroup,
@@ -240,6 +234,7 @@ export function useSyncSection(): SectionDef {
   })
   const hasPendingGate = (state?.pendingApprovals.length ?? 0) > 0
   const hasConflicts = (state?.conflicts.length ?? 0) > 0
+  const hasPausedItems = (state?.pausedItems?.length ?? 0) > 0
   const hasIncomingHandoff =
     state?.handoff?.direction === 'incoming' && state.handoff.status === 'pending'
   const pendingGroup = group('pending', t('sync.pending.group'), {
@@ -286,14 +281,19 @@ export function useSyncSection(): SectionDef {
           } satisfies RowDef,
         ]
       : []),
-    ...(hasConflicts
+    ...(hasConflicts || hasPausedItems
       ? [
           {
             id: 'pending-conflicts',
             setting: 'sync.pending-conflicts',
             group: pendingGroup,
             layout: 'custom' as const,
-            render: () => <SyncPendingConflictsRow />,
+            render: () => (
+              <>
+                <SyncPendingConflictsRow />
+                <SyncPausedItemsRow />
+              </>
+            ),
           } satisfies RowDef,
         ]
       : []),
@@ -408,7 +408,7 @@ export function useSyncSection(): SectionDef {
       layout: 'custom',
       render: () => <SyncBackendRow />,
     },
-    ...(!isWeb
+    ...(!isWeb && shouldShowSyncRelayPushRow(state)
       ? [
           {
             id: 'relay-push',
@@ -417,6 +417,10 @@ export function useSyncSection(): SectionDef {
             layout: 'custom' as const,
             render: () => <SyncRelayPushRow />,
           } satisfies RowDef,
+        ]
+      : []),
+    ...(!isWeb
+      ? [
           {
             id: 'reset-vault',
             setting: 'sync.reset-vault',

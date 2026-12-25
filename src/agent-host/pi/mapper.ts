@@ -46,6 +46,7 @@ import {
   toolEffects,
   toolEntryId,
   withoutAhead,
+  taskNotification,
   type MapperContext,
   type MapperOutput,
 } from '../session-updates'
@@ -545,6 +546,8 @@ interface Reply {
   key: string
   startedAt: number
   firstOutputAt: number | null
+  /** Whether it streamed its thinking. */
+  thought: boolean
   /** The tool calls its blocks start, by block. */
   calls: Map<number, string>
 }
@@ -710,6 +713,8 @@ export class PiStoredUsageAccumulator {
 export class SessionMapper {
   private readonly calls = new Map<string, Call>()
   private reply: Reply | null = null
+  /** Whether the agent's last message was its reply, rather than a step with calls to come. */
+  private answered = false
   /** When Pi last sent the model a request: its `turn_start`, which comes before each one. */
   private sentAt: number | null = null
   private contextWindow: number | null = null
@@ -843,12 +848,18 @@ export class SessionMapper {
       request.notifyType === 'warning' || request.notifyType === 'error'
         ? request.notifyType
         : 'info'
-    const description = rest.join('\n').trim()
+    // Pi's built-in MCP support names the servers it did not reach, and a command of its terminal.
+    const servers = title === 'MCP servers need attention:'
+    const lines = servers ? rest.filter((line) => line.trim() !== 'Run /mcp to fix.') : rest
+    const description = lines
+      .map((line) => (servers ? line.trim() : line))
+      .join('\n')
+      .trim()
     addEntry(ctx, out, {
       kind: 'notice',
       id: ctx.nextId(),
       severity,
-      title,
+      title: servers ? t('pi.notice.mcpServers') : title,
       ...(description ? { description } : {}),
     })
     return true
@@ -861,6 +872,7 @@ export class SessionMapper {
       key: String(message.timestamp ?? ctx.now),
       startedAt: ctx.now,
       firstOutputAt: null,
+      thought: false,
       calls: new Map(),
     }
   }
@@ -874,6 +886,11 @@ export class SessionMapper {
     const index = delta.contentIndex
     if (!reply || typeof index !== 'number') return
     switch (delta.type) {
+      case 'thinking_start':
+        // Comes before thinking the provider hides or only sums up later.
+        reply.firstOutputAt ??= ctx.now
+        reply.thought = true
+        return
       case 'text_delta':
       case 'thinking_delta': {
         const text = delta.delta ?? ''
@@ -916,7 +933,7 @@ export class SessionMapper {
     kind: 'agent' | 'thought',
     text: string,
   ): void {
-    const id = messageEntryId(ctx, kind, this.blockKey(reply, index))!
+    const id = messageEntryId(ctx, kind, this.blockKey(reply, index)) ?? ctx.nextId()
     const existing = ctx.thread.byId[id]
     if (existing?.kind === kind) {
       out.patches.push({ op: 'entry.appendText', id, text })
@@ -974,6 +991,11 @@ export class SessionMapper {
   }
 
   private endMessage(ctx: MapperContext, out: MapperOutput, message: PiMessage): void {
+    // The host drew the user's own message when it sent it; an extension can send one as well.
+    if (message.role === 'user') {
+      this.resumed(out, message.content)
+      return
+    }
     if (message.role === 'custom') {
       if (message.customType === SUBAGENT_NOTIFY_CUSTOM_TYPE) {
         this.subagentNotify(ctx, out, message.content, message.details, message.display === true)
@@ -983,10 +1005,12 @@ export class SessionMapper {
       return
     }
     if (message.role !== 'assistant') return
+    this.answered = message.stopReason === 'stop'
     const reply = this.reply ?? {
       key: String(message.timestamp ?? ctx.now),
       startedAt: ctx.now,
       firstOutputAt: null,
+      thought: false,
       calls: new Map<number, string>(),
     }
     this.reply = null
@@ -1000,7 +1024,8 @@ export class SessionMapper {
     // The reply's start comes with its first token; the request went out at its turn_start.
     const sentAt = latestTime(this.sentAt, ctx.thread.session.turnStartedAt)
     this.sentAt = null
-    const sample = timeRequest(tokens.output, sentAt, reply.firstOutputAt, ctx.now)
+    const hidden = reply.thought ? 0 : tokens.thought
+    const sample = timeRequest(tokens.output, sentAt, reply.firstOutputAt, ctx.now, hidden)
     const session = ctx.thread.session
     const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
     // Without a turn_start the reply's start still dates the request, but is too late to time it.
@@ -1043,7 +1068,7 @@ export class SessionMapper {
           return
         }
         if (text.trim() === '') return
-        const id = messageEntryId(ctx, kind, blockKey)!
+        const id = messageEntryId(ctx, kind, blockKey) ?? ctx.nextId()
         if (kind === 'agent') {
           addEntry(ctx, out, {
             kind: 'agent',
@@ -1394,6 +1419,7 @@ export class SessionMapper {
   ): void {
     const text = toLf(blockText(content)).trim()
     this.hooks?.onSubagentNotify?.({ content: text, details, replaying: ctx.replaying })
+    out.effects.push({ kind: 'roundResumed', background: true })
     if (!display || text === '') return
     const lines = text.split('\n').map((line) => line.trim())
     const title = (lines[0] ?? '').replaceAll('**', '').trim()
@@ -1414,6 +1440,13 @@ export class SessionMapper {
     })
   }
 
+  /** A message that is not the agent's, which it answers in a round of its own after a reply. */
+  private resumed(out: MapperOutput, content: PiMessage['content']): void {
+    const report = taskNotification(blockText(content))
+    if (report) out.effects.push(report)
+    else if (this.answered) out.effects.push({ kind: 'roundResumed', background: false })
+  }
+
   /** What an extension put into the conversation, when it means it to be seen. */
   private custom(
     ctx: MapperContext,
@@ -1422,7 +1455,8 @@ export class SessionMapper {
     display: boolean,
   ): void {
     const text = blockText(content).trim()
-    if (!display || text === '') return
+    this.resumed(out, content)
+    if (!display || text === '' || taskNotification(text)) return
     addEntry(ctx, out, {
       kind: 'agent',
       id: ctx.nextId(),
@@ -1514,6 +1548,7 @@ export class SessionMapper {
         this.storedPrompt(ctx, out, message, entryId)
         return true
       case 'assistant': {
+        this.answered = message.stopReason === 'stop'
         this.blocks(ctx, out, String(message.timestamp ?? ctx.nextId()), message, true)
         const tokens = this.storedUsage.observeAssistantMessage(message)
         const accumulatedCost = this.storedUsage.cost
@@ -1593,6 +1628,11 @@ export class SessionMapper {
     message: PiMessage,
     entryId: string,
   ): void {
+    const resumed = taskNotification(blockText(message.content))
+    if (resumed) {
+      out.effects.push(resumed)
+      return
+    }
     // Each stored prompt starts a turn, which scopes "current" plans.
     ctx.scope.planId = null
     const id = ctx.nextId()

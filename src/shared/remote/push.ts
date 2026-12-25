@@ -20,6 +20,7 @@
 // of the host's Ed25519 public key in base32. A device checks S against the key the host gave it
 // over the channel, which hashes to that id.
 
+import type { AttentionParts } from '../attention-parts'
 import { currentPrimitives, type KeyPair } from './primitives'
 import { decodeRelayBytes, encodeRelayBytes, relayOrigin, type RelayKey } from './relay'
 import {
@@ -28,6 +29,7 @@ import {
   type StoredWebPush,
   type WebPushSubscription,
 } from './web-push'
+import { wholeJson } from '../whole-text'
 
 /** The first protocol version in which a device may ask the host for notifications. */
 export const PUSH_VERSION = 4
@@ -95,6 +97,8 @@ export type ApnsEnvironment = 'production' | 'sandbox'
 export const LIVE_ACTIVITY_V1 = 1
 /** Multi-state Live Activity payload version (`waiting`, `error`, `running`, `limit`, `turn-ended`). */
 export const LIVE_ACTIVITY_V2 = 2
+/** Adds `waitsOnBackground` and `backgroundTasks` to `turn-ended`, which v2 would show as done. */
+export const LIVE_ACTIVITY_V3 = 3
 
 const MAX_ACTIVITY_VERSION = 100
 
@@ -255,6 +259,12 @@ export function supportsRichLiveActivity(push: DevicePush): boolean {
   return push.choices.liveActivityProgress !== false
 }
 
+/** Whether a device's Live Activity can say that a reply's background tasks still run. */
+export function supportsBackgroundActivity(push: DevicePush): boolean {
+  const version = push.target?.activity?.version ?? LIVE_ACTIVITY_V1
+  return version >= LIVE_ACTIVITY_V3 && supportsRichLiveActivity(push)
+}
+
 /** Decodes a canonical base64url 32-byte X25519 Live Activity public key, or null if invalid. */
 export function decodeActivityKey(value: unknown): Uint8Array | null {
   if (typeof value !== 'string') return null
@@ -393,6 +403,32 @@ export interface PushQuestion {
   text: boolean
 }
 
+export type LiveQuickOptionStyle = 'normal' | 'recommended' | 'allow' | 'deny'
+
+export interface LiveQuickOption {
+  id: string
+  label: string
+  style: LiveQuickOptionStyle
+}
+
+/** 灵动岛与锁屏实时活动卡片的快捷选项载荷（最多 3 项直选，超出由客户端引导进 App）。 */
+export interface LiveQuickOptions {
+  target: 'question' | 'permission'
+  total: number
+  questionCount: number
+  multiSelect: boolean
+  items: LiveQuickOption[]
+}
+
+/** 实时活动运行中携带的 Plan 步数进度摘要。 */
+export interface LiveActivityPlan {
+  done: number
+  total: number
+  current?: string
+  /** 最近完成的步骤标题，用于 4/4 收尾或推进中的迷你步骤轨迹展示。 */
+  lastCompleted?: string
+}
+
 /** What the host notifies about, as the sealed content says it. */
 export type PushEvent =
   /**
@@ -407,6 +443,9 @@ export type PushEvent =
       actions?: PushActions
       question?: PushQuestion
       actionKind?: 'execute' | 'edit' | 'review' | 'question'
+      quickOptions?: LiveQuickOptions
+      /** What the title and body are made of, sent only with them and where there is room. */
+      parts?: AttentionParts
     }
   | {
       kind: 'turn-ended'
@@ -415,6 +454,13 @@ export type PushEvent =
       workedMs?: number
       changedFiles?: number
       project?: string
+      parts?: AttentionParts
+      /** A Live Activity's, from v3: the reply is in, but what it left in the background runs on. */
+      waitsOnBackground?: true
+      /** How many such tasks run, without scheduled wake-ups; absent when they cannot be counted. */
+      backgroundTasks?: number
+      /** With `waitsOnBackground`: the user keeps details off the Lock Screen. */
+      redacted?: true
     }
   | {
       kind: 'error'
@@ -449,7 +495,41 @@ export type PushEvent =
   /** Removes the notification of the same tag, which no longer applies. */
   | { kind: 'withdraw'; sessionId?: string }
   /** A Live Activity's state: how many requests wait, and the session of the latest. */
-  | { kind: 'waiting'; count: number; sessionId?: string }
+  | {
+      kind: 'waiting'
+      count: number
+      sessionId?: string
+      agentId?: string
+      requestId?: string
+      actions?: PushActions
+      since?: number
+      actionKind?: 'execute' | 'edit' | 'review' | 'question'
+      diffAdded?: number
+      diffRemoved?: number
+      quickOptions?: LiveQuickOptions
+      parts?: AttentionParts
+    }
+  /** 实时活动运行中态：当前焦点会话、启动时刻、实时阶段与可选 Plan 进度。 */
+  | {
+      kind: 'running'
+      sessionId: string
+      agentId?: string
+      turnStartedAt?: number
+      phase?: string
+      activityKind?: string
+      runningCount?: number
+      plan?: LiveActivityPlan
+      project?: string
+    }
+  /** 实时活动限额用完态：达到上限的智能体窗口与重置时刻。 */
+  | {
+      kind: 'limit'
+      agentId: string
+      label?: string
+      planLabel?: string
+      resetsAt?: number
+      pausedSessions?: number
+    }
   /** The state of a Live Activity that follows a session's turn; `title` is the session's. */
   | ProgressState
   /**
@@ -586,7 +666,7 @@ export async function sealPush(
   if (devicePublicKey.length !== KEY_BYTES) throw new RangeError('An X25519 key is 32 bytes')
   const primitives = currentPrimitives()
   const pair = ephemeral ?? (await primitives.generateKeyPair(false))
-  const body = encoder.encode(JSON.stringify(content))
+  const body = encoder.encode(wholeJson(JSON.stringify(content)))
   const signature = await hostKey.sign(contentText(devicePublicKey, pair.publicKey, body))
   const shared = await primitives.dh(pair.privateKey, devicePublicKey)
   const { key, nonce } = await envelopeKeys(shared, pair.publicKey, devicePublicKey)

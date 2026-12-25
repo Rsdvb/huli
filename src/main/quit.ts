@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, type WebContents } from 'electron'
+import { closeBehavior } from '@shared/close-behavior'
 import type { BusySession, BusyTerminal } from '@shared/host-control'
 import type { QuitRequest, RunningWork, UnsavedFile } from '@shared/ipc'
 import type { SettingsFile } from '@shared/settings'
@@ -17,7 +18,9 @@ import {
 import { isRevoked } from './subframes'
 import { sendEvent } from './events'
 import { t } from './i18n'
+import { liveContents } from './live-contents'
 import { createLogger } from './log'
+import { onPageGone } from './page-cleanup'
 import type { BusyQueryResult } from './utility-host-core'
 import { appWindows, currentWindow, hideOnClose, hidesOnClose, isHiddenOnClose } from './window'
 
@@ -61,7 +64,7 @@ export interface QuitDeps {
   /** Runs once shutdown is finished and quitting is irreversible, before handing off to quit/update. */
   onCleanExit?(): void
   installUpdate(): Promise<void>
-  /** Update on a read-only volume: moves the app to /Applications; false when it stays. */
+  /** Update where updates are not installed: moves the app to /Applications; false when it stays. */
   moveApp(): Promise<boolean>
   /** The user chose to restart to update once the working sessions or busy terminals finish. */
   restartWhenIdle(initiator?: UpdateInitiator, requestId?: string, busy?: UpdateBusySummary): void
@@ -105,7 +108,7 @@ interface AskResolution {
 
 interface PendingAnswer {
   request: QuitRequest & { reload?: boolean }
-  webContents: WebContents | null
+  contents: WebContents | null
   remoteInitiated: boolean
   updateRequestId: string | null
   resolve(resolution: AskResolution): void
@@ -161,7 +164,7 @@ export class QuitFlow {
 
   /** Whether the app stays without windows, as the setting or the user's answer to a quit says. */
   get staysInBackground(): boolean {
-    return this.background || this.deps.settings().general.background
+    return closeBehavior(this.deps.settings(), this.background) !== 'quit'
   }
 
   /** What a restart would stop now, which the update dialog shows before it asks. */
@@ -242,7 +245,7 @@ export class QuitFlow {
       if (this.askingClose && this.queuedAfterClose === null) {
         this.queuedAfterClose = { reason, confirmed, resumeAfterUpdate, options }
         const pending = this.pending
-        if (pending && pending.request.reason === 'close' && pending.webContents !== null) {
+        if (pending && pending.request.reason === 'close' && pending.contents !== null) {
           this.dismissRendererPrompt(pending)
           pending.resolve({ answer: false, by: 'host' })
         }
@@ -322,36 +325,38 @@ export class QuitFlow {
 
   /** The page had no listener for `app:confirm-quit`; ask natively instead for local prompts. */
   unhandled(id: number, webContents: WebContents): void {
-    if (this.pending?.request.id !== id || this.pending.webContents !== webContents) return
+    if (this.pending?.request.id !== id || this.pending.contents !== webContents) return
     if (this.pending.remoteInitiated) {
       // Remote update requests stay pending for the initiating device instead of blocking on a native modal.
-      this.pending.webContents = null
+      this.pending.contents = null
       return
     }
     void this.askNatively(this.pending)
   }
 
   /**
-   * On Windows and Linux, closing the last window quits, so it goes through the flow first, unless
-   * Kettu runs in the background. Where the app stays, the page's unsaved edits would go, so that
-   * asks first. On macOS the last window hides instead, unless it has unsaved edits.
+   * On Windows and Linux, closing the last window quits, hides or minimizes, as the setting says.
+   * Quitting goes through the flow first. Hiding closes the page, so its unsaved edits ask first;
+   * minimizing keeps it. On macOS the last window hides instead, unless it has unsaved edits.
    */
   watchWindow(window: BrowserWindow): void {
     // Coming back to a window ends a choice to keep running: closing it goes as the setting says.
     this.background = false
     // Register once per window. A recovered renderer can report edits again.
-    const id = window.webContents.id
+    const contents = window.webContents
+    // Kept, since the page may be gone by the time the window closes.
+    const contentsId = contents.id
     const forgetEdits = (): void => {
-      this.unsaved.delete(id)
-      this.unsavedGuards.delete(id)
+      this.unsaved.delete(contentsId)
+      this.unsavedGuards.delete(contentsId)
     }
-    window.webContents.on('render-process-gone', forgetEdits)
-    window.webContents.on('did-navigate', forgetEdits)
+    contents.on('render-process-gone', forgetEdits)
+    contents.on('did-navigate', forgetEdits)
     window.once('closed', forgetEdits)
     const confirmUnsaved = (event: Electron.Event): void => {
-      if (this.hasUnsavedForWindow(window.webContents.id)) {
+      if (this.hasUnsavedForWindow(contentsId)) {
         event.preventDefault()
-        void this.confirmClose(window)
+        void this.confirmClose(window, contentsId)
       }
     }
     if (process.platform === 'darwin') {
@@ -359,7 +364,7 @@ export class QuitFlow {
         if (this.phase === 'done' || this.closing === window) return
         // The last window hides with its page as it was, for the Dock icon or the menu to bring
         // back; one with unsaved edits asks and closes as before.
-        if (hidesOnClose(window) && !this.hasUnsavedForWindow(window.webContents.id)) {
+        if (hidesOnClose(window) && !this.hasUnsavedForWindow(contentsId)) {
           event.preventDefault()
           hideOnClose(window)
           return
@@ -374,22 +379,35 @@ export class QuitFlow {
         confirmUnsaved(event)
         return
       }
-      if (this.staysInBackground) {
+      const behavior = closeBehavior(this.deps.settings(), this.background)
+      if (behavior === 'hide') {
         confirmUnsaved(event)
         return
       }
       event.preventDefault()
+      // A window that stays would hold up the system's shutdown.
+      if (behavior === 'minimize' && !this.systemShuttingDown) {
+        // While a question is open or the app is quitting, the window stays as it is.
+        if (this.phase === 'idle') window.minimize()
+        return
+      }
       this.request('quit')
     })
   }
 
   /** A page's files with unsaved edits; they count until it changes them or goes away. */
   setUnsaved(webContents: WebContents, files: UnsavedFile[]): void {
+    if (!this.unsaved.has(webContents.id)) {
+      onPageGone(webContents, () => this.unsaved.delete(webContents.id))
+    }
     this.unsaved.set(webContents.id, files)
   }
 
   /** A page's dirty shared unsaved-guard editor names; they count until cleared or the page goes away. */
   setUnsavedGuards(webContents: WebContents, names: string[]): void {
+    if (!this.unsavedGuards.has(webContents.id)) {
+      onPageGone(webContents, () => this.unsavedGuards.delete(webContents.id))
+    }
     this.unsavedGuards.set(webContents.id, names)
   }
 
@@ -420,16 +438,13 @@ export class QuitFlow {
 
   private windowFor(webContentsId: number): BrowserWindow | null {
     for (const window of BrowserWindow.getAllWindows()) {
-      if (!window.isDestroyed() && window.webContents.id === webContentsId) return window
+      if (liveContents(window)?.id === webContentsId) return window
     }
     for (const window of appWindows()) {
-      if (!window.isDestroyed() && window.webContents.id === webContentsId) return window
+      if (liveContents(window)?.id === webContentsId) return window
     }
     const current = currentWindow()
-    if (current && !current.isDestroyed() && current.webContents.id === webContentsId) {
-      return current
-    }
-    return null
+    return liveContents(current)?.id === webContentsId ? current : null
   }
 
   /** The system is going down: no question would get an answer in time. */
@@ -438,26 +453,31 @@ export class QuitFlow {
   }
 
   reloadWindow(window: BrowserWindow, reload: () => void): void {
-    if (window.isDestroyed() || window.webContents.isDestroyed()) return
-    if (window.webContents.isCrashed()) {
+    const contents = liveContents(window)
+    if (!contents) return
+    if (contents.isCrashed()) {
       reload()
       return
     }
     if (this.phase !== 'idle') return
-    if (!this.hasUnsavedForWindow(window.webContents.id)) {
+    if (!this.hasUnsavedForWindow(contents.id)) {
       reload()
       return
     }
-    void this.confirmClose(window, reload)
+    void this.confirmClose(window, contents.id, reload)
   }
 
-  private async confirmClose(window: BrowserWindow, reload?: () => void): Promise<void> {
+  private async confirmClose(
+    window: BrowserWindow,
+    contentsId: number,
+    reload?: () => void,
+  ): Promise<void> {
     if (this.phase !== 'idle') return
     this.phase = 'asking'
     this.askingClose = true
     let answer: QuitAnswer = true
     try {
-      const guardNames = this.unsavedGuards.get(window.webContents.id) ?? []
+      const guardNames = this.unsavedGuards.get(contentsId) ?? []
       if (guardNames.length > 0) {
         ;({ answer } = await this.ask(
           {
@@ -475,7 +495,7 @@ export class QuitFlow {
         ))
       }
       if (answer && !window.isDestroyed()) {
-        const unsaved = this.unsaved.get(window.webContents.id) ?? []
+        const unsaved = this.unsaved.get(contentsId) ?? []
         if (unsaved.length > 0) {
           if (this.queuedAfterClose !== null) {
             // An app-wide quit/restart arrived while confirming guards; let it prompt for files.
@@ -504,8 +524,8 @@ export class QuitFlow {
     const queued = this.queuedAfterClose
     this.queuedAfterClose = null
     if (answer && !window.isDestroyed()) {
-      this.unsaved.delete(window.webContents.id)
-      this.unsavedGuards.delete(window.webContents.id)
+      this.unsaved.delete(contentsId)
+      this.unsavedGuards.delete(contentsId)
       if (reload) reload()
       else {
         this.closing = window
@@ -552,7 +572,7 @@ export class QuitFlow {
           unsavedFiles: unsavedCount,
         })
         const emitConfirmation = (busySummary: UpdateBusySummary): UpdateConfirmationAction[] => {
-          const choices = updateConfirmationChoices(busySummary)
+          const choices = updateConfirmationChoices(busySummary, reason === 'move')
           if (isUpdate && requestId) {
             this.deps.onUpdateConfirmation?.({
               requestId,
@@ -777,8 +797,15 @@ export class QuitFlow {
     }
   }
 
-  /** Closes every app window and leaves the hosts running, with the tray icon to come back from. */
+  /**
+   * Closes every app window and leaves the hosts running, with the tray icon to come back from.
+   * Without the icon the windows go to the taskbar, and closing one again asks again.
+   */
   private keepRunning(): void {
+    if (process.platform !== 'darwin' && closeBehavior(this.deps.settings(), true) === 'minimize') {
+      for (const window of appWindows()) window.minimize()
+      return
+    }
     this.background = true
     for (const window of appWindows()) {
       window.close()
@@ -786,9 +813,9 @@ export class QuitFlow {
   }
 
   private dismissRendererPrompt(pending: PendingAnswer): void {
-    const { webContents } = pending
-    if (webContents && !webContents.isDestroyed()) {
-      sendEvent(webContents, 'app:confirm-quit-resolved', pending.request.id)
+    const { contents } = pending
+    if (contents && !contents.isDestroyed()) {
+      sendEvent(contents, 'app:confirm-quit-resolved', pending.request.id)
     }
   }
 
@@ -800,17 +827,18 @@ export class QuitFlow {
     return new Promise((resolve) => {
       const remoteInitiated = options.remoteInitiated === true
       const window = target ?? shownWindow()
-      const webContents = window && !window.webContents.isDestroyed() ? window.webContents : null
+      const webContents = liveContents(window)
       // A page that goes away mid-question cannot answer; local prompts fall back to a native
       // dialog, while remote update requests remain open for the initiating device.
       const fallBack = (): void => {
         if (this.pending !== pending) return
         if (remoteInitiated) {
-          pending.webContents = null
+          pending.contents = null
           return
         }
         void this.askNatively(pending)
       }
+      let leavePage = (): void => {}
       const onNavigation = (
         details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
       ): void => {
@@ -819,14 +847,14 @@ export class QuitFlow {
       const onGone = (): void => pending.resolve({ answer: true, by: 'host' })
       const pending: PendingAnswer = {
         request,
-        webContents,
+        contents: webContents,
         remoteInitiated,
         updateRequestId: options.updateRequestId ?? null,
         resolve: (resolution) => {
           if (this.pending !== pending) return
           this.pending = null
+          leavePage()
           if (webContents && !webContents.isDestroyed()) {
-            webContents.off('destroyed', fallBack)
             if (request.reload) webContents.off('render-process-gone', onGone)
             webContents.off('did-start-navigation', onNavigation)
           }
@@ -844,7 +872,7 @@ export class QuitFlow {
         if (!remoteInitiated) void this.askNatively(pending)
         return
       }
-      webContents.once('destroyed', fallBack)
+      leavePage = onPageGone(webContents, fallBack)
       if (request.reload) webContents.once('render-process-gone', onGone)
       webContents.on('did-start-navigation', onNavigation)
       if (!remoteInitiated) {
@@ -857,7 +885,7 @@ export class QuitFlow {
   }
 
   private async askNatively(pending: PendingAnswer): Promise<void> {
-    pending.webContents = null
+    pending.contents = null
     const {
       reason,
       sessions,

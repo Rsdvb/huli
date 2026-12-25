@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { FilesRestored } from '@shared/agent-host'
-import { canEditAt, lastSwitchAt, turnsFrom, usedAtEnd } from '@shared/rewind'
+import { ATTACHMENT_LIMIT } from '@shared/attachments'
+import { canEditAt, lastSwitchAt, steeredTurnStart, turnsFrom, usedAtEnd } from '@shared/rewind'
 import { rewindTarget, type RewindMode } from '@shared/rewind-target'
 import {
   diffPathOf,
@@ -13,6 +14,11 @@ import {
 import { editFromMessage, rewindToMessage } from '@renderer/app/actions'
 import { toast } from '@renderer/components/ui/toast'
 import { Popover, PopoverContent } from '@renderer/components/ui/popover'
+import {
+  attachmentsOver,
+  sentAttachmentCount,
+} from '@renderer/features/session/composer/attachment-room'
+import { attachmentsOverMessage } from '@renderer/features/session/composer/attachments'
 import { errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { AGENT_NAMES, agentsOn, useAgentsStore } from '@renderer/stores/agents'
@@ -84,6 +90,24 @@ function useAgentName(sessionId: string): string {
   )
 }
 
+/**
+ * Whether a message is the user's own, steered into a turn whose first message can be edited from.
+ */
+export function useSteeredEditable(sessionId: string, entryId: string): boolean {
+  const startId = useThreadsStore((s) => {
+    const replica = s.replicas[sessionId]
+    const state = replica?.state
+    if (!state) return null
+    const { at: places } = placeOf(state)
+    const at = places.get(entryId)
+    if (at === undefined) return null
+    const gapAt = replica.gap ? (places.get(replica.gap.beforeEntryId) ?? -1) : -1
+    return state.order[steeredTurnStart(state, at, gapAt)] ?? null
+  })
+  const editable = useEditable(sessionId, startId ?? '')
+  return startId !== null && editable
+}
+
 const FILE_KINDS = new Set<ToolEntry['toolKind']>(['edit', 'delete', 'move'])
 
 export function editFacts(state: ThreadState, entryId: string): EditFacts | null {
@@ -119,6 +143,12 @@ export function editFacts(state: ThreadState, entryId: string): EditFacts | null
 /** Only the last message, whose turn changed no files and ran nothing, goes back unasked. */
 const asks = (facts: EditFacts): boolean =>
   facts.turns > 1 || facts.files > 0 || facts.commands || facts.running || facts.tasks > 0
+
+function sayNoRoom(count: number): void {
+  toast(i18n.t('session:editFrom.noRoom', { count, max: ATTACHMENT_LIMIT }), undefined, {
+    tone: 'warning',
+  })
+}
 
 function restoredToast(sessionId: string, restored: FilesRestored): void {
   const backup = restored.backup
@@ -158,8 +188,15 @@ async function edit(
   let restored: FilesRestored | null = null
   try {
     if (token) restored = await host('sessions.restoreFiles', { sessionId, entryId: target, token })
-    if (mode === 'edit') await editFromMessage(sessionId, target)
-    else await rewindToMessage(sessionId, target)
+    if (mode === 'edit') {
+      const { edited, over } = await editFromMessage(sessionId, target)
+      if (over > 0) {
+        if (edited) toast(attachmentsOverMessage(over), undefined, { tone: 'warning' })
+        else sayNoRoom(over)
+      }
+    } else {
+      await rewindToMessage(sessionId, target)
+    }
   } catch (error) {
     toast(i18n.t('session:editFrom.failed', { error: errorMessage(error) }), undefined, {
       tone: 'warning',
@@ -189,6 +226,13 @@ export function useEditFrom(
     const target = state ? rewindTarget(state, entryId, mode) : null
     const facts = state && target ? editFacts(state, target) : null
     if (!facts || !target) return
+    if (mode === 'edit') {
+      const over = attachmentsOver(sessionId, sentAttachmentCount(sessionId, target))
+      if (over > 0) {
+        sayNoRoom(over)
+        return
+      }
+    }
     if (mode === 'edit' && (!asks(facts) || !anchor)) {
       void edit(sessionId, target, mode, null)
       return

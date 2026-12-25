@@ -7,7 +7,10 @@ import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { noCircularChunks } from './tools/build/no-circular-chunks'
 import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
+import { pluginFrame } from './tools/build/sandbox-shim'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
+import { startupGroup } from './tools/build/startup-groups'
+import { iconSet } from './tools/build/icon-set'
 import { themeIcons } from './tools/build/theme-icons'
 import { thirdPartyNotices } from './tools/build/third-party-notices'
 import { devBrand } from './tools/huli/dev-brand.mjs'
@@ -22,51 +25,72 @@ const brand = (): ReturnType<typeof devBrand> => devBrand(resolve('.'))
 const normalizeId = (id: string): string => id.split('?')[0]!.replaceAll('\\', '/')
 
 // Icons shared with the standalone overlay and tray entries stay outside the main window's
-// vendor-icons chunk so lightweight windows never preload the full app icon set.
+// vendor-icons chunk so lightweight windows never preload the full app icon set. They include those
+// a plugin may name for its tile.
 const LIGHTWEIGHT_ENTRY_ICONS = new Set([
   'Alert02Icon',
   'AlignBoxTopCenterIcon',
+  'ArrowReloadHorizontalIcon',
   'ArrowRight01Icon',
   'ArrowTurnBackwardIcon',
   'ArrowUpRight01Icon',
+  'Bug01Icon',
+  'Calendar01Icon',
   'Cancel01Icon',
+  'ChartLineData01Icon',
+  'Clock01Icon',
+  'CodeIcon',
   'Coffee01Icon',
   'Coins01Icon',
+  'Comment01Icon',
   'ComputerIcon',
   'ComputerPhoneSyncIcon',
   'Cursor02Icon',
   'DarkModeIcon',
+  'DatabaseIcon',
+  'Delete02Icon',
+  'File01Icon',
+  'Flag01Icon',
+  'Folder01Icon',
+  'GitBranchIcon',
+  'GitPullRequestIcon',
+  'GlobeIcon',
+  'InformationCircleIcon',
   'Key01Icon',
+  'Link01Icon',
+  'ListViewIcon',
+  'LockIcon',
+  'Mail01Icon',
   'MinusSignIcon',
   'Moon02Icon',
+  'Notification01Icon',
   'PencilEdit02Icon',
   'PieChartIcon',
+  'PlayIcon',
   'PlusSignIcon',
+  'PuzzleIcon',
   'RefreshIcon',
+  'RocketIcon',
+  'Search01Icon',
+  'Settings01Icon',
   'SlidersHorizontalIcon',
+  'SparklesIcon',
   'StackStarIcon',
+  'StarIcon',
   'StopCircleIcon',
   'Store01Icon',
   'Sun03Icon',
+  'Tag01Icon',
   'Tick02Icon',
   'TimeScheduleIcon',
+  'UserIcon',
   'VolumeHighIcon',
   'VolumeOffIcon',
+  'Wrench01Icon',
 ])
 
-const LIGHTWEIGHT_LOCALE_FILES = new Set(['control.json', 'session.json', 'tray.json'])
-
 const INDEX_CORE_PRELOAD_RE =
-  /^assets\/(?:vendor-|app-locales-|theme-shared-|control-shared-|tray-shared-|rolldown-runtime-|preload-helper-)/
-
-function isAppLocaleModule(id: string): boolean {
-  const path = normalizeId(id)
-  const marker = '/src/shared/locales/'
-  const idx = path.indexOf(marker)
-  if (idx < 0 || !path.endsWith('.json')) return false
-  const file = path.slice(path.lastIndexOf('/') + 1)
-  return !LIGHTWEIGHT_LOCALE_FILES.has(file)
-}
+  /^assets\/(?:vendor-|theme-shared-|control-shared-|tray-shared-|startup-|rolldown-runtime-|preload-helper-)/
 
 function isMainVendorIcon(id: string): boolean {
   const path = normalizeId(id)
@@ -75,6 +99,19 @@ function isMainVendorIcon(id: string): boolean {
   if (idx < 0 || !path.endsWith('.js')) return false
   const name = path.slice(idx + marker.length, -3)
   return !LIGHTWEIGHT_ENTRY_ICONS.has(name)
+}
+
+// Only a theme with templates uses these; every page reads the theme format, which names them.
+const PURE_MODULES = [{ test: /[\\/]src[\\/]shared[\\/]theme-components[\\/]/, sideEffects: false }]
+
+const PAGES = {
+  index: resolve('src/renderer/index.html'),
+  tray: resolve('src/renderer/tray.html'),
+  overlay: resolve('src/renderer/overlay.html'),
+  computer: resolve('src/renderer/computer-overlay.html'),
+  screen: resolve('src/renderer/screen.html'),
+  mini: resolve('src/renderer/mini.html'),
+  capture: resolve('src/renderer/capture.html'),
 }
 
 export default defineConfig({
@@ -87,6 +124,13 @@ export default defineConfig({
         // run, at one byte a character only when all of it is ASCII, else at two. So the Chinese
         // copy is escaped and the doc comments, some of them not ASCII, are left out. The hosts'
         // `?modulePath` builds inherit this.
+        input: {
+          index: resolve('src/main/boot.ts'),
+          // The app itself, which boot.ts loads by this name.
+          app: resolve('src/main/index.ts'),
+          // Run by its path from outside the app, so it keeps one name.
+          'agents-cli': resolve('src/daemon/agents-cli-main.ts'),
+        },
         output: {
           chunkFileNames: 'chunks/[name]-[hash].cjs',
           charset: 'ascii',
@@ -110,6 +154,7 @@ export default defineConfig({
           // Huli: the mini window's and the screenshot overlay's.
           mini: resolve('src/preload/mini.ts'),
           capture: resolve('src/preload/capture.ts'),
+          screen: resolve('src/preload/screen.ts'),
         },
       },
     },
@@ -126,11 +171,13 @@ export default defineConfig({
     // Full tables depend only on the theme, so tests can use the committed file as is.
     plugins: [
       themeIcons(resolve('.')),
+      iconSet(resolve('.')),
       react(),
       tailwindcss(),
       cn({ full: true, out: 'src/lib/cn-tables.ts' }),
       notices(),
       runtime(),
+      pluginFrame(resolve('src/renderer/src/lib/plugin-frame/runtime.ts')),
       pdfjsData(),
       brand(),
       noCircularChunks(),
@@ -149,15 +196,8 @@ export default defineConfig({
         },
       },
       rolldownOptions: {
-        input: {
-          index: resolve('src/renderer/index.html'),
-          tray: resolve('src/renderer/tray.html'),
-          overlay: resolve('src/renderer/overlay.html'),
-          'computer-overlay': resolve('src/renderer/computer-overlay.html'),
-          mini: resolve('src/renderer/mini.html'),
-          capture: resolve('src/renderer/capture.html'),
-        },
-        // As main's: a page keeps each script's text, at two bytes a character once one is not ASCII.
+        input: { ...PAGES, storage: resolve('src/renderer/storage.html') },
+        treeshake: { moduleSideEffects: PURE_MODULES },
         output: {
           charset: 'ascii',
           codeSplitting: {
@@ -177,9 +217,17 @@ export default defineConfig({
                 test: /node_modules[\\/](?:i18next|react-i18next|html-parse-stringify)[\\/]/,
                 priority: 40,
               },
+              // Loaded for a theme with its own CSS or templates. theme-shared takes its modules' imports along,
+              // which would bring the parser into every window's launch.
+              {
+                name: 'theme-css',
+                test: /[\\/](?:src[\\/]shared[\\/](?:theme-css(?:-text)?|theme-components[\\/](?!layout).*)\.ts|node_modules[\\/](?:css-tree|mdn-data|source-map-js)[\\/].*)$/,
+                includeDependenciesRecursively: false,
+                priority: 41,
+              },
               {
                 name: 'theme-shared',
-                test: /[\\/]src[\\/](?:renderer[\\/]src[\\/]lib[\\/](?:color-mode|theme-style|user-fonts)\.ts|shared[\\/](?:themes|theme-tokens|theme-paths|font-stack|user-fonts|notification-sounds)\.ts|shared[\\/]contrast-pairs\.json)$/,
+                test: /[\\/]src[\\/](?:renderer[\\/]src[\\/]lib[\\/](?:color-mode|theme-style|user-fonts)\.ts|shared[\\/](?:themes|theme-components[\\/]layout|theme-tokens|theme-paths|font-stack|user-fonts|notification-sounds)\.ts|shared[\\/]contrast-pairs\.json)$/,
                 priority: 39,
               },
               {
@@ -200,12 +248,6 @@ export default defineConfig({
                 priority: 34,
               },
               {
-                name: 'app-locales',
-                test: isAppLocaleModule,
-                tags: ['$initial'],
-                priority: 32,
-              },
-              {
                 name: 'vendor-icons',
                 test: isMainVendorIcon,
                 tags: ['$initial'],
@@ -213,11 +255,12 @@ export default defineConfig({
               },
               {
                 name: 'tray-shared',
-                test: /[\\/]src[\\/]renderer[\\/]src[\\/](?:components[\\/](?:plan-rings\.tsx|ui[\\/]protected-surface-context\.ts)|features[\\/](?:routines[\\/]signal\.ts|session[\\/](?:turn-dots\.tsx|dot-loops\.ts|turn-dot-patterns\.ts)|shell[\\/]glyph\.tsx|usage[\\/](?:model|plan-cards)\.ts)|hooks[\\/]use-dark\.ts|lib[\\/](?:cn-tables|host|host-paths|i18n|page-visibility|plan-limit|plan-readings|plan-tier|platform|theme-assets|theme-code-registry|theme-fonts|theme-icon-registry|use-now|utils)\.ts|lib[\\/]themed-hugeicons\.tsx|stores[\\/](?:settings|settings-store|themes|thread-width)\.ts)$/,
+                test: /[\\/]src[\\/]renderer[\\/]src[\\/](?:components[\\/](?:plan-rings\.tsx|ui[\\/]protected-surface-context\.ts)|features[\\/](?:plugin-views[\\/]icons\.ts|routines[\\/]signal\.ts|session[\\/](?:turn-dots\.tsx|dot-loops\.ts|turn-dot-patterns\.ts)|shell[\\/]glyph\.tsx|slots[\\/]plugin-icon\.ts|usage[\\/](?:model|plan-cards)\.ts)|hooks[\\/]use-dark\.ts|lib[\\/](?:cn-tables|host|host-folder-change|host-paths|i18n|page-visibility|plan-limit|plan-readings|plan-tier|platform|theme-assets|theme-code-registry|theme-fonts|theme-icon-registry|use-now|utils)\.ts|lib[\\/]themed-hugeicons\.tsx|stores[\\/](?:settings|settings-store|themes|thread-width)\.ts)$/,
                 tags: ['$initial'],
                 includeDependenciesRecursively: false,
                 priority: 25,
               },
+              startupGroup('index', PAGES, 10),
             ],
           },
         },

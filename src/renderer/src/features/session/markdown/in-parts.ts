@@ -6,8 +6,10 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
+import { flushSync } from 'react-dom'
 import { foldBulk } from '@shared/search-fold'
 import { markdownHeight } from '@renderer/features/session/thread-items'
+import { registerChunkDrawer } from './chunk-window'
 import { chunkAt, chunkCount, type Chunks } from './chunks'
 
 // A long text renders only its chunks near the view (chunks.ts cuts it at block boundaries); the
@@ -124,6 +126,9 @@ class Parts {
   private selected: { from: number; to: number } | null = null
   private focused = -1
   private found = -1
+  private holds = 0
+  private unregisterDrawer: (() => void) | null = null
+  private printed: (() => void) | null = null
   private waiting: { index: number; resolve: (el: Element | null) => void }[] = []
   private apply: (next: (view: View) => View, urgent: boolean) => void
 
@@ -152,6 +157,12 @@ class Parts {
     this.sizes = new ResizeObserver(() => this.measure())
     root.addEventListener('focusin', this.onFocus)
     root.addEventListener('focusout', this.onFocus)
+    window.addEventListener('beforeprint', this.onPrint)
+    window.addEventListener('afterprint', this.onPrinted)
+    this.unregisterDrawer = registerChunkDrawer(root, {
+      draw: (index) => this.draw(index),
+      hold: () => this.hold(),
+    })
     register(this)
     this.committed()
   }
@@ -163,10 +174,47 @@ class Parts {
     this.observed.clear()
     this.root?.removeEventListener('focusin', this.onFocus)
     this.root?.removeEventListener('focusout', this.onFocus)
+    window.removeEventListener('beforeprint', this.onPrint)
+    window.removeEventListener('afterprint', this.onPrinted)
+    this.printed?.()
+    this.printed = null
+    this.unregisterDrawer?.()
+    this.unregisterDrawer = null
     unregister(this)
     for (const { resolve } of this.waiting) resolve(null)
     this.waiting = []
     this.root = null
+  }
+
+  private onPrint = (): void => {
+    this.printed ??= this.hold()
+  }
+
+  private onPrinted = (): void => {
+    this.printed?.()
+    this.printed = null
+  }
+
+  draw(index: number): void {
+    if (index < 0) return
+    this.found = index
+    this.update(true)
+  }
+
+  hold(): () => void {
+    this.holds += 1
+    if (this.holds === 1 && this.root) {
+      flushSync(() => {
+        this.apply((view) => this.next(view), true)
+      })
+    }
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      this.holds = Math.max(0, this.holds - 1)
+      if (this.holds === 0) this.update(true)
+    }
   }
 
   /** After any render: the chunks' text, whose tail a streamed update changes. */
@@ -306,6 +354,9 @@ class Parts {
    * render.
    */
   private next(view: View, show = true): View {
+    if (this.holds > 0) {
+      return view.hidden.size === 0 ? view : { hidden: new Set(), slots: view.slots }
+    }
     const count = chunkCount(this.chunks)
     const end = this.live ? count - 1 : count
     if (this.found >= 0 && this.inNear.get(this.found)) this.found = -1

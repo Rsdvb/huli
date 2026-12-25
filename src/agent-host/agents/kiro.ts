@@ -50,5 +50,4 @@ export const KIRO: AgentDefinition = {
   // Huli: `kiro-cli chat`, its own UI, as its CLI reference starts it; no source ties the ids it
   // resumes to its ACP sessions', so none resumes there.
   terminal: { args: ['chat'] },
-  limitsReason: 'not-yet-supported',
 }

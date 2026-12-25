@@ -1,3 +1,5 @@
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { useRef, useState, type KeyboardEvent } from 'react'
 import type { Popover as PopoverPrimitive } from '@base-ui/react/popover'
 import type { TFunction } from 'i18next'
@@ -19,11 +21,14 @@ import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { emitAppEvent } from '@renderer/app/events'
 import { refreshGitProject, useGitStore } from '@renderer/stores/git'
 import { useFurtherFolders } from '@renderer/stores/projects'
-import { BranchPopover } from './branch-popover'
 import { BranchSwitcher } from './branch-switcher'
 import { useDialogReturn } from './dialog-focus'
 import { openGitPane, type OpenGitPane } from './pane/open-pane'
 import { branchName, followPointer, popoverKeys } from './popover-keys'
+
+const BranchPopover = lazySoon(() =>
+  import('./branch-popover').then((module) => ({ default: module.BranchPopover })),
+)
 
 /** Middle truncation keeps both ends of a branch name, where the meaning usually is. */
 function middleTruncate(text: string, max: number): string {
@@ -171,17 +176,19 @@ export function BranchTrayLink({
             popoverKeys(event, branchName(status))
           }}
           onPointerMove={followPointer}
-          className="kettu-pop kettu-branch-pop max-h-[min(47rem,var(--available-height))] w-99 overflow-hidden"
+          className="kettu-pop kettu-branch-pop max-h-[min(47rem*var(--ui-scale),var(--available-height))] w-99 overflow-hidden"
         >
           <LinkSessionContext value={sessionId}>
-            <BranchPopover
-              status={status}
-              pr={pr}
-              onClose={() => setOpen(null)}
-              onSwitch={() => setOpen('switch')}
-              onHandOff={handOff}
-              onOpenPane={openPane}
-            />
+            <PartBoundary>
+              <BranchPopover
+                status={status}
+                pr={pr}
+                onClose={() => setOpen(null)}
+                onSwitch={() => setOpen('switch')}
+                onHandOff={handOff}
+                onOpenPane={openPane}
+              />
+            </PartBoundary>
           </LinkSessionContext>
         </PopoverContent>
       </Popover>

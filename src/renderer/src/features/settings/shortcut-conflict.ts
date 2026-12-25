@@ -17,6 +17,7 @@ export function conflictLabel(
   if (conflict.kind === 'toggle-window') {
     return tSettings('shortcuts.errors.conflictToggleWindow')
   }
+  if (conflict.kind === 'capture-area') return tSettings('shortcuts.errors.conflictCaptureArea')
   // Huli: the global screenshot hotkey.
   if (conflict.kind === 'screenshot') {
     return tSettings('shortcuts.errors.conflictScreenshot')

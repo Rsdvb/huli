@@ -92,7 +92,7 @@ function queueOf(window: TestPort, id: string) {
 }
 
 it('steers a report into the running turn at once, as a report and not the userâ€™s message', async () => {
-  const { host, window, id } = await workingCaller()
+  const { host, window, id, server } = await runningCodex()
   const childId = await startChild(host, id)
 
   await window.untilEntry(id, isReport)
@@ -110,10 +110,8 @@ it('steers a report into the running turn at once, as a report and not the userâ
     },
   ])
   // The agent read it in the turn it is in, which runs on.
-  await window.untilEntry(
-    id,
-    (entry) => entry.kind === 'agent' && entry.markdown.startsWith('Noted mid-turn: Kettu:'),
-  )
+  await server.until(() => server.sent('turn/steer').length === 1)
+  expect(steeredTexts(server)[0]).toContain(`session ${childId} for has ended`)
   expect(queueOf(window, id)).toEqual([])
   expect(window.summary(id)?.status).toBe('running')
 })

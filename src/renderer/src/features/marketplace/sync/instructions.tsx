@@ -1,3 +1,4 @@
+import { randomId } from '@shared/random-id'
 // Marketplace › Sync › Instructions: the shared snippets Kite keeps, edited here, and which of them
 // each agent's instructions file holds in Kite's block at its end.
 
@@ -23,7 +24,7 @@ import { chosenFor, type Pending } from './model'
 import { useAgentsLabel, useProblemText } from './labels'
 import { CellBox, PlaceHead } from './parts'
 
-const newId = (): string => crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+const newId = (): string => randomId().replace(/-/g, '').slice(0, 16)
 
 export function InstructionsSection({
   state,

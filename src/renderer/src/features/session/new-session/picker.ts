@@ -1,6 +1,11 @@
 // What New session's agent picker and its list of recent sessions show.
 
 import {
+  resolveAgentProviderState,
+  resolveAgentSourceStatus,
+  type AgentProviderOverlay,
+} from '@shared/agent-availability'
+import {
   isActivelyRunning,
   type AgentStatus,
   type Project,
@@ -30,6 +35,7 @@ export function agentLine(
   /** The account's newest reading, which may be another host's. */
   limits = status.limits,
   view: LimitView = 'used',
+  providerOverlay?: AgentProviderOverlay,
 ): { text: string; tone: LineTone; title?: string } | null {
   const need = agentNeed(status)
   // A version Kettu's checks say does not work comes before anything else it needs.
@@ -45,8 +51,8 @@ export function agentLine(
       tone: 'attention',
     }
   }
-  if (need === 'sign-in')
-    return { text: i18n.t('session:newSession.picker.signedOut'), tone: 'attention' }
+  const { officialDisabled } = resolveAgentProviderState(status, providerOverlay)
+  const sourceStatus = resolveAgentSourceStatus(status, providerOverlay)
   if (need === 'update') {
     const task = status.task?.kind === 'update' ? status.task : null
     if (task?.state === 'running')
@@ -78,20 +84,29 @@ export function agentLine(
     return { text: i18n.t('session:newSession.agentMenu.installing'), tone: 'muted' }
   }
   if (need === 'failed') return { text: i18n.t('session:newSession.picker.failed'), tone: 'danger' }
+  if (sourceStatus === 'no_model_source') {
+    return { text: i18n.t('session:newSession.picker.noModelSources'), tone: 'attention' }
+  }
+  if (sourceStatus === 'needs_sign_in')
+    return { text: i18n.t('session:newSession.picker.signedOut'), tone: 'attention' }
   const parts: string[] = []
   if (status.name !== status.harnessName) parts.push(status.harnessName)
-  if (status.account?.label) parts.push(status.account.label)
+  if (!officialDisabled && status.account?.label) parts.push(status.account.label)
   // A used-up plan says when it comes back, or that extra usage pays on, in place of its share.
-  const quota = planQuota(status, now, limits)
-  const used = quotaText(quota, now)
-  if (used) {
-    parts.push(used)
-    return { text: parts.join(' · '), tone: quota.kind === 'out' ? 'danger' : 'muted' }
+  if (!officialDisabled) {
+    const quota = planQuota(status, now, limits)
+    const used = quotaText(quota, now)
+    if (used) {
+      parts.push(used)
+      return { text: parts.join(' · '), tone: quota.kind === 'out' ? 'danger' : 'muted' }
+    }
   }
-  const limit = summarizeAgentPlanLimits(limits, {
-    harnessId: status.harnessId,
-    now,
-  }).primary
+  const limit = officialDisabled
+    ? null
+    : summarizeAgentPlanLimits(limits, {
+        harnessId: status.harnessId,
+        now,
+      }).primary
   if (limit) {
     parts.push(
       limit.usedPercent === null

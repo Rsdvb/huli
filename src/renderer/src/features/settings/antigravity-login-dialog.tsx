@@ -1,3 +1,4 @@
+import { randomId } from '@shared/random-id'
 // Google Antigravity (`agy`) 应用内官方 Google OAuth 登录弹窗，并提供手动终端登录兜底命令面板。
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
@@ -20,6 +21,8 @@ import { agentColor } from '@shared/settings'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose, DialogDescription, DialogTitle } from '@renderer/components/ui/dialog'
+import { SheetInput } from '@renderer/components/ui/themed-field'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { signInTerminal } from '@renderer/features/agents/sign-in-terminal'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostPlatform } from '@renderer/lib/host-platform'
@@ -113,7 +116,7 @@ function AntigravityLoginDialogBody({
 
   const runStart = useCallback((): void => {
     cancelActive()
-    const login = { agentId: status.id, loginId: crypto.randomUUID() }
+    const login = { agentId: status.id, loginId: randomId() }
     active.current = login
     void request('agents.startAgyLogin', login)
       .then((result) => {
@@ -179,7 +182,7 @@ function AntigravityLoginDialogBody({
 
   const copyLink = (): void => {
     if (!url) return
-    void navigator.clipboard.writeText(url).then(() => {
+    void copyOrTell(url, () => {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     })
@@ -378,7 +381,7 @@ function AntigravityLoginDialogBody({
                       <span className="k-agy-input-wrap__icon" aria-hidden="true">
                         <Icon icon={Key01Icon} size={14} />
                       </span>
-                      <input
+                      <SheetInput
                         ref={codeInputRef}
                         id="agy-oauth-code"
                         value={code}
@@ -386,7 +389,7 @@ function AntigravityLoginDialogBody({
                         spellCheck={false}
                         data-state={codeReady ? 'ok' : undefined}
                         placeholder={t('agents.antigravity.loginDialog.step2Placeholder')}
-                        className="ui-sg-input"
+
                         onChange={(event) => {
                           setCode(event.target.value)
                           setError(null)
@@ -474,7 +477,7 @@ function AntigravityLoginDialogBody({
                         { value: 'cmd', label: t('agents.antigravity.loginDialog.shellCmd') },
                       ]}
                     />
-                    {hostId === null && activeFallbackCommand && (
+                    {activeFallbackCommand && (
                       <SetButton
                         size="sm"
                         variant="secondary"
@@ -482,7 +485,7 @@ function AntigravityLoginDialogBody({
                         onClick={() => {
                           cancelActive()
                           onClose()
-                          signInTerminal(status, activeFallbackCommand)
+                          signInTerminal(status, activeFallbackCommand, hostId)
                         }}
                       >
                         {t('agents.antigravity.loginDialog.openInTerminal')}

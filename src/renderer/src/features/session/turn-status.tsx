@@ -4,19 +4,28 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import { activeBrowserControl } from '@shared/browser'
+import { modelWaitKind } from '@shared/turn-phase'
+import { Trans } from '@renderer/components/trans'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { clockTime, daysBefore, duration, monthDayTime, tokens } from '@renderer/lib/format'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
+import { useSeconds } from '@renderer/lib/use-now'
+import type { ActiveComponent } from '@renderer/features/theme-components/active'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
+import { Themed } from '@renderer/features/theme-components/themed'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { deviceInUse, useDevicesStore } from '@renderer/stores/devices'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { terminalInUse, useTerminalsStore } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { isRunningPhase } from './turn-dot-patterns'
 import { StatusGlint, TurnDots } from './turn-dots'
+import { clearBeat, setBeatTimeout } from '@renderer/lib/beat'
 import {
   askedStep,
   replicaTurnDoing,
+  replicaTurnPhase,
   replicaWritingId,
   turnTokens,
   type TurnPhaseName,
@@ -70,10 +79,10 @@ export function TurnClock({ since }: { since: number }) {
   useTranslation()
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | null = null
+    let timer: number | null = null
     const stop = () => {
       if (timer !== null) {
-        clearTimeout(timer)
+        clearBeat(timer)
         timer = null
       }
     }
@@ -81,7 +90,7 @@ export function TurnClock({ since }: { since: number }) {
     const schedule = () => {
       if (isPageHidden()) return
       const delay = 1000 - (Math.max(0, Date.now() - since) % 1000) + 5
-      timer = setTimeout(() => {
+      timer = setBeatTimeout(() => {
         timer = null
         setNow(Date.now())
         schedule()
@@ -104,6 +113,55 @@ export function TurnClock({ since }: { since: number }) {
   }, [since])
   const elapsed = Math.max(0, now - since)
   return <span className="tabular">{duration(elapsed - (elapsed % 1000))}</span>
+}
+
+/** The same line as the theme draws it, which ticks on its own as `TurnClock` does. */
+function ThemedStatus({
+  of,
+  phase,
+  label,
+  waiting,
+  since,
+  tokens: added,
+  thought,
+  silent,
+}: {
+  of: ActiveComponent<'thread.working'>
+  phase: ReturnType<typeof replicaTurnPhase>['phase']
+  label: string
+  waiting: boolean
+  since: number | null
+  tokens: number | null
+  thought: number | null
+  silent: { since: number; error: string | null } | null
+}) {
+  const now = useSeconds()
+  const secondsFrom = (at: number) => Math.max(0, Math.floor((now - at) / 1000))
+  return (
+    <Themed
+      of={of}
+      data={{
+        phase,
+        label,
+        waiting,
+        ...(since === null ? {} : { since: secondsFrom(since) }),
+        ...(added === null ? {} : { tokens: added }),
+        ...(thought === null ? {} : { thinkingTokens: thought }),
+        ...(silent
+          ? {
+              silent: {
+                seconds: secondsFrom(silent.since),
+                ...(silent.error ? { error: silent.error } : {}),
+              },
+            }
+          : {}),
+      }}
+      parts={{ dots: isRunningPhase(phase) && <TurnDots phase={phase} /> }}
+      // Only the phase is announced: the rest changes too often to read out.
+      root={{ role: 'status', 'aria-live': 'off', 'aria-label': label }}
+      fallback={label}
+    />
+  )
 }
 
 /**
@@ -142,6 +200,7 @@ export const TurnStatus = memo(function TurnStatus({
   afterSent: boolean
 }) {
   const { t } = useTranslation(['session', 'control'])
+  const themed = useThemeComponent('thread.working')
   const tokenUnit = useTokenUnit()
   const startedAt = useThreadsStore(
     (s) => s.replicas[sessionId]?.state?.session.turnStartedAt ?? null,
@@ -151,6 +210,10 @@ export const TurnStatus = memo(function TurnStatus({
     useShallow((s) => replicaTurnDoing(s.replicas[sessionId])),
   )
   const modelWait = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.modelWait ?? null)
+  const thinkingTokens = useThreadsStore(
+    (s) => s.replicas[sessionId]?.state?.session.thinkingTokens ?? 0,
+  )
+  const clockOffset = useThreadsStore((s) => s.replicas[sessionId]?.clockOffset ?? 0)
   const writing = useThreadsStore((s) => replicaWritingId(s.replicas[sessionId]) !== null)
   const asked = useThreadsStore((s) => askedStep(s.replicas[sessionId]?.state))
   // The session's page on this computer: the user holds it, or a call of the agent's acts on it.
@@ -214,6 +277,7 @@ export const TurnStatus = memo(function TurnStatus({
     holding === null &&
     !appUsed &&
     device.state !== 'using'
+  const waitKind = modelWaitKind(modelWait)
   const modelWaitLabel = showsModelWait
     ? modelWait.attempt !== undefined
       ? modelWait.maxAttempts !== undefined
@@ -222,30 +286,54 @@ export const TurnStatus = memo(function TurnStatus({
             max: modelWait.maxAttempts,
           })
         : t('thread.modelWait.retrying', { attempt: modelWait.attempt })
-      : t('thread.phase.waiting_model')
+      : t(waitKind === 'preparing' ? 'thread.modelWait.preparing' : 'thread.phase.waiting_model')
     : null
-  const modelWaitError = showsModelWait ? modelWait.error : undefined
-  const text =
-    modelWaitLabel ??
-    (asked
-      ? t(`control:status.asks.${asked}`)
-      : page === 'you'
-        ? t('control:status.you.tab')
-        : appHeld
-          ? t('control:status.you.app', { target: app ?? t('control:held.computer') })
-          : holding !== null
-            ? t('control:status.you.app', { target: holding })
-            : subagentHolds
-              ? t('thread.phase.subagent')
-              : page === 'using'
-                ? t('control:status.using.browser')
-                : appUsed
-                  ? t('control:status.using.app', { target: app })
-                  : device.state === 'using'
-                    ? t('control:status.using.app', { target: device.name })
-                    : detail === null
+  const text = asked
+    ? t(`control:status.asks.${asked}`)
+    : page === 'you'
+      ? t('control:status.you.tab')
+      : appHeld
+        ? t('control:status.you.app', { target: app ?? t('control:held.computer') })
+        : holding !== null
+          ? t('control:status.you.app', { target: holding })
+          : subagentHolds
+            ? t('thread.phase.subagent')
+            : page === 'using'
+              ? t('control:status.using.browser')
+              : appUsed
+                ? t('control:status.using.app', { target: app })
+                : device.state === 'using'
+                  ? t('control:status.using.app', { target: device.name })
+                  : (modelWaitLabel ??
+                    (detail === null
                       ? t(`thread.phase.${phase}`, { count })
-                      : t(`thread.doing.${doingKey(phase, count, quoted)}`, { count, detail }))
+                      : t(`thread.doing.${doingKey(phase, count, quoted)}`, { count, detail })))
+  // The thought's estimate follows its own label only, never one of an app or a step to do.
+  const thought =
+    phase === 'thinking' &&
+    thinkingTokens > 0 &&
+    !waiting &&
+    page === null &&
+    device.state !== 'using'
+      ? thinkingTokens
+      : null
+  const modelWaitError = showsModelWait && modelWait.error ? modelWait.error : null
+  if (themed && !stale) {
+    return (
+      <ThemedStatus
+        of={themed}
+        phase={phase}
+        label={text}
+        waiting={waiting}
+        since={startedAt === null ? null : startedAt + clockOffset}
+        tokens={added}
+        thought={thought}
+        silent={
+          showsModelWait ? { since: modelWait.since + clockOffset, error: modelWaitError } : null
+        }
+      />
+    )
+  }
   const statusLine = (
     <div
       role="status"
@@ -263,7 +351,7 @@ export const TurnStatus = memo(function TurnStatus({
       {stale ? (
         <>
           {startedAt !== null ? (
-            <StaleClock key={awaySince} since={startedAt} lastSeen={awaySince} />
+            <StaleClock key={awaySince} since={startedAt + clockOffset} lastSeen={awaySince} />
           ) : (
             <span className="shrink-0">{t('thread.stale.label')}</span>
           )}
@@ -274,7 +362,7 @@ export const TurnStatus = memo(function TurnStatus({
         startedAt !== null && (
           <>
             <span aria-live="off" className="shrink-0">
-              <TurnClock since={startedAt} />
+              <TurnClock since={startedAt + clockOffset} />
             </span>
             {separator}
           </>
@@ -293,7 +381,7 @@ export const TurnStatus = memo(function TurnStatus({
                 : appUsed
                   ? 'app'
                   : device.state) ??
-          (showsModelWait ? `waiting_model:${modelWait.attempt ?? 0}` : phase)
+          (showsModelWait ? `waiting_model:${waitKind}:${modelWait.attempt ?? 0}` : phase)
         }
         title={text}
         className="ks-status__label min-w-0 truncate"
@@ -318,12 +406,30 @@ export const TurnStatus = memo(function TurnStatus({
               </span>
             </>
           )}
+      {!stale && thought !== null && (
+        <>
+          {separator}
+          <span aria-live="off" className="shrink-0 tabular">
+            {t('thread.thinkingTokens', { count: thought, tokens: tokens(thought, tokenUnit) })}
+          </span>
+        </>
+      )}
       {showsModelWait && (
         <>
           {separator}
           <span aria-live="off" className="shrink-0 tabular">
-            {t('thread.modelWait.waitedPrefix')}
-            <TurnClock since={modelWait.since} />
+            {waitKind === 'preparing' ? (
+              <Trans
+                t={t}
+                i18nKey="thread.modelWait.silentFor"
+                components={{ time: <TurnClock since={modelWait.since + clockOffset} /> }}
+              />
+            ) : (
+              <>
+                {t('thread.modelWait.waitedPrefix')}
+                <TurnClock since={modelWait.since + clockOffset} />
+              </>
+            )}
           </span>
         </>
       )}

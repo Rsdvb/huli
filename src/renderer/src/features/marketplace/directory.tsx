@@ -5,11 +5,13 @@
 // is no Your page or publishing (COMMUNITY_PUBLISHING); the Plugins tab also lists plugin
 // repositories on GitHub, and Agent sync is shown while Settings > Features has it on.
 
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
+import type { SkillRepository } from '@shared/marketplace'
 import { ArrowLeft01Icon, ArrowRight01Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PublishableKind } from '@shared/market-publish'
-import { PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
@@ -23,7 +25,7 @@ import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useAccountStore } from '@renderer/stores/account'
-import { useHostScope } from '@renderer/stores/host-scope'
+import { loadHostThemes, useHostScope } from '@renderer/stores/host-scope'
 import {
   COMMUNITY_MARKETPLACE,
   COMMUNITY_PUBLISHING,
@@ -34,7 +36,6 @@ import {
 } from '@renderer/stores/marketplace'
 import {
   setMarketplaceSubtab,
-  setMarketplaceTab,
   type MarketplaceInstalledTab,
   type MarketplaceTab,
 } from '@renderer/stores/view'
@@ -45,6 +46,7 @@ import {
   buildDiscoverAllSections,
   buildSearchBuckets,
   buildThemesGalleryModel,
+  searchFailedEmpty,
   type CatalogSort,
   type DiscoverKind,
   type DiscoverSectionModel,
@@ -52,11 +54,13 @@ import {
   type SearchBuckets,
   type ThemeModeFilter,
 } from './discover-model'
+import { useDiscoverSources } from './discover-sources'
 import {
   DiscoverRowColumns,
   DiscoverSearchView,
   FeaturedRow,
   McpKindPage,
+  PagedRows,
   PluginsKindPage,
   SkillsKindPage,
   SortDropdown,
@@ -64,26 +68,20 @@ import {
 } from './discover-views'
 import { MarketPageHead, MarketRailToggleButton } from './market-rail'
 import { useMarketRailContext } from './market-rail-context'
-import { useMarketplaceScopeInfo, useMultiHostUpdateCheck } from './multi-host'
-import { useNativePlugins, useNativePluginsStore } from './native-plugin-hooks'
+import { useNativePluginsStore } from './native-plugin-hooks'
+import { notifyMarketUpdateCheckCompleted } from './needs-inbox-store'
+import { InstalledView, YourListingsPage } from './lazy-views'
+import { useListMemory } from './list-memory'
 import { MarketAway } from './parts'
 import { PluginInstallContext } from './plugin-directory-model'
 import { usePluginInstall } from './plugin-hooks'
-import { openPublishFolder } from './publish-flow'
 import { QuietNote, SkeletonSection } from './rows'
 import { useInstalledSearchMatches, type InstalledSearchMatches } from './search-installed-hooks'
 import { ThemesGalleryView } from './theme-gallery'
 import { retryWorkflows, useWorkflows } from './workflow-actions'
 
-const loadInstalledView = () => import('./installed')
-const loadYourListings = () => import('./your-listings')
-const loadUpdatesPage = () => import('./updates-page')
-
-const InstalledView = lazy(() =>
-  loadInstalledView().then((module) => ({ default: module.InstalledView })),
-)
 // Huli: Agent sync's page and its parsers' views load only when its space opens.
-const SyncView = lazy(() => import('./sync/sync-view'))
+const SyncView = lazyPart(() => import('./sync/sync-view'))
 
 const SEARCH_DELAY_MS = 260
 
@@ -108,79 +106,18 @@ function communityScopeFor(tab: MarketplaceTab, query: string): CommunityScope {
   return kind ? { kind } : {}
 }
 
-const EMPTY_COMMUNITY_PAGES: DiscoverSources['communityPages'] = {}
-
-function useDiscoverSources(): DiscoverSources {
-  const { hostId, useMarketplaceStore } = useHostScope()
-  const catalogOff = useMarketplaceCatalogOffHere()
-  const catalog = useMarketplaceStore((s) => s.catalog)
-  const catalogPending = useMarketplaceStore((s) => !s.catalog && !s.catalogError)
-  const skills = useMarketplaceStore((s) => s.skills)
-  const skillsPending = useMarketplaceStore((s) => !s.skills && !s.skillsError)
-  const search = useMarketplaceStore((s) => s.search)
-  const { entries: workflows, loaded: workflowsLoaded } = useWorkflows()
-  const workflowsPending = !workflowsLoaded
-  const nativeAll = useNativePlugins()
-  const nativePlugins = useMemo(
-    // The protocol converter installs itself when a provider needs it, so it is never offered.
-    () =>
-      hostId === null && !isWeb
-        ? nativeAll.plugins.filter((p) => p.compatible && p.id !== PROTOCOL_BRIDGE_PLUGIN_ID)
-        : [],
-    [hostId, nativeAll.plugins],
-  )
-  const rawCommunityPages = useMarketplaceStore((s) => s.communityPages)
-  const communityPages =
-    !COMMUNITY_MARKETPLACE || catalogOff ? EMPTY_COMMUNITY_PAGES : rawCommunityPages
-  const pluginCatalog = useMarketplaceStore((s) => s.pluginCatalog)
-  const pluginCatalogPending = useMarketplaceStore((s) => !s.pluginCatalog && !s.pluginCatalogError)
-
-  return useMemo(
-    () => ({
-      catalog,
-      catalogPending,
-      skills,
-      skillsPending,
-      workflows,
-      workflowsPending,
-      nativePlugins,
-      search,
-      communityPages,
-      pluginCatalog,
-      pluginCatalogPending,
-      catalogOff,
-    }),
-    [
-      catalog,
-      catalogPending,
-      skills,
-      skillsPending,
-      workflows,
-      workflowsPending,
-      nativePlugins,
-      search,
-      communityPages,
-      pluginCatalog,
-      pluginCatalogPending,
-      catalogOff,
-    ],
-  )
-}
-
 export function Directory({
   tab: asked,
   subtab,
   forceSearch = false,
   onOpenAddGithub,
-  onOpenAddMcp,
   onOpenImport,
 }: {
   tab: MarketplaceTab
   subtab: MarketplaceInstalledTab
   forceSearch?: boolean
   onOpenAddGithub: () => void
-  onOpenAddMcp: () => void
-  onOpenImport: (targetHostId?: string | null) => void
+  onOpenImport?: (targetHostId?: string | null) => void
 }) {
   const { i18n } = useTranslation('marketplace')
   // Huli: Agent sync's space, while Settings > Features has it on; Your page needs Kettu's
@@ -191,13 +128,15 @@ export function Directory({
       ? 'all'
       : asked
   const scope = useHostScope()
-  const { isMultiHost } = useMarketplaceScopeInfo()
   const hostAway = useHostAway(scope.hostId)
-  const singleHostAway = !isMultiHost && hostAway !== null
+  const chosenOffline = hostAway !== null
   const { useMarketplaceStore } = scope
   const query = useMarketplaceStore((s) => s.query)
   const pluginInstall = usePluginInstall()
-  const [expanded, setExpanded] = useState<{ scopeKey: string; id: string } | null>(null)
+  const [expanded, setExpanded] = useListMemory<{ scopeKey: string; id: string } | null>(
+    'section',
+    null,
+  )
 
   const q = query.trim()
   const isSearching = forceSearch || q.length > 0
@@ -211,9 +150,8 @@ export function Directory({
   // Prefetch secondary rail pages while idle to avoid skeleton flashes on first switch.
   useEffect(() => {
     const prefetch = () => {
-      void loadInstalledView()
-      if (COMMUNITY_PUBLISHING) void loadYourListings()
-      void loadUpdatesPage()
+      void InstalledView.preload().catch(() => {})
+      if (COMMUNITY_PUBLISHING) void YourListingsPage.preload().catch(() => {})
     }
     if (typeof window.requestIdleCallback === 'function') {
       const id = window.requestIdleCallback(prefetch, { timeout: 600 })
@@ -295,6 +233,7 @@ export function Directory({
       const store = useMarketplaceStore.getState()
       useMarketplaceStore.setState({ communityPages: {} })
       void store.loadCommunity({}, true)
+      void store.loadFeatured(true)
       if (communityKey !== null && communityKey !== communityScopeKey({})) {
         void store.loadCommunity(
           communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery),
@@ -345,12 +284,11 @@ export function Directory({
   )
   const installedMatches = useInstalledSearchMatches(isSearching ? activeSearchQuery : '')
 
-  const singleCheckingUpdates = useMarketplaceStore((s) => s.checkingUpdates)
+  const checkingUpdates = useMarketplaceStore((s) => s.checkingUpdates)
   const singleLastCheckedAt = useMarketplaceStore((s) => s.lastCheckedAt)
-  const multiUpdateCheck = useMultiHostUpdateCheck()
   const nativePlugins = useNativePluginsStore((s) => s.plugins)
   const localDesktop = scope.hostId === null && !isWeb
-  const singleLatestCheckedAt = useMemo(() => {
+  const latestCheckedAt = useMemo(() => {
     let latest = singleLastCheckedAt ?? 0
     if (localDesktop) {
       for (const np of nativePlugins) {
@@ -360,15 +298,11 @@ export function Directory({
     return latest > 0 ? latest : null
   }, [singleLastCheckedAt, localDesktop, nativePlugins])
 
-  const checkingUpdates = isMultiHost ? multiUpdateCheck.checkingUpdates : singleCheckingUpdates
-  const latestCheckedAt = isMultiHost ? multiUpdateCheck.latestCheckedAt : singleLatestCheckedAt
-
   const handleCheckAllUpdates = () => {
-    if (isMultiHost) {
-      multiUpdateCheck.checkAllOnline()
-      return
-    }
+    if (chosenOffline) return
+    notifyMarketUpdateCheckCompleted()
     const hasSkills = scope.useSettingsStore.getState().settings.marketplace.skills.length > 0
+    void loadHostThemes(scope.hostId, true)
     void useMarketplaceStore.getState().checkAllUpdates({
       hasSkills,
       checkNative: localDesktop ? () => useNativePluginsStore.getState().checkUpdates() : undefined,
@@ -381,30 +315,23 @@ export function Directory({
         {isSyncView ? (
           <>
             <SyncRailToggle />
-            <Suspense fallback={<SkeletonSection />}>
+            <PartBoundary fallback={<SkeletonSection />}>
               <SyncView query="" />
-            </Suspense>
+            </PartBoundary>
           </>
         ) : isInstalledView ? (
-          <Suspense fallback={<SkeletonSection />}>
+          <PartBoundary fallback={<SkeletonSection />}>
             <InstalledView
               query=""
               subtab={subtab}
               onSubtabChange={(next) => setMarketplaceSubtab(next)}
-              onOpenImport={onOpenImport}
-              onOpenAddMcp={onOpenAddMcp}
-              onOpenDiscover={() => setMarketplaceTab('all')}
-              onPublishPath={
-                COMMUNITY_PUBLISHING && !cloudOff
-                  ? (path) => openPublishFolder({ path, draftId: null })
-                  : undefined
-              }
+              onOpenImport={onOpenImport ?? (() => {})}
               checkingUpdates={checkingUpdates}
               latestCheckedAt={latestCheckedAt}
-              checkUpdatesDisabled={singleHostAway}
+              checkUpdatesDisabled={chosenOffline}
               onCheckAllUpdates={handleCheckAllUpdates}
             />
-          </Suspense>
+          </PartBoundary>
         ) : (
           <PluginInstallContext.Provider value={pluginInstall}>
             <DiscoverBody
@@ -446,33 +373,32 @@ function AppearanceKindPage({
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const scope = useHostScope()
-  const [filter, setFilter] = useState<AppearanceFilter>('all')
-  const [sort, setSort] = useState<CatalogSort>('popular')
-  const [mode, setMode] = useState<ThemeModeFilter>('all')
+  const [filter, setFilter] = useListMemory<AppearanceFilter>('themes.filter', 'all')
+  const [sort, setSort] = useListMemory<CatalogSort>('themes.sort', 'popular')
+  const [mode, setMode] = useListMemory<ThemeModeFilter>('themes.mode', 'all')
 
-  const themesCount = useMemo(
-    () =>
-      buildThemesGalleryModel(
-        src,
-        { mode: 'all', sort, includeBuiltIn: scope.hostId === null },
-        i18n.language,
-      ).modeCounts.all,
-    [src, sort, scope.hostId, i18n.language],
-  )
+  const themesSummary = useMemo(() => {
+    const model = buildThemesGalleryModel(
+      src,
+      { mode: 'all', sort, includeBuiltIn: scope.hostId === null },
+      i18n.language,
+    )
+    return { count: model.modeCounts.all, isOpen: model.totalIsOpen }
+  }, [src, sort, scope.hostId, i18n.language])
 
   return (
     <>
       <MarketPageHead
         title={t('page.tabs.themes')}
         subtitle={t('kindIntro.themes')}
-        showScope
         end={filter !== 'avatars' ? <SortDropdown sort={sort} onChange={setSort} /> : undefined}
       />
       <AppearanceDiscoverView
         filter={filter}
         onFilterChange={setFilter}
         communityAvatarPacks={communityAvatarPacks}
-        themesCount={themesCount}
+        themesCount={themesSummary.count}
+        themesCountOpen={themesSummary.isOpen}
         themesContent={
           <ThemesGalleryView
             src={src}
@@ -538,7 +464,16 @@ function DiscoverBody({
 
   return (
     <>
-      <DiscoverNotes kind={kind} registry={registry} query={query} src={src} />
+      <DiscoverNotes
+        kind={kind}
+        registry={registry}
+        query={query}
+        communityScope={searchBuckets?.communityScope ?? undefined}
+        searchFailed={
+          searchBuckets !== null && searchFailedEmpty(searchBuckets, installedMatches.total)
+        }
+        src={src}
+      />
 
       {isSearching && searchBuckets ? (
         <DiscoverSearchView
@@ -577,7 +512,12 @@ function DiscoverBody({
               </span>
             )}
           </div>
-          <DiscoverRowColumns entries={expandedSection.entries} tab="all" />
+          <PagedRows
+            list="section"
+            entries={expandedSection.entries}
+            scopeKey={expandedSection.id}
+            tab="all"
+          />
           {expandedSection.hasMorePages && expandedSection.communityScope && (
             <div className="mx-loadmore">
               <Button
@@ -599,7 +539,6 @@ function DiscoverBody({
           <MarketPageHead
             title={t('v2.spaces.discover')}
             subtitle={t('rail.discoverSubtitle')}
-            showScope
             end={<ReloadButton />}
           />
 
@@ -610,14 +549,16 @@ function DiscoverBody({
               <EmptyState title={t('catalog.emptyTitle')} text={t('catalog.emptyText')} />
             </div>
           ) : (
-            sections.map((section) => (
-              <DiscoverSection
-                key={section.id}
-                section={section}
-                kind="all"
-                onSeeAll={() => onExpandSection(section.id)}
-              />
-            ))
+            <>
+              {sections.map((section) => (
+                <DiscoverSection
+                  key={section.id}
+                  section={section}
+                  kind="all"
+                  onSeeAll={() => onExpandSection(section.id)}
+                />
+              ))}
+            </>
           )}
         </>
       )}
@@ -696,11 +637,16 @@ function DiscoverNotes({
   kind,
   registry,
   query,
+  communityScope,
+  searchFailed,
   src,
 }: {
   kind: DiscoverKind
   registry: string | null
   query: string
+  communityScope?: CommunityScope
+  /** The page itself says that the search failed, and why. */
+  searchFailed: boolean
   src: DiscoverSources
 }) {
   const { t } = useTranslation('marketplace')
@@ -724,6 +670,29 @@ function DiscoverNotes({
         {t('notes.skills', { error: skillsError ?? src.skills?.error })}
       </QuietNote>,
     )
+  }
+  if (showSkills) {
+    // One note for each reason, since a network's trouble or GitHub's limit fails many at once.
+    const failed = new Map<string, SkillRepository[]>()
+    for (const r of src.skills?.repositories ?? []) {
+      if (r.error !== null) failed.set(r.error, [...(failed.get(r.error) ?? []), r])
+    }
+    for (const [error, repositories] of failed) {
+      const [first] = repositories
+      const retry = async () => {
+        await Promise.all(repositories.map((r) => store().loadSkillRepository(r.id, true)))
+      }
+      notes.push(
+        <QuietNote key={`skills:${error}`} action={<Retry onRetry={retry} />}>
+          {repositories.length > 1
+            ? t('notes.skillRepositories', { count: repositories.length, error })
+            : t(first!.read ? 'notes.skillRepositoryStale' : 'notes.skillRepository', {
+                repository: first!.id,
+                error,
+              })}
+        </QuietNote>,
+      )
+    }
   }
   if (showMcp && (catalogError || src.catalog?.error)) {
     const fetchedAt = src.catalog?.fetchedAt ?? null
@@ -751,12 +720,12 @@ function DiscoverNotes({
   if (COMMUNITY_MARKETPLACE && !COMMUNITY_PUBLISHING && kind === 'all' && !query) {
     notes.push(<QuietNote key="browse-only">{t('notes.browseOnly')}</QuietNote>)
   }
-  const community = communityScopeFor(kind, query)
+  const community = communityScope ?? communityScopeFor(kind, query)
   const communityFailure =
     COMMUNITY_MARKETPLACE && !src.catalogOff
       ? (src.communityPages[communityScopeKey(community)]?.error ?? null)
       : null
-  if (communityFailure) {
+  if (communityFailure && !searchFailed) {
     notes.push(
       <QuietNote
         key="community"
@@ -768,7 +737,7 @@ function DiscoverNotes({
   }
   const search = registry !== null && src.search?.query === registry ? src.search : null
   const searchError = search?.error ?? search?.result?.error ?? null
-  if (showMcp && searchError) {
+  if (showMcp && searchError && !searchFailed) {
     notes.push(
       <QuietNote key="search" action={<Retry onRetry={() => store().find(registry!)} />}>
         {t('notes.search', { error: searchError })}

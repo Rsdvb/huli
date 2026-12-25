@@ -1,3 +1,4 @@
+import { errorMessage } from '@renderer/lib/host'
 // Huli: the mini window's page (小窗): one session's status, its last reply's line, and a box to
 // reply in, over the other windows. It reads the session once it is shown and then follows the
 // host's events; nothing runs between them. See src/main/mini-window.ts.
@@ -126,7 +127,7 @@ export function MiniWindow() {
         setDraft('')
         setNote(itemId === null ? t('mini.sent') : t('mini.queued'))
       })
-      .catch((error: unknown) => setNote(error instanceof Error ? error.message : String(error)))
+      .catch((error: unknown) => setNote(errorMessage(error)))
       .finally(() => setSending(false))
   }
 

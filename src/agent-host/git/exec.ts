@@ -20,6 +20,8 @@ export interface ExecResult {
   code: number | null
   stdout: string
   stderr: string
+  /** The output as the command wrote it, when `bytes` asked for it. */
+  stdoutBytes?: Buffer
   /** Why there is no exit code, or null when the process ran to its end. */
   failure: ExecFailure | null
   message: string
@@ -39,6 +41,8 @@ export interface ExecOptions {
   /** Merged over the base environment. */
   env?: NodeJS.ProcessEnv
   maxBuffer?: number
+  /** Also keeps the output's bytes, for a file's contents, which may not be UTF-8. */
+  bytes?: boolean
   /** Optional abort signal respected while queued and while running. */
   signal?: AbortSignal
 }
@@ -128,9 +132,13 @@ export type ExecFileFn = (
     env: NodeJS.ProcessEnv
     maxBuffer: number
     windowsHide: boolean
-    encoding: 'utf8'
+    encoding: 'utf8' | 'buffer'
   },
-  callback: (error: ExecFileException | null, stdout: string, stderr: string) => void,
+  callback: (
+    error: ExecFileException | null,
+    stdout: string | Buffer,
+    stderr: string | Buffer,
+  ) => void,
 ) => ChildProcess
 
 export interface CreateExecOptions {
@@ -143,6 +151,8 @@ export interface CreateExecOptions {
   runFile?: ExecFileFn
   /** 子进程并发信号量上限，默认 8；传 <= 0 时自动回退默认值。 */
   maxConcurrency?: number
+  /** Waited for before a command that reaches the network, so it gets the environment of now. */
+  ready?: () => Promise<void>
 }
 
 /**
@@ -207,6 +217,7 @@ export function createExec(
     control = processControl(platform as Platform),
     runFile = (command, args, opts, cb) => execFile(command, args, opts, cb),
     maxConcurrency,
+    ready,
   }: CreateExecOptions = {},
 ): ExecRunner {
   const explicitLimit =
@@ -365,6 +376,8 @@ export function createExec(
   const exec: Exec = async (file, args, options) => {
     if (stopped) return failed('killed', 'The git service was disposed')
     if (options.signal?.aborted) return failed('killed', 'The command was aborted')
+    const poolKind = classifyExecPool(file, args)
+    if (ready && (poolKind === 'network' || poolKind === 'gh')) await ready()
     const startedAt = Date.now()
     const env = { ...getEnv(), ...CHILD_ENV, ...options.env }
     const command = await commandPath(file, env)
@@ -372,7 +385,6 @@ export function createExec(
     if (stopped) return failed('killed', 'The git service was disposed')
     if (options.signal?.aborted) return failed('killed', 'The command was aborted')
 
-    const poolKind = classifyExecPool(file, args)
     // Separate queue wait from per-command execution timeout for `gh` and `git status`
     // (or explicit `queueTimeoutMs`) so queued bursts do not consume their execution budget.
     const separateQueueTimeout =
@@ -433,9 +445,12 @@ export function createExec(
               env,
               maxBuffer: options.maxBuffer ?? DEFAULT_MAX_BUFFER,
               windowsHide: true,
-              encoding: 'utf8',
+              encoding: options.bytes ? 'buffer' : 'utf8',
             },
-            (error, stdout, stderr) => {
+            (error, out, err) => {
+              const stdout = out.toString()
+              const stderr = err.toString()
+              const kept = typeof out === 'string' ? {} : { stdoutBytes: out }
               clearTimeout(timer)
               options.signal?.removeEventListener('abort', onAbort)
               children.delete(child)
@@ -463,7 +478,15 @@ export function createExec(
                 return
               }
               if (!error) {
-                resolve({ code: 0, stdout, stderr, failure: null, message: '', durationMs })
+                resolve({
+                  code: 0,
+                  stdout,
+                  stderr,
+                  ...kept,
+                  failure: null,
+                  message: '',
+                  durationMs,
+                })
                 return
               }
               if (timedOut) {
@@ -483,6 +506,7 @@ export function createExec(
                   code: null,
                   stdout,
                   stderr,
+                  ...kept,
                   failure,
                   message: error.message,
                   durationMs,

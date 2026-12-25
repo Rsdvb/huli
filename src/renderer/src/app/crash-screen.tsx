@@ -74,7 +74,7 @@ export function CrashScreen({ details }: { details: string }) {
     <TooltipProvider delay={500}>
       <div className="flex h-svh min-h-0 flex-col overflow-hidden bg-background text-foreground">
         {/* The window still moves by its top, as the hidden title bar's does on macOS. */}
-        <div className="h-(--title-bar) shrink-0 app-region-drag" />
+        <div className="h-(--title-row) shrink-0 app-region-drag" />
         <Empty className="min-h-0 overflow-auto">
           <EmptyHeader>
             <EmptyMedia variant="icon">

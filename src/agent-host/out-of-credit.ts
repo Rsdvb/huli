@@ -14,12 +14,18 @@ const PHRASES = [
 
 const PAYMENT_REQUIRED = 402
 
+/** `data` of an error whose agent has already read the reply as want of credit. */
+export const OUT_OF_CREDIT_DATA = { reason: 'out_of_credit' } as const
+
 export function isOutOfCredit(error: Pick<HostError, 'code' | 'message' | 'data'>): boolean {
   if (error.code !== 'agent_error') return false
   const data = (error.data as { data?: unknown } | undefined)?.data
   if (statusOf(data) === PAYMENT_REQUIRED) return true
   // Huli: Codex's provider out of quota or balance, which its connection names.
   if (typeof data === 'object' && data !== null && 'providerQuota' in data) return true
+  if ((data as { reason?: unknown } | null | undefined)?.reason === OUT_OF_CREDIT_DATA.reason) {
+    return true
+  }
   const text = `${error.message}\n${textOf(data)}`.toLowerCase()
   return PHRASES.some((phrase) => text.includes(phrase))
 }

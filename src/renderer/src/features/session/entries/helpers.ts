@@ -1,5 +1,7 @@
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { singleLineCommandPreview } from '@shared/command-preview'
+import { hookFailureSummary, parseHookFailureEntry } from '@shared/hook-failure'
+import { isMcpToolDisplay, mcpToolSummaryOf, parseJsonToolInput } from '@shared/mcp-call'
 import {
   entryMessageId,
   isDiffContentItem,
@@ -15,7 +17,7 @@ import {
   type ToolKind,
 } from '@shared/thread'
 import { toolTitle } from '@shared/tool-names'
-import { basename, duration, shownPath } from '@renderer/lib/format'
+import { basename, duration, relativePath, shownPath } from '@renderer/lib/format'
 import { errorCode, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { usePluginRefsStore } from '@renderer/stores/plugin-refs'
@@ -86,6 +88,16 @@ export type ToolLabel = {
   verb: string | null
   target: string | null
   kind: 'path' | 'command' | 'title' | 'tool'
+  /** Every file of an edit whose target names only the first, a line each. */
+  files?: string
+}
+
+/** The files an edit touched, each once: those of its diffs, else its locations. */
+function editedPaths(entry: Pick<ToolEntry, 'locations'> & Partial<Pick<ToolEntry, 'content'>>) {
+  // Codex sends a patch's files only in its diffs, and locations only with a permission request.
+  const diffs = entry.content ? toolContentItems({ content: entry.content }) : []
+  const paths = diffs.filter(isDiffContentItem).map((d) => d.path)
+  return [...new Set(paths.length > 0 ? paths : entry.locations.map((l) => l.path))]
 }
 
 /**
@@ -93,15 +105,43 @@ export type ToolLabel = {
  * on, or the agent's own title. A finished call's verb is in the past tense ("Edited", "Ran").
  */
 export function toolLabel(
-  entry: Pick<ToolEntry, 'toolKind' | 'title' | 'locations' | 'rawInput'>,
+  entry: Pick<ToolEntry, 'toolKind' | 'title' | 'locations' | 'rawInput'> &
+    Partial<Pick<ToolEntry, 'status' | 'content'>>,
   projectPath: string,
   done = false,
 ): ToolLabel {
   const mcp = mcpLabel(entry, projectPath, CALL_NAMES) ?? agyLabel(entry, AGY_SESSION_NAME)
   if (mcp) return mcp
+  const hookFailure = parseHookFailureEntry(entry)
+  if (hookFailure) {
+    const { hookEvent: event, hookMatcher: matcher } = hookFailure
+    const name = !event
+      ? null
+      : matcher
+        ? i18n.t('session:tool.hookNameMatcher', { event, matcher })
+        : i18n.t('session:tool.hookName', { event })
+    return {
+      verb: i18n.t('session:tool.hookFailed'),
+      target: hookFailureSummary(hookFailure, name) || null,
+      kind: 'tool',
+    }
+  }
   const verbs = done ? 'session:tool.verbDone' : 'session:tool.verb'
   const fileKind = FILE_KINDS[entry.toolKind]
   const location = entry.locations[0]?.path
+  const edited = fileKind === 'edit' ? editedPaths(entry) : []
+  if (edited.length > 1) {
+    return {
+      verb: i18n.t(`${verbs}.edit`),
+      target: i18n.t('session:tool.filesMore', {
+        name: basename(edited[0]!),
+        count: edited.length - 1,
+        total: edited.length,
+      }),
+      kind: 'title',
+      files: edited.map((path) => relativePath(path, projectPath)).join('\n'),
+    }
+  }
   if (fileKind && location) {
     return {
       verb: i18n.t(`${verbs}.${fileKind}`),
@@ -110,6 +150,19 @@ export function toolLabel(
     }
   }
   if (entry.toolKind === 'execute') {
+    // Non-shell tools misclassified as `execute` carry JSON arguments (such as `{}`) instead of a
+    // shell command; keep their tool title visible rather than rendering `Run {}`.
+    if (parseJsonToolInput(entry.rawInput) !== null) {
+      const titled = entry.title.replace(/^run\s+/i, '').trim()
+      if (titled !== '') {
+        const summary = mcpToolSummaryOf(entry.rawInput, [titled])
+        if (summary) return { verb: titled, target: summary, kind: 'tool' }
+        if (/^\S+\s*[:：]\s*\S+$/.test(titled)) {
+          return { verb: null, target: titled, kind: 'title' }
+        }
+        return { verb: i18n.t(`${verbs}.run`), target: titled, kind: 'tool' }
+      }
+    }
     // Without the input, the title is the agent's own label and may already say "Run".
     const target = entry.rawInput ?? entry.title.replace(/^run\s+/i, '')
     return { verb: i18n.t(`${verbs}.run`), target, kind: 'command' }
@@ -286,7 +339,9 @@ export type RunStep =
 
 /** A tool call as a step of a folded run. */
 export function toolStep(entry: ToolEntry): RunStep {
-  const base = { kind: 'tool' as const, toolKind: entry.toolKind, status: entry.status }
+  const toolKind: ToolKind =
+    entry.toolKind === 'execute' && isMcpToolDisplay(entry) ? 'other' : entry.toolKind
+  const base = { kind: 'tool' as const, toolKind, status: entry.status }
   const description = {
     ...(entry.description !== undefined ? { description: entry.description } : {}),
     ...(entry.label !== undefined ? { label: entry.label } : {}),
@@ -295,10 +350,8 @@ export function toolStep(entry: ToolEntry): RunStep {
     const first = entry.locations[0]?.path
     return { ...base, paths: first !== undefined ? [first] : [], ...description }
   }
-  // Codex sends a patch's files only in its diffs, and locations only with a permission request.
   const diffs = toolContentItems(entry).filter(isDiffContentItem)
-  const paths = diffs.length > 0 ? diffs.map((d) => d.path) : entry.locations.map((l) => l.path)
-  return { ...base, paths: [...new Set(paths)], diffs, ...description }
+  return { ...base, paths: editedPaths(entry), diffs, ...description }
 }
 
 /** A part of a fold line, with the diffs whose stats follow it. */
@@ -501,7 +554,7 @@ export function forkEntry(
   agent: ForkCapabilities | undefined,
 ): string | null {
   const last = reply.agentIds.at(-1)
-  if (last == null || !agent) return null
+  if (typeof last !== 'string' || last === '' || !agent) return null
   if (reply.latest) return last
   if (agent.forkAtMessage && entryMessageId(last) !== null) return last
   // Huli: an agent that cannot fork at a reply gets Kettu's copy of the thread up to it instead,
@@ -516,7 +569,7 @@ export function isCarriedForkEntry(
   agent: ForkCapabilities | undefined,
 ): boolean {
   const last = reply.agentIds.at(-1)
-  if (last === undefined || !agent?.forkSession || reply.latest) return false
+  if (typeof last !== 'string' || last === '' || !agent?.forkSession || reply.latest) return false
   if (agent.forkAtMessage && entryMessageId(last) !== null) return false
   return agent.forkAtMessageFallback === true
 }

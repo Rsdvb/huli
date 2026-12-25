@@ -25,7 +25,7 @@ export function remoteSessionKey(hostId: string, sessionId: string): string {
  * 本次任务 Pin > Workflow 级 Pin > YAML 节点声明。
  */
 export function stepTargetSpecs(
-  task: TaskRecord,
+  task: Pick<TaskRecord, 'pins'>,
   step: WorkflowStep,
   workflowPins: Record<string, StepPick>,
 ): { host: string | null; project: string | null } {
@@ -194,7 +194,9 @@ export function remoteSessionOptions(
   if (pick.effort !== null && fallback.level !== null) {
     options[fallback.level] = pick.effort
   }
-  if (typeof pick.fast === 'boolean' && fallback.fast !== null) {
+  if (pick.serviceTier) {
+    options['service-tier'] = pick.serviceTier
+  } else if (typeof pick.fast === 'boolean' && fallback.fast !== null) {
     options[fallback.fast] = pick.fast
   }
 

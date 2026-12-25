@@ -5,11 +5,12 @@
 import { useTranslation } from 'react-i18next'
 import { DYNAMIC_ISLAND_PLUGIN_ID } from '@shared/native-plugins'
 import { nativePluginItemKey } from '@renderer/features/marketplace/native-plugin-hooks'
-import { isMac, isWeb } from '@renderer/lib/platform'
+import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
 import { ControlError, SettingSelect } from './controls'
 import { useDynamicIslandPlugin, useIslandState } from './island-state'
+import { systemHas } from './model'
 import { ItemLine, ItemRow } from './rows'
 import { useApply } from './use-apply'
 
@@ -57,8 +58,7 @@ export function IslandManageRow() {
   const islandState = useIslandState()
   const { plugin, loaded } = useDynamicIslandPlugin()
 
-  // 仅在 macOS 桌面端显示；Windows、Linux 及 Web 端隐藏。
-  if (!isMac || isWeb) return null
+  if (isWeb || !systemHas('notifications.island')) return null
 
   const installed = loaded ? plugin?.installState === 'installed' : islandState.state !== 'off'
   const runState = plugin?.runState ?? islandState

@@ -27,7 +27,7 @@ import {
   DialogTitle,
 } from '@renderer/components/ui/dialog'
 import { Input } from '@renderer/components/ui/input'
-import { Progress } from '@renderer/components/ui/progress'
+import { Bar } from '@renderer/components/ui/bar'
 import {
   Select,
   SelectContent,
@@ -434,7 +434,7 @@ function NewProjectForm({
                 </span>
               )}
             </div>
-            <Progress value={progress?.percent ?? 0} />
+            <Bar value={progress?.percent ?? 0} />
           </div>
         )}
         {failure !== null && failure.field === null && (

@@ -42,32 +42,45 @@ describe('sidebar pins mode validation and placement', () => {
     expect(readSidebarPinsMode(undefined)).toBe('byHost')
   })
 
-  it('resolves placement across single-host, filtered, and multi-host views', () => {
+  it('resolves placement across single-host, filtered, flat, and multi-host views', () => {
     expect(hasMultiHostHeadings(null)).toBe(false)
     expect(hasMultiHostHeadings(undefined)).toBe(false)
     expect(hasMultiHostHeadings([])).toBe(false)
     expect(hasMultiHostHeadings([null])).toBe(false)
     expect(hasMultiHostHeadings(['remote-1'])).toBe(false)
     expect(hasMultiHostHeadings([null, 'remote-1'])).toBe(true)
+    expect(hasMultiHostHeadings([null, 'remote-1'], true)).toBe(false)
 
     // Single-host and single-filtered-host views always place pins in the top Pinned group.
     expect(resolveSidebarPinsPlacement({ hosts: null, sidebarPins: 'byHost' })).toBe('top')
     expect(resolveSidebarPinsPlacement({ hosts: [null], sidebarPins: 'byHost' })).toBe('top')
     expect(resolveSidebarPinsPlacement({ hosts: ['remote-1'], sidebarPins: 'byHost' })).toBe('top')
 
-    // Multi-host views switch cleanly between per-host and global top placement.
+    // Multi-host By computer views switch cleanly between per-host and global top placement.
     expect(resolveSidebarPinsPlacement({ hosts: [null, 'remote-1'], sidebarPins: 'byHost' })).toBe(
       'byHost',
     )
     expect(resolveSidebarPinsPlacement({ hosts: [null, 'remote-1'], sidebarPins: 'global' })).toBe(
       'top',
     )
+    // Flat arrangement always keeps pins at the top even when sidebarPins is byHost.
+    expect(
+      resolveSidebarPinsPlacement({ hosts: [null, 'remote-1'], sidebarPins: 'byHost', flat: true }),
+    ).toBe('top')
 
     expect(pinsUnderHostHeadings([null, 'remote-1'], 'byHost')).toBe(true)
     expect(pinsUnderHostHeadings([null, 'remote-1'], 'global')).toBe(false)
     expect(pinsUnderHostHeadings([null, 'remote-1'], false)).toBe(true)
+    expect(pinsUnderHostHeadings([null, 'remote-1'], undefined)).toBe(true)
     expect(pinsUnderHostHeadings([null, 'remote-1'], true)).toBe(false)
     expect(pinsUnderHostHeadings([null], 'byHost')).toBe(false)
+    expect(pinsUnderHostHeadings([null], false)).toBe(false)
+    expect(pinsUnderHostHeadings([null, 'remote-1'], false, 'byHost')).toBe(true)
+    expect(pinsUnderHostHeadings([null, 'remote-1'], false, 'global')).toBe(false)
+    expect(pinsUnderHostHeadings([null, 'remote-1'], false, false)).toBe(true)
+    expect(pinsUnderHostHeadings([null, 'remote-1'], false, true)).toBe(false)
+    expect(pinsUnderHostHeadings([null, 'remote-1'], true, 'byHost')).toBe(false)
+    expect(pinsUnderHostHeadings([null, 'remote-1'], true, false)).toBe(false)
   })
 
   it('auto-expands the top-level Pinned group only when switching from byHost to global', () => {
@@ -158,10 +171,12 @@ describe('partitionSidebarPins', () => {
   const runPartition = (
     hosts: readonly (string | null)[] | null,
     sidebarPins: 'byHost' | 'global',
+    flat?: boolean,
   ) =>
     partitionSidebarPins({
       hosts,
       sidebarPins,
+      flat,
       projects,
       sessions,
       tasks,
@@ -197,17 +212,21 @@ describe('partitionSidebarPins', () => {
     expect(r1Bucket!.tasks.map((t) => t.id)).toEqual(['t-r1'])
   })
 
-  it('collects all shown hosts pins into the top group when switched to global mode', () => {
-    const layout = runPartition([null, 'r1'], 'global')
-    expect(layout.placement).toBe('top')
-    expect(layout.top.projects.map((p) => p.path)).toEqual(['/local/alpha', 'host:r1:/srv/beta'])
-    expect(layout.top.noProjectHosts).toEqual([null])
-    expect(layout.top.sessions.map((s) => s.id)).toEqual(['s-local-global', 's-r1-global'])
-    expect(layout.top.tasks.map((t) => t.id)).toEqual(['t-local', 't-r1'])
-    expect(layout.byHost).toEqual([
-      { hostId: null, projects: [], noProjectPinned: false, sessions: [], tasks: [] },
-      { hostId: 'r1', projects: [], noProjectPinned: false, sessions: [], tasks: [] },
-    ])
+  it('collects all shown hosts pins into the top group when switched to global mode or flat', () => {
+    for (const layout of [
+      runPartition([null, 'r1'], 'global'),
+      runPartition([null, 'r1'], 'byHost', true),
+    ]) {
+      expect(layout.placement).toBe('top')
+      expect(layout.top.projects.map((p) => p.path)).toEqual(['/local/alpha', 'host:r1:/srv/beta'])
+      expect(layout.top.noProjectHosts).toEqual([null])
+      expect(layout.top.sessions.map((s) => s.id)).toEqual(['s-local-global', 's-r1-global'])
+      expect(layout.top.tasks.map((t) => t.id)).toEqual(['t-local', 't-r1'])
+      expect(layout.byHost).toEqual([
+        { hostId: null, projects: [], noProjectPinned: false, sessions: [], tasks: [] },
+        { hostId: 'r1', projects: [], noProjectPinned: false, sessions: [], tasks: [] },
+      ])
+    }
   })
 
   it('uses top placement when filtered to a single host even if sidebarPins is byHost', () => {

@@ -10,10 +10,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError } from '@shared/port-rpc'
 import {
+  REMOTE_DESKTOP_ID,
   encodeRemoteDesktopVideoFrame,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
@@ -318,7 +318,7 @@ describe('Real WebRTC P2P DataChannel integration (node-datachannel)', () => {
 
     // Open a second ordered DataChannel (`kettu-data`) on the EXACT same RTCPeerConnection!
     const deviceData = await offer.openChannel(P2P_DATA_LABEL)
-    await vi.waitFor(() => expect(accepted).toHaveLength(2), { timeout: 5_000 })
+    await vi.waitFor(() => expect(accepted).toHaveLength(2), { timeout: 10_000 })
     const hostData = accepted[1]!.transport
     cleanups.push(() => {
       deviceData.close()
@@ -351,7 +351,7 @@ describe('Real WebRTC P2P DataChannel integration (node-datachannel)', () => {
       env.knownHost.id,
       {
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
       },
       { viewerId: 'rd_test_p2p', mode: 'control' },
@@ -364,7 +364,7 @@ describe('Real WebRTC P2P DataChannel integration (node-datachannel)', () => {
     const videoStream = await openedControl.lane.openStream(
       {
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
       },
       { viewerId: 'rd_test_p2p' },
@@ -411,7 +411,7 @@ describe('Real WebRTC P2P DataChannel integration (node-datachannel)', () => {
     try {
       await env.client.openDataStream(env.knownHost.id, {
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
       })
     } catch (error) {

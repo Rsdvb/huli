@@ -1,7 +1,5 @@
 import {
   isValidElement,
-  lazy,
-  Suspense,
   useContext,
   useState,
   type ComponentProps,
@@ -13,18 +11,24 @@ import {
 import { TextWrapIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { CodeBlock, useIsCodeFenceIncomplete, type ExtraProps } from 'streamdown'
+import { useIsCodeFenceIncomplete, type ExtraProps } from 'streamdown'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { nextCodeBlockFoldOverride, resolveCodeBlockFold } from '@shared/code-block-fold'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
+import { FenceSlot } from '@renderer/features/slots/fence-slot'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { TurnDots } from '../turn-dots'
 import { BlockAction, BlockCopy, BlockFrame, BlockSpacer } from './block-frame'
+import { CodeBody } from './code-body'
 import { fenceFileName, fenceLanguage, fenceStartLine } from './code-meta'
 import { CommandBar } from './command-bar'
 import { isCommandLanguage, useSessionPlatform } from './command'
 import { LiveContext, ReplyContext } from './live'
 import { OPEN_MATH } from './maths'
 import { SvgBlock } from './svg-block'
+import { ThemedCodeHeader } from './themed-code-header'
 
 let loadedMermaidBlock: ComponentType<BlockProps> | null = null
 let mermaidBlockPromise: Promise<{ default: ComponentType<BlockProps> }> | null = null
@@ -37,9 +41,9 @@ function loadMermaidBlock(): Promise<{ default: ComponentType<BlockProps> }> {
   return mermaidBlockPromise
 }
 
-const MermaidBlock = lazy(loadMermaidBlock)
-const MathBlock = lazy(() => import('./math').then((m) => ({ default: m.MathBlock })))
-const ReviewBlock = lazy(() =>
+const MermaidBlock = lazyPart(loadMermaidBlock)
+const MathBlock = lazyPart(() => import('./math').then((m) => ({ default: m.MathBlock })))
+const ReviewBlock = lazyPart(() =>
   import('@renderer/features/review/review-block').then((m) => ({ default: m.ReviewBlock })),
 )
 
@@ -62,9 +66,9 @@ export function BlockCode({ node, className, children }: ComponentProps<'code'> 
     // A `$$` block still open shows its source while the message is written (maths.ts).
     const open = isIncomplete || (live && meta === OPEN_MATH)
     return (
-      <Suspense fallback={<MathSource tex={code} />}>
+      <PartBoundary fallback={<MathSource tex={code} />}>
         <MathBlock tex={code} isIncomplete={open} />
-      </Suspense>
+      </PartBoundary>
     )
   }
   const props = {
@@ -77,9 +81,9 @@ export function BlockCode({ node, className, children }: ComponentProps<'code'> 
   // Huli: the findings a reply gives Kite's review prompt, as one line rather than their JSON.
   if (reply !== null && language === 'kite-review') {
     return (
-      <Suspense fallback={<CodeFrame {...props} />}>
+      <PartBoundary fallback={<CodeFrame {...props} />}>
         <ReviewBlock sessionId={reply} code={code} />
-      </Suspense>
+      </PartBoundary>
     )
   }
   // Windows takes the most languages, so a block no host runs skips the host lookup.
@@ -90,11 +94,12 @@ export function BlockCode({ node, className, children }: ComponentProps<'code'> 
     const Loaded = loadedMermaidBlock
     if (Loaded) return <Loaded {...props} />
     return (
-      <Suspense fallback={<DiagramLoadingFallback />}>
+      <PartBoundary fallback={<DiagramLoadingFallback />}>
         <MermaidBlock {...props} />
-      </Suspense>
+      </PartBoundary>
     )
   }
+  if (reply !== null) return <FenceSlot sessionId={reply} {...props} />
   return <CodeFrame {...props} />
 }
 
@@ -113,7 +118,7 @@ function DiagramLoadingFallback() {
 function ReplyCommand({ sessionId, ...props }: BlockProps & { sessionId: string }) {
   const platform = useSessionPlatform(sessionId)
   if (platform === null || !isCommandLanguage(props.language, platform)) {
-    return <CodeFrame {...props} />
+    return <FenceSlot sessionId={sessionId} {...props} />
   }
   return <CommandBar sessionId={sessionId} platform={platform} {...props} />
 }
@@ -162,6 +167,24 @@ export function CodeFrame({
     isIncomplete,
   })
   const compact = !isIncomplete && !name && !file && !foldable && lineCount <= 3
+  const themed = useThemeComponent('thread.code')
+  const header = (
+    <>
+      {name ?? (file && <FileName path={file} />)}
+      {lang && <span className="block-frame-lang">{lang}</span>}
+      <BlockSpacer />
+      <div className="block-frame-tools">
+        <BlockAction
+          label={t('block.wrap')}
+          aria-pressed={wrap}
+          onClick={() => setWrapOverride(!wrap)}
+        >
+          <HugeiconsIcon icon={TextWrapIcon} strokeWidth={1.9} aria-hidden />
+        </BlockAction>
+        <BlockCopy text={code} label={t('block.copy')} />
+      </div>
+    </>
+  )
   return (
     <BlockFrame
       ref={frameRef}
@@ -173,34 +196,30 @@ export function CodeFrame({
           '--code-digits': String((startLine ?? 1) + lineCount - 1).length,
         } as CSSProperties
       }
-      header={
-        compact ? undefined : (
-          <>
-            {name ?? (file && <FileName path={file} />)}
-            {lang && <span className="block-frame-lang">{lang}</span>}
-            <BlockSpacer />
-            <div className="block-frame-tools">
-              <BlockAction
-                label={t('block.wrap')}
-                aria-pressed={wrap}
-                onClick={() => setWrapOverride(!wrap)}
-              >
-                <HugeiconsIcon icon={TextWrapIcon} strokeWidth={1.9} aria-hidden />
-              </BlockAction>
-              <BlockCopy text={code} label={t('block.copy')} />
-            </div>
-          </>
-        )
-      }
+      header={compact || themed ? undefined : header}
     >
+      {themed && !compact && (
+        <ThemedCodeHeader
+          of={themed}
+          code={code}
+          language={lang}
+          file={file}
+          title={name}
+          lines={lineCount}
+          wrap={wrap}
+          onWrap={() => setWrapOverride(!wrap)}
+          fallback={<div className="block-frame-header">{header}</div>}
+        />
+      )}
       {compact && (
         <div className="block-frame-float">
           <BlockCopy text={code} label={t('block.copy')} />
         </div>
       )}
-      <CodeBlock
+      <CodeBody
         code={shown}
         language={lang}
+        wrap={wrap}
         isIncomplete={isIncomplete}
         lineNumbers={!compact}
         startLine={startLine}

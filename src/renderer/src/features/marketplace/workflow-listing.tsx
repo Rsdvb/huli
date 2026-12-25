@@ -2,6 +2,7 @@
 // and its file; the approval for one the user has not approved, or that changed since, and Update
 // for one from the Kettu Marketplace whose listing has a newer version.
 
+import { useInstalledText } from './use-item-text'
 import { useEffect, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
@@ -29,8 +30,10 @@ import {
   outcomeName,
   stepName,
   type ApprovedWorkflow,
+  type PendingWorkflowRead,
   type Workflow,
   type WireWorkflowEntry,
+  type WorkflowProblem,
   type WorkflowStep,
   type StepPick,
 } from '@shared/workflow'
@@ -43,16 +46,19 @@ import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
+import { EmptyNote } from '@renderer/components/ui/empty'
 import { binnedToast, movedTitle } from '@renderer/features/recycle-bin/undo'
 import { useHostHasBin } from '@renderer/features/recycle-bin/support'
-
 import { IconAction, SettingSwitch } from '@renderer/features/settings/controls'
+import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import { PlaceAction } from '@renderer/features/settings/places'
 import {
   useCloudOffHere,
   useMarketplaceCatalogOffHere,
 } from '@renderer/features/settings/use-cloud-off-here'
 import { splitName } from '@renderer/features/session/composer/levels'
+import { useStepSpeedName } from '@renderer/features/session/new-session/step-speed-name'
+import { StepSpeedNote } from '@renderer/features/session/new-session/step-speed-note'
 import { Diff } from '@renderer/features/session/markdown'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { basename, fullTime, mediumAgo } from '@renderer/lib/format'
@@ -64,14 +70,17 @@ import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHosts } from '@renderer/stores/hosts'
+import { usePluginNames } from '@renderer/stores/plugin-names'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   openMarketplace,
   openSession,
-  openSettings,
   openWorkflowEditor,
   type MarketplaceTab,
 } from '@renderer/stores/view'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
+import { compareVersions } from '@shared/market-publish'
+import { settledVersion } from '@shared/marketplace-updates'
 import { cleanItemCopy } from '@shared/marketplace-item'
 import { ConfirmDialog } from './dialogs'
 import { checkCommunityListingUpdate } from './detail-update-check'
@@ -83,9 +92,12 @@ import { PublisherField } from './market-card'
 import { openPublishFolder } from './publish-flow'
 import { ReportDialog } from './report-dialog'
 import { KettuMark, KindTag } from './rows'
+import { useInstalledLine } from './share-hooks'
+import { SourceCopyLink } from './share-link'
 import {
   awaitsApproval,
   backArrowsOf,
+  choosesVersion,
   flowLine,
   githubPage,
   githubRepo,
@@ -97,7 +109,6 @@ import {
   pinOf,
   pinValues,
   runsSteps,
-  workflowDescription,
   workflowGroup,
   workflowName,
   workflowState,
@@ -105,7 +116,9 @@ import {
   waitsForYou,
 } from './workflow-model'
 import {
+  approveWorkflowVersion,
   duplicateWorkflow,
+  keepMyWorkflow,
   retryWorkflows,
   setWorkflowEnabled,
   useWorkflowStanding,
@@ -133,6 +146,7 @@ export function WorkflowListing({
   const scope = useHostScope()
   const { entries, loaded, error } = useWorkflows()
   const entry = entries.find((e) => e.id === id) ?? null
+  const texts = useInstalledText()
   const locale = i18n.language
   const [duplicating, setDuplicating] = useState(false)
   const [toggling, setToggling] = useState(false)
@@ -145,13 +159,10 @@ export function WorkflowListing({
         {!loaded ? (
           <ListingSkeleton />
         ) : (
-          <div className="ui-as-empty">
-            <b className="ui-as-empty__title">
-              {error ? t('workflow.readFailedTitle') : t('workflow.missingTitle')}
-            </b>
-            <p className="ui-as-empty__text">
-              {error ? t('workflow.readFailed', { error }) : t('workflow.missingText')}
-            </p>
+          <EmptyNote
+            title={error ? t('workflow.readFailedTitle') : t('workflow.missingTitle')}
+            text={error ? t('workflow.readFailed', { error }) : t('workflow.missingText')}
+          >
             <Button
               size="md"
               variant="secondary"
@@ -159,7 +170,7 @@ export function WorkflowListing({
             >
               {error ? t('common:actions.retry') : t('listing.backToDirectory')}
             </Button>
-          </div>
+          </EmptyNote>
         )}
       </ListingFrame>
     )
@@ -169,8 +180,9 @@ export function WorkflowListing({
   const state = workflowState(entry)
   const listed = listingOrigin(entry)
   const kettu = kettuPublisher(entry)
-  const name = workflowName(entry, locale)
-  const description = cleanItemCopy(workflowDescription(entry, locale))
+  const text = texts.workflow(entry)
+  const { name } = text
+  const description = cleanItemCopy(text.description)
   const related = entries
     .filter((e) => e.id !== entry.id && workflowGroup(e) === workflowGroup(entry))
     .slice(0, RELATED)
@@ -198,6 +210,7 @@ export function WorkflowListing({
             )}
           </span>
           {workflow && <span className="k-mkt-head__line">{flowLine(workflow, locale)}</span>}
+          <WorkflowUpdateLine entry={entry} />
         </span>
         <span className="k-mkt-head__act">
           <HeadUpdate entry={entry} name={name} tab={tab} />
@@ -247,12 +260,19 @@ export function WorkflowListing({
           ) : (
             <WorkflowStateBadge state={state} />
           )}
+          <SourceCopyLink listingId={listed?.listingId ?? null} />
           <WorkflowMenu entry={entry} name={name} onRemoved={back} />
         </span>
       </header>
 
-      {entry.problems.length > 0 && <Problems entry={entry} />}
-      {workflow && awaitsApproval(entry) && <Approval entry={entry} name={name} onRemoved={back} />}
+      {entry.problems.length > 0 && (
+        <Problems workflow={entry.workflow} problems={entry.problems} />
+      )}
+      {choosesVersion(entry) || (workflow && !awaitsApproval(entry) && entry.pending) ? (
+        <VersionApproval entry={entry} name={name} onLater={back} />
+      ) : (
+        workflow && awaitsApproval(entry) && <Approval entry={entry} name={name} onRemoved={back} />
+      )}
 
       <Facts entry={entry} />
 
@@ -283,7 +303,17 @@ export function WorkflowListing({
   )
 }
 
-/** Update, while the listing a workflow came from has a newer version than the one added. */
+/** The version installed and the newer one its listing has; nothing while it is current. */
+function WorkflowUpdateLine({ entry }: { entry: WireWorkflowEntry }) {
+  const { update } = useWorkflowStanding(entry)
+  const line = useInstalledLine()(settledVersion(entry), update)
+  return update && line ? <span className="k-mkt-head__line">{line}</span> : null
+}
+
+/**
+ * Approve new version, while the listing has a newer version than the one waiting here: it is
+ * fetched beside the approved one, and the card under the header compares the two.
+ */
 function HeadUpdate({
   entry,
   name,
@@ -294,8 +324,9 @@ function HeadUpdate({
   tab: MarketplaceTab
 }) {
   const { update } = useWorkflowStanding(entry)
-  if (!update) return null
-  return <WorkflowUpdateButton entry={entry} name={name} tab={tab} version={update} />
+  const waiting = entry.pending?.version ?? null
+  if (!update || (waiting && compareVersions(update, waiting) <= 0)) return null
+  return <WorkflowUpdateButton entry={entry} name={name} tab={tab} stay />
 }
 
 /** Check for updates (Marketplace or GitHub), publish, and remove on a user's workflow. */
@@ -332,7 +363,7 @@ function WorkflowMenu({
         await checkCommunityListingUpdate({
           scope,
           listingId: entry.origin.listingId,
-          installedVersion: entry.origin.version,
+          installedVersion: settledVersion(entry) ?? entry.origin.version,
           name,
           cloudOff: catalogOff,
         })
@@ -344,10 +375,18 @@ function WorkflowMenu({
     if (entry.origin?.kind === 'github') {
       setChecking(true)
       try {
-        const { changed } = await scope.request('workflows.update', { workflowId: entry.id })
+        const { changed, entry: now } = await scope.request('workflows.update', {
+          workflowId: entry.id,
+        })
         await retryWorkflows(scope)
         toast(
-          changed ? t('workflow.update.changed', { name }) : t('workflow.update.same', { name }),
+          choosesVersion(now)
+            ? t('workflow.update.edited', { name })
+            : changed || now.pending
+              ? t('workflow.update.changed', { name })
+              : now.kept
+                ? t('workflow.update.kept', { name })
+                : t('workflow.update.same', { name }),
         )
       } catch (error) {
         toast(t('workflow.update.failed', { name, error: errorMessage(error) }), undefined, {
@@ -452,6 +491,7 @@ interface ReadFile {
   text: string | null
   hash: string
   approved: ApprovedWorkflow | null
+  pending: PendingWorkflowRead | null
 }
 
 /** Reads the workflow's file; again when `key` changes, as the library says the file did. */
@@ -471,6 +511,7 @@ function useWorkflowFile(workflowId: string, key: string, enabled = true) {
           text: result.text,
           hash: result.entry.hash,
           approved: result.approved ?? null,
+          pending: result.pending ?? null,
         })
         setError(null)
       })
@@ -572,6 +613,11 @@ function SecurityDiffSummary({
             {diff.stepsModified.length > 0 && (
               <span className="k-workflow-diff-pill" data-tone="neutral">
                 {t('workflow.approval.diffStepsModified', { count: diff.stepsModified.length })}
+              </span>
+            )}
+            {diff.riskFlags.includes('prompt_changed') && (
+              <span className="k-workflow-diff-pill" data-tone="warn">
+                {t('workflow.version.promptChanged')}
               </span>
             )}
             {!hasStepsDelta && diff.metaChanged.length > 0 && (
@@ -801,6 +847,9 @@ function Approval({
             ) : read ? (
               showingDiff ? (
                 <>
+                  {read.approved?.workflow && entry.workflow && (
+                    <FlowCompare before={read.approved.workflow} after={entry.workflow} />
+                  )}
                   <SecurityDiffSummary
                     prev={read.approved?.workflow ?? null}
                     next={entry.workflow}
@@ -833,6 +882,210 @@ function Approval({
   )
 }
 
+/** The approved flow and the new one side by side, so what changes is seen before approving it. */
+function FlowCompare({
+  before,
+  after,
+  beforeLabel,
+  afterLabel,
+}: {
+  before: Workflow
+  after: Workflow
+  beforeLabel?: string
+  afterLabel?: string
+}) {
+  const { t } = useTranslation('marketplace')
+  return (
+    <div className="k-workflow-compare">
+      <section aria-label={beforeLabel ?? t('workflow.version.inUse')}>
+        <b>{beforeLabel ?? t('workflow.version.inUse')}</b>
+        <FlowChart workflow={before} />
+      </section>
+      <section aria-label={afterLabel ?? t('workflow.version.new')}>
+        <b>{afterLabel ?? t('workflow.version.new')}</b>
+        <FlowChart workflow={after} />
+      </section>
+    </div>
+  )
+}
+
+/**
+ * A new version waiting beside the approved one: both flow charts, what changed in steps, prompts,
+ * tools and the steps that wait for the user, and Approve new version for that very file. Tasks
+ * keep running the approved version until then. Over a file the user may have edited, they take the
+ * new version or keep theirs.
+ */
+function VersionApproval({
+  entry,
+  name,
+  onLater,
+}: {
+  entry: WireWorkflowEntry
+  name: string
+  onLater: () => void
+}) {
+  const { t } = useTranslation(['marketplace', 'common'])
+  const scope = useHostScope()
+  const waiting = entry.pending!
+  const { read, error, retry } = useWorkflowFile(entry.id, `${entry.hash}:${waiting.hash}`)
+  const [notice, setNotice] = useState<string | null>(null)
+  const choosing = choosesVersion(entry)
+  const [showFile, setShowFile] = useState(choosing)
+  const [keeping, setKeeping] = useState(false)
+  const pending = read?.pending && read.pending.hash === waiting.hash ? read.pending : null
+  const problems = pending?.problems ?? []
+  const from = listingOrigin(entry)?.version ?? null
+  const inUse = choosing
+    ? t('workflow.version.yours')
+    : from
+      ? t('workflow.version.inUseNamed', { version: from })
+      : undefined
+  const next = waiting.version
+    ? t('workflow.version.newNamed', { version: waiting.version })
+    : undefined
+
+  const failed = async (
+    failure: unknown,
+    message: 'workflow.approval.failed' | 'workflow.version.keepFailed',
+  ) => {
+    if (errorCode(failure) === 'conflict') {
+      setNotice(t('workflow.approval.changedWhileShown'))
+      await retryWorkflows(scope)
+      retry()
+    } else {
+      setNotice(t(message, { error: errorMessage(failure) }))
+    }
+  }
+
+  const approve = async () => {
+    setNotice(null)
+    if (!pending?.workflow) {
+      setNotice(t('workflow.approval.notRead'))
+      throw new Error('not read')
+    }
+    try {
+      await approveWorkflowVersion(scope, entry, pending.hash, name)
+    } catch (failure) {
+      await failed(failure, 'workflow.approval.failed')
+      throw failure
+    }
+  }
+
+  const keep = async () => {
+    if (keeping) return
+    setNotice(null)
+    setKeeping(true)
+    try {
+      await keepMyWorkflow(scope, entry, waiting.hash, name)
+    } catch (failure) {
+      await failed(failure, 'workflow.version.keepFailed')
+    } finally {
+      setKeeping(false)
+    }
+  }
+
+  return (
+    <div className="k-workflow-approve" data-version="">
+      <ApprovalCard
+        title={
+          choosing
+            ? t(waiting.edited ? 'workflow.version.editedTitle' : 'workflow.version.mayEditedTitle')
+            : waiting.version
+              ? t('workflow.version.titleNamed', { version: waiting.version })
+              : t('workflow.version.title')
+        }
+        description={
+          choosing
+            ? t(
+                awaitsApproval(entry)
+                  ? 'workflow.version.editedTextUnapproved'
+                  : 'workflow.version.editedText',
+              )
+            : from
+              ? t('workflow.version.textNamed', { version: from })
+              : t('workflow.version.text')
+        }
+        icon={<Icon icon={UserCheck01Icon} size={16} />}
+        status="pending"
+        allowAlways={false}
+        shortcuts={false}
+        note={
+          choosing ? (
+            t('workflow.version.useNewNote')
+          ) : waiting.edited === false ? undefined : (
+            <span className="k-workflow-approve__replaces">
+              {t(
+                waiting.edited
+                  ? 'workflow.version.replacesEdits'
+                  : 'workflow.version.mayReplaceEdits',
+              )}
+            </span>
+          )
+        }
+        approveLabel={t(choosing ? 'workflow.version.useNew' : 'workflow.version.approveNew')}
+        denyLabel={t('workflow.version.later')}
+        approveDisabled={!pending?.workflow || problems.length > 0 || keeping}
+        {...(choosing && { editLabel: t('workflow.version.keepMine'), onEdit: () => void keep() })}
+        onApprove={approve}
+        onDeny={onLater}
+        preview={
+          <div className="k-workflow-approve__file">
+            {pending && problems.length > 0 && (
+              <Problems workflow={pending.workflow} problems={problems} />
+            )}
+            {error ? (
+              <p className="k-mkt-error" role="alert">
+                {t('workflow.file.failed', { error })}{' '}
+                <button type="button" className="k-mkt-link" onClick={retry}>
+                  {t('common:actions.retry')}
+                </button>
+              </p>
+            ) : !read ? (
+              <Skeleton className="k-workflow-file__skeleton" />
+            ) : !pending?.workflow || (!entry.workflow && !choosing) ? (
+              <p className="k-mkt-section-note">{t('workflow.version.unreadable')}</p>
+            ) : (
+              <>
+                {entry.workflow && (
+                  <FlowCompare
+                    before={entry.workflow}
+                    after={pending.workflow}
+                    beforeLabel={inUse}
+                    afterLabel={next}
+                  />
+                )}
+                <SecurityDiffSummary
+                  prev={entry.workflow}
+                  next={pending.workflow}
+                  pins={entry.pins}
+                />
+                <span className="k-workflow-approve__head">
+                  <b>{t('workflow.approval.changesTitle')}</b>
+                  <button
+                    type="button"
+                    className="k-mkt-link k-workflow-approve__toggle"
+                    onClick={() => setShowFile((open) => !open)}
+                  >
+                    {showFile ? t('workflow.version.hideFile') : t('workflow.version.showFile')}
+                  </button>
+                </span>
+                {showFile && read.text !== null && (
+                  <WorkflowDiff entry={entry} oldText={read.text} newText={pending.text} />
+                )}
+              </>
+            )}
+          </div>
+        }
+      />
+      {notice && (
+        <p className="k-workflow-approve__notice" role="alert">
+          {notice}
+        </p>
+      )}
+    </div>
+  )
+}
+
 function FileText({ text }: { text: string | null }) {
   const { t } = useTranslation('marketplace')
   if (text === null) return <p className="k-mkt-section-note">{t('workflow.file.gone')}</p>
@@ -844,23 +1097,28 @@ function FileText({ text }: { text: string | null }) {
 }
 
 /** What the file has wrong, each where the host found it. */
-function Problems({ entry }: { entry: WireWorkflowEntry }) {
+function Problems({
+  workflow,
+  problems,
+}: {
+  workflow: Workflow | null
+  problems: readonly WorkflowProblem[]
+}) {
   const { t, i18n } = useTranslation('marketplace')
   const where = (at: string): string | null => {
     if (!at) return null
     const step = /^steps\[(\d+)\]/.exec(at)
-    const found = step && entry.workflow?.steps[Number(step[1])]
-    return found ? `${at} · ${stepName(entry.workflow!, found.id, i18n.language)}` : at
+    const found = step && workflow?.steps[Number(step[1])]
+    return found ? `${at} · ${stepName(workflow!, found.id, i18n.language)}` : at
   }
+  const title = workflow
+    ? t('workflow.problems.title', { count: problems.length })
+    : t('workflow.problems.unreadable')
   return (
-    <div className="k-workflow-problems" role="group" aria-label={t('workflow.problems.title')}>
-      <b>
-        {entry.workflow
-          ? t('workflow.problems.title', { count: entry.problems.length })
-          : t('workflow.problems.unreadable')}
-      </b>
+    <div className="k-workflow-problems" role="group" aria-label={title}>
+      <b>{title}</b>
       <ul>
-        {entry.problems.map((problem, i) => (
+        {problems.map((problem, i) => (
           <li key={i}>
             {where(problem.at) && <code className="k-mkt-mono">{where(problem.at)}</code>}
             <span data-selectable="">{problem.message}</span>
@@ -873,6 +1131,7 @@ function Problems({ entry }: { entry: WireWorkflowEntry }) {
 
 function Facts({ entry }: { entry: WireWorkflowEntry }) {
   const { t } = useTranslation('marketplace')
+  const pluginName = usePluginNames(useHostScope().hostId)
   const agents = useChoosableAgents()
   const workflow = entry.workflow
   const origin = entry.origin
@@ -887,7 +1146,9 @@ function Facts({ entry }: { entry: WireWorkflowEntry }) {
           : origin?.kind === 'file'
             ? origin.name
             : origin?.kind === 'agent'
-              ? t('workflow.from.agent', { agent: agentName(origin.agentId) })
+              ? t('workflow.from.agent', {
+                  agent: pluginName(origin.sessionId) ?? agentName(origin.agentId),
+                })
               : t('workflow.from.you')
   const backs = workflow ? workflow.steps.flatMap((step) => backArrowsOf(workflow, step)) : []
   const marks = agents.slice(0, 6).map((agent) => agent.id)
@@ -985,6 +1246,7 @@ function Flow({ workflow, pins }: { workflow: Workflow; pins: Record<string, Ste
 /** Each step: what it does and where its outcomes go, the words for whoever picks, who does it. */
 function Steps({ entry, workflow }: { entry: WireWorkflowEntry; workflow: Workflow }) {
   const { t } = useTranslation('marketplace')
+  const { hostId } = useHostScope()
   return (
     <section>
       <h3 className="k-workflow-h3">
@@ -992,7 +1254,7 @@ function Steps({ entry, workflow }: { entry: WireWorkflowEntry; workflow: Workfl
         <button
           type="button"
           className="k-mkt-link k-workflow-h3__link"
-          onClick={() => openSettings('agents')}
+          onClick={() => openHostSettingsRow(hostId, 'workflows', null, 'workflow-auto')}
         >
           {t('workflow.steps.autoAgents')}
         </button>
@@ -1149,6 +1411,8 @@ function PinLabel({ pick }: { pick: StepPick }) {
   const entry = useAgentOptionsStore((s) => optionsOn(s, hostId)[pick.agentId])
   const { providers } = useHostModelProviders(hostId)
   const names = pinNames(entry, pick, providers)
+  const levelName = useLevelName()
+  const speed = useStepSpeedName(pick, hostId)
   const hostName = pick.host
     ? (others.find((h) => h.id === pick.host || h.name === pick.host)?.name ?? pick.host)
     : null
@@ -1158,7 +1422,12 @@ function PinLabel({ pick }: { pick: StepPick }) {
       <span className="k-workflow-agent__model">
         {names.model ? splitName(names.model)[1] : agentName(pick.agentId, hostId)}
       </span>
-      {names.effort && <span className="k-workflow-agent__effort">{names.effort}</span>}
+      {names.effort && (
+        <span className="k-workflow-agent__effort">
+          {levelName(pick.effort ?? names.effort, names.effort)}
+        </span>
+      )}
+      {speed && <span className="k-workflow-agent__effort">{speed}</span>}
       {hostName && <span className="k-workflow-agent__effort">@{hostName}</span>}
     </span>
   )
@@ -1175,6 +1444,8 @@ function StepPin({ entry, step }: { entry: WireWorkflowEntry; step: WorkflowStep
   const saved = entry.pins[step.id] ?? null
   // What was just chosen, shown until the library says it was kept.
   const [wanted, setWanted] = useState<{ pick: StepPick | null } | null>(null)
+  // The last choice; an older computer keeps it without its speed, which the note then explains.
+  const [asked, setAsked] = useState<StepPick | null>(null)
   const [seen, setSeen] = useState(saved)
   if (seen !== saved) {
     setSeen(saved)
@@ -1184,6 +1455,10 @@ function StepPin({ entry, step }: { entry: WireWorkflowEntry; step: WorkflowStep
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const pin = wanted ? wanted.pick : saved
+  const noted =
+    !pin?.serviceTier && asked?.agentId === pin?.agentId && asked?.model === pin?.model
+      ? asked
+      : pin
   const stepTitle = entry.workflow ? stepName(entry.workflow, step.id, i18n.language) : step.name
 
   if (awaitsApproval(entry) || !entry.workflow) {
@@ -1208,6 +1483,7 @@ function StepPin({ entry, step }: { entry: WireWorkflowEntry; step: WorkflowStep
       return
     }
     setWanted({ pick })
+    setAsked(pick)
     setBusy(true)
     setError(null)
     try {
@@ -1285,6 +1561,7 @@ function StepPin({ entry, step }: { entry: WireWorkflowEntry; step: WorkflowStep
           />
         )}
       </span>
+      <StepSpeedNote pick={noted} taskHostId={hostId} className="w-0 min-w-full" />
       {error && (
         <small className="k-mkt-error" role="alert">
           {error}
@@ -1502,6 +1779,7 @@ function Side({ entry, workflow }: { entry: WireWorkflowEntry; workflow: Workflo
   const session = useSessionsStore((s) =>
     origin?.kind === 'agent' ? (s.byId[origin.sessionId] ?? null) : null,
   )
+  const pluginName = usePluginNames(useHostScope().hostId)
   const none = t('workflow.side.none')
   return (
     <aside className="k-mkt-side">
@@ -1573,7 +1851,7 @@ function Side({ entry, workflow }: { entry: WireWorkflowEntry; workflow: Workflo
                   <span>{session.title || t('workflow.approval.untitled')}</span>
                 </button>
               ) : (
-                t('workflow.side.sessionGone')
+                (pluginName(origin.sessionId) ?? t('workflow.side.sessionGone'))
               )}
             </dd>
           </>

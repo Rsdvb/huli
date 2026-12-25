@@ -17,16 +17,21 @@ import {
   MODEL_MENTION_LIMIT,
   type ModelMentionRef,
 } from '@shared/model-mentions'
+import { isPendingSend, type PendingSend } from '@shared/pending-send'
 import { PLUGIN_REF_LIMITS, type PluginMentionRef } from '@shared/plugin-refs'
 import {
   isAttachedArtifact,
   isDelegateTarget,
+  isDraftComment,
+  isDraftFileComment,
   isDraftQuote,
   isPluginMentionRef,
   isSavedAttachment,
   type AttachedArtifact,
   type AttachedArtifactKind,
   type DelegateTarget,
+  type DraftComment,
+  type DraftFileComment,
   type DraftQuote,
   type SavedAttachment,
 } from '@shared/prompt-stash'
@@ -40,6 +45,7 @@ import {
 } from '@shared/sidebar-drafts'
 import { currentLocale } from '@renderer/lib/i18n'
 import { normalizeLineBreaks } from './editor-selection'
+import { noteDraftText } from './returned-text'
 
 // Unsent composer text, attachments, attached artifact references, browser element references,
 // passage comments, delegated agent recipient, and the items mentioned from plugins per session,
@@ -56,19 +62,26 @@ export { BOT_DRAFT_PREFIX, isNewSessionDraft, NEW_SESSION_DRAFT, NEW_SESSION_DRA
 export interface NewSessionDraftTarget {
   projectPath?: string | null
   noProject?: boolean
+  /** The scratch folder a No project session starts in, when it is not a new one. */
+  scratchFolder?: string | null
   hostId?: string | null
   parentId?: string | null
+  botId?: string | null
 }
 
 /**
  * Draft key for a New session composer, scoped to its target so unsent drafts in one project,
- * scratch host, or sub-session never leak into another. Falls back to `NEW_SESSION_DRAFT` when no
- * target is selected yet.
+ * scratch host, sub-session, or Bot target never leak into another. Falls back to
+ * `NEW_SESSION_DRAFT` when no target is selected yet.
  */
 export function newSessionDraftId(target?: NewSessionDraftTarget): string {
   if (!target) return NEW_SESSION_DRAFT
   if (target.parentId) return `${NEW_SESSION_DRAFT_PREFIX}sub:${target.parentId}`
-  if (target.noProject) return `${NEW_SESSION_DRAFT_PREFIX}scratch:${target.hostId ?? 'local'}`
+  if (target.botId) return `${NEW_SESSION_DRAFT_PREFIX}bot:${target.botId}`
+  if (target.noProject) {
+    const key = `${NEW_SESSION_DRAFT_PREFIX}scratch:${target.hostId ?? 'local'}`
+    return target.scratchFolder ? `${key}:${target.scratchFolder}` : key
+  }
   if (target.projectPath) return `${NEW_SESSION_DRAFT_PREFIX}project:${target.projectPath}`
   return NEW_SESSION_DRAFT
 }
@@ -81,38 +94,18 @@ export function botDraftId(botId: string): string {
 export {
   isAttachedArtifact,
   isDelegateTarget,
+  isDraftComment,
+  isDraftFileComment,
   isDraftQuote,
   isPluginMentionRef,
   isSavedAttachment,
   type AttachedArtifact,
   type AttachedArtifactKind,
   type DelegateTarget,
+  type DraftComment,
+  type DraftFileComment,
   type DraftQuote,
   type SavedAttachment,
-}
-
-/** File location metadata when a composer comment comes from the Files pane's inline review. */
-export interface DraftFileComment {
-  projectPath: string
-  path: string
-  startLine: number
-  endLine: number
-  text: string
-}
-
-/**
- * A comment on a passage of an agent message or a code range of a file, waiting in the composer:
- * `start` and `end` are the passage's offsets in the text of the message `entryId`, which mark it
- * in the thread again; `file`, when present, identifies a file review comment instead.
- */
-export interface DraftComment {
-  id: string
-  entryId: string
-  passage: string
-  start: number
-  end: number
-  comment: string
-  file?: DraftFileComment
 }
 
 interface Draft {
@@ -128,6 +121,8 @@ interface Draft {
   artifacts: AttachedArtifact[]
   browserAnnotations: BrowserElementAnnotation[]
   delegateTarget: DelegateTarget | null
+  /** The send of this draft that got no answer; kept only as long as the draft holds something. */
+  pendingSend: PendingSend | null
 }
 
 const WRITE_DELAY_MS = 300
@@ -146,34 +141,11 @@ const EMPTY: Draft = {
   artifacts: [],
   browserAnnotations: [],
   delegateTarget: null,
+  pendingSend: null,
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
-
-function isFileComment(value: unknown): value is DraftFileComment {
-  return (
-    isRecord(value) &&
-    typeof value.projectPath === 'string' &&
-    typeof value.path === 'string' &&
-    typeof value.startLine === 'number' &&
-    typeof value.endLine === 'number' &&
-    typeof value.text === 'string'
-  )
-}
-
-function isComment(value: unknown): value is DraftComment {
-  return (
-    isRecord(value) &&
-    typeof value.id === 'string' &&
-    typeof value.entryId === 'string' &&
-    typeof value.passage === 'string' &&
-    typeof value.start === 'number' &&
-    typeof value.end === 'number' &&
-    typeof value.comment === 'string' &&
-    (value.file === undefined || isFileComment(value.file))
-  )
-}
 
 /** A stored draft; one stored as plain text, or that is not a draft's JSON, is text alone. */
 export function parseDraft(raw: string): Draft {
@@ -181,7 +153,7 @@ export function parseDraft(raw: string): Draft {
     try {
       const value: unknown = JSON.parse(raw)
       if (isRecord(value) && typeof value.text === 'string' && Array.isArray(value.attachments)) {
-        const comments = Array.isArray(value.comments) ? value.comments.filter(isComment) : []
+        const comments = Array.isArray(value.comments) ? value.comments.filter(isDraftComment) : []
         const mentions = Array.isArray(value.mentions)
           ? value.mentions.filter(isPluginMentionRef).slice(0, PLUGIN_REF_LIMITS.perMessage)
           : []
@@ -247,6 +219,7 @@ export function parseDraft(raw: string): Draft {
           artifacts,
           browserAnnotations,
           delegateTarget,
+          pendingSend: isPendingSend(value.pendingSend) ? value.pendingSend : null,
         }
       }
     } catch {
@@ -266,6 +239,7 @@ export function parseDraft(raw: string): Draft {
     artifacts: [],
     browserAnnotations: [],
     delegateTarget: null,
+    pendingSend: null,
   }
 }
 
@@ -352,6 +326,13 @@ const store = createDebouncedDraftStore<Draft>({
   },
 })
 
+// A window that closes or reloads within the write delay would lose the last words typed.
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', () => {
+    for (const sessionId of store.draftIds()) store.flush(sessionId)
+  })
+}
+
 function read(sessionId: string): Draft {
   return store.read(sessionId)
 }
@@ -396,6 +377,10 @@ export function readDraftDelegateTarget(sessionId: string): DelegateTarget | nul
   return read(sessionId).delegateTarget
 }
 
+export function readPendingSend(sessionId: string): PendingSend | null {
+  return read(sessionId).pendingSend
+}
+
 /**
  * Whether a draft holds what Send takes: text other than white space, an attachment, an artifact,
  * or a browser element reference.
@@ -419,7 +404,9 @@ function write(sessionId: string, draft: Draft): void {
 }
 
 export function writeDraft(sessionId: string, text: string): void {
-  write(sessionId, { ...read(sessionId), text: normalizeLineBreaks(text) })
+  const next = normalizeLineBreaks(text)
+  noteDraftText(sessionId, next)
+  write(sessionId, { ...read(sessionId), text: next })
 }
 
 export function writeDraftAttachments(sessionId: string, attachments: SavedAttachment[]): void {
@@ -467,6 +454,10 @@ export function writeDraftDelegateTarget(
   write(sessionId, { ...read(sessionId), delegateTarget })
 }
 
+export function writePendingSend(sessionId: string, pendingSend: PendingSend | null): void {
+  write(sessionId, { ...read(sessionId), pendingSend })
+}
+
 /** Writes a pending draft now, for example when the composer unmounts. */
 export function flushDraft(sessionId: string): void {
   store.flush(sessionId)
@@ -492,6 +483,7 @@ export function draftedSessions(): string[] {
 /** Empties the draft's message, its text, attachments and passage comments; its notes stay. */
 export function clearDraft(sessionId: string): void {
   const { notes, pageNotes } = read(sessionId)
+  noteDraftText(sessionId, '')
   store.clear(sessionId)
   if (notes.length === 0 && pageNotes.length === 0) return
   write(sessionId, { ...EMPTY, notes, pageNotes })
@@ -620,15 +612,56 @@ export function subscribeDraftedIds(listener: () => void): () => void {
   }
 }
 
+// The latest the marks hear of a change: a busy window has no idle time, a hidden one no frame.
+const LATEST_MS = 100
+const shownListeners = new Set<() => void>()
+let stopListening: (() => void) | null = null
+let telling: { frame: number; idle?: number; timer: ReturnType<typeof setTimeout> } | null = null
+
+function tellShown(): void {
+  if (telling) {
+    cancelAnimationFrame(telling.frame)
+    if (telling.idle !== undefined) cancelIdleCallback(telling.idle)
+    clearTimeout(telling.timer)
+    telling = null
+  }
+  for (const listener of [...shownListeners]) listener()
+}
+
+/**
+ * Tells of a change in `draftedIds()` once a frame is drawn and nothing waits, for the marks that
+ * show it: the character that starts a draft comes first.
+ */
+function subscribeShownDraftedIds(listener: () => void): () => void {
+  shownListeners.add(listener)
+  stopListening ??= subscribeDraftedIds(() => {
+    telling ??= {
+      // After the frame, once nothing waits, so the marks hold back no key typed right after.
+      frame: requestAnimationFrame(() => {
+        if (telling && typeof requestIdleCallback === 'function') {
+          telling.idle = requestIdleCallback(tellShown)
+        }
+      }),
+      timer: setTimeout(tellShown, LATEST_MS),
+    }
+  })
+  return () => {
+    shownListeners.delete(listener)
+    if (shownListeners.size > 0) return
+    stopListening?.()
+    stopListening = null
+  }
+}
+
 /** React hook returning the live `ReadonlySet<string>` of drafted session IDs. */
 export function useDraftedIds(): ReadonlySet<string> {
-  return useSyncExternalStore(subscribeDraftedIds, draftedIds, draftedIds)
+  return useSyncExternalStore(subscribeShownDraftedIds, draftedIds, draftedIds)
 }
 
 /** Narrow React subscription deriving a stable primitive value from `draftedIds()`. */
 export function useDraftedSelector<T>(selector: (ids: ReadonlySet<string>) => T, fallback: T): T {
   return useSyncExternalStore(
-    subscribeDraftedIds,
+    subscribeShownDraftedIds,
     () => selector(draftedIds()),
     () => fallback,
   )

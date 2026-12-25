@@ -2,9 +2,8 @@ import { parseArtifactLink } from '@shared/artifact-links'
 import 'streamdown/styles.css'
 import {
   isValidElement,
-  lazy,
   memo,
-  Suspense,
+  startTransition,
   useContext,
   useDeferredValue,
   useEffect,
@@ -19,22 +18,33 @@ import {
   type RefObject,
 } from 'react'
 import type { CodeHighlighterPlugin, HighlightResult } from '@streamdown/code'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { createCodePlugin } from './code-plugin'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { defaultComponents, Streamdown, type Components, type ExtraProps } from 'streamdown'
+import { useTranslation } from 'react-i18next'
 import { githubIssueUrl } from '@shared/git'
 import { parseInlineCodeWebUrl } from '@shared/inline-code-url'
-import { shouldPreserveFileLinkLabel } from '@shared/reply-file-link'
+import { fenceBareJson } from '@shared/markdown-bare-json'
+import { resolveMarkdownContainCutoff, syncMarkdownChunkAttributes } from '@shared/markdown-chunks'
 import type { IconGapProps } from '@shared/markdown-icon-link-gap'
+import { shouldPreserveFileLinkLabel } from '@shared/reply-file-link'
 import type { TextStep } from '@shared/thread'
+import { isBareThreadRefLabel, parseInlineThreadRef, parseThreadRefLink } from '@shared/thread-refs'
+import {
+  INITIAL_PROGRESSIVE_MARKDOWN_CHUNKS,
+  nextProgressiveChunkCount,
+} from '@shared/thought-disclosure'
 import { Kbd } from '@renderer/components/ui/kbd'
-import { AgentFileLink, FileLink } from '@renderer/features/files/file-link'
+import { AgentFileLink, FileLink, OutsideFileLink } from '@renderer/features/files/file-link'
 import {
   PreviewFileContext,
   ProjectPathContext,
   useAgentFileRef,
   useFileRef,
+  useOutsideFile,
 } from '@renderer/features/files/file-refs'
 import { PreviewImage } from '@renderer/features/files/preview-image'
 import { useProjectRepository } from '@renderer/features/git/gh-reference-data'
@@ -49,17 +59,25 @@ import {
   namedMedia,
   type MediaClaim,
 } from '@renderer/features/session/media/named'
+import { holdCutOffElement } from '@renderer/features/session/reading-position'
 import { HAN } from '@renderer/lib/han'
 import { cn } from '@renderer/lib/utils'
 import { markdownHeight } from '@renderer/features/session/thread-items'
 import { Blockquote } from './alert'
 import { parseMarkdownBlocks, splitIntoChunks } from './chunks'
 import { codeThemeInput, useCodeThemes, type CodeThemes } from './code-themes'
+import { InlineImage } from './inline-image'
+import { TOO_LARGE_IMAGE } from './inline-images'
 import { localImageTarget, parseImageDimension, pictureRun, spacedImages } from './local-images'
 import { ArtifactLink } from './artifact-link'
 import { INCOMPLETE_LINK, localTarget, unopenedTarget } from './local-links'
 import { bareReferenceNumber } from './github-refs'
 import { localContent, referenceContext, renderInput, type References } from './references'
+import {
+  loadDisplayTexValidator,
+  loadedDisplayTexValidator,
+  type DisplayTexValidator,
+} from './tex-loader'
 import { rehypePlugins } from './rehype'
 import { cjkPlugin, remarkDocumentPlugins, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
@@ -75,11 +93,12 @@ import {
   type Slot,
   type View,
 } from './in-parts'
+import { SessionRef } from './session-ref'
 import { InsideLink, LiveContext } from './live'
 import type { MarkdownProps } from './index'
 
 // KaTeX, its styles and fonts load with the first formula, not with every reply.
-const InlineMath = lazy(() => import('./math').then((m) => ({ default: m.InlineMath })))
+const InlineMath = lazyPart(() => import('./math').then((m) => ({ default: m.InlineMath })))
 
 /** Code as it is, one plain token a line: what Streamdown shows before Shiki has loaded. */
 function plainTokens(code: string): HighlightResult {
@@ -186,6 +205,16 @@ function BareReference({
   )
 }
 
+/** A link to a session or request this window does not list: its words, and why it opens nothing. */
+function UnlistedRef({ children }: { children: ReactNode }) {
+  const { t } = useTranslation('session')
+  return (
+    <span title={t('threadRef.gone')} className="text-secondary">
+      <InsideLink value>{children}</InsideLink>
+    </span>
+  )
+}
+
 /** A link: a project file, or a web link with its site's icon. */
 export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
   const raw = typeof props.href === 'string' ? props.href : ''
@@ -194,6 +223,7 @@ export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
   const href = local ?? raw
   const file = useFileRef(href, true)
   const own = useAgentFileRef(local)
+  const outside = useOutsideFile(file || own ? null : local, true)
   const labelText = textOf(props.children)
   if (file) {
     const customLabel = shouldPreserveFileLinkLabel(labelText, {
@@ -213,6 +243,15 @@ export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
     ) : undefined
     return <AgentFileLink file={own} label={customLabel} {...gap} />
   }
+  if (outside) {
+    const customLabel = shouldPreserveFileLinkLabel(labelText, {
+      path: outside.path,
+      rawHref: href,
+    }) ? (
+      <InsideLink value>{props.children}</InsideLink>
+    ) : undefined
+    return <OutsideFileLink file={outside} label={customLabel} {...gap} />
+  }
   // Any other local path has nowhere to go, and main opens nothing but web links.
   if (local !== null) {
     return (
@@ -228,6 +267,18 @@ export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
       <ArtifactLink location={artifact} {...gap}>
         {props.children}
       </ArtifactLink>
+    )
+  }
+  const threadRef = unopened !== null ? parseThreadRefLink(unopened) : null
+  if (threadRef) {
+    const bare = isBareThreadRefLabel(labelText, threadRef)
+    return (
+      <SessionRef
+        target={threadRef}
+        label={bare ? undefined : props.children}
+        fallback={<UnlistedRef>{labelText.trim() ? props.children : threadRef.id}</UnlistedRef>}
+        {...gap}
+      />
     )
   }
   if (unopened !== null) {
@@ -270,7 +321,7 @@ export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
 /**
  * An image: a local file from the media scheme, in the Files pane's preview a project file found
  * from the previewed file's folder, a remote one as a link to it, since the CSP loads nothing
- * remote, or a `data:` or `blob:` picture as it comes. Anything else, such as `//host/x.png`,
+ * remote, one written into the text (inline-images.ts), or a `blob:` picture as it comes. Anything else, such as `//host/x.png`,
  * would resolve against the page, so it stays text.
  */
 function MarkdownImage(props: ComponentProps<'img'> & ExtraProps) {
@@ -308,32 +359,77 @@ function MarkdownImage(props: ComponentProps<'img'> & ExtraProps) {
   if (remote) {
     return <ConfirmedLink url={src}>{remote.host}</ConfirmedLink>
   }
-  if (/^(?:data|blob):/i.test(src)) return <DefaultImage {...props} />
+  if (src === TOO_LARGE_IMAGE || src.startsWith('data:')) {
+    return (
+      <InlineImage
+        key={src}
+        src={src === TOO_LARGE_IMAGE ? null : src}
+        alt={props.alt ?? ''}
+        title={props.title}
+        width={width}
+        height={heightPx}
+      />
+    )
+  }
+  if (/^blob:/i.test(src)) return <DefaultImage {...props} />
   return <span title={src}>{props.alt}</span>
 }
 
-/** Inline code: a formula, a project file chip, a full-span web URL, or plain code (plain inside links). */
-function InlineCode({ className, children }: ComponentProps<'code'> & ExtraProps) {
-  const math = !!className?.includes('language-math')
-  const insideLink = useContext(InsideLink)
-  const raw = typeof children === 'string' && !math && !insideLink ? children : null
-  const file = useFileRef(raw)
-  if (math) {
-    const tex = textOf(children)
-    return (
-      <Suspense fallback={<code data-streamdown="inline-code">{tex}</code>}>
-        <InlineMath tex={tex} />
-      </Suspense>
-    )
+// An explicit path on one line, the only inline code with spaces that can name a file.
+const SPACED_PATH = /^(?:\/|~[\\/]|[a-z]:[\\/]|file:)[^\r\n]*$/i
+
+function canBeInlineCodeRef(text: string): boolean {
+  const trimmed = text.trim()
+  if (
+    trimmed === '' ||
+    trimmed.includes('\0') ||
+    trimmed.startsWith('#') ||
+    trimmed.startsWith('//')
+  ) {
+    return false
   }
+  return !/\s/.test(trimmed) || SPACED_PATH.test(trimmed)
+}
+
+function InlineCodeRef({ raw, className }: { raw: string; className?: string }) {
+  const file = useFileRef(raw)
+  const outside = useOutsideFile(file ? null : raw)
   if (file) return <FileLink file={file} />
-  const webUrl = raw !== null ? parseInlineCodeWebUrl(raw) : null
+  if (outside) return <OutsideFileLink file={outside} />
+  const webUrl = parseInlineCodeWebUrl(raw)
   if (webUrl !== null) {
     return (
       <ConfirmedLink url={webUrl} preserveText>
-        {raw!.trim()}
+        {raw.trim()}
       </ConfirmedLink>
     )
+  }
+  const code = (
+    <code className={className} data-streamdown="inline-code">
+      {raw}
+    </code>
+  )
+  const threadRef = parseInlineThreadRef(raw)
+  return threadRef ? <SessionRef target={threadRef} fallback={code} /> : code
+}
+
+/**
+ * Inline code: a formula, a project file chip, a full-span web URL, the id of a session or request
+ * this window lists, or plain code (plain inside links).
+ */
+function InlineCode({ className, children }: ComponentProps<'code'> & ExtraProps) {
+  const insideLink = useContext(InsideLink)
+  const math = !!className?.includes('language-math')
+  if (math) {
+    const tex = textOf(children)
+    return (
+      <PartBoundary fallback={<code data-streamdown="inline-code">{tex}</code>}>
+        <InlineMath tex={tex} />
+      </PartBoundary>
+    )
+  }
+  if (!insideLink && typeof children === 'string' && canBeInlineCodeRef(children)) {
+    return <InlineCodeRef raw={children} className={className} />
   }
   return (
     <code className={className} data-streamdown="inline-code">
@@ -350,22 +446,25 @@ function MediaUnder({ node }: ExtraProps) {
   const named = useContext(NamedMediaContext)
   const projectPath = useContext(ProjectPathContext)
   const sessionId = useContext(SessionIdContext)
-  const enabled = !!projectPath && !!sessionId && !!named
+  if (!projectPath || !sessionId || !named) return null
   const paths = namedMedia(node, projectPath)
-  const key = paths.join('\0')
+  if (paths.length === 0) return null
+  return <MediaUnderClaim named={named} keyStr={paths.join('\0')} />
+}
+
+function MediaUnderClaim({ named, keyStr }: { named: NamedMedia; keyStr: string }) {
   const ref = useRef<HTMLDivElement>(null)
   const [claim, setClaim] = useState<MediaClaim<Element> | null>(null)
-  useSyncExternalStore(named?.subscribe ?? noSubscribe, named?.getVersion ?? noVersion)
+  useSyncExternalStore(named.subscribe, named.getVersion)
   useLayoutEffect(() => {
     const at = ref.current
-    if (!at || !named || key === '') return
-    const next = { at, paths: key.split('\0') }
+    if (!at || keyStr === '') return
+    const next = { at, paths: keyStr.split('\0') }
     setClaim(next)
     return named.claim(next)
-  }, [named, key])
-  const shown = enabled && claim && named ? named.shown(claim) : []
+  }, [named, keyStr])
+  const shown = claim ? named.shown(claim) : []
   const near = useNearView(ref, shown.length > 0)
-  if (!enabled || paths.length === 0) return null
   return (
     // Empty, a box of no height, until the host finds a file it names (globals.css).
     <div ref={ref} data-media-block="" className="flex flex-col items-start gap-3">
@@ -373,9 +472,6 @@ function MediaUnder({ node }: ExtraProps) {
     </div>
   )
 }
-
-const noSubscribe = () => () => {}
-const noVersion = () => 0
 
 function Paragraph(props: ComponentProps<'p'> & ExtraProps) {
   const projectPath = useContext(ProjectPathContext)
@@ -474,6 +570,11 @@ const controls = false
 const repair = { katex: false }
 const singleBlock = (markdown: string): string[] => [markdown]
 
+// Display math blocks increment a message-wide CSS `equation` counter; `content-visibility: auto`
+// implies `contain: style`, which scopes counters to the chunk, so chunks with display math stay
+// uncontained to preserve sequential equation numbering.
+const DISPLAY_MATH_RE = /\$\$|(?:`{3,}|~{3,})\s*math\b/
+
 /**
  * How often, at most, a text being written renders what came: each render of the tail parses its
  * open block again and restyles and lays it out, and rendering at every chunk of a fast stream kept
@@ -560,6 +661,34 @@ function useWritingCadence(markdown: string, step: TextStep | undefined, writing
 }
 
 /**
+ * A finished text that is nothing but JSON as a code block, else null. One that finishes while
+ * shown changes in a second pass before the paint, for its place in the thread to be read first.
+ */
+function useBareJson(
+  markdown: string,
+  finished: boolean,
+  root: RefObject<HTMLElement | null>,
+): string | null {
+  const fenced = useMemo(() => (finished ? fenceBareJson(markdown) : null), [markdown, finished])
+  const isJson = fenced !== null
+  const [shown, setShown] = useState(isJson)
+  const putBack = useRef<(() => void) | null>(null)
+  if (shown && !isJson) setShown(false)
+  useLayoutEffect(() => {
+    if (!isJson) return
+    if (!shown) {
+      putBack.current = root.current && holdCutOffElement(root.current)
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- the place is read from the DOM
+      setShown(true)
+      return
+    }
+    putBack.current?.()
+    putBack.current = null
+  }, [isJson, shown, root])
+  return shown ? fenced : null
+}
+
+/**
  * The text's chunks, kept from the previous render while the text only grows. A long message's are
  * kept while it is not shown too, with the places its chunks were laid out at (in-parts.ts).
  */
@@ -569,28 +698,61 @@ function useChunks(
   key: string | null,
   step: TextStep | undefined,
 ): SavedParts {
+  const [validator, setValidator] = useState<DisplayTexValidator | null>(loadedDisplayTexValidator)
+  const activeValidator = validator ?? undefined
   const textId = step?.id ?? null
   const [split, setSplit] = useState<SavedParts & { textId: number | null }>(() => {
     const kept = savedParts(key, markdown)
     return {
-      ...splitIntoChunks(markdown, live, kept ?? undefined),
+      ...splitIntoChunks(markdown, live, kept ?? undefined, undefined, activeValidator),
       slots: kept?.slots ?? new Map(),
       textId,
     }
   })
+  let current = split
   // The same string, as an entry changed otherwise keeps it, compares without reading it.
-  if (split.markdown === markdown && split.live === live) {
-    if (split.textId !== textId) setSplit({ ...split, textId })
-    return split
+  if (
+    split.markdown === markdown &&
+    split.live === live &&
+    split.validateBareTex === activeValidator
+  ) {
+    if (split.textId !== textId) {
+      current = { ...split, textId }
+      setSplit(current)
+    }
+  } else {
+    const appended =
+      split.validateBareTex === activeValidator &&
+      step &&
+      step.after !== null &&
+      step.after === split.textId
+    current = {
+      ...splitIntoChunks(
+        markdown,
+        live,
+        split,
+        appended ? step.appended : undefined,
+        activeValidator,
+      ),
+      slots: split.validateBareTex === activeValidator ? split.slots : new Map(),
+      textId,
+    }
+    setSplit(current)
   }
-  const appended = step && step.after !== null && step.after === split.textId
-  const next = {
-    ...splitIntoChunks(markdown, live, split, appended ? step.appended : undefined),
-    slots: split.slots,
-    textId,
-  }
-  setSplit(next)
-  return next
+  const needsValidator = Boolean(current.needsBareTexValidator) && validator === null
+  useEffect(() => {
+    if (!needsValidator) return
+    let mounted = true
+    void loadDisplayTexValidator()
+      .then((loaded) => {
+        if (mounted) setValidator(() => loaded)
+      })
+      .catch(() => {})
+    return () => {
+      mounted = false
+    }
+  }, [needsValidator])
+  return current
 }
 
 /** Holds the place of a chunk not rendered: as it was last laid out, else at about its height. */
@@ -605,7 +767,15 @@ const ChunkPlaceholder = memo(function ChunkPlaceholder({
   const style = slot
     ? { height: slot.height, marginTop: slot.before, marginBottom: slot.after }
     : { height: estimate }
-  return <div aria-hidden className="markdown-chunk" data-part-placeholder="" style={style} />
+  return (
+    <div
+      aria-hidden
+      className="markdown-chunk"
+      data-part-placeholder=""
+      data-chunk-away=""
+      style={style}
+    />
+  )
 })
 
 /**
@@ -639,12 +809,14 @@ function chunkElement(
   last: boolean,
   view: View,
   live: boolean,
+  jsonMode: boolean,
   { components, remarkPlugins, hardBreaks }: ChunkOptions,
 ): ReactElement {
+  const key = jsonMode ? `json-${index}` : index
   // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
   return rendered ? (
     <Chunk
-      key={index}
+      key={key}
       {...referenceContext(refs, index, markdown, last)}
       last={last}
       markdown={markdown}
@@ -654,7 +826,7 @@ function chunkElement(
       hardBreaks={hardBreaks}
     />
   ) : (
-    <ChunkPlaceholder key={index} markdown={markdown} slot={slotOf(view, index, markdown.length)} />
+    <ChunkPlaceholder key={key} markdown={markdown} slot={slotOf(view, index, markdown.length)} />
   )
 }
 
@@ -676,6 +848,8 @@ function MarkdownImpl({
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
   hardBreaks = true,
+  bareJson = false,
+  progressive = false,
 }: MarkdownProps) {
   // Finishing re-renders every code block and table to enable their controls; deferring it lets
   // React split that work across frames instead of blocking one.
@@ -683,14 +857,67 @@ function MarkdownImpl({
   // A message's, so a long one keeps its chunks and their places while it is not shown.
   const sessionId = useContext(SessionIdContext)
   const entryId = useContext(EntryIdContext)
-  const key = sessionId !== null && entryId !== null ? `${sessionId}\0${entryId}` : null
+  const root = useRef<HTMLDivElement>(null)
   const text = useWritingCadence(markdown, step, streaming)
-  const split = useChunks(text.markdown, live, key, text.step)
+  const json = useBareJson(text.markdown, bareJson && !streaming && !live, root)
+  const key =
+    json === null && sessionId !== null && entryId !== null ? `${sessionId}\0${entryId}` : null
+  const activeMarkdown = json ?? text.markdown
+  const split = useChunks(activeMarkdown, live, key, json === null ? text.step : undefined)
   const { settled, tail, slots, references } = split
   const count = settled.length + 1
-  const root = useRef<HTMLDivElement>(null)
+  const progressiveEnabled = progressive !== false
+  const shouldProgressivelyMount =
+    progressiveEnabled && !live && count > INITIAL_PROGRESSIVE_MARKDOWN_CHUNKS
+  const [progressiveState, setProgressiveState] = useState<{
+    source: string
+    mounted: number
+  }>(() => ({
+    source: activeMarkdown,
+    mounted: shouldProgressivelyMount
+      ? INITIAL_PROGRESSIVE_MARKDOWN_CHUNKS
+      : Number.POSITIVE_INFINITY,
+  }))
+  if (shouldProgressivelyMount && progressiveState.source !== activeMarkdown) {
+    setProgressiveState({
+      source: activeMarkdown,
+      mounted: INITIAL_PROGRESSIVE_MARKDOWN_CHUNKS,
+    })
+  }
+  const mountedChunks = !shouldProgressivelyMount
+    ? count
+    : progressiveState.source === activeMarkdown
+      ? Math.min(count, progressiveState.mounted)
+      : INITIAL_PROGRESSIVE_MARKDOWN_CHUNKS
+  useEffect(() => {
+    if (progressive !== true || !shouldProgressivelyMount || mountedChunks >= count) return
+    let cancelled = false
+    const frame = requestAnimationFrame(() => {
+      if (cancelled) return
+      startTransition(() => {
+        setProgressiveState((prev) => {
+          const base =
+            prev.source === activeMarkdown ? prev.mounted : INITIAL_PROGRESSIVE_MARKDOWN_CHUNKS
+          const next = nextProgressiveChunkCount(base, count)
+          return prev.source === activeMarkdown && next === prev.mounted
+            ? prev
+            : { source: activeMarkdown, mounted: next }
+        })
+      })
+    })
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(frame)
+    }
+  }, [progressive, shouldProgressivelyMount, mountedChunks, count, activeMarkdown])
   const view = useRenderedChunks(split, streaming, root, slots)
   useLastBlockMark(root, streaming)
+  const containCutoff = resolveMarkdownContainCutoff(mountedChunks, live)
+  useLayoutEffect(() => {
+    const el = root.current
+    if (!el) return
+    syncMarkdownChunkAttributes(el.children, containCutoff)
+  }, [containCutoff, mountedChunks, view])
   useEffect(() => {
     if (count > 1) saveParts(key, split)
   }, [key, split, count])
@@ -707,38 +934,57 @@ function MarkdownImpl({
     }),
     [customComponents, customRemarkPlugins, hardBreaks],
   )
+  const jsonMode = json !== null
+  const settledLimit = Math.min(settled.length, mountedChunks)
   const settledElements = useMemo(
     () =>
-      settled.map((chunk, i) =>
-        chunkElement(
-          i,
-          chunk,
-          isRendered(view, i, count, streaming),
-          references,
-          false,
-          view,
-          live,
-          options,
+      settled
+        .slice(0, settledLimit)
+        .map((chunk, i) =>
+          chunkElement(
+            i,
+            chunk,
+            isRendered(view, i, count, streaming),
+            references,
+            false,
+            view,
+            live,
+            jsonMode,
+            options,
+          ),
         ),
-      ),
-    [settled, references, view, count, streaming, live, options],
+    [settled, settledLimit, references, view, count, streaming, live, jsonMode, options],
   )
   const last = settled.length
-  const tailElement = chunkElement(
-    last,
-    tail,
-    isRendered(view, last, count, streaming),
-    references,
-    true,
-    view,
-    live,
-    options,
-  )
+  const showTail = mountedChunks > last
+  const tailElement = showTail
+    ? chunkElement(
+        last,
+        tail,
+        isRendered(view, last, count, streaming),
+        references,
+        true,
+        view,
+        live,
+        jsonMode,
+        options,
+      )
+    : null
   return (
-    <div ref={root} className={cn('markdown', !streaming && 'markdown-written', className)}>
+    <div
+      ref={root}
+      className={cn('markdown', !streaming && 'markdown-written', className)}
+      data-bare-json={jsonMode ? '' : undefined}
+    >
       <NamedMediaContext value={named}>
         <KeepInPlace root={root} view={view}>
-          {count === 1 ? [tailElement] : [...settledElements, tailElement]}
+          {count === 1
+            ? tailElement
+              ? [tailElement]
+              : []
+            : tailElement
+              ? [...settledElements, tailElement]
+              : settledElements}
         </KeepInPlace>
       </NamedMediaContext>
     </div>
@@ -780,6 +1026,7 @@ const Chunk = memo(function Chunk({
     () => renderInput(spacedImages(markdown), prefix, suffix, last),
     [markdown, prefix, suffix, last],
   )
+  const hasDisplayMath = useMemo(() => DISPLAY_MATH_RE.test(markdown), [markdown])
   const scopedPlugins = useMemo<typeof rehypePlugins>(
     () => (scope ? [[localContent, scope], ...rehypePlugins] : rehypePlugins),
     [scope],
@@ -788,10 +1035,11 @@ const Chunk = memo(function Chunk({
   const plugins = useMemo(() => pluginsFor(themes), [themes])
   return (
     <LiveContext value={live}>
-      {/* The last-block rules in globals.css name the chunks by this class. */}
+      {/* The last-block rules in globals.css name the chunks by this class and data-chunk-last. */}
       <Streamdown
         key={scope ? (last ? 'footer' : 'body') : 'plain'}
         className="markdown-chunk"
+        data-has-display-math={hasDisplayMath ? '' : undefined}
         mode="streaming"
         parseIncompleteMarkdown={live && !suffix}
         parseMarkdownIntoBlocksFn={scope ? singleBlock : parseMarkdownBlocks}

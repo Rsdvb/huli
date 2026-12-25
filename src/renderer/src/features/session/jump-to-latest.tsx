@@ -3,7 +3,7 @@ import { memo, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { StopReason, ThreadState } from '@shared/thread'
-import type { TurnPhase } from '@shared/turn-phase'
+import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import {
   MessageScrollerButton,
   useMessageScrollerScrollable,
@@ -12,10 +12,13 @@ import { useToastFloor } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { usePaneFocused } from '@renderer/features/split/pane-context'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { stopReasonText } from './entries/helpers'
 import { useDotLoops } from './dot-loops'
-import { BY_PHASE, CELLS, isDotCellStill } from './turn-dot-patterns'
+import { ThemedJump } from './themed-jump'
+import { BY_PHASE, CELLS, isDotCellStill, isRunningPhase } from './turn-dot-patterns'
+import { TurnDots } from './turn-dots'
 import { replicaTurnPhase } from './turn-phase'
 
 type Mark = 'idle' | 'running' | 'waiting' | 'ended' | 'failed'
@@ -55,6 +58,7 @@ const AFTER_END = new Set([
   'bot_delivery',
   'task_delivery',
   'plugin_denial',
+  'plugin_approval',
   'remote_delegation',
   'session_started',
   'ssh_access',
@@ -119,6 +123,7 @@ export const JumpToLatest = memo(function JumpToLatest({
   onJump?: () => void
 }) {
   const { t } = useTranslation('session')
+  const themed = useThemeComponent('thread.latest')
   const { end: below } = useMessageScrollerScrollable()
   const paneFocused = usePaneFocused()
   const buttonRef = useRef<HTMLButtonElement>(null)
@@ -128,6 +133,9 @@ export const JumpToLatest = memo(function JumpToLatest({
   )
   const ending = useThreadsStore(
     useShallow((s) => (below ? turnEnding(s.replicas[sessionId]?.state) : NO_ENDING)),
+  )
+  const preparing = useThreadsStore(
+    (s) => below && modelWaitKind(s.replicas[sessionId]?.state?.session.modelWait) === 'preparing',
   )
 
   const [wasWorking, setWasWorking] = useState(working)
@@ -144,7 +152,11 @@ export const JumpToLatest = memo(function JumpToLatest({
   else if (unseen && ending.kind) mark = ending.kind
 
   let state: string | null = null
-  if (working) state = t(`thread.phase.${phase}`, { count })
+  if (working)
+    state =
+      phase === 'waiting_model' && preparing
+        ? t('thread.modelWait.preparing')
+        : t(`thread.phase.${phase}`, { count })
   else if (mark === 'ended' && ending.stopReason)
     state = stopReasonText(ending.stopReason, ending.durationMs)
   else if (mark === 'failed') state = t('thread.jump.failed')
@@ -158,6 +170,28 @@ export const JumpToLatest = memo(function JumpToLatest({
   const cells = useRef<(SVGCircleElement | null)[]>([])
   useDotLoops(cells, hovered || focused ? null : spec, !below)
 
+  const label = state ? t('thread.jump.labelWith', { state }) : t('thread.jump.label')
+  if (themed) {
+    return (
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <ThemedJump
+              of={themed}
+              data={{ mark, label, ...(state ? { state } : {}) }}
+              dots={mark === 'running' && isRunningPhase(phase) && <TurnDots phase={phase} />}
+            />
+          }
+          ref={buttonRef}
+          onClick={onJump}
+          aria-label={label}
+        />
+        <TooltipContent>
+          {state ? t('thread.jump.tooltipWith', { state }) : t('thread.jump.label')}
+        </TooltipContent>
+      </Tooltip>
+    )
+  }
   return (
     <Tooltip>
       <TooltipTrigger
@@ -172,8 +206,8 @@ export const JumpToLatest = memo(function JumpToLatest({
             onPointerLeave={() => setHovered(false)}
             onFocus={(event) => setFocused(event.currentTarget.matches(':focus-visible'))}
             onBlur={() => setFocused(false)}
-            aria-label={state ? t('thread.jump.labelWith', { state }) : t('thread.jump.label')}
-            className="ks-jump size-[34px] rounded-full data-[direction=end]:bottom-3"
+            aria-label={label}
+            className="ks-jump size-[calc(34px*var(--ui-scale))] rounded-full data-[direction=end]:bottom-3"
           />
         }
       >

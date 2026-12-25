@@ -8,14 +8,21 @@ import {
   ArrowDown01Icon,
   AtIcon,
   Cancel01Icon,
+  ClipboardIcon,
+  Clock01Icon,
   CloudUploadIcon,
+  ComputerTerminal01Icon,
+  DashboardSpeed02Icon,
   GlobeIcon,
   InformationCircleIcon,
+  KeyboardIcon,
   LayoutLeftIcon,
   Link01Icon,
+  LinkSquare02Icon,
   Message01Icon,
   Notification01Icon,
   PlugSocketIcon,
+  PuzzleIcon,
   Search01Icon,
   Settings01Icon,
   Shield01Icon,
@@ -24,24 +31,29 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { isFolderProgram, NATIVE_PERMISSION, programName } from '@shared/plugin-native'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import {
-  resolveComputerChoices,
   shouldLandAfterPluginInstall,
+  type PluginInstallMeta,
   type PluginInstallStay,
 } from '@shared/marketplace-computers'
 import {
-  sameConsent,
+  declaredSettings,
   settingTitle,
   type InstalledKettuPlugin,
   type PluginContents,
   type PluginPlan,
+  type PluginRequiredPlan,
   type PluginSource,
 } from '@shared/plugins'
 import type { CatalogPluginRef, PluginLink } from '@shared/plugin-catalog'
+import { PLUGIN_SLOT_IDS } from '@shared/plugin-slots'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
+import { toast } from '@renderer/components/ui/toast'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
+import { slotIcon } from '@renderer/features/slots/plugin-icon'
 import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model'
 import { SetButton } from '@renderer/features/settings/controls'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
@@ -53,52 +65,48 @@ import {
   SettingsDialogHeader,
   SettingsField,
 } from '@renderer/features/settings/settings-dialog'
+import { storageBytes } from '@renderer/lib/format'
 import { errorCode, errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
-import { scopeOfHost, useHostScope, type HostScope } from '@renderer/stores/host-scope'
+import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { resolveHostLabel } from '@renderer/stores/hosts'
-import { toast } from '@renderer/components/ui/toast'
 import { setMarketplaceTab } from '@renderer/stores/view'
 import { useInstallFailures } from './computer-failures'
+import { pluginKeyOf } from './computer-things'
 import {
   applyHeldUpdate,
   declineHeldUpdate,
   discardPlan,
-  inspectPlugin,
   installPlan,
+  uninstallPlugin,
 } from './plugin-actions'
-import { pluginKeyOf } from './computer-things'
-import { usePickedComputers } from './computer-picks'
-import { SheetComputers } from './install-picker'
-import {
-  formatHostList,
-  showBatchInstallToast,
-  useComputerFacts,
-  useMarketplaceScopeInfo,
-  useMultiHostPluginStatus,
-} from './multi-host'
+import { useMarketplaceScopeInfo } from './multi-host'
+import { AllowanceGroup, AllowanceLines } from './plugin-allowances'
 import { landOnPlugin } from './plugin-landing'
 import { ConversionLines } from './plugin-conversion'
 import { MarketplacePick } from './plugin-directory'
+import { RecallWarning } from './plugin-recall'
+import { pluginReady } from './ready'
 import {
   ITEM_ICON,
+  RUNS_PROGRAMS,
   SCRIPT_ICON,
   githubShort,
+  holdsProgram,
+  holdsProgramOnly,
   isGithubAddress,
   permissionRows,
   pluginTitle,
+  scriptPermissions,
   type PermissionRow,
   type PluginItemKind,
 } from './plugin-model'
+import { programRows, type ProgramRow } from './plugin-program-rows'
 import { kettuPluginSubject } from './tile-art'
 import { ItemTile } from './tiles'
 
 /** What a caller knows of a plugin that its package does not say. */
-export interface PluginMeta {
-  /** The listing's publisher, for a plugin from the Kettu Marketplace. */
-  publisher?: string
-  official?: boolean
-}
+export type PluginMeta = PluginInstallMeta
 
 /** The install in progress that the consent card draws, and what it asks of its owner. */
 export interface PluginInstall {
@@ -106,14 +114,13 @@ export interface PluginInstall {
     source: PluginSource,
     options?: {
       scope?: HostScope
-      /** Other computers the one consent also covers; each reads the package again first. */
-      others?: readonly HostScope[]
       meta?: PluginMeta
       /** Keeps the current page open instead of opening the plugin's page after installing. */
       stay?: PluginInstallStay
       onInstalled?: (plugin: InstalledKettuPlugin) => void
       /** Huli: a plugin of the Plugins tab's directory, which the host reads as it says. */
       catalog?: CatalogPluginRef
+      onClose?: () => void
     },
   ) => Promise<boolean>
   dialogs: ReactNode
@@ -125,6 +132,7 @@ export function Line({
   title,
   note,
   risk,
+  alarming = false,
   tag,
   end,
 }: {
@@ -132,6 +140,8 @@ export function Line({
   title: ReactNode
   note?: ReactNode
   risk?: 'high' | 'caution'
+  /** Draws the sentence itself as a warning. */
+  alarming?: boolean
   tag?: ReactNode
   end?: ReactNode
 }) {
@@ -145,7 +155,11 @@ export function Line({
           <span>{title}</span>
           {tag}
         </div>
-        {note && <div className="mx-sheet-li__s">{note}</div>}
+        {note && (
+          <div className="mx-sheet-li__s" data-alarming={alarming || undefined}>
+            {note}
+          </div>
+        )}
       </div>
       {end && <span className="k-plug-line__end">{end}</span>}
     </div>
@@ -175,6 +189,15 @@ export function Group({
   )
 }
 
+const PERMISSION_ICON: Partial<Record<string, IconSvgElement>> = {
+  background: Clock01Icon,
+  'system.notify': Notification01Icon,
+  'system.open': LinkSquare02Icon,
+  'system.clipboard': ClipboardIcon,
+  'system.shortcuts': KeyboardIcon,
+  'plugins.call': PuzzleIcon,
+}
+
 /** A permission as the consent sheet lists it; caution and high risk carry inline risk labels. */
 export function PermissionLine({ row }: { row: PermissionRow }) {
   const { t } = useTranslation('marketplace')
@@ -182,15 +205,17 @@ export function PermissionLine({ row }: { row: PermissionRow }) {
   const caution = row.risk === 'caution'
   const icon = row.domain
     ? GlobeIcon
-    : row.permission.includes('session') || row.permission.includes('read')
-      ? ViewIcon
-      : high
-        ? Shield01Icon
-        : InformationCircleIcon
+    : (PERMISSION_ICON[row.permission] ??
+      (row.permission.includes('session') || row.permission.includes('read')
+        ? ViewIcon
+        : high
+          ? Shield01Icon
+          : InformationCircleIcon))
   return (
     <Line
       icon={icon}
       risk={high ? 'high' : caution ? 'caution' : undefined}
+      alarming={row.permission === RUNS_PROGRAMS}
       title={
         row.domain
           ? t('installSheet.plugin.connectDomainTitle', { domain: row.domain })
@@ -215,6 +240,27 @@ export function PermissionLine({ row }: { row: PermissionRow }) {
           : t(row.descriptionKey as 'plugin.permission.tools.description', {
               domain: row.domain ?? undefined,
             })
+      }
+    />
+  )
+}
+
+/** What is told of a plugin's own program; one built where its author could change it is marked. */
+export function ProgramLine({ row }: { row: ProgramRow }) {
+  const { t } = useTranslation('marketplace')
+  return (
+    <Line
+      icon={row.icon}
+      title={row.title}
+      note={row.note}
+      end={row.end}
+      tag={
+        row.caution && (
+          <span className="mx-risk" data-tone="warn">
+            <Icon icon={Alert02Icon} size={12} />
+            <span>{t('plugin.risk.caution')}</span>
+          </span>
+        )
       }
     />
   )
@@ -256,14 +302,15 @@ function AddsLines({ contents }: { contents: PluginContents }) {
       />,
     )
   }
-  if (contents.settings.length > 0) {
+  const settings = declaredSettings(contents)
+  if (settings.length > 0) {
     const locale = currentLocale()
     lines.push(
       <Line
         key="settings"
         icon={Settings01Icon}
         title={t('plugin.holds.settings')}
-        note={contents.settings
+        note={settings
           .slice(0, 4)
           .map((setting) => settingTitle(setting, locale))
           .join(', ')}
@@ -355,6 +402,32 @@ function AddsLines({ contents }: { contents: PluginContents }) {
       />,
     )
   }
+  for (const slot of PLUGIN_SLOT_IDS) {
+    const entries = (contents.slots ?? []).filter((entry) => entry.slot === slot)
+    if (entries.length === 0) continue
+    const locale = currentLocale()
+    const takes = [
+      ...new Set(
+        entries.flatMap(({ when = {} }) => [
+          ...(when.extensions ?? []).map((extension) => `.${extension}`),
+          ...(when.languages ?? []),
+          ...(when.hosts ?? []),
+        ]),
+      ),
+    ]
+    lines.push(
+      <Line
+        key={`slot:${slot}`}
+        icon={slotIcon(entries[0]!)}
+        title={t(`plugin.holds.slot.${slot}`, { count: entries.length })}
+        note={[
+          names(entries.map((entry) => ({ name: languageText(entry.title, locale) }))),
+          ...(takes.length > 0 ? [names(takes.map((name) => ({ name })))] : []),
+          t(`plugin.holds.slotNote.${slot}`),
+        ].join(' · ')}
+      />,
+    )
+  }
   if (contents.syncBackend) {
     const locale = currentLocale()
     const sb = contents.syncBackend
@@ -365,6 +438,19 @@ function AddsLines({ contents }: { contents: PluginContents }) {
         icon={CloudUploadIcon}
         title={t('plugin.holds.syncBackend', { title })}
         note={t('plugin.holds.syncBackendNote')}
+      />,
+    )
+  }
+  if (contents.quotaSource) {
+    const locale = currentLocale()
+    const qs = contents.quotaSource
+    const title = languageText(qs.title, locale) || qs.id
+    lines.push(
+      <Line
+        key="quotaSource"
+        icon={DashboardSpeed02Icon}
+        title={t('plugin.holds.quotaSource', { title })}
+        note={t('plugin.holds.quotaSourceNote')}
       />,
     )
   }
@@ -414,6 +500,124 @@ function ConnectsLines({ contents }: { contents: PluginContents }) {
   )
 }
 
+/** The program of its own the package brings, which no permission of the script holds back. */
+function ProgramLines({ plan }: { plan: PluginPlan }) {
+  const { t } = useTranslation('marketplace')
+  const native = plan.contents.programs
+  if (!native || !plan.program) return null
+  return (
+    <Group heading={t('plugin.program.heading')}>
+      {permissionRows([NATIVE_PERMISSION]).map((row) => (
+        <PermissionLine key={row.permission} row={row} />
+      ))}
+      {programRows(t, { ...plan.program, native, firstStart: 'both' }).map((row) => (
+        <ProgramLine key={row.key} row={row} />
+      ))}
+    </Group>
+  )
+}
+
+/** Everything a package brings: what it adds, where it connects and what its script may do. */
+function PackageLines({ plan }: { plan: PluginPlan }) {
+  const { t } = useTranslation('marketplace')
+  const { contents } = plan
+  const rows = permissionRows(scriptPermissions(contents))
+  return (
+    <>
+      <AddsLines contents={contents} />
+      {plan.skipped?.map((skill) => (
+        <p key={skill.name} className="k-plug-quiet" data-selectable="">
+          <Icon icon={Alert02Icon} size={13} />
+          {t('plugin.install.skipsSkill', { name: skill.name, from: skill.from })}
+        </p>
+      ))}
+      <AllowanceGroup allows={contents.allows} />
+      <ConnectsLines contents={contents} />
+      {contents.script && (
+        <Group heading={t('installSheet.plugin.itsScriptCan')}>
+          {rows.length > 0 ? (
+            rows.map((row) => <PermissionLine key={row.permission} row={row} />)
+          ) : (
+            <Line icon={InformationCircleIcon} title={t('plugin.script.noPermissions')} />
+          )}
+        </Group>
+      )}
+      <ProgramLines plan={plan} />
+      {contents.hooks && (
+        <p className="k-plug-quiet">
+          <Icon icon={InformationCircleIcon} size={13} />
+          {t('plugin.note.hooks')}
+        </p>
+      )}
+      {contents.warnings.length > 0 && (
+        <p className="k-plug-quiet" data-selectable="">
+          <Icon icon={InformationCircleIcon} size={13} />
+          {t('plugin.note.warnings', { list: contents.warnings.slice(0, 3).join('; ') })}
+        </p>
+      )}
+    </>
+  )
+}
+
+const NEEDED_NOTE = {
+  installed: 'plugin.needs.installed',
+  off: 'plugin.needs.off',
+  missing: 'plugin.needs.unavailable',
+  unavailable: 'plugin.needs.unavailable',
+} as const
+
+/** The plugins the package needs: those here already, then each one it installs, in full. */
+function NeededPlugins({ requires }: { requires: readonly PluginRequiredPlan[] }) {
+  const { t } = useTranslation('marketplace')
+  const locale = currentLocale()
+  const { useMarketplaceStore } = useHostScope()
+  const installed = useMarketplaceStore((s) => s.plugins)
+  const nameOf = ({ plugin, pluginId, title }: PluginRequiredPlan): string => {
+    const here = installed?.find((item) => item.id === pluginId)
+    return here ? pluginTitle(here.contents, locale) : (title ?? plugin)
+  }
+  const rest = requires.filter((needed) => needed.plan === null)
+  return (
+    <>
+      {rest.length > 0 && (
+        <Group heading={t('plugin.needs.heading')}>
+          {rest.map((needed) => (
+            <Line
+              key={needed.plugin}
+              icon={PuzzleIcon}
+              risk={needed.state === 'installed' ? undefined : 'caution'}
+              title={nameOf(needed)}
+              note={t(NEEDED_NOTE[needed.state])}
+            />
+          ))}
+        </Group>
+      )}
+      {requires.map(
+        ({ plugin, plan }) =>
+          plan && (
+            <section key={plugin} className="k-plug-needed">
+              <header className="k-plug-needed__head">
+                <ItemTile
+                  subject={kettuPluginSubject({
+                    name: plan.contents.name,
+                    icon: plan.contents.icon,
+                  })}
+                />
+                <span className="k-plug-needed__text">
+                  <b>
+                    {t('plugin.needs.alsoInstalls', { name: pluginTitle(plan.contents, locale) })}
+                  </b>
+                  <small>{[plugin, plan.contents.version].filter(Boolean).join(' · ')}</small>
+                </span>
+              </header>
+              <PackageLines plan={plan} />
+            </section>
+          ),
+      )}
+    </>
+  )
+}
+
 /** The words the card's header gives under the plugin's name. */
 function useByline(plan: PluginPlan, meta: PluginMeta, where: string | null): string {
   const { t } = useTranslation('marketplace')
@@ -423,12 +627,12 @@ function useByline(plan: PluginPlan, meta: PluginMeta, where: string | null): st
       ? (meta.publisher ?? t('community.source'))
       : source.kind === 'github'
         ? githubShort(source.url)
-        : t('plugin.install.fromFolder')
+        : t(source.zip ? 'plugin.install.fromZip' : 'plugin.install.fromFolder')
   return [
     from,
     t('kind.plugin'),
     contents.version,
-    source.kind === 'local' ? t('plugin.install.dev') : null,
+    source.kind === 'local' && !source.zip ? t('plugin.install.dev') : null,
     where,
   ]
     .filter(Boolean)
@@ -495,144 +699,113 @@ function ConsentHeader({
   )
 }
 
+/** Shows why an install failed on a card longer than its window, where that is below the fold. */
+const intoView = (box: HTMLElement | null): void => box?.scrollIntoView({ block: 'nearest' })
+
 /** The one card an install asks for: what it adds, where it connects, what its script may do. */
 export function PluginConsent({
   plan,
   meta,
-  others,
   stay,
-  retry,
   onInstalled,
+  onSettled,
+  onInFlightChange,
   onClose,
+  queued,
+  onCancelRest,
 }: {
   plan: PluginPlan
   meta: PluginMeta
-  /** Other computers the same consent covers; the card lists them to pick from. */
-  others?: readonly HostScope[]
   /** Keeps the current page open instead of opening the plugin's page after installing. */
   stay?: PluginInstallStay
-  /** Starts the install again on one computer, for a failure the card leaves behind. */
-  retry?: (scope: HostScope) => void
+  /** Where this card is in a queue of several added at once. */
+  queued?: { index: number; total: number }
+  /** Drops the cards waiting behind this one. */
+  onCancelRest?: () => void
   onInstalled?: (plugin: InstalledKettuPlugin) => void
+  /** Called once the initial inspected plan token is consumed or discarded. */
+  onSettled?: () => void
+  /** Reports whether an install request on this consent card is currently in flight. */
+  onInFlightChange?: (inFlight: boolean) => void
   onClose: () => void
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
   const { contents } = plan
   const name = pluginTitle(contents, currentLocale())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const done = useRef(false)
+  const mountedRef = useRef(true)
   const stayRef = useRef(stay)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   useEffect(() => {
     stayRef.current = stay
   }, [stay])
-  const rows = permissionRows(contents.permissions)
-  // Several computers: the card lists them, and installs on the ones picked.
-  const several = (others?.length ?? 0) > 0
-  const { isMultiHost } = useMarketplaceScopeInfo()
-  const computers = useComputerFacts()
-  const listingId = plan.source.kind === 'kettu' ? plan.source.id : null
-  const status = useMultiHostPluginStatus(listingId, several && isMultiHost)
-  const choices = resolveComputerChoices(computers, {}, new Set(status.summary.installedHostIds))
-  const { picked, toggle, pickAll, pickableCount } = usePickedComputers(
-    choices,
-    several ? [scope.hostId, ...(others ?? []).map((other) => other.hostId)] : undefined,
+  // What is downloaded once Install is clicked.
+  const downloads = [plan, ...(plan.requires ?? []).map((needed) => needed.plan)].flatMap((each) =>
+    each?.program?.bar === null && each.program.own && !isFolderProgram(each.program.own)
+      ? [each.program.own]
+      : [],
   )
-  const targets: HostScope[] = several
-    ? computers
-        .filter((computer) => picked.has(computer.id))
-        .map((computer) => scopeOfHost(computer.id))
-    : [scope]
-  const remoteHost =
-    several && targets.length > 0
-      ? formatHostList(targets.map((target) => resolveHostLabel(target.hostId)))
-      : scope.hostId !== null
-        ? resolveHostLabel(scope.hostId)
-        : null
-  const byline = useByline(plan, meta, remoteHost)
+  const targetHostLabel =
+    hasMultipleComputers || scope.hostId !== null ? resolveHostLabel(scope.hostId) : null
+  const ownByline = useByline(plan, meta, targetHostLabel)
+  const byline = queued
+    ? `${ownByline} · ${t('get.queue.position', { index: queued.index, total: queued.total })}`
+    : ownByline
+
+  const releaseInitialPlan = () => {
+    if (done.current) return
+    done.current = true
+    onSettled?.()
+    discardPlan(scope, plan.token)
+  }
 
   const close = () => {
     // A card closed without installing gives the held package back.
-    if (!done.current) discardPlan(scope, plan.token)
+    releaseInitialPlan()
     onClose()
-  }
-  // One consent for every computer picked: each reads the package again, and installs it only
-  // when it asks for exactly what was shown.
-  const installOnPicked = async () => {
-    const key = pluginKeyOf(plan.source)
-    const results = await Promise.all(
-      targets.map(async (target) => {
-        const hostName = resolveHostLabel(target.hostId)
-        try {
-          if (target.hostId === scope.hostId) {
-            await installPlan(target, plan)
-          } else {
-            const other = await inspectPlugin(target, plan.source)
-            if (other.blocked || !sameConsent(plan, other)) {
-              discardPlan(target, other.token)
-              throw new Error(other.blocked ?? t('computers.sheet.packageChanged'))
-            }
-            await installPlan(target, other)
-          }
-          useInstallFailures.getState().clear(target.hostId, key)
-          return { hostId: target.hostId, hostName, ok: true }
-        } catch (e) {
-          const reason = errorMessage(e)
-          useInstallFailures.getState().record({
-            hostId: target.hostId,
-            key,
-            kind: 'plugins',
-            name,
-            meta: '',
-            reason,
-            at: Date.now(),
-            retry: () => retry?.(target),
-          })
-          return { hostId: target.hostId, hostName, ok: false, error: reason }
-        }
-      }),
-    )
-    if (!targets.some((target) => target.hostId === scope.hostId)) discardPlan(scope, plan.token)
-    if (results.every((result) => !result.ok)) {
-      setError(results.find((result) => result.error)?.error ?? '')
-      return
-    }
-    done.current = true
-    onClose()
-    showBatchInstallToast(name, results)
   }
   const install = async () => {
-    if (several && targets.length === 0) {
-      setError(t('computers.sheet.pickOne'))
-      return
-    }
     setBusy(true)
+    onInFlightChange?.(true)
     setError(null)
     try {
-      if (several && !(targets.length === 1 && targets[0]?.hostId === scope.hostId)) {
-        await installOnPicked()
-        return
-      }
       const plugin = await installPlan(scope, plan)
       done.current = true
-      const land = shouldLandAfterPluginInstall(stayRef.current)
+      onSettled?.()
+      useInstallFailures.getState().clear(scope.hostId, pluginKeyOf(plan.source))
+      // In a queue the next card follows, so the page stays where it is.
+      const land = !queued && shouldLandAfterPluginInstall(stayRef.current)
       onInstalled?.(plugin)
       onClose()
-      if (remoteHost) {
-        toast(t('multiHost.toast.pluginInstalledOn', { name, host: remoteHost }), undefined, {
-          tone: 'success',
-        })
-      } else if (!land) {
-        toast(t('plugin.toast.installed', { name }), undefined, { tone: 'success' })
-      }
+      pluginReady(
+        scope,
+        plugin,
+        land ? undefined : () => landOnPlugin(plugin, scope.hostId),
+        () => void uninstallPlugin(scope, plugin).catch(() => {}),
+      )
       if (land) landOnPlugin(plugin, scope.hostId)
     } catch (e) {
-      setError(errorMessage(e))
+      if (!mountedRef.current) {
+        releaseInitialPlan()
+      } else {
+        setError(errorMessage(e))
+      }
     } finally {
-      setBusy(false)
+      onInFlightChange?.(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
+  // Those it needs may stand below the fold, so the button says that it installs more than one.
+  const count = 1 + (plan.requires?.filter((needed) => needed.plan).length ?? 0)
   return (
     <Dialog
       protected
@@ -653,16 +826,6 @@ export function PluginConsent({
           onClose={() => !busy && close()}
         />
         <div className="mx-sheet-body">
-          {several && (
-            <SheetComputers
-              computers={computers}
-              choices={choices}
-              picked={picked}
-              pickableCount={pickableCount}
-              onToggle={toggle}
-              onPickAll={pickAll}
-            />
-          )}
           {plan.blocked && (
             <div className="mx-errbox" role="alert">
               <span className="mx-errbox__ic" aria-hidden="true">
@@ -674,38 +837,12 @@ export function PluginConsent({
               </div>
             </div>
           )}
-          <AddsLines contents={contents} />
-          {plan.skipped?.map((skill) => (
-            <p key={skill.name} className="k-plug-quiet" data-selectable="">
-              <Icon icon={Alert02Icon} size={13} />
-              {t('plugin.install.skipsSkill', { name: skill.name, from: skill.from })}
-            </p>
-          ))}
-          <ConnectsLines contents={contents} />
+          {plan.recall && <RecallWarning recall={plan.recall} />}
+          <PackageLines plan={plan} />
           {plan.conversion && <ConversionLines conversion={plan.conversion} />}
-          {contents.script && (
-            <Group heading={t('installSheet.plugin.itsScriptCan')}>
-              {rows.length > 0 ? (
-                rows.map((row) => <PermissionLine key={row.permission} row={row} />)
-              ) : (
-                <Line icon={InformationCircleIcon} title={t('plugin.script.noPermissions')} />
-              )}
-            </Group>
-          )}
-          {contents.hooks && (
-            <p className="k-plug-quiet">
-              <Icon icon={InformationCircleIcon} size={13} />
-              {t('plugin.note.hooks')}
-            </p>
-          )}
-          {contents.warnings.length > 0 && (
-            <p className="k-plug-quiet" data-selectable="">
-              <Icon icon={InformationCircleIcon} size={13} />
-              {t('plugin.note.warnings', { list: contents.warnings.slice(0, 3).join('; ') })}
-            </p>
-          )}
+          {plan.requires && <NeededPlugins requires={plan.requires} />}
           {error && (
-            <div className="mx-errbox" role="alert">
+            <div ref={intoView} className="mx-errbox" role="alert">
               <span className="mx-errbox__ic" aria-hidden="true">
                 <Icon icon={Alert02Icon} size={16} />
               </span>
@@ -718,30 +855,63 @@ export function PluginConsent({
         </div>
         <div className="mx-sheet-foot">
           <span className="mx-sheet-foot__note">
-            <Icon icon={contents.script ? Shield01Icon : InformationCircleIcon} size={14} />
+            <Icon
+              icon={contents.script || contents.programs ? Shield01Icon : InformationCircleIcon}
+              size={14}
+            />
             <span>
-              {t(
-                contents.script
-                  ? 'installSheet.plugin.runsInSandbox'
-                  : // Huli: its MCP servers' programs run once an agent uses them.
-                    contents.servers.some((server) => server.type === 'stdio')
-                    ? 'plugin.note.runsServers'
-                    : 'installSheet.plugin.noScriptRuns',
-              )}
+              {busy && downloads.length > 0
+                ? t('plugin.program.downloading', {
+                    name: new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(
+                      downloads.map(programName),
+                    ),
+                    size: storageBytes(downloads.reduce((sum, { size }) => sum + size, 0)),
+                  })
+                : count > 1 && (plan.recall || queued)
+                  ? t('plugin.needs.install', { count })
+                  : t(
+                      contents.programs || contents.permissions.includes(RUNS_PROGRAMS)
+                        ? 'installSheet.plugin.programsOutsideSandbox'
+                        : contents.script
+                          ? 'installSheet.plugin.runsInSandbox'
+                          : // Huli: its MCP servers' programs run once an agent uses them.
+                            contents.servers.some((server) => server.type === 'stdio')
+                            ? 'plugin.note.runsServers'
+                            : 'installSheet.plugin.noScriptRuns',
+                    )}
             </span>
           </span>
           <div className="mx-sheet-foot__acts">
+            {queued && onCancelRest && (
+              <SetButton
+                size="md"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  onCancelRest()
+                  close()
+                }}
+              >
+                {t('get.queue.cancelRest')}
+              </SetButton>
+            )}
             <SetButton size="md" variant="ghost" disabled={busy} onClick={close}>
-              {t('common:actions.cancel')}
+              {queued ? t('get.queue.skip') : t('common:actions.cancel')}
             </SetButton>
             <SetButton
               size="md"
-              variant="primary"
+              variant={plan.recall ? 'destructive' : 'primary'}
               loading={busy}
               disabled={plan.blocked !== null}
               onClick={() => void install()}
             >
-              {t('install.submit')}
+              {plan.recall
+                ? t('recall.installAnyway')
+                : queued
+                  ? t('get.queue.installNext')
+                  : count > 1
+                    ? t('plugin.needs.install', { count })
+                    : t('get.verb.install')}
             </SetButton>
           </div>
         </div>
@@ -771,7 +941,7 @@ export function PluginUpdateDialog({
   const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
   const held = plugin.held
-  const [busy, setBusy] = useState<'apply' | 'stay' | null>(null)
+  const [busy, setBusy] = useState<'apply' | 'skip' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [showUnchanged, setShowUnchanged] = useState(false)
   const id = useId()
@@ -784,10 +954,18 @@ export function PluginUpdateDialog({
   const unchangedRows = permissionRows(unchanged)
   const nowScript = held.script && plugin.contents.script === null
   const addedServers = held.servers ?? []
-  const addedNative = held.native === true
+  // The other form of `native` is one of Kettu's own plugins.
+  const newProgram = holdsProgram(plugin)
+  const addedNative = held.native === true && !newProgram
   const hasAddedDetails =
-    addedRows.length > 0 || nowScript || addedServers.length > 0 || addedNative
-  const run = async (which: 'apply' | 'stay') => {
+    addedRows.length > 0 ||
+    nowScript ||
+    addedServers.length > 0 ||
+    addedNative ||
+    newProgram ||
+    (held.allows ?? []).length > 0
+  const onlyProgram = holdsProgramOnly(plugin)
+  const run = async (which: 'apply' | 'skip') => {
     setBusy(which)
     setError(null)
     try {
@@ -820,8 +998,14 @@ export function PluginUpdateDialog({
           }
           line={
             current
-              ? t('plugin.update.line', { version: current })
-              : t('plugin.update.lineNoVersion')
+              ? t(onlyProgram ? 'plugin.update.lineProgram' : 'plugin.update.line', {
+                  version: current,
+                })
+              : t(
+                  onlyProgram
+                    ? 'plugin.update.lineProgramNoVersion'
+                    : 'plugin.update.lineNoVersion',
+                )
           }
         />
         <SettingsDialogBody className="k-plug-body">
@@ -872,6 +1056,16 @@ export function PluginUpdateDialog({
                 note={t('plugin.update.nativeNote')}
               />
             )}
+            {newProgram && (
+              <Line
+                icon={ComputerTerminal01Icon}
+                risk="high"
+                tag={<span className="k-plug-high">{t('plugin.risk.high')}</span>}
+                title={t('plugin.update.program')}
+                note={t('plugin.update.programNote')}
+              />
+            )}
+            <AllowanceLines allows={held.allows} added />
             {addedRows.map((row) => (
               <PermissionLine key={row.permission} row={row} />
             ))}
@@ -909,16 +1103,28 @@ export function PluginUpdateDialog({
               {error}
             </p>
           )}
+          <p className="k-plug-quiet">
+            <Icon icon={InformationCircleIcon} size={13} />
+            {next ? t('get.update.skipNote', { version: next }) : t('get.update.skipNoteNoVersion')}
+          </p>
         </SettingsDialogBody>
         <SettingsDialogFooter>
           <SetButton
             size="md"
             variant="ghost"
-            loading={busy === 'stay'}
+            loading={busy === 'skip'}
             disabled={busy !== null}
-            onClick={() => void run('stay')}
+            onClick={() => void run('skip')}
           >
-            {t('plugin.update.stay')}
+            {t('get.update.skip')}
+          </SetButton>
+          <SetButton
+            size="md"
+            variant="secondary"
+            disabled={busy !== null}
+            onClick={() => onOpenChange(false)}
+          >
+            {t('get.update.later')}
           </SetButton>
           <SetButton
             size="md"

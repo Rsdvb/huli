@@ -22,12 +22,14 @@ import {
   type PushEvent,
   type PushRefusal,
 } from '@shared/remote/push'
+import { partsWithoutReply } from '@shared/attention-parts'
 import { writeLog } from '@shared/log/process-log'
 import { logDevicePush } from '@shared/log/requests'
 import type { RelayKey } from '@shared/remote/relay'
+import { cutText } from '@shared/whole-text'
 import type { LogFn } from '../agent-host/storage'
 import { publicKeyBytes } from './devices'
-import type { PushJob } from './notifier'
+import { isReminderSubject, type PushJob } from './notifier'
 
 export interface PushRetry {
   /** The first wait after a failure, doubling up to `maxMs`. */
@@ -59,6 +61,11 @@ export function alertTtlSeconds(event: PushEvent): number {
     default:
       return IMPORTANT_ALERT_TTL_S
   }
+}
+
+/** A reminder's alert, a turn's end by kind, stays as long as a request's: it waits for the user. */
+export function alertTtl(job: Pick<PushJob, 'subject'> & { event: PushEvent }): number {
+  return isReminderSubject(job.subject) ? IMPORTANT_ALERT_TTL_S : alertTtlSeconds(job.event)
 }
 
 /** Which of a device's tokens a push went to, which Apple may say is gone. */
@@ -119,7 +126,7 @@ const activityEndKey = (type: 'activity' | 'progress', token: string): string =>
 type Failure = { retry: true; afterMs: number | null; reason: string } | { retry: false }
 
 export function clip(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+  return text.length > max ? `${cutText(text, max - 1)}…` : text
 }
 
 const REFUSALS: readonly string[] = [
@@ -478,15 +485,21 @@ export class PushSender {
       case 'alert': {
         // Answering from a notification asks to see what it answers.
         const event = details ? job.event : withoutActions(job.event)
+        // A text that is cut or left out no longer says what its Allow once would allow.
+        const unsaid = withoutAllowing(event)
         const text = details
           ? { title: clip(job.title, MAX_PUSH_TITLE), body: clip(job.body, MAX_PUSH_BODY_TEXT) }
           : {}
-        // A text too long once sealed goes without it, as with details off.
-        const sealed =
-          (await seal({ ...base, ...text, ...event })) ?? (await seal({ ...base, ...event }))
-        return sealed
-          ? { type: 'alert', sealed, collapse: tag, ttl: alertTtlSeconds(job.event) }
-          : null
+        const said = job.body.length > MAX_PUSH_BODY_TEXT ? unsaid : event
+        // The parts repeat the text, so they go first where both do not fit. A text too long once
+        // sealed goes without it, as with details off.
+        let sealed: string | null = null
+        for (const next of fewerParts(said)) {
+          sealed = await seal({ ...base, ...text, ...next })
+          if (sealed) break
+        }
+        sealed ??= await seal({ ...base, ...withoutParts(unsaid) })
+        return sealed ? { type: 'alert', sealed, collapse: tag, ttl: alertTtl(job) } : null
       }
       case 'background': {
         const sealed = await seal({ ...base, ...job.event })
@@ -563,6 +576,31 @@ export class PushSender {
       }
     }
   }
+}
+
+/** The event without the answers that allow a request, for a push that does not say all of it. */
+function withoutAllowing(event: PushEvent): PushEvent {
+  if (event.kind !== 'permission') return event
+  const kept = { ...event }
+  delete kept.actions
+  if (kept.quickOptions?.target !== 'question') delete kept.quickOptions
+  return kept
+}
+
+/** The event without what its text is made of. */
+export function withoutParts(event: PushEvent): PushEvent {
+  if (!('parts' in event)) return event
+  const kept = { ...event }
+  delete kept.parts
+  return kept
+}
+
+/** The event with all of its parts, then with fewer, then with none, for the first that fits. */
+function fewerParts(event: PushEvent): PushEvent[] {
+  const without = withoutParts(event)
+  if (!('parts' in event) || !event.parts) return [without]
+  const parts = partsWithoutReply(event.parts)
+  return parts ? [event, { ...event, parts }, without] : [event, without]
 }
 
 /** The event without details/answers that require showing content on the Lock Screen. */

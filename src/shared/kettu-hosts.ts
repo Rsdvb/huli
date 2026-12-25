@@ -6,6 +6,7 @@
 
 import { AccountNetworkError, type AccountFetch } from './account-api'
 import { LISTING_ID, VERSION } from './market-publish'
+import { marketplaceAddress } from './marketplace-links'
 
 // Huli: its own service, Huli Cloud, counts as one of these.
 const KETTU_DOMAINS = ['kettu.sh', 'kettu.page', 'huli.132-145-200-0.sslip.io']
@@ -108,9 +109,10 @@ function hasOnlyAnonymousHeaders(headers: RequestInit['headers']): boolean {
 }
 
 /**
- * Whether `url` + `init` is one of the six anonymous, public, read-only Marketplace catalog calls
- * (`directory`, `listing`, `standings`, `version`, `file`, `icon`/`preview`) with no credentials
- * and no identifying headers.
+ * Whether `url` + `init` is one of the anonymous, public, read-only Marketplace catalog calls
+ * (`directory`, `listing`, `share`, `standings`, `version`, `file`, `icon`/`preview`,
+ * `plugin-recalls`)
+ * with no credentials and no identifying headers.
  */
 export function isPublicMarketplaceRequest(
   url: string,
@@ -137,6 +139,11 @@ export function isPublicMarketplaceRequest(
     return method === 'POST'
   }
   if (!readOnly) return false
+  // The recalls of malicious plugins: one list for everyone, matched on this computer.
+  if (rest === '/plugin-recalls') return true
+
+  // The listing a shared address names.
+  if (rest.startsWith('/share/')) return marketplaceAddress(rest.slice('/share/'.length)) !== null
 
   const segments = rest.slice(1).split('/')
   if (segments[0] === 'icons') {

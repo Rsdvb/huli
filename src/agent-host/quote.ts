@@ -1,13 +1,12 @@
 // Shell quoting for commands shown to the user or typed into a terminal.
 
 import type { Platform } from '@shared/platform'
+import { literalPercents, quoteBatchArg } from './windows-batch'
 
 export type ShellKind = 'posix' | 'powershell' | 'cmd'
 
 // A leading `=` expands in zsh and `^` is a zsh glob operator, so neither is left bare.
 const POSIX_SAFE = /^[A-Za-z0-9_\-+.,/:@%][A-Za-z0-9_\-+=.,/:@%]*$/
-// cmd.exe treats these specially outside quotes; whitespace splits arguments.
-const CMD_UNSAFE = /[\s&|<>()^"%!,;=]/
 // PowerShell's argument mode: a comma makes an array, `@` splats, `#` comments, `$` expands, and
 // quotes, braces, parentheses, `;`, `&`, `|`, `<`, `>` and backticks are its syntax.
 const POWERSHELL_SAFE = /^[A-Za-z0-9_\-+./:\\=%~][A-Za-z0-9_\-+./:\\=%~@]*$/
@@ -22,10 +21,9 @@ export function quotePosix(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`
 }
 
-/** cmd.exe: double quotes, with embedded double quotes doubled. Windows paths cannot hold `"`. */
-export function quoteCmd(arg: string): string {
-  if (arg !== '' && !CMD_UNSAFE.test(arg)) return arg
-  return `"${arg.replace(/"/g, '""')}"`
+/** cmd.exe's `set`, whose quotes go around the name and the value and are no part of them. */
+function setCmd(name: string, value: string): string {
+  return `set "${literalPercents(`${name}=${value}`.replace(/"/g, '""'))}"`
 }
 
 /** PowerShell: single quotes, which expand nothing, with embedded single quotes doubled. */
@@ -52,9 +50,9 @@ export function formatCommandForShell(line: CommandLine, shell: ShellKind): stri
     return `${env.map(([name, value]) => `${name}=${quotePosix(value)}`).join(' ')} ${words}`
   }
   if (shell === 'cmd') {
-    const words = [line.command, ...line.args].map(quoteCmd).join(' ')
+    const words = [line.command, ...line.args].map(quoteBatchArg).join(' ')
     if (env.length === 0) return words
-    return `${env.map(([name, value]) => `set ${quoteCmd(`${name}=${value}`)}`).join(' && ')} && ${words}`
+    return `${env.map(([name, value]) => setCmd(name, value)).join(' && ')} && ${words}`
   }
   const program = NODE_SHIMS.has(line.command) ? `${line.command}.cmd` : line.command
   const quoted = quotePowerShell(program)

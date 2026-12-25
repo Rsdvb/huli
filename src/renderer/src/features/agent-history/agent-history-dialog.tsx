@@ -48,7 +48,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Input } from '@renderer/components/ui/input'
-import { Progress } from '@renderer/components/ui/progress'
+import { Bar } from '@renderer/components/ui/bar'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tabs, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
@@ -858,7 +858,7 @@ function AgentHistoryBody({ onClose }: { onClose: () => void }) {
                     })
                   : t('dialog.importing', { done: progress.done, total: progress.total })}
             </span>
-            <Progress value={progress.total > 0 ? (progress.done / progress.total) * 100 : 0} />
+            <Bar value={progress.total > 0 ? (progress.done / progress.total) * 100 : 0} />
           </div>
         )}
         {!running && outcome && !confirming && (

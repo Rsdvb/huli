@@ -13,9 +13,9 @@ import type { HostLink } from '@shared/remote/link'
 import { admin } from './admin'
 import type { IconName } from './ui/Icon'
 
-export type ArtifactKind = 'document' | 'slides' | 'sheet' | 'web' | 'canvas'
+export type ArtifactKind = 'document' | 'slides' | 'sheet' | 'web' | 'canvas' | 'diagram'
 
-export const KINDS: readonly ArtifactKind[] = ['document', 'slides', 'web', 'canvas']
+export const KINDS: readonly ArtifactKind[] = ['document', 'slides', 'web', 'canvas', 'diagram']
 
 export const KIND_TEXT: Record<ArtifactKind, string> = {
   document: '文档',
@@ -23,6 +23,7 @@ export const KIND_TEXT: Record<ArtifactKind, string> = {
   sheet: '表格',
   web: '页面',
   canvas: '画布',
+  diagram: '图表',
 }
 
 export const KIND_ICON: Record<ArtifactKind, IconName> = {
@@ -31,6 +32,7 @@ export const KIND_ICON: Record<ArtifactKind, IconName> = {
   sheet: 'doc',
   web: 'globe',
   canvas: 'canvas',
+  diagram: 'canvas',
 }
 
 /** Opens the artifact full screen, at its latest version or `version`. */

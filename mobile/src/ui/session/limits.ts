@@ -270,6 +270,7 @@ const REASONS: Record<LimitsReason, string> = {
   'administrator-managed': '额度由管理员管理。',
   'model-provider-managed': '额度由模型服务商管理。',
   'not-yet-supported': '暂时还读不到这个 Agent 的套餐用量。',
+  'region-unavailable': '当前地区无法读取用量。',
   'console-managed': '用 API 密钥登录，用量请到服务商的控制台查看。',
 }
 

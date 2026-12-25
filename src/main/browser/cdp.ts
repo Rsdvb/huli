@@ -149,6 +149,8 @@ export interface BrowserCdpDeps {
   controls: SurfaceControls
   /** The scale a tab's page draws at in its view, once the page has its latest size. */
   pointScale?(tabId: string): Promise<number>
+  /** Undoes the user's pinch zoom of a tab's page; null when there is nothing to wait for. */
+  unpinch?(tabId: string): Promise<void> | null
   /** Runs a screenshot of a tab's page, which the pane goes on showing as it was meanwhile. */
   steady?<T>(
     tabId: string,
@@ -1301,6 +1303,15 @@ export class BrowserCdp {
     target?: string,
   ): Promise<T> {
     await this.gate(sessionId)
+    // The debugger takes points of the visible part and the page measures its own, which a pinch
+    // sets apart. The user may take over and pinch again meanwhile.
+    for (;;) {
+      const held = this.tabOf(sessionId)
+      const pinching = held === null ? null : (this.deps.unpinch?.(held) ?? null)
+      if (!pinching) break
+      await pinching
+      await this.gate(sessionId)
+    }
     const contents = this.contentsOf(sessionId)
     const routed = this.routed(sessionId, params, target)
     params = routed.params

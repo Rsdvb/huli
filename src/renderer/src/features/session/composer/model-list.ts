@@ -1,3 +1,4 @@
+import { MAX_PINNED_MODELS } from '@shared/agent-host'
 import type { ConfigOption } from '@shared/thread'
 import { splitName } from './levels'
 
@@ -16,6 +17,25 @@ export function shownValue(choices: Choices, current: string | undefined): strin
 export function shownChoice(choices: Choices, current: string | undefined): Choice | undefined {
   const value = shownValue(choices, current)
   return choices.find((c) => c.value === value)
+}
+
+/** The name an agent's own model option shows. */
+export function nameOfModel(
+  model: { value: unknown; choices: Choices } | undefined,
+): string | null {
+  if (!model) return null
+  const value = String(model.value)
+  return shownChoice(model.choices, value)?.name ?? value
+}
+
+/** The kept values, such as favorites, as the rows that stand for them now, each once. */
+export function shownValues(choices: Choices, values: readonly string[]): string[] {
+  return [...new Set(values.map((value) => shownValue(choices, value) ?? value))]
+}
+
+/** The kept values that `row` stands for now: its own, and those of the entries shown as it. */
+export function keptAs(choices: Choices, values: readonly string[], row: string): string[] {
+  return values.filter((value) => shownValue(choices, value) === row)
 }
 
 /** One model as the menus read it: from which provider, of which family, at which version. */
@@ -39,6 +59,8 @@ export interface ModelRead {
   older: boolean
   /** The agent's Default, on a row of its own since it stands for no listed model. */
   isDefault: boolean
+  /** The names and values of the entries shown as this one, for a search to find it by. */
+  alsoKnownAs?: string
 }
 
 const isDefaultChoice = (c: Choice): boolean =>
@@ -54,6 +76,8 @@ export function splitQualifier(name: string): [main: string, qualifier: string] 
   const rest = name.slice(at.index).trim().replace(/^·\s*/, '')
   return [name.slice(0, at.index), /^\(.*\)$/.test(rest) ? rest.slice(1, -1) : rest]
 }
+// The size the host adds to the standard one of a model offered with two is no family of its own.
+const STANDARD_CONTEXT = /\s*\(200K context\)$/
 // A version, as in 5.5, V4.1 or 6; three digits at most, so a build such as 1017 is no version.
 const NUMBER = /^[vV]?(\d{1,3}(?:\.\d+)*)$/
 // A version written onto its family's word, as in Qwen3.6 or K2.
@@ -145,8 +169,11 @@ function readModel(choice: Choice, order: number): ModelRead {
   const provider = providerOf(choice)
   const isDefault = isDefaultChoice(choice)
   const base = { choice, value: choice.value, name, provider, order, isDefault, older: false }
-  const at = QUALIFIER.exec(name)
-  const [main, qualifier] = at ? [name.slice(0, at.index), name.slice(at.index).trim()] : [name, '']
+  const plain = name.replace(STANDARD_CONTEXT, '')
+  const at = QUALIFIER.exec(plain)
+  const [main, qualifier] = at
+    ? [plain.slice(0, at.index), plain.slice(at.index).trim()]
+    : [plain, '']
   // A name such as claude-opus-4-1 is an id, whose dashes join its version's numbers.
   const looksLikeId = !/\s/.test(main) && main.includes('-')
   const named = isDefault ? null : readVersion(main, looksLikeId)
@@ -241,7 +268,7 @@ export interface KeptModels {
 export interface ModelLists {
   /** Every model the agent lists, but one shown as another, in the agent's order. */
   all: ModelRead[]
-  /** The main list, at most `MAIN_MODELS`, in the order it shows them. */
+  /** The main list, in the order it shows them (at most `MAIN_MODELS` in auto mode). */
   main: ModelRead[]
   /** The chosen model's row. */
   chosen: ModelRead | null
@@ -253,15 +280,18 @@ export interface ModelLists {
   several: boolean
   /** The model the agent's Default stands for, whose row carries the Default tag. */
   defaultValue: string | null
-  /** Whether the main list comes from the user's explicit favorite models. */
+  /** Whether the main list comes from an explicit list (user favorites or agent scope). */
   hasFavorites: boolean
 }
 
 /**
  * The model menus' lists, by one rule for every agent. With favorites the agent still offers, the
- * main list is those alone, in the user's order. Without, it takes up to four: from one provider
- * its current generation (the newest of each family) or from several the agent's recently used
- * models, then the agent's current models in its order, known families largest first.
+ * main list is those alone, in the user's order. Otherwise, if the agent marks a primary scope
+ * with `featured` choices (such as Pi's `enabledModels`), those form the main list in their
+ * configured order while all remaining models stay available under More models. Without either,
+ * it takes up to four: from one provider its current generation (the newest of each family) or
+ * from several the agent's recently used models, then the agent's current models in its order,
+ * known families largest first.
  */
 export function modelLists(
   choices: Choices,
@@ -273,24 +303,25 @@ export function modelLists(
   const all = choices.filter((c) => !c.shownAs).map((c, i) => readModel(c, i))
   markOlder(all)
   const byValue = new Map(all.map((r) => [r.value, r]))
-  // A favorite or recent model kept under another of its names is the row it shows as; Default
-  // runs whichever model it stands for at the time, so it is none.
-  const rowOf = (value: string) => {
-    const choice = choices.find((c) => c.value === value)
-    if (!choice?.shownAs || isDefaultChoice(choice)) return byValue.get(value)
-    return byValue.get(choice.shownAs)
+  for (const choice of choices) {
+    const row = choice.shownAs && !isDefaultChoice(choice) ? byValue.get(choice.shownAs) : null
+    if (row) row.alsoKnownAs = `${row.alsoKnownAs ?? ''} ${choice.name} ${choice.value}`.trim()
   }
   const several = new Set(all.filter((r) => !r.isDefault).map((r) => r.provider)).size > 1
   const picked: ModelRead[] = []
   const take = (read: ModelRead | undefined) => {
     if (read && picked.length < cap && !picked.includes(read)) picked.push(read)
   }
-  const favorites = [...new Set((kept.pinned ?? []).flatMap((v) => rowOf(v) ?? []))]
-  favorites.forEach(take)
+  const favorites = shownValues(choices, kept.pinned ?? []).flatMap((v) => byValue.get(v) ?? [])
+  picked.push(...favorites.slice(0, MAX_PINNED_MODELS))
+  const featured = favorites.length === 0 ? all.filter((r) => r.choice.featured === true) : []
   const self = (read: ModelRead) => read
-  if (picked.length === 0) {
+  if (featured.length > 0) {
+    picked.push(...featured)
+  } else if (picked.length === 0) {
     const currentModels = all.filter((r) => !r.older)
-    if (several) for (const value of kept.recent ?? []) take(rowOf(value))
+    if (several)
+      for (const value of shownValues(choices, kept.recent ?? [])) take(byValue.get(value))
     else
       sortByFamily(
         currentModels.filter((r) => !r.isDefault),
@@ -300,7 +331,8 @@ export function modelLists(
     // An agent that marks every model older still gets a main list.
     if (picked.length === 0) all.forEach(take)
   }
-  const main = favorites.length > 0 ? picked : sortByFamily(picked, self)
+  const hasExplicit = favorites.length > 0 || featured.length > 0
+  const main = hasExplicit ? picked : sortByFamily(picked, self)
   const chosenValue = shownValue(choices, current)
   const chosen = all.find((r) => r.value === chosenValue) ?? null
   const shownAs = choices.find((c) => c.shownAs && isDefaultChoice(c))?.shownAs ?? null
@@ -312,7 +344,7 @@ export function modelLists(
     more: all.filter((r) => !main.includes(r)),
     several,
     defaultValue: shownAs && byValue.has(shownAs) ? shownAs : null,
-    hasFavorites: favorites.length > 0,
+    hasFavorites: hasExplicit,
   }
 }
 
@@ -386,7 +418,13 @@ export function moreInOrder(more: readonly ModelRead[]): ModelRead[] {
 /** What a search of the models looks in: the provider, the name and the id. */
 export function modelHaystack(read: ModelRead): string {
   const { choice } = read
-  return [read.provider, choice.name, choice.value, choice.modelId ?? ''].join(' ')
+  return [
+    read.provider,
+    choice.name,
+    choice.value,
+    choice.modelId ?? '',
+    read.alsoKnownAs ?? '',
+  ].join(' ')
 }
 
 /** Whether every word of `query` is in the model's provider, name or id, ignoring case. */

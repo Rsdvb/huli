@@ -5,7 +5,7 @@ import type { AgentStatus } from '@shared/agent-host'
 import { fallbackAgent, type Fallback } from '@shared/plan-quota'
 import type { OnLimit } from '@shared/routines'
 import type { AgentId } from '@shared/thread'
-import { NEAR_LIMIT_PERCENT } from './scheduler'
+import { NEAR_PERCENT as NEAR_LIMIT_PERCENT } from '@shared/plan-limits'
 
 export type LimitDecision = { kind: 'wait' } | { kind: 'switch'; to: Fallback }
 

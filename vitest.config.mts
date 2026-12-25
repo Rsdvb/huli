@@ -1,8 +1,9 @@
 import { resolve } from 'node:path'
 import type { Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
+import { iconSet } from './tools/build/icon-set.ts'
 import { pageRuntime } from './tools/build/page-runtime.ts'
-import { sandboxShim } from './tools/build/sandbox-shim.ts'
+import { pluginFrame, sandboxShim } from './tools/build/sandbox-shim.ts'
 import { HULI_TESTS, INTEGRATION_TESTS, ISOLATED_UNIT_TESTS } from './tools/testing/projects.mjs'
 
 // Replaces barrel imports from `@hugeicons/core-free-icons` (~42 MB across thousands of ESM files)
@@ -33,23 +34,33 @@ function hugeiconsStub(): Plugin {
 export default defineConfig({
   plugins: [
     hugeiconsStub(),
+    iconSet(resolve('.'), true),
     pageRuntime(resolve('src/shared/artifact-runtime/runtime.ts')),
     sandboxShim(resolve('src/renderer/src/web/sandbox-shim.ts')),
+    pluginFrame(resolve('src/renderer/src/lib/plugin-frame/runtime.ts')),
   ],
   resolve: {
     alias: [
+      // Tests read strings and switch the language without waiting for a chunk.
+      {
+        find: '@renderer/lib/locale-catalogs',
+        replacement: resolve('src/renderer/src/smoke/locale-catalogs.ts'),
+      },
       { find: '@shared', replacement: resolve('src/shared') },
       { find: '@renderer', replacement: resolve('src/renderer/src') },
     ],
   },
   test: {
     environment: 'node',
-    // Huli: a home folder of each test file's own, never the owner's.
     globalSetup: ['tools/test/homes.ts'],
-    setupFiles: ['tools/test/home.ts'],
-    // A poll waits for a connection or a file that comes later under a loaded full run; its 1 s
-    // default failed there now and then though the thing came.
-    expect: { poll: { timeout: 5_000 } },
+    // Refuses requests to other computers; every project below takes it in.
+    setupFiles: ['tools/test/home.ts', 'tools/testing/setup.mts'],
+    // A wait ends as soon as its condition holds, so a long one costs a passing test nothing and
+    // keeps a busy machine from failing it. `vi.waitFor` and `vi.waitUntil` get the same in
+    // tools/testing/setup.mts. A test and a hook have longer, so the wait is what reports.
+    expect: { poll: { timeout: 10_000 } },
+    testTimeout: 15_000,
+    hookTimeout: 15_000,
     // Cap local concurrency to half the machine's cores so full test runs stay fast without
     // exhausting memory or starving interactive apps on developer laptops.
     maxWorkers: process.env.CI ? undefined : '50%',
@@ -66,7 +77,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'unit',
-          include: ['src/**/*.test.ts'],
+          include: ['src/**/*.test.ts', 'tools/lint/eslint-plugin.test.mjs'],
           exclude: [
             '**/node_modules/**',
             '**/.git/**',
@@ -87,6 +98,24 @@ export default defineConfig({
           include: ISOLATED_UNIT_TESTS,
           pool: 'forks',
           isolate: true,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          // Mounts every page and Settings section in a simulated DOM, so a view that throws as it
+          // opens fails here. Isolated, since mounting leaves stores and the document behind.
+          name: 'render',
+          include: ['src/renderer/src/smoke/**/*.render.test.tsx'],
+          environment: 'happy-dom',
+          setupFiles: ['src/renderer/src/smoke/setup.ts'],
+          pool: 'forks',
+          isolate: true,
+          // Styles are left out, except the tokens the theme code reads as text.
+          css: { include: [/\/styles\/tokens\.css/] },
+          // A file's first mount transforms most of the renderer, which takes seconds on a runner
+          // busy with the rest of the suite.
+          testTimeout: 60_000,
         },
       },
       {

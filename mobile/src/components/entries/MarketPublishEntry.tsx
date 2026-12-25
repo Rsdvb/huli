@@ -34,9 +34,10 @@ const KIND = {
   theme: '主题',
   'avatar-pack': '头像包',
 }
-const VISIBILITY = { public: '所有人', private: '只有我', unlisted: '已下架' }
+const VISIBILITY = { public: '所有人', private: '只有我', unlisted: '已下架', link: '持有链接的人' }
 const VISIBILITY_HINT = {
   public: '列进插件市场，登录 Kite Cloud 的人都能看到。',
+  link: '不列出，拿到链接的人可以访问。',
   private: '不列出，只有登录你账号的电脑能装。',
 }
 const ADDS_GROUP: Record<string, string> = {

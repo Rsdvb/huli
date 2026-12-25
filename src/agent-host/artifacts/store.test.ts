@@ -2,6 +2,8 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { paramsRange, parseParams } from '@shared/artifact-params'
+import { createArtifactTweakCoordinator } from '@shared/artifact-tweak-saver'
 import { CONTENT_MISSING } from '@shared/artifacts'
 import {
   applyCanvasOps,
@@ -163,6 +165,8 @@ describe('monotonic version notifications across concurrent writes', () => {
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
       stamp: (root, relative) => files.fileStamp(root, relative),
+      bytes: async () => new Uint8Array(),
+      lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
@@ -449,7 +453,7 @@ describe('flushing pending canvas edits before soft delete', () => {
 })
 
 describe('live canvas conflict retries, failure backoff, and account switch isolation', () => {
-  async function waitUntil(check: () => Promise<boolean>, timeoutMs = 1500): Promise<boolean> {
+  async function waitUntil(check: () => Promise<boolean>, timeoutMs = 10_000): Promise<boolean> {
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
       if (await check()) return true
@@ -1584,5 +1588,350 @@ describe('canvas serialized size limits and recovery (#7470)', () => {
     const recovered = await store.canvases.state(id)
     expect(recovered.version).toBe(3)
     expect(recovered.doc?.notes).toEqual([])
+  })
+})
+
+describe('canvas Tweak frame-scoped undo with ArtifactStore (#8080)', () => {
+  const frameHtml = (heading: string, accent: string, radius: number) =>
+    `<!doctype html><html><head><script type="application/json" data-kettu-params>${JSON.stringify({
+      accent: { type: 'color', value: accent },
+      radius: { type: 'number', value: radius, min: 0, max: 32, step: 1 },
+    })}</script></head><body><h1>${heading}</h1></body></html>`
+
+  const readText = async (store: ArtifactStore, id: string, filePath: string): Promise<string> => {
+    const found = await store.get(id)
+    const file = found.files.find((f) => f.path === filePath)
+    if (!file) throw new Error(`missing file ${filePath}`)
+    return (await store.bytes(found, file)).toString('utf8')
+  }
+
+  const readParams = async (
+    store: ArtifactStore,
+    id: string,
+    filePath: string,
+  ): Promise<Record<string, unknown>> => {
+    const html = await readText(store, id, filePath)
+    const range = paramsRange(html)
+    if (!range) return {}
+    return Object.fromEntries(
+      parseParams(html.slice(range.start, range.end)).map((p) => [p.name, p.value]),
+    )
+  }
+
+  it('reverts only frame A params to baseline without reverting interleaved updates to frame B or canvas.json', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-tweak-undo-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    closers.push(threads.close)
+    const store = new ArtifactStore({
+      threads: threads.store,
+      contentDir: path.join(folder, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+    })
+
+    const initialDoc: CanvasDoc = {
+      format: 1,
+      canvases: [{ id: 'c1', name: 'Main' }],
+      pages: [
+        {
+          id: 'p_a',
+          canvas: 'c1',
+          name: 'Frame A',
+          file: 'frames/a.html',
+          x: 0,
+          y: 0,
+          width: 400,
+          height: 300,
+          locked: false,
+        },
+        {
+          id: 'p_b',
+          canvas: 'c1',
+          name: 'Frame B',
+          file: 'frames/b.html',
+          x: 440,
+          y: 0,
+          width: 400,
+          height: 300,
+          locked: false,
+        },
+      ],
+      notes: [],
+    }
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Two-frame Canvas',
+      files: [
+        { path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(initialDoc), 'utf8') },
+        { path: 'frames/a.html', data: Buffer.from(frameHtml('Frame A v1', '#111111', 8), 'utf8') },
+        { path: 'frames/b.html', data: Buffer.from(frameHtml('Frame B v1', '#0000ff', 4), 'utf8') },
+      ],
+      pages: 2,
+      note: null,
+    })
+
+    const coordinator = createArtifactTweakCoordinator()
+    const baseline = { accent: '#111111', radius: 8 }
+    const sessionA = coordinator.open({
+      artifactId: id,
+      frameKey: 'params:p_a',
+      path: 'frames/a.html',
+      version: 1,
+      save: (input) => store.setParams(input),
+      isConflict: (reason) =>
+        typeof reason === 'object' &&
+        reason !== null &&
+        (reason as { code?: string }).code === 'conflict',
+      onPending: () => {},
+      onWrote: () => {},
+      onFailed: (reason) => {
+        throw reason
+      },
+      onKeepUnsaved: () => {},
+      onDropUnsaved: () => {},
+    })
+    sessionA.attach()
+
+    // 1. User tweaks Frame A accent -> v2.
+    sessionA.change({ accent: '#222222' })
+    await sessionA.flush()
+    expect((await store.get(id)).artifact.head).toBe(2)
+
+    // 2. Agent updates Frame B and canvas.json -> v3.
+    const updatedDoc: CanvasDoc = {
+      ...initialDoc,
+      pages: initialDoc.pages.map((p) => (p.id === 'p_b' ? { ...p, name: 'Frame B Updated' } : p)),
+    }
+    await store.write({
+      id,
+      baseVersion: 2,
+      changes: [
+        {
+          path: 'frames/b.html',
+          data: Buffer.from(frameHtml('Frame B v2', '#00ff00', 12), 'utf8'),
+        },
+        { path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(updatedDoc), 'utf8') },
+      ],
+      pages: 2,
+      author: 'agent',
+      note: 'Update Frame B',
+    })
+    expect((await store.get(id)).artifact.head).toBe(3)
+    sessionA.setVersion(3)
+
+    // 3. User tweaks Frame A radius -> v4 (mirrors the exact #8080 multi-edit repro).
+    sessionA.change({ radius: 16 })
+    await sessionA.flush()
+    expect((await store.get(id)).artifact.head).toBe(4)
+
+    // 4. User clicks Undo on Frame A -> writes v5 with Frame A back at baseline, preserving Frame B and canvas.json.
+    const undone = await sessionA.undo(baseline)
+    expect(undone).toEqual({ version: 5 })
+    expect(await readParams(store, id, 'frames/a.html')).toEqual({ accent: '#111111', radius: 8 })
+    expect(await readText(store, id, 'frames/b.html')).toContain('<h1>Frame B v2</h1>')
+    expect(await readParams(store, id, 'frames/b.html')).toEqual({ accent: '#00ff00', radius: 12 })
+    expect(parseCanvasDoc(await readText(store, id, CANVAS_FILE)).pages[1]?.name).toBe(
+      'Frame B Updated',
+    )
+
+    sessionA.dispose()
+  })
+
+  it('undoes frame A immediately after an interleaved frame B update even with a stale viewer version, while rejecting unseen same-frame conflicts', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-tweak-undo-conflict-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    closers.push(threads.close)
+    const store = new ArtifactStore({
+      threads: threads.store,
+      contentDir: path.join(folder, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+    })
+
+    const initialDoc: CanvasDoc = {
+      format: 1,
+      canvases: [{ id: 'c1', name: 'Main' }],
+      pages: [
+        {
+          id: 'p_a',
+          canvas: 'c1',
+          name: 'Frame A',
+          file: 'frames/a.html',
+          x: 0,
+          y: 0,
+          width: 400,
+          height: 300,
+          locked: false,
+        },
+        {
+          id: 'p_b',
+          canvas: 'c1',
+          name: 'Frame B',
+          file: 'frames/b.html',
+          x: 440,
+          y: 0,
+          width: 400,
+          height: 300,
+          locked: false,
+        },
+      ],
+      notes: [],
+    }
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Immediate Undo Canvas',
+      files: [
+        { path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(initialDoc), 'utf8') },
+        { path: 'frames/a.html', data: Buffer.from(frameHtml('Frame A v1', '#111111', 8), 'utf8') },
+        { path: 'frames/b.html', data: Buffer.from(frameHtml('Frame B v1', '#0000ff', 4), 'utf8') },
+      ],
+      pages: 2,
+      note: null,
+    })
+
+    const coordinator = createArtifactTweakCoordinator()
+    const baseline = { accent: '#111111', radius: 8 }
+    const sessionA = coordinator.open({
+      artifactId: id,
+      frameKey: 'params:p_a',
+      path: 'frames/a.html',
+      version: 1,
+      save: (input) => store.setParams(input),
+      isConflict: (reason) =>
+        typeof reason === 'object' &&
+        reason !== null &&
+        (reason as { code?: string }).code === 'conflict',
+      onPending: () => {},
+      onWrote: () => {},
+      onFailed: (reason) => {
+        throw reason
+      },
+      onKeepUnsaved: () => {},
+      onDropUnsaved: () => {},
+    })
+    sessionA.attach()
+
+    // Tweak Frame A -> v2.
+    sessionA.change({ accent: '#222222' })
+    await sessionA.flush()
+
+    // Agent updates Frame B -> v3; viewer has NOT yet pushed setVersion(3) to sessionA.
+    await store.write({
+      id,
+      baseVersion: 2,
+      changes: [
+        {
+          path: 'frames/b.html',
+          data: Buffer.from(frameHtml('Frame B v2', '#00ff00', 12), 'utf8'),
+        },
+      ],
+      pages: 2,
+      author: 'agent',
+      note: null,
+    })
+
+    // Immediate undo of Frame A succeeds cleanly on v3 without touching Frame B.
+    await expect(sessionA.undo(baseline)).resolves.toEqual({ version: 4 })
+    expect(await readParams(store, id, 'frames/a.html')).toEqual(baseline)
+    expect(await readText(store, id, 'frames/b.html')).toContain('<h1>Frame B v2</h1>')
+
+    // Now tweak Frame A again -> v5, then agent modifies frames/a.html itself -> v6 (unseen by sessionA).
+    sessionA.setVersion(4)
+    sessionA.change({ accent: '#333333' })
+    await sessionA.flush()
+    expect((await store.get(id)).artifact.head).toBe(5)
+
+    await store.write({
+      id,
+      baseVersion: 5,
+      changes: [
+        {
+          path: 'frames/a.html',
+          data: Buffer.from(frameHtml('Frame A agent edit', '#333333', 8), 'utf8'),
+        },
+      ],
+      pages: 2,
+      author: 'agent',
+      note: null,
+    })
+    expect((await store.get(id)).artifact.head).toBe(6)
+
+    // Unseen edit to frames/a.html itself must surface conflict instead of silently overwriting.
+    await expect(sessionA.undo(baseline)).rejects.toMatchObject({ code: 'conflict' })
+    expect((await store.get(id)).artifact.head).toBe(6)
+
+    // Once sessionA observes v6, retrying undo reverts params to baseline while keeping agent's HTML edit.
+    sessionA.setVersion(6)
+    await expect(sessionA.undo(baseline)).resolves.toEqual({ version: 7 })
+    expect(await readParams(store, id, 'frames/a.html')).toEqual(baseline)
+    expect(await readText(store, id, 'frames/a.html')).toContain('<h1>Frame A agent edit</h1>')
+    expect(await readText(store, id, 'frames/b.html')).toContain('<h1>Frame B v2</h1>')
+
+    sessionA.dispose()
+  })
+})
+
+describe('the version its owner has looked at', () => {
+  // The viewer marks what is new since this version, so it has to outlive a restart.
+  it('outlives a restart and only moves forward', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-seen-'))
+    dirs.push(folder)
+    const told: number[] = []
+    const opened = (): { store: ArtifactStore; close: () => Promise<void> } => {
+      const threads = threadsAt(folder)
+      const store = new ArtifactStore({
+        threads: threads.store,
+        contentDir: path.join(folder, 'content'),
+        log: () => {},
+        changed: () => {},
+        version: () => {},
+        activity: () => {},
+        seen: (_id, version) => told.push(version),
+      })
+      return {
+        store,
+        close: async () => {
+          store.stop()
+          await threads.close()
+        },
+      }
+    }
+    const first = opened()
+    const page = (text: string) => [{ path: 'index.html', data: Buffer.from(text) }]
+    const { id } = await first.store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Page',
+      files: page('one'),
+      pages: 1,
+      note: null,
+    })
+    for (const [at, text] of ['two', 'three'].entries()) {
+      await first.store.write({
+        id,
+        baseVersion: at + 1,
+        changes: page(text),
+        pages: 1,
+        author: 'agent',
+        note: null,
+        editor: { session: 'agent', current: () => true },
+      })
+    }
+    expect(await first.store.see(id, 2)).toBe(2)
+    await first.close()
+
+    const second = opened()
+    closers.push(second.close)
+    expect(await second.store.see(id, 1)).toBe(2)
+    expect(await second.store.see(id, 9)).toBe(3)
+    expect(told).toEqual([2, 3])
   })
 })

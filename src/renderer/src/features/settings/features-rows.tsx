@@ -66,7 +66,7 @@ export function PromptSuggestionsLink() {
       </Pill>
       <SetButton
         variant="ghost"
-        onClick={() => openSettingsRow('general', null, 'prompt-suggestions')}
+        onClick={() => openSettingsRow('conversation', null, 'prompt-suggestions')}
       >
         {t('features.promptSuggestions.open')}
       </SetButton>

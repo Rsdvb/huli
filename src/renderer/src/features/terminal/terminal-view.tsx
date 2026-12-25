@@ -21,6 +21,8 @@ import {
   ContextMenuShortcut,
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
+import { Spinner } from '@renderer/components/ui/spinner'
+import { useHostNoticeRoom } from '@renderer/features/shell/host-notice'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { createShellResizeDeferrer, isShellResizing } from '@renderer/features/shell/shell-resize'
 import { formatShortcut, isMac } from '@renderer/lib/platform'
@@ -35,7 +37,9 @@ import {
   type TerminalState,
 } from '@renderer/stores/terminals'
 import { useViewStore } from '@renderer/stores/view'
+import { useTerminalReconnecting } from './reconnecting'
 import { terminalCopyShortcut, terminalFindShortcut, terminalPasteShortcut } from './terminal-keys'
+import { useTerminalLift } from './terminal-room'
 import { TerminalSearchBar } from './terminal-search-bar'
 import {
   askAboutSelection,
@@ -75,15 +79,20 @@ function isDraggingResizeHandle(element: Element | null): boolean {
 
 /**
  * A terminal's screen. Two show at once while the panel is split; only the focused one takes the
- * keyboard, and only when the user opened, started or picked it.
+ * keyboard, and only when the user opened, started or picked it. One for a sign-in is on its own:
+ * nothing of it goes to a session, and its command is not restarted from here.
  */
 export function TerminalView({
   terminal,
   focused = true,
+  strip = false,
 }: {
   terminal: TerminalState
   focused?: boolean
+  /** Whether the password strip lies over its foot. */
+  strip?: boolean
 }) {
+  const signIn = terminal.signIn === true
   const { t } = useTranslation(['terminal', 'common'])
   const screenRef = useRef<HTMLDivElement>(null)
   const container = useRef<HTMLDivElement>(null)
@@ -95,7 +104,10 @@ export function TerminalView({
   const selectionRef = useRef<{ x: number; y: number } | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchInit, setSearchInit] = useState({ query: '', seq: 0 })
+  const noticeRoom = useHostNoticeRoom()
   const stopped = terminal.stale
+  const reconnecting =
+    useTerminalReconnecting(terminal.id) && !stopped && terminal.exitCode === null
   const terminalSessionId = terminal.sessionId ?? terminal.owner?.sessionId ?? null
   const readOnly = useSessionBotWorkReadOnly(terminalSessionId)
   const ask = useAsk()
@@ -213,6 +225,8 @@ export function TerminalView({
     }
   }, [instance])
 
+  useTerminalLift(instance, container, strip)
+
   // Hide the mouse pointer while typing inside the terminal and reveal it once moved.
   useEffect(() => {
     const screen = screenRef.current
@@ -323,14 +337,14 @@ export function TerminalView({
       onAppEvent((event) => {
         if (!instance) return
         if (event.kind === 'ask-selection') {
-          if (focused && !readOnly) askAboutSelection(instance)
+          if (focused && !readOnly && !signIn) askAboutSelection(instance)
         } else if (event.kind === 'find-in-terminal') {
           if (event.terminalId ? event.terminalId === terminal.id : focused) {
             openSearch(instance)
           }
         }
       }),
-    [instance, focused, readOnly, openSearch, terminal.id],
+    [instance, focused, readOnly, signIn, openSearch, terminal.id],
   )
 
   const exited = terminal.exitCode !== null
@@ -339,9 +353,28 @@ export function TerminalView({
     <>
       <ContextMenu>
         <ContextMenuTrigger
-          render={<div ref={screenRef} className="kp-tscreen" data-terminal={terminal.id} />}
+          render={
+            <div
+              ref={screenRef}
+              className="kp-tscreen"
+              data-terminal={terminal.id}
+              data-notice={noticeRoom > 0 || undefined}
+            />
+          }
         >
           <div ref={container} className="kp-tscreen__xterm" />
+          {/* Over the screen, so the terminal keeps its size. */}
+          {reconnecting && (
+            <div
+              role="status"
+              className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center"
+            >
+              <span className="flex items-center gap-1.5 rounded-2xl bg-popover px-3 py-1 text-xs text-secondary shadow-menu">
+                <Spinner className="size-3" />
+                {t('view.reconnecting')}
+              </span>
+            </div>
+          )}
           {searchOpen && instance && (
             <TerminalSearchBar
               instance={instance}
@@ -350,7 +383,7 @@ export function TerminalView({
               onClose={() => setSearchOpen(false)}
             />
           )}
-          {!readOnly && selection && instance && (
+          {!readOnly && !signIn && selection && instance && (
             <button
               type="button"
               className="kp-ask"
@@ -397,17 +430,21 @@ export function TerminalView({
                 <PaneIcon icon={Eraser01Icon} size={16} />
                 {t('view.clear')}
               </ContextMenuItem>
-              <ContextMenuSeparator />
-              <ContextMenuItem
-                disabled={!instance?.term.hasSelection()}
-                onClick={() => instance && askAboutSelection(instance)}
-              >
-                <PaneIcon icon={BubbleChatIcon} size={16} />
-                {ask.label}
-                <ContextMenuShortcut>
-                  {formatShortcut(shortcutKeysOf('focusComposer'))}
-                </ContextMenuShortcut>
-              </ContextMenuItem>
+              {!signIn && (
+                <>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem
+                    disabled={!instance?.term.hasSelection()}
+                    onClick={() => instance && askAboutSelection(instance)}
+                  >
+                    <PaneIcon icon={BubbleChatIcon} size={16} />
+                    {ask.label}
+                    <ContextMenuShortcut>
+                      {formatShortcut(shortcutKeysOf('focusComposer'))}
+                    </ContextMenuShortcut>
+                  </ContextMenuItem>
+                </>
+              )}
             </>
           )}
         </ContextMenuContent>
@@ -417,7 +454,7 @@ export function TerminalView({
           <span className="min-w-0 flex-1 truncate">
             {stopped ? t('view.stopped') : t('view.exited', { code: terminal.exitCode })}
           </span>
-          {!readOnly && (
+          {!readOnly && !signIn && (
             <button
               type="button"
               className="kp-btn kp-btn--sm"

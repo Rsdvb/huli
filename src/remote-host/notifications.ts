@@ -3,10 +3,13 @@
 // senders between them, the push gateway's for APNs and Web Push's for browsers. Only a host with
 // its Ed25519 key has them, since every push is signed.
 
+import { attentionBackgroundTasks } from '@shared/attention'
+import { parseAttentionParts } from '@shared/attention-parts'
 import type { SessionProgress } from '@shared/host-control'
 import { t } from '@shared/hosts-text'
 import { addLogSecret } from '@shared/log/process-log'
 import { isLanGuest, type PairedDevice } from '@shared/remote/device'
+import type { HostAttention } from '@shared/remote/host-admin'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import {
   DEFAULT_CHOICES,
@@ -129,6 +132,8 @@ export function parseAttention(value: unknown): Attention | null {
     request,
     front,
     soundScenario,
+    reminder,
+    parts,
   } = value as Record<string, unknown>
   if (typeof kind !== 'string' || !KINDS.includes(kind)) return null
   if (typeof title !== 'string' || typeof body !== 'string') return null
@@ -158,6 +163,9 @@ export function parseAttention(value: unknown): Attention | null {
   } else {
     if (!isId(sessionId)) return null
     attention.sessionId = sessionId
+    if (kind === 'turn-ended' && typeof reminder === 'object' && reminder !== null) {
+      attention.reminder = true
+    }
     if (isId(agentId)) attention.agentId = agentId
     if (
       typeof changedFiles === 'number' &&
@@ -166,6 +174,12 @@ export function parseAttention(value: unknown): Attention | null {
       changedFiles <= 10_000
     ) {
       attention.changedFiles = changedFiles
+    }
+    const background = attentionBackgroundTasks(value as HostAttention)
+    if (background > 0) attention.body = t('push.stillRunning', { count: background, body })
+    const made = parseAttentionParts(parts)
+    if (made && (made.kind === 'turn-ended' ? kind === 'turn-ended' : kind === 'permission')) {
+      attention.parts = made
     }
   }
   if (kind === 'permission' && typeof request === 'object' && request !== null) {

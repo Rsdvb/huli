@@ -79,6 +79,7 @@ export const STUCK_TEXT: Record<StuckReason, (step: string) => string> = {
   picks_refused: () => '连续三次选人都不成立。',
   session_gone: () => '它的会话被删除了。',
   start_failed: () => '它的会话启动失败。',
+  paths_outside: () => '部分路径超出了任务允许的范围。',
   merge_failed: () => '汇合时合并分支失败。',
 }
 

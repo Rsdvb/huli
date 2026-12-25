@@ -39,7 +39,7 @@ export const TakeoverEntry = memo(function TakeoverEntry({ sessionId, entryId }:
   const [open, setOpen] = useState(false)
   if (!entry) return null
   // Huli: a rewind's new session of the same agent says so, rather than that it took over.
-  const text = entry.rewound
+  const took = entry.rewound
     ? entry.turns > 0
       ? t('takeover.rewoundCarried', { agent: name, count: entry.turns })
       : t('takeover.rewound', { agent: name })
@@ -58,6 +58,10 @@ export const TakeoverEntry = memo(function TakeoverEntry({ sessionId, entryId }:
         : entry.turns > 0
           ? t('takeover.carried', { agent: name, count: entry.turns })
           : t('takeover.title', { agent: name })
+  const text =
+    entry.provider === undefined
+      ? took
+      : `${took} \u00b7 ${entry.provider ?? t('takeover.ownSignIn')}`
   const icon = (
     <HugeiconsIcon
       icon={entry.rewound ? ArrowTurnBackwardIcon : ArrowDataTransferHorizontalIcon}

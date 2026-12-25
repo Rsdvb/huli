@@ -17,7 +17,10 @@ import {
   type SyncOptionalDomains,
 } from '@shared/config-sync'
 import {
+  isPortableAgent,
   normalizeLocalCustomSkillId,
+  withLocalAgentIds,
+  withLocalAgents,
   type HostConfigSyncBridge,
   type HostSyncApplyRequest,
   type HostSyncBotPersonaItem,
@@ -32,6 +35,7 @@ import {
 } from '@shared/config-sync-bridge'
 import type { HostRelayRoute } from '@shared/remote/hosts'
 import { isRelayRoutingMode } from '@shared/remote/relay'
+import { encodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
 import { normalizeMemoryProvidersConfig } from '@shared/plugin-memory'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { OwnRelayConfig, SettingsPatch } from '@shared/settings'
@@ -39,6 +43,7 @@ import { THEME_ID } from '@shared/themes'
 import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import { writeFileAtomic } from '../json-file'
+import { unreadFiles } from '../unread-files'
 import type { MarketKeys } from '../market-keys'
 import type { SettingsStore } from '../settings'
 import type { SshSecretsStore } from '../ssh-secrets'
@@ -56,6 +61,7 @@ import { computeSyncChecksum } from './merge'
 import {
   applyPortableSettings,
   exportPortableWorkspace,
+  isAddedAgentEnv,
   PORTABLE_SETTINGS_KEYS,
   THEME_TWEAK_SYNC_PREFIX,
   type ExportedSyncItems,
@@ -84,6 +90,8 @@ import {
   type PortableThemeItem,
   type PortableWorkflowItem,
 } from './provider'
+import { splitSetting } from './split-settings'
+import { withoutLocalChoices } from './local-agents'
 
 const FILE_MODE = 0o600
 const SAFE_NAME_RE = /^[a-zA-Z0-9._-]+$/
@@ -283,8 +291,21 @@ function mergeSyncedRelayOrder(
   return merged
 }
 
+/**
+ * The name to show that a kept skill has on this device. It is not synced, since a version that
+ * does not know it would send the skill back without it.
+ */
+function localDisplayName(
+  list: readonly MarketSkill[],
+  id: string,
+  name: string,
+): Pick<MarketSkill, 'displayName'> {
+  const displayName = list.find((skill) => skill.id === id && skill.name === name)?.displayName
+  return displayName === undefined ? {} : { displayName }
+}
+
 /** 按稳定 id 更新或新增市场条目，并在出现不同 id 的同名冲突时跳过告警以防整批设置校验失败。 */
-function upsertMarketEntryById<T extends { id: string; name: string }>(
+function upsertMarketEntryById<T extends Pick<MarketServer, 'id' | 'name' | 'agents'>>(
   list: T[],
   entry: T,
   kind: 'mcp' | 'skill',
@@ -298,8 +319,12 @@ function upsertMarketEntryById<T extends { id: string; name: string }>(
     )
     return
   }
-  if (existingIdx >= 0) list[existingIdx] = entry
-  else list.push(entry)
+  const existing = list[existingIdx]
+  if (existing) {
+    list[existingIdx] = { ...entry, agents: withLocalAgents(entry.agents, existing.agents) }
+  } else {
+    list.push(entry)
+  }
 }
 
 /** 读取指定目录下的纯文本 Markdown 文件作为命令或角色条目。 */
@@ -426,13 +451,14 @@ function buildPortableSettingsPatch(
   for (const key of Object.keys(portable)) {
     if (!PORTABLE_SETTINGS_KEY_SET.has(key) || key === 'memory.providers') continue
     if (portable[key] === undefined) continue
-    const dot = key.indexOf('.')
+    const path = splitSetting(key)?.parent ?? key
+    const dot = path.indexOf('.')
     if (dot < 0) {
-      patch[key] = next[key]
+      patch[path] = next[path]
       continue
     }
-    const section = key.slice(0, dot)
-    const field = key.slice(dot + 1)
+    const section = path.slice(0, dot)
+    const field = path.slice(dot + 1)
     const nextSection = next[section]
     if (!isRecord(nextSection) || !Object.hasOwn(nextSection, field)) continue
     const bucket = isRecord(patch[section]) ? (patch[section] as Record<string, unknown>) : {}
@@ -552,12 +578,21 @@ function isSyncItemScopeUnavailable(
   return false
 }
 
+/** The files whose contents sync takes from the stores that hold them, which cannot tell. */
+const SYNCED_FILES = new Set([
+  'settings.json',
+  'ssh-servers.json',
+  'published-artifacts.json',
+  'theme-sources.json',
+])
+
 export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
   private readonly commandsDir: string
   private readonly rolesDir: string
   private readonly workflowsDir: string
   private readonly workflowsStateFile: string
   private botSyncContext: DesktopBotSyncContext | null = null
+  private loggedFailedThemes = ''
 
   constructor(private readonly deps: DesktopLocalSyncAdapterDeps) {
     this.commandsDir = join(deps.userDataPath, USER_COMMANDS_DIR)
@@ -586,16 +621,76 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     return this.botSyncContext?.isBackupOnly() ?? false
   }
 
+  async moveModelProvider(fromId: string, toId: string): Promise<void> {
+    // With the key store unreadable, the key would stay behind for whichever provider comes next.
+    if (!this.deps.marketKeys || this.deps.marketKeys.isReadOnly()) {
+      throw new Error('market_keys_unavailable')
+    }
+    const result = await this.deps.agentHost?.applyChanges({ providerMoves: [{ fromId, toId }] })
+    const outcome = result?.outcomes?.providerMoves?.[0]
+    if (outcome?.status !== 'applied') {
+      throw new Error(outcome?.reason ?? 'agent_host_unavailable')
+    }
+    this.moveSettingsProvider(fromId, toId)
+    if (await this.moveWorkflowsProvider(fromId, toId)) {
+      await this.deps.agentHost?.applyChanges({ refreshWorkflows: true })
+    }
+  }
+
+  private moveSettingsProvider(fromId: string, toId: string): void {
+    for (const [section, value] of Object.entries(this.deps.settings.get())) {
+      if (!isRecord(value)) continue
+      for (const [key, before] of Object.entries(value)) {
+        const after = moveProviderRefs(before, fromId, toId)
+        if (after === before) continue
+        try {
+          this.deps.settings.update({ [section]: { [key]: after } })
+        } catch (error) {
+          this.deps.log?.warn(
+            `Could not point ${section}.${key} at the moved provider: ${errorMessage(error)}`,
+          )
+        }
+      }
+    }
+  }
+
+  private async moveWorkflowsProvider(fromId: string, toId: string): Promise<boolean> {
+    const from = encodeProviderModelChoice(fromId, '')
+    let moved = false
+    for (const name of await readdir(this.workflowsDir).catch((): string[] => [])) {
+      if (!/\.(?:ya?ml|md)$/.test(name) || !SAFE_NAME_RE.test(name)) continue
+      const file = join(this.workflowsDir, name)
+      try {
+        const content = await readFile(file, 'utf8')
+        if (!content.includes(from)) continue
+        const next = content.replaceAll(from, encodeProviderModelChoice(toId, ''))
+        await writeFileAtomic(file, next, FILE_MODE)
+        moved = true
+      } catch (error) {
+        this.deps.log?.warn(
+          `Could not point workflow "${name}" at the moved provider: ${errorMessage(error)}`,
+        )
+      }
+    }
+    return moved
+  }
+
   async readLocalInput(): Promise<LocalSyncInput> {
+    // What stands in for a file that could not be read would go to the other computers as changes.
+    const unread = unreadFiles().filter((name) => SYNCED_FILES.has(name))
+    if (unread.length > 0) throw new Error(`Could not read ${unread.join(', ')}`)
     const file = this.deps.settings.get()
     const themes: LocalThemeInput[] = this.deps.themes ? await this.deps.themes.syncInputs() : []
     const themeTweaks: LocalThemeTweakInput[] = this.deps.themes
       ? await this.deps.themes.syncTweakInputs()
       : []
     const failedThemeIds = this.deps.themes?.failedThemeIds?.() ?? []
-    if (failedThemeIds.length > 0) {
+    const failedThemes = failedThemeIds.join(', ')
+    const loggedBefore = failedThemes === this.loggedFailedThemes
+    this.loggedFailedThemes = failedThemes
+    if (failedThemeIds.length > 0 && !loggedBefore) {
       this.deps.log?.warn(
-        `Skipping deletion check for ${failedThemeIds.length} theme(s) that failed to load: ${failedThemeIds.join(', ')}`,
+        `Skipping deletion check for ${failedThemeIds.length} theme(s) that failed to load: ${failedThemes}`,
       )
     }
 
@@ -654,6 +749,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         } else {
           const push = this.deps.marketKeys.contentsForHost()
           if (push.providerKeys) vault.providerKeys = push.providerKeys
+          if (push.providerKeyAddresses) vault.providerKeyAddresses = push.providerKeyAddresses
           vault.mcpValues = push.values
           vault.mcpOauth = push.oauth
           vault.agentEnv = push.agentEnv
@@ -765,6 +861,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           : {}),
       },
       ...(hostSnapshot?.memories ? { memories: hostSnapshot.memories } : {}),
+      ...(hostSnapshot?.deletedMemories ? { deletedMemories: hostSnapshot.deletedMemories } : {}),
+      ...(hostSnapshot?.memoryProjects ? { memoryProjects: hostSnapshot.memoryProjects } : {}),
       ...(hostSnapshot?.memoryProviders ? { memoryProviders: hostSnapshot.memoryProviders } : {}),
       ...(secretsVault ? { secretsVault } : {}),
       hostsNetwork,
@@ -773,13 +871,35 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
   }
 
-  async applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult> {
+  async listFileIds(domain: 'commands-roles' | 'workflows'): Promise<string[]> {
+    const stems = async (dir: string, extension: RegExp): Promise<string[]> => {
+      const names = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return []
+        throw error
+      })
+      return names.filter((name) => extension.test(name)).map((name) => name.replace(extension, ''))
+    }
+    if (domain === 'commands-roles') {
+      const commands = await stems(this.commandsDir, /\.md$/i)
+      const roles = await stems(this.rolesDir, /\.md$/i)
+      return [...commands.map((id) => `command:${id}`), ...roles.map((id) => `role:${id}`)]
+    }
+    const host = await this.deps.agentHost?.readSnapshot().catch(() => null)
+    return [
+      ...(await stems(this.workflowsDir, /\.(?:ya?ml|md)$/i)),
+      ...(await readPluginWorkflowIdsFromState(this.workflowsStateFile, host?.pluginWorkflowIds)),
+    ]
+  }
+
+  async applyRemoteChanges(batch: SyncApplyBatch, restoring = false): Promise<SyncApplyResult> {
     const upsertOutcomes: SyncApplyItemOutcome[] = []
     const deleteOutcomes: SyncApplyItemOutcome[] = []
     const current = this.deps.settings.get()
-    const settingsPatch: Record<string, unknown> = buildPortableSettingsPatch(
-      current as unknown as Record<string, unknown>,
-      batch.settings,
+    const local = current as unknown as Record<string, unknown>
+    // A snapshot the user restores also takes the place of an account chosen here.
+    const settingsPatch = buildPortableSettingsPatch(
+      local,
+      restoring ? batch.settings : withoutLocalChoices(local, batch.settings),
     ) as Record<string, unknown>
 
     let nextMcpServers: MarketServer[] | null = null
@@ -869,6 +989,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       domain: 'optional' | 'hosts-network'
       itemId: string
       item: PortableSshBookmarkItem
+      replaces?: boolean
     }> = []
     const sshCredentialDeletes: Array<{
       domain: 'optional' | 'hosts-network'
@@ -882,6 +1003,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }> = []
     const marketSecretsPatch: {
       providerKeys: Record<string, string | null>
+      providerKeyAddresses: Record<string, string[]>
       mcpValues: Record<string, Record<string, string> | null>
       mcpOauth: Record<string, string | null>
       agentEnv: Record<string, Record<string, string> | null>
@@ -890,6 +1012,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       botChannelSecrets: Record<string, Record<string, string> | null>
     } = {
       providerKeys: {},
+      providerKeyAddresses: {},
       mcpValues: {},
       mcpOauth: {},
       agentEnv: {},
@@ -996,7 +1119,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         if (mcpItem.kind === 'kettu_builtin') {
           nextKettuMcp = {
             kettu: {
-              off: [...mcpItem.off],
+              off: withLocalAgentIds(mcpItem.off, current.mcp.kettu.off),
               disabledGroups: [...mcpItem.disabledGroups],
               disabledTools: [...mcpItem.disabledTools],
             },
@@ -1040,6 +1163,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           const nextEntry: MarketSkill = {
             id: skillItem.id,
             name: skillItem.name,
+            ...localDisplayName(list, skillItem.id, skillItem.name),
             description: skillItem.description,
             source: skillItem.source,
             origin: skillItem.origin,
@@ -1087,7 +1211,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         if (opt.kind === 'ssh_credential') {
           sshCredentialUpserts.push({ domain: 'optional', itemId: upsert.itemId, item: opt })
         } else if (opt.kind === 'ssh_bookmark') {
-          sshBookmarkUpserts.push({ domain: 'optional', itemId: upsert.itemId, item: opt })
+          sshBookmarkUpserts.push({ ...upsert, domain: 'optional', item: opt })
         } else if (opt.kind === 'bot_persona') {
           const item = structuredClone(opt) as HostSyncBotPersonaItem
           const localMatch = localBotMap?.get(item.id)
@@ -1150,7 +1274,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           routineUpserts.push({ ...structuredClone(opt), enabled: false })
           routineUpsertIds.push(upsert.itemId)
         } else if (opt.kind === 'model_provider') {
-          modelProviderUpserts.push(structuredClone(opt))
+          modelProviderUpserts.push({ ...structuredClone(opt), replaces: upsert.replaces === true })
           modelProviderUpsertIds.push(upsert.itemId)
         }
         continue
@@ -1185,6 +1309,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         }
         if (sec.kind === 'provider_key') {
           marketSecretsPatch.providerKeys[sec.providerId] = sec.apiKey
+          if (Array.isArray(sec.addresses)) {
+            marketSecretsPatch.providerKeyAddresses[sec.providerId] = sec.addresses
+          }
           marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
         } else if (sec.kind === 'mcp_values') {
@@ -1196,6 +1323,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
         } else if (sec.kind === 'agent_env') {
+          if (!isPortableAgent(sec.agentId)) continue
           marketSecretsPatch.agentEnv[sec.agentId] = { ...sec.env }
           marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
@@ -1262,7 +1390,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         if (item.kind === 'ssh_credential') {
           sshCredentialUpserts.push({ domain: 'hosts-network', itemId: upsert.itemId, item })
         } else if (item.kind === 'ssh_bookmark') {
-          sshBookmarkUpserts.push({ domain: 'hosts-network', itemId: upsert.itemId, item })
+          sshBookmarkUpserts.push({ ...upsert, domain: 'hosts-network', item })
         } else if (item.kind === 'own_relay') {
           ownRelayUpserts.push({ itemId: upsert.itemId, item })
         } else if (item.kind === 'relay_prefs') {
@@ -1355,8 +1483,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         const prefs = upsert.value as PortableClientPrefsItem
         if (prefs && prefs.kind === 'client_prefs' && isRecord(prefs.fields)) {
           const merged = buildPortableSettingsPatch(
-            current as unknown as Record<string, unknown>,
-            prefs.fields,
+            local,
+            restoring ? prefs.fields : withoutLocalChoices(local, prefs.fields),
           ) as Record<string, unknown>
           mergeMissingSettingsPatch(settingsPatch, merged)
         }
@@ -1526,6 +1654,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsDeleteIds.push(del.itemId)
           hasMarketSecretsChange = true
         } else if (itemId.startsWith('agent-env:')) {
+          if (isAddedAgentEnv(itemId)) continue
           marketSecretsPatch.agentEnv[itemId.slice('agent-env:'.length)] = null
           marketSecretsDeleteIds.push(del.itemId)
           hasMarketSecretsChange = true
@@ -1644,6 +1773,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
               const entry: MarketSkill = {
                 id: applied.id,
                 name: applied.name,
+                ...localDisplayName(list, applied.id, applied.name),
                 description: applied.description,
                 source: 'local',
                 origin: applied.managedDir,
@@ -1679,7 +1809,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         deleteOutcomes.push({ domain: 'hosts-network', itemId, status: 'applied' })
       } catch (error: unknown) {
         const reason = errorMessage(error)
-        this.deps.log?.warn(`Failed to remove synced own relay "${relayId}": ${reason}`)
+        this.deps.log?.warn(`Failed to remove a synced own relay: ${reason}`)
         deleteOutcomes.push({
           domain: 'hosts-network',
           itemId,
@@ -2175,7 +2305,16 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           }
         }
         const deletedCredIds = new Set(sshCredentialDeletes.map((entry) => entry.id))
-        for (const { domain, itemId, item } of orderedBookmarks) {
+        const applied = new Map<string, { checksum: string; outcome: SyncApplyItemOutcome }>()
+        for (const { domain, itemId, item, replaces } of orderedBookmarks) {
+          // A bookmark is synced in two domains. Written again, the change of its address would be
+          // past, and a host key that came along with it would be taken.
+          const checksum = computeSyncChecksum(item)
+          const same = applied.get(itemId)
+          if (same?.checksum === checksum) {
+            upsertOutcomes.push({ ...same.outcome, domain })
+            continue
+          }
           try {
             const snap = this.deps.sshVault.snapshot()
             const existingServer = snap.servers.find((s) => s.id === item.id)
@@ -2223,13 +2362,16 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
                   : {}),
                 jumpServerId: item.jumpServerId ?? null,
               },
-              { preserveId: true, ...(item.hostKey ? { hostKey: item.hostKey } : {}) },
+              {
+                preserveId: true,
+                ...(item.hostKey ? { hostKey: item.hostKey, replaceHostKey: replaces } : {}),
+              },
             )
-            upsertOutcomes.push(
-              missingCredential
-                ? { domain, itemId, status: 'deferred', reason: 'missing_ssh_credential' }
-                : { domain, itemId, status: 'applied' },
-            )
+            const outcome: SyncApplyItemOutcome = missingCredential
+              ? { domain, itemId, status: 'deferred', reason: 'missing_ssh_credential' }
+              : { domain, itemId, status: 'applied' }
+            applied.set(itemId, { checksum, outcome })
+            upsertOutcomes.push(outcome)
           } catch (error: unknown) {
             this.deps.log?.warn(
               `Failed to apply synced SSH bookmark "${item.id}": ${errorMessage(error)}`,
@@ -2345,7 +2487,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           await this.deps.ownRelayKeys.set(relayId, entry.key)
         } catch (error: unknown) {
           const reason = errorMessage(error)
-          this.deps.log?.warn(`Failed to apply synced own-relay key "${relayId}": ${reason}`)
+          this.deps.log?.warn(`Failed to apply a synced own-relay key: ${reason}`)
           for (const itemId of entry.itemIds) {
             upsertOutcomes.push({
               domain: 'secrets',
@@ -2364,7 +2506,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           }
         } catch (error: unknown) {
           const reason = errorMessage(error)
-          this.deps.log?.warn(`Failed to delete synced own-relay key "${relayId}": ${reason}`)
+          this.deps.log?.warn(`Failed to delete a synced own-relay key: ${reason}`)
           for (const itemId of itemIds) {
             deleteOutcomes.push({
               domain: 'secrets',
@@ -2886,7 +3028,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         ) {
           continue
         }
-        batch.upserts.push({ domain, itemId, value })
+        batch.upserts.push({ domain, itemId, value, replaces: true })
       }
     }
 
@@ -2894,7 +3036,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       return
     }
 
-    const applyResult = await this.applyRemoteChanges(batch)
+    const applyResult = await this.applyRemoteChanges(batch, true)
     assertSyncRollbackSucceeded(applyResult, { batch })
   }
 }
