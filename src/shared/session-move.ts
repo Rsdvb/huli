@@ -325,3 +325,10 @@ export function repoName(url: string): string | null {
   const name = last.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '')
   return name === '' ? null : name.slice(0, 64)
 }
+
+/** Desktop file exchange. The file path stays in main's native dialog. */
+export type ChatFileResult =
+  | { kind: 'saved'; omitted: number }
+  | { kind: 'imported'; sessionId: string; projectPath: string }
+  | { kind: 'error'; message: string }
+  | null

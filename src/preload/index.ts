@@ -831,6 +831,7 @@ const api: KettuApi = {
     start: (source, sessionId, target, project) =>
       invoke('sessions:move-start', source, sessionId, target, project),
     list: () => invoke('sessions:moves'),
+    chatFile: (operation, value) => invoke('sessions:chat-file', operation, value),
     onProgress: subscribe('sessions:move-progress'),
   },
   remoteDesktop: {

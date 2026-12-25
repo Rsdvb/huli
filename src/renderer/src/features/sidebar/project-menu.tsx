@@ -65,6 +65,7 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { changeProjectFolder } from '@renderer/stores/project-folder'
+import { runChatFile } from '@renderer/features/session/export/chat-file'
 import { openSessionImportDialog } from '@renderer/stores/session-import'
 import { openIssues, openRoutine, openSettings } from '@renderer/stores/view'
 import { ProjectApprovalsMenu } from './project-approvals'
@@ -132,7 +133,7 @@ export function ProjectMenuItems({
   /** Huli: how its sessions go, after the pin (group-order-menu.tsx). */
   orderItems?: ReactNode
 }) {
-  const { t } = useTranslation('sidebar')
+  const { t } = useTranslation(['sidebar', 'session'])
   const hostId = hostOfPath(project.path)
   const local = hostId === null
   const wslDistro = useLocalWslDistroForHost(hostId)
@@ -310,10 +311,21 @@ export function ProjectMenuItems({
         )
       case 'importSessions':
         return (
-          <DropdownMenuItem key={item} disabled={disabled} onClick={onImport}>
-            <MenuGlyph icon={InboxDownloadIcon} />
-            {t('project.importSessions')}
-          </DropdownMenuItem>
+          <Fragment key={item}>
+            <DropdownMenuItem disabled={disabled} onClick={onImport}>
+              <MenuGlyph icon={InboxDownloadIcon} />
+              {t('project.importSessions')}
+            </DropdownMenuItem>
+            {local && window.kettu.moves?.chatFile && (
+              <DropdownMenuItem
+                disabled={disabled}
+                onClick={() => void runChatFile('open', hostPath(project.path))}
+              >
+                <MenuGlyph icon={InboxDownloadIcon} />
+                {t('session:chatFile.open')}
+              </DropdownMenuItem>
+            )}
+          </Fragment>
         )
       case 'archiveFinished':
         return (

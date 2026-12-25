@@ -1,4 +1,23 @@
 {
+  "chatFile": {
+    "filter": "Kite chat package (text and pictures)",
+    "save": "Export an unencrypted chat package",
+    "open": "Import a chat package",
+    "busy": "Another chat package is in progress. Try again shortly.",
+    "noAgent": "Enable an agent and sign in on this computer first.",
+    "untitled": "Untitled chat",
+    "question": "Import “{{title}}” as a new session?",
+    "detail": "Continue {{total}} messages with {{agent}}.\nProject folder: {{project}}\n\nOnly import chats you trust. Your first message will send context from this history to the agent. Existing sessions and project files will stay in place.",
+    "confirm": "Import and open",
+    "cancel": "Cancel",
+    "invalid": "Choose a .kitechat package exported by Kite. Web pages, Markdown and ordinary ZIP files are for reading.",
+    "version": "Update Kite to read this package version.",
+    "large": "A chat package can contain up to 96 MB, 50,000 messages and 2,000 pictures.",
+    "empty": "There are no chat messages to import.",
+    "damaged": "The chat package is incomplete or damaged. Copy or export it again.",
+    "saveError": "Could not export the chat. Check the folder and available space.",
+    "openError": "Could not import the chat. Check the file, project folder and agent availability."
+  },
   "menu": {
     "about": "About {{name}}",
     "checkForUpdates": "Check for Updates…",

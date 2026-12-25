@@ -101,9 +101,10 @@ import {
   evaluateSessionsForComposer,
   findFrontComposer,
 } from '@renderer/features/session/composer/composer-targets'
-import { exportedConversation } from '@renderer/features/session/export-conversation'
+import { SessionExportMenu } from '@renderer/features/session/export/menu'
+import { runChatFile } from '@renderer/features/session/export/chat-file'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
-import { ExportFormats, MenuSlot } from '@renderer/features/slots/menu-slot'
+import { MenuSlot } from '@renderer/features/slots/menu-slot'
 import { ProjectScriptsMenu } from '@renderer/features/session/project-scripts-menu'
 import type { SessionWorkspaceModel } from '@renderer/features/session/session-header-hooks'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -209,7 +210,7 @@ import { copyResumeCommand, resumeInTerminal } from '@renderer/features/agents/a
 import { MoveToFolderMenu } from '@renderer/features/session-folders/move-menu'
 import { RowOrderItems } from './group-order-menu'
 import { BoardStatusMenu } from '@renderer/features/task-board/status'
-import { askExport, canExport, exportAs } from '@renderer/features/session/export/export'
+import { canExport } from '@renderer/features/session/export/export'
 import { askMove, canMove } from '@renderer/features/session/move/move'
 import { askMcpPanel } from '@renderer/features/session/mcp/mcp-panel'
 import {
@@ -803,39 +804,49 @@ export function SessionMenuItems({
         return <ReminderMenu key={name} summary={summary} />
       case 'copyMenu':
         return (
-          <DropdownMenuSub key={name}>
-            <DropdownMenuSubTrigger>
-              <MenuGlyph icon={Copy01Icon} />
-              {t('rowMenu.copy')}
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}>
-              {copyItems.map((copyItem) =>
-                copyItem === 'copyResume' ? (
-                  resume && (
+          <Fragment key={name}>
+            {hostId === null && window.kettu.moves?.chatFile && (
+              <DropdownMenuItem onClick={() => void runChatFile('save', summary.id)}>
+                <MenuGlyph icon={FileExportIcon} />
+                {t('session:chatFile.save')}
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <MenuGlyph icon={Copy01Icon} />
+                {t('rowMenu.copy')}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent
+                onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
+              >
+                {copyItems.map((copyItem) =>
+                  copyItem === 'copyResume' ? (
+                    resume && (
+                      <DropdownMenuItem
+                        key={copyItem}
+                        onClick={() => void copyResumeCommand(summary, t('row.copiedResume'))}
+                      >
+                        <MenuGlyph icon={ComputerTerminal01Icon} />
+                        {t('rowMenu.copyResume')}
+                      </DropdownMenuItem>
+                    )
+                  ) : copyItem === 'copySessionId' ? (
                     <DropdownMenuItem
                       key={copyItem}
-                      onClick={() => void copyResumeCommand(summary, t('row.copiedResume'))}
+                      onClick={() =>
+                        copyWithToast(summary.acpSessionId ?? summary.id, t('row.copiedSessionId'))
+                      }
                     >
-                      <MenuGlyph icon={ComputerTerminal01Icon} />
-                      {t('rowMenu.copyResume')}
+                      <MenuGlyph icon={Copy01Icon} />
+                      {t('rowMenu.copySessionId')}
                     </DropdownMenuItem>
-                  )
-                ) : copyItem === 'copySessionId' ? (
-                  <DropdownMenuItem
-                    key={copyItem}
-                    onClick={() =>
-                      copyWithToast(summary.acpSessionId ?? summary.id, t('row.copiedSessionId'))
-                    }
-                  >
-                    <MenuGlyph icon={Copy01Icon} />
-                    {t('rowMenu.copySessionId')}
-                  </DropdownMenuItem>
-                ) : (
-                  item(copyItem)
-                ),
-              )}
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
+                  ) : (
+                    item(copyItem)
+                  ),
+                )}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          </Fragment>
         )
       case 'subagents':
         return (
@@ -1013,29 +1024,8 @@ export function SessionMenuItems({
             {t('row.mini')}
           </DropdownMenuItem>
         )
-      // Huli: Export › Web page… and Markdown… at once, and the dialog for the rest.
       case 'export':
-        return (
-          <DropdownMenuSub key={name}>
-            <DropdownMenuSubTrigger>
-              <MenuGlyph icon={FileExportIcon} />
-              {t('session:export.menu')}
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent>
-              <DropdownMenuItem onClick={() => exportAs(summary, 'html')}>
-                {t('session:export.asHtml')}
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => exportAs(summary, 'md')}>
-                {t('session:export.asMarkdown')}
-              </DropdownMenuItem>
-              <ExportFormats hostId={hostId} exported={() => exportedConversation(summary)} />
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => askExport(summary)}>
-                {t('session:export.more')}
-              </DropdownMenuItem>
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-        )
+        return <SessionExportMenu key={name} summary={summary} />
       case 'mcp':
         return (
           <DropdownMenuItem key={name} {...props} onClick={() => askMcpPanel(summary)}>

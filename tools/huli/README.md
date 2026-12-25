@@ -775,6 +775,26 @@ and is not part of it.
   Tests: `src/main/backup/backup.test.ts`,
   `src/main/settings.test.ts`, `src/agent-host/migration-watch.test.ts`.
 
+### Portable chats (.kitechat)
+
+On the desktop, choose 导出会话包… on a local session and copy the file to another computer.
+Open the destination project in Kite, choose 导入会话包… on that project, check the agent and
+confirm. This creates a separate session with that computer's defaults. It takes no pairing,
+Git operation or project transfer. It never marks the source as moved. Each import makes a new
+copy. The first message you send carries the earlier conversation as for a takeover, within the
+agent's context budget. No message goes out on import.
+
+The file includes text and available pictures in the main conversation. Account settings,
+approvals, tool calls, sub-sessions and project files stay behind. Export masks recognized
+secrets in text. The file is unencrypted and pictures may contain private information.
+Use a trusted transfer channel and only import files you trust.
+
+Main owns both file dialogs. `src/main/session-package/` reads all pages, validates the
+version and checksum in a worker, rebuilds only passive messages and stages the thread under
+the registered project using the existing conversation-only move protocol. The checksum
+detects a damaged file. It cannot establish who sent it. The package and staged thread each
+have a 96 MiB limit, with at most 50,000 messages and 2,000 pictures per package.
+
 ### Session export
 
 导出 in a session's menus (the row's and the top bar's More) is a submenu: 网页… and Markdown…

@@ -186,6 +186,7 @@ import { listenChoices } from '../remote-host/addresses'
 import type { RemoteOffers } from './remote-offer'
 import { isRendererUrl, rendererPage } from './renderer'
 import { MoveFailed, type SessionMover } from './session-move'
+import { chatArg, moveSessionArg, moveProjectArg } from './session-package/args'
 import type { TrayHostAgentsFeed } from './tray-host-agents'
 import { limitKeys } from './tray-limit-reads'
 import type { TrayPanel } from './tray-panel'
@@ -2991,31 +2992,6 @@ function moveHostArg(value: unknown): string | null {
   return value === null ? null : hostIdArg(value)
 }
 
-/** Huli: a session's id as a host names it. */
-function moveSessionArg(value: unknown): string {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(value)) {
-    throw new Error('Not a session id')
-  }
-  return value
-}
-
-/**
- * Huli: a project to move a session into within its own computer, as its host writes it, or none;
- * the host checks it is one of its projects.
- */
-function moveProjectArg(value: unknown): string | null {
-  if (value === null) return null
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value.length > 4096 ||
-    value.includes(' ')
-  ) {
-    throw new Error('Not a project folder')
-  }
-  return value
-}
-
 /** Huli: moving a session to another computer, which main runs between the hosts. */
 export function registerSessionMoveIpc(mover: SessionMover): void {
   handle('sessions:move-preview', 4, async (_, source, session, target, project) => {
@@ -3045,6 +3021,9 @@ export function registerSessionMoveIpc(mover: SessionMover): void {
     )
   })
   handle('sessions:moves', 0, () => mover.list())
+  handle('sessions:chat-file', 2, ({ window }, operation, value) =>
+    mover.chatFile(window, ...chatArg(operation, value)),
+  )
 }
 
 /** Huli: Export… in a session's menu; the request is checked before the save dialog. */

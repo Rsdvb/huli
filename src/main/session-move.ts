@@ -196,6 +196,15 @@ export class SessionMover {
     return moveId
   }
 
+  async chatFile(
+    window: import('electron').BrowserWindow | null,
+    operation: 'save' | 'open',
+    value: string,
+  ) {
+    const { chatFile } = await import('./session-package')
+    return chatFile(window, operation, value, this.deps)
+  }
+
   list(): MoveProgress[] {
     return [...this.moves.values()].map((move) => structuredClone(move))
   }

@@ -1,4 +1,14 @@
 {
+  "chatFile": {
+    "save": "Export chat package…",
+    "open": "Import chat package…",
+    "preparing": "Preparing chat package…",
+    "reading": "Opening chat package…",
+    "saved": "Saved an unencrypted chat package",
+    "next": "Copy the .kitechat file to another computer and choose Import chat package on the target project.",
+    "omitted": "{{total}} attachments omitted. Packages contain chat text and available pictures only.",
+    "imported": "Imported as a new session. You can keep chatting."
+  },
   "clamp": {
     "more": "Show more",
     "less": "Show less"

@@ -95,7 +95,7 @@ import type { DirectAddress } from './remote/protocol'
 import type { RemoteStatus } from './remote/status'
 import type { UploadRoute } from './remote/upload-progress'
 import type { SessionExportRequest } from './session-export'
-import type { MovePreviewResult, MoveProgress } from './session-move'
+import type { ChatFileResult, MovePreviewResult, MoveProgress } from './session-move'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from './remote/user-forwards'
 import type { HostInboxStatus, InboxAsk } from './remote/inbox'
 import type {
@@ -1236,6 +1236,10 @@ export interface IpcInvokeContract
     result: string
   }
   'sessions:moves': { args: []; result: MoveProgress[] }
+  'sessions:chat-file': {
+    args: [operation: 'save' | 'open', value: string]
+    result: ChatFileResult
+  }
   /** Probes installed desktop browsers and Chrome 144+ DevToolsActivePort readiness. */
   'browser:external-status': { args: []; result: ExternalBrowserStatus }
   /** Actively tests connecting to Chrome 144+ DevToolsActivePort (may prompt Chrome Allow). */
@@ -2563,18 +2567,9 @@ export interface KettuApi extends screens.ScreenWindowsPart, unread.UnreadFilesP
   capture?: { onShot(listener: (shot: CaptureShot) => void): () => void }
   /** Huli: moving a session to another computer, which main runs; absent in the web client. */
   moves?: {
-    preview(
-      source: string | null,
-      sessionId: string,
-      target: string | null,
-      project: string | null,
-    ): Promise<MovePreviewResult>
-    start(
-      source: string | null,
-      sessionId: string,
-      target: string | null,
-      project: string | null,
-    ): Promise<string>
+    preview(...args: IpcInvokeContract['sessions:move-preview']['args']): Promise<MovePreviewResult>
+    start(...args: IpcInvokeContract['sessions:move-start']['args']): Promise<string>
+    chatFile(operation: 'save' | 'open', value: string): Promise<ChatFileResult>
     list(): Promise<MoveProgress[]>
     onProgress(listener: (progress: MoveProgress) => void): () => void
   }
