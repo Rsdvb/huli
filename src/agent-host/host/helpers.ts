@@ -126,3 +126,11 @@ export function sharedWith(
   const to = shared.get(id)
   return to !== undefined && (to === null || to === sessionId)
 }
+
+/**
+ * Whose ids a request's `clientId` is among: a device's own across its connections, which change
+ * port as it reconnects; a window's, its port's.
+ */
+export function clientScope(method: string, portId: string, device: PortDevice | null): string {
+  return `${method}:${device ? `device:${device.id}` : `port:${portId}`}`
+}

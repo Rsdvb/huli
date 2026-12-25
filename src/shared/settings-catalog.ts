@@ -30,6 +30,7 @@ import { BETA_CHANNEL } from './updates'
 import { takesProfiles } from './provider-profiles'
 import type { PluginSetting } from './plugin-settings'
 import { pluginSettingEntries } from './settings-catalog-plugins'
+import { agentNetworkEntries } from './settings-catalog-network'
 import { remoteDesktopEntries } from './settings-catalog-remote-desktop'
 import {
   hasCredentials,
@@ -4754,6 +4755,7 @@ const ENTRIES = {
   },
   'isolation.spaces': {
     section: 'isolation',
+    systems: ['win32'],
     row: 'spaces',
     group: 'isolation.group',
     name: 'isolation.group',
@@ -4762,74 +4764,7 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'info',
   },
-  'agent-network.enabled': {
-    section: 'agent-network',
-    row: 'enabled',
-    group: 'network.groups.main',
-    name: 'network.enabled.name',
-    description: 'network.enabled.description',
-    keywords: 'network.enabled.keywords',
-    part: 'host',
-    kind: 'info',
-  },
-  'agent-network.status': {
-    section: 'agent-network',
-    row: 'status',
-    group: 'network.groups.main',
-    name: 'network.status.name',
-    part: 'host',
-    kind: 'info',
-  },
-  'agent-network.interface': {
-    section: 'agent-network',
-    row: 'interface',
-    group: 'network.groups.main',
-    name: 'network.interface.name',
-    description: 'network.interface.description',
-    keywords: 'network.interface.keywords',
-    part: 'host',
-    kind: 'info',
-  },
-  'agent-network.subscriptions': {
-    section: 'agent-network',
-    row: 'subscriptions',
-    group: 'network.groups.subscriptions',
-    name: 'network.groups.subscriptions',
-    description: 'network.subscriptions.emptyHint',
-    keywords: 'network.subscriptions.keywords',
-    part: 'host',
-    kind: 'list',
-  },
-  'agent-network.default-node': {
-    section: 'agent-network',
-    row: 'default-node',
-    group: 'network.groups.default',
-    name: 'network.default.name',
-    description: 'network.default.description',
-    keywords: 'network.default.keywords',
-    part: 'host',
-    kind: 'info',
-  },
-  'agent-network.interfaces': {
-    section: 'agent-network',
-    row: 'interfaces',
-    group: 'network.groups.interfaces',
-    name: 'network.groups.interfaces',
-    description: 'network.interfaces.description',
-    keywords: 'network.interfaces.keywords',
-    part: 'host',
-    kind: 'list',
-  },
-  'agent-network.agents': {
-    section: 'agent-network',
-    row: 'agents',
-    group: 'network.groups.agents',
-    name: 'network.choice.name',
-    description: 'network.choice.description',
-    keywords: 'network.choice.keywords',
-    part: 'host',
-    kind: 'list',
-  },
+  ...agentNetworkEntries,
   'backup.enabled': {
     section: 'backup',
     row: 'enabled',

@@ -94,6 +94,7 @@ import type { ListenChoice } from './remote/listen'
 import type { DirectAddress } from './remote/protocol'
 import type { RemoteStatus } from './remote/status'
 import type { UploadRoute } from './remote/upload-progress'
+import type { IsolationRequest, IsolationResult } from './isolation'
 import type { SessionExportRequest } from './session-export'
 import type { ChatFileResult, MovePreviewResult, MoveProgress } from './session-move'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from './remote/user-forwards'
@@ -486,10 +487,7 @@ export type AppIconBundleStatus =
 export interface IpcInvokeContract
   extends screens.ScreenWindowInvokes, unread.UnreadFilesInvokes, SharingPageInvokes, CrashInvokes {
   'app:get-info': { args: []; result: AppInfo }
-  'app:isolation': {
-    args: [import('./isolation').IsolationRequest]
-    result: import('./isolation').IsolationResult
-  }
+  'app:isolation': { args: [IsolationRequest]; result: IsolationResult }
   'app:user-at-window': { args: []; result: boolean }
   'caret:usual-blink': { args: []; result: number | null }
   'app:default-browser': { args: []; result: DefaultBrowser }
@@ -1581,10 +1579,8 @@ export interface KettuApi extends screens.ScreenWindowsPart, unread.UnreadFilesP
   systemLocale: Locale
   app: {
     getInfo(): Promise<AppInfo>
+    isolation?(request: IsolationRequest): Promise<IsolationResult>
     /** Whether the user is at the computer and this window is the one they look at. */
-    isolation?(
-      request: import('./isolation').IsolationRequest,
-    ): Promise<import('./isolation').IsolationResult>
     userAtWindow(): Promise<boolean>
     /** The browser links open in outside Kettu, read once per run. */
     defaultBrowser(): Promise<DefaultBrowser>

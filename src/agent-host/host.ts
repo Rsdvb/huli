@@ -158,7 +158,7 @@ import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
 import type { MemoryProvidersConfig } from '@shared/plugin-memory'
 import { DEFAULT_AGENT_NETWORK } from '@shared/agent-network'
-import { ISOLATION_AGENT_ID, ISOLATION_OWNER } from '@shared/isolation'
+import { setIsolationRuntime } from './host/isolation'
 import { featureOfMethod, featureOn, type FeatureId } from '@shared/features'
 import { DEFAULT_SETTINGS, piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import {
@@ -735,6 +735,7 @@ import {
   FOLDER_HELD_HARNESSES,
   QUESTION_HARNESSES,
   fromDevice,
+  clientScope,
   imagesFor,
   digestsFor,
   memoryCall,
@@ -764,14 +765,6 @@ function featureOff(id: FeatureId): HostError {
     'unavailable',
     t('featureOff', { name: tSettings(`features.items.${id}.name`) }),
   )
-}
-
-/**
- * Whose ids a request's `clientId` is among: a device's own across its connections, which change
- * port as it reconnects; a window's, its port's.
- */
-function clientScope(method: string, portId: string, device: PortDevice | null): string {
-  return `${method}:${device ? `device:${device.id}` : `port:${portId}`}`
 }
 
 function requireLoginId(params: object): string {
@@ -3546,7 +3539,7 @@ export class AgentHost {
     // A local ACP slot, owned by the desktop binary. Remote hosts have no runtime.
     // Reuse the restricted program environment and tree cleanup of added agents.
     if (options.isolationRuntime && platform === 'win32')
-      void this.setIsolationRuntime(options.isolationRuntime)
+      void setIsolationRuntime(this.agents, options.isolationRuntime)
     const routineHooks: RoutineSessionHooksRef = { current: null }
     const taskHooks: TaskSessionHooksRef = { current: null }
     this.worktrees = new WorktreeManager({
@@ -6455,26 +6448,6 @@ export class AgentHost {
   /** Effective display name of this computer: custom `remote.name` when set, else OS hostname. */
   private localHostName(): string {
     return this.settings.hostName?.trim() || os.hostname()
-  }
-
-  // The runtime is supplied through the main process channel only. No renderer
-  // request gets to choose the executable or its environment.
-  async setIsolationRuntime(runtime: import('@shared/isolation').IsolationRuntime | null) {
-    if (!runtime) return this.agents.removePluginAgent(ISOLATION_AGENT_ID)
-    const { adapter, bundle, root, engineDigest } = runtime
-    await this.agents.addPluginAgent(ISOLATION_AGENT_ID, {
-      id: 'plugin',
-      name: 'Claude · 纸鸢隔离',
-      registryId: '',
-      plugin: { id: ISOLATION_OWNER, name: 'Kite', icon: null },
-      launch: { kind: 'node-script', script: adapter },
-      launchEnv: {
-        KITE_ISOLATION_ENGINE: path.join(bundle, 'cage.exe'),
-        KITE_ISOLATION_PIN: engineDigest ?? '',
-        KITE_ISOLATION_ROOT: root,
-      },
-      install: { hint: 'detect.hint.pluginAgent', url: '' },
-    })
   }
 
   /** `host:settings`: binary overrides, the proxy and background fetch, applied live. */

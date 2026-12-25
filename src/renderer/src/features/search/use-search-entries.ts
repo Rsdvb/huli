@@ -1081,7 +1081,11 @@ function useSectionEntries(): SearchEntry[] {
   const hasEnglish = useHasEnglish()
   return useMemo(() => {
     const english = i18n.getFixedT('en', ['settings', 'usage'])
-    const shown = SETTINGS_SECTIONS.filter((id) => !(isWeb && DESKTOP_SECTIONS.includes(id)))
+    const shown = SETTINGS_SECTIONS.filter(
+      (id) =>
+        !(isWeb && DESKTOP_SECTIONS.includes(id)) &&
+        (id !== 'isolation' || Boolean(window.kettu.app.isolation)),
+    )
     return shown.map((id): SearchEntry => {
       const title = t(`settings:sections.${id}`)
       const inEnglish = hasEnglish ? english(`settings:sections.${id}`) : null

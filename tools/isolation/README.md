@@ -29,7 +29,7 @@ Both builds use the regular Kite application id, Huli desktop profile and
 update channel. Use the normal rebrand step in a clean build directory.
 
 Use `pnpm exec vitest run src/main/isolation src/main/ipc.test.ts src/agent-host/settings/tools.test.ts` for the desktop
-and `node --test tools/isolation/adapter.test.mjs` for ACP. After building, the
+and ACP account selection. After building, the
 off-screen check `node tools/isolation/smoke.mjs` uses fresh temporary profiles,
 the local fake agent, and no sign-ins. Include `src/main/browser/remote.test.ts`
 when testing a change to browser routing. On Windows with WHPX,

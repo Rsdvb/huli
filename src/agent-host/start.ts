@@ -18,6 +18,7 @@ import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
 import type { HostSettings } from '@shared/settings'
 import { parseClosedTerminals } from '@shared/terminal-idle'
+import { setIsolationRuntime } from './host/isolation'
 import { recordedSecretStore } from './agent-reset/secrets'
 import { configureAgyWorker } from './acp/agy-worker-client'
 import type { ProtocolBridgeAnswer } from './bridge'
@@ -190,7 +191,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         init(message)
         break
       case 'host:isolation':
-        withHost((h) => h.setIsolationRuntime(message.runtime))
+        withHost((h) => setIsolationRuntime(h.agents, message.runtime))
         break
       case 'host:settings':
         if (host) applyPriority(message.settings)

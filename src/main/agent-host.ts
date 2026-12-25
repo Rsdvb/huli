@@ -45,7 +45,6 @@ import type {
   ArtifactBrief,
   ArtifactContentResult,
   ArtifactExportResult,
-  BackgroundWork,
   BusyCounts,
   BusySession,
   ComputerControlAction,
@@ -94,6 +93,7 @@ import agentHostPath from '../agent-host/entry?modulePath'
 // The host's own bundle is built without electron-vite's worker plugin, so main builds this one.
 import clineHostPath from '../agent-host/cline/cline-host?modulePath'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
+import { isBusySession } from './busy-session'
 import { activeRuntime } from './isolation/runtime'
 import sessionRouterPath from '../agent-host/session-router/router?modulePath'
 import agyWorkerPath from '../agent-host/acp/agy-worker?modulePath'
@@ -513,32 +513,6 @@ function isMediaGrant(value: unknown): value is MediaGrantRecord {
   )
 }
 
-function isBusySession(value: unknown): value is BusySession {
-  if (typeof value !== 'object' || value === null) return false
-  const { sessionId, agentId, title, turnStartedAt, background } = value as Record<string, unknown>
-  return (
-    typeof sessionId === 'string' &&
-    typeof agentId === 'string' &&
-    (title === null || typeof title === 'string') &&
-    (turnStartedAt === null || Number.isFinite(turnStartedAt)) &&
-    (background === null || isBackgroundWork(background))
-  )
-}
-
-function isBackgroundWork(value: unknown): value is BackgroundWork {
-  if (typeof value !== 'object' || value === null) return false
-  const { commands, tasks, subagents, scheduled, unnamed } = value as Record<string, unknown>
-  const names = (list: unknown) =>
-    Array.isArray(list) && list.every((name) => typeof name === 'string')
-  return (
-    names(commands) &&
-    names(tasks) &&
-    names(subagents) &&
-    Number.isInteger(scheduled) &&
-    typeof unnamed === 'boolean'
-  )
-}
-
 /** Tells what this process stores by a project's folder that projects got another one. */
 export function followProjectMoves(
   settings: Pick<SettingsStore, 'followMoves'>,
@@ -660,8 +634,8 @@ export class AgentHost {
         threadWorkerPath,
         usageWorkerPath,
         agyWorkerPath,
-        // The router runs on the user's Node.js, which cannot read inside app.asar.
         ...(process.platform === 'win32' ? { isolationRuntime: activeRuntime() } : {}),
+        // The router runs on the user's Node.js, which cannot read inside app.asar.
         sessionRouterPath: unpackedPath(sessionRouterPath),
         clineHostPath,
         mcpBridgePath: app.isPackaged

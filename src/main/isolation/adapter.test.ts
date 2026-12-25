@@ -1,19 +1,20 @@
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, lstatSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { choices, selectAccount, validateStatus } from './adapter.mjs'
+import { choices, selectAccount, validateStatus } from '../../../tools/isolation/adapter.mjs'
 
 test('no fallback to the old main profile, unbound spaces, or a replacement account', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'kite-adapter-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  t.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
   const config = join(root, 'config.json')
   const id = 'd86acf3dc6'
   const dir = join(root, 'clones', id)
-  const save = (d, f, x) => writeFileSync(join(d, f + '.json'), JSON.stringify(x))
-  const roster = (n) => ({ accounts: [{ id: n.repeat(24), number: 1, status: 'ready' }] })
+  const save = (d: string, f: string, x: unknown) =>
+    writeFileSync(join(d, f + '.json'), JSON.stringify(x))
+  const roster = (n: string) => ({ accounts: [{ id: n.repeat(24), number: 1, status: 'ready' }] })
   mkdirSync(dir, { recursive: true })
   save(root, 'claude-accounts', roster('a'))
   save(dir, 'claude-accounts', roster('b'))
@@ -61,12 +62,12 @@ test('paused, unverifiable or expired guest networks fail closed', () => {
 
 test('shared chat requires a current opt-in for each identity and never reassigns an old session', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'kite-shared-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  t.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
   const profile = join(root, 'config.json'),
     id = 'd86acf3dc6',
     dir = join(root, 'clones', id)
   mkdirSync(dir, { recursive: true })
-  const save = (n, v) => writeFileSync(join(dir, n + '.json'), JSON.stringify(v))
+  const save = (n: string, v: unknown) => writeFileSync(join(dir, n + '.json'), JSON.stringify(v))
   save('clone', { name: 'WorkA', id })
   save('config', {})
   const rows = [1, 2, 3].map((number) => ({
@@ -77,7 +78,7 @@ test('shared chat requires a current opt-in for each identity and never reassign
   save('claude-accounts', { accounts: rows })
   assert.deepEqual(choices(profile), [])
   const info = lstatSync(dir, { bigint: true })
-  const grant = (account) => {
+  const grant = (account: (typeof rows)[number]) => {
     const token = createHash('sha256')
       .update(
         [id, String(info.dev), String(info.ino), account.id, String(account.number)].join(':'),

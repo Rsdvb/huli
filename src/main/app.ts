@@ -19,7 +19,6 @@ import {
   shell,
   systemPreferences,
   webContents,
-  type MessagePortMain,
 } from 'electron'
 import { ATTENTION_SETTING } from '@shared/attention'
 import { electronApp } from '@electron-toolkit/utils'
@@ -164,7 +163,7 @@ import {
   PROTOCOL_BRIDGE_PLUGIN_ID,
   REMOTE_DESKTOP_OFFERED,
 } from '@shared/native-plugins'
-import type { PortChannel } from '@shared/port-channel'
+import { portChannelOf } from './port-channel'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
 import { ISLAND_HOST_EVENTS } from './island/host-feed'
@@ -1536,18 +1535,6 @@ async function start(): Promise<void> {
   })
   remoteDesktopRef = remoteDesktop
   followScreenLock((locked) => remoteDesktop.onScreenLockChanged(locked))
-
-  function portChannelOf<T = unknown>(port: MessagePortMain): PortChannel<T> {
-    return {
-      send: (message) => port.postMessage(message),
-      onMessage: (listener) => {
-        port.on('message', (event) => listener(event.data as T))
-        port.start()
-      },
-      onClose: (listener) => port.on('close', listener),
-      close: () => port.close(),
-    }
-  }
 
   const formerPluginGone = retireFormerPlugin(nativePluginsDir, () =>
     settings.update({ remoteDesktop: { enabled: false } }),
