@@ -42,7 +42,11 @@
       "browser": "Isolated browser",
       "terminal": "New terminal",
       "project": "Share project",
-      "settings": "VM settings"
+      "settings": "Cage settings",
+      "network": "Network & proxy",
+      "storage": "Storage",
+      "recovery": "Environment & recovery",
+      "reset": "Reset environment…"
     },
     "browserLabel": "Open inside a virtual machine",
     "manage": "Manage isolation",
@@ -84,7 +88,11 @@
       "stale": "This view has moved or closed. Reopen it in Kite.",
       "notReady": "Wait for the VM and its network checks to finish.",
       "release": "Engine update failed. Check GitHub CLI access to the repository, the release digest and free space.",
-      "setupFirst": "Finish the first installation in the workbench before using Start VM."
+      "setupFirst": "Finish the first installation in the workbench before using Start VM.",
+      "stopFirst": "Stop the environment and close any other workbench using it first.",
+      "trashFailed": "Could not move to the Recycle Bin. Check disk space and folder permissions.",
+      "transfer": "Could not prepare downloads. Check permissions, links and open files.",
+      "chooseTransfer": "Choose a local folder on the same drive with no spaces in its path."
     },
     "workbench": "Isolated workspace",
     "popout": "Move to separate window",
@@ -130,7 +138,13 @@
     "grant": "Allow chats",
     "revoke": "Revoke chat access",
     "grantHint": "Other accounts in this VM can access shared project files. Each chat keeps its selected account.",
-    "revokeHint": "Blocks future turns. A running request or existing share will remain active."
+    "revokeHint": "Blocks future turns. A running request or existing share will remain active.",
+    "menu": "Manage",
+    "nativeHint": "Reset opens Environment & recovery in Cage. Review the scope and confirm there.",
+    "remove": "Delete environment…",
+    "removeHint": "Move to the Recycle Bin. Shared projects and downloads are kept.",
+    "mustStop": "Stop the environment and close its workbench before deleting.",
+    "loginFirst": "Unlock the workbench, finish setup or close the current dialog, then try Cage settings again."
   },
   "sections": {
     "isolation": "Isolation",

@@ -41,6 +41,12 @@ export function parseRequest(value: unknown): IsolationAction {
     if (typeof enabled !== 'boolean') throw Error('invalid')
     return { action, enabled }
   }
+  if (action === 'remove' && typeof id === 'string' && idFormat.test(id)) return { action, id }
+  if (
+    (action === 'recovery' || action === 'network' || action === 'storage' || action === 'reset') &&
+    isProfileId(id)
+  )
+    return { action, id }
   if (action === 'power' && isProfileId(id)) return { action, id }
   if (action === 'chatAccess' && typeof id === 'string' && idFormat.test(id)) {
     const { token, allow, confirmed } = value as Record<string, unknown>

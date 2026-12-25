@@ -479,5 +479,13 @@
   "fileAccess": {
     "openTitle": "Allow Kettu to read this file",
     "openButton": "Allow"
+  },
+  "isolation": {
+    "remove": "Delete isolated environment",
+    "ask": "Delete “{{name}}”?",
+    "detail": "Local settings, account data and the built-in virtual disk will move to the Recycle Bin. Shared projects, downloads and separately stored disks will be kept. Back up important data first.",
+    "trash": "Move to Recycle Bin",
+    "cancel": "Cancel",
+    "pick": "Choose a local downloads folder on the same drive with no spaces in its path"
   }
 }

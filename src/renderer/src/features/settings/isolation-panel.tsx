@@ -36,6 +36,7 @@ export function IsolationPanel() {
   const [data, setData] = useState<IsolationResult | null>(null)
   const [name, setName] = useState('')
   const [mode, setMode] = useState<'single' | 'shared'>('single')
+  const [managing, setManaging] = useState<string | null>(null)
   const [stopping, setStopping] = useState<string | null>(null)
   const [confirmLink, setConfirmLink] = useState<'link' | 'unlink' | null>(null)
   const [access, setAccess] = useState<string | null>(null)
@@ -67,14 +68,31 @@ export function IsolationPanel() {
           }, 1000)
         : undefined
     try {
-      const result = ['create', 'open', 'browser', 'terminal', 'project', 'settings'].includes(
-        request.action,
-      )
+      const result = [
+        'create',
+        'open',
+        'browser',
+        'terminal',
+        'project',
+        'settings',
+        'network',
+        'recovery',
+        'storage',
+        'reset',
+      ].includes(request.action)
         ? await openInKite(request)
         : await call(request)
       if (sequence.current !== ticket) return
       setData((old) => (quiet && old?.error ? { ...result, error: old.error } : result))
-      if (request.action === 'chatAccess' && !result.error) {
+      if (
+        request.action === 'remove' &&
+        !result.error &&
+        !result.spaces.some((s) => s.id === request.id)
+      ) {
+        setManaging(null)
+        setAccess(null)
+      }
+      if ((request.action === 'chatAccess' || request.action === 'remove') && !result.error) {
         void window.kettu.agents
           .request('agents.refreshOptions', { agentId: ISOLATION_AGENT_ID })
           .catch(() => {})
@@ -254,7 +272,16 @@ export function IsolationPanel() {
                   {t('isolation.power')}
                 </SetButton>
               )}
-              {(space.opened || !['offline', 'invalid', 'external'].includes(space.state)) && (
+              <SetButton
+                variant="ghost"
+                aria-expanded={managing === space.id}
+                onClick={() => setManaging((id) => (id === space.id ? null : space.id))}
+              >
+                {t('isolation.menu')}
+              </SetButton>
+              {(space.opened ||
+                (data.error === 'stopFirst' && space.state === 'offline') ||
+                !['offline', 'invalid', 'external'].includes(space.state)) && (
                 <SetButton variant="ghost" disabled={busy} onClick={() => setStopping(space.id)}>
                   {t('isolation.stop')}
                 </SetButton>
@@ -270,6 +297,48 @@ export function IsolationPanel() {
                     : t('isolation.open')}
               </SetButton>
             </>
+          )}
+          {managing === space.id && stopping !== space.id && (
+            <div
+              data-isolation-actions={space.id}
+              className="flex w-full flex-col gap-2 rounded-lg border bg-muted/30 p-3"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                {(['settings', 'network', 'storage', 'recovery', 'reset'] as const).map(
+                  (action) => (
+                    <SetButton
+                      key={action}
+                      size="sm"
+                      disabled={busy || ['external', 'invalid'].includes(space.state)}
+                      onClick={() => void run({ action, id: space.id })}
+                    >
+                      {t(`isolation.actions.${action}`)}
+                    </SetButton>
+                  ),
+                )}
+              </div>
+              <GroupNote>{t('isolation.nativeHint')}</GroupNote>
+              {!space.id.startsWith('legacy') && (
+                <div className="flex items-center justify-between gap-2 border-t pt-2">
+                  <GroupNote>
+                    {t(
+                      space.opened || space.state !== 'offline'
+                        ? 'isolation.mustStop'
+                        : 'isolation.removeHint',
+                    )}
+                  </GroupNote>
+                  <SetButton
+                    variant="ghost"
+                    size="sm"
+                    className="shrink-0 text-destructive"
+                    disabled={busy || space.opened || space.state !== 'offline'}
+                    onClick={() => void run({ action: 'remove', id: space.id })}
+                  >
+                    {t('isolation.remove')}
+                  </SetButton>
+                </div>
+              )}
+            </div>
           )}
           {space.installation && <SetupMeter job={space.installation} />}
           {space.accounts?.map((account) => (
@@ -320,7 +389,7 @@ export function IsolationPanel() {
           ))}
           {space.state === 'ready' && stopping !== space.id && (
             <div className="flex w-full flex-wrap gap-2">
-              {(['browser', 'terminal', 'project', 'settings'] as const).map((action) => (
+              {(['browser', 'terminal', 'project'] as const).map((action) => (
                 <SetButton
                   key={action}
                   variant="ghost"

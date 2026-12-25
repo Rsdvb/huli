@@ -40,6 +40,8 @@ export type IsolationAction =
   | { action: 'list'; checkAlerts?: true }
   | { action: 'engineAlerts'; enabled: boolean }
   | { action: 'power'; id: string }
+  | { action: 'remove'; id: string }
+  | { action: 'recovery' | 'network' | 'storage' | 'reset'; id: string }
   | { action: 'chatAccess'; id: string; token: string; allow: boolean; confirmed: true }
   | { action: 'checkEngine' }
   | { action: 'rollbackEngine' }
@@ -78,6 +80,7 @@ export interface IsolationResult {
   }
   update?: 'saved' | 'current' | 'cancelled'
   current?: string
+  settingsPending?: boolean
   error?:
     | 'unavailable'
     | 'invalid'
@@ -85,6 +88,10 @@ export interface IsolationResult {
     | 'failed'
     | 'busy'
     | 'stopFailed'
+    | 'transfer'
+    | 'chooseTransfer'
+    | 'stopFirst'
+    | 'trashFailed'
     | 'legacyMissing'
     | 'legacyBusy'
     | 'stale'

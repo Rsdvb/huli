@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { app, type BrowserWindow, session } from 'electron'
+import { app, type BrowserWindow, session, shell, dialog } from 'electron'
 import { access } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { IsolationRequest, IsolationResult, IsolationSpace } from '@shared/isolation'
+import { t } from '../i18n'
+import { ensureTransfers } from './transfers'
+import { removeProfile } from './remove'
+import { sections, showSettings } from './navigation'
 import { desktopFile } from '../desktop-output'
 import { isDocument } from './policy'
 import { nativeWorkbench } from './bridge'
@@ -135,7 +139,6 @@ const shortcuts = {
   browser: 'newTab',
   terminal: 'newTerminal',
   project: 'openProject',
-  settings: 'settings',
 } as const
 type Shortcut = keyof typeof shortcuts
 
@@ -282,7 +285,8 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
     return
   }
   const token = (request as { key?: unknown }).key
-  if (token !== undefined && (!owner || action.action === 'stop')) throw Error('invalid')
+  if (token !== undefined && (!owner || action.action === 'stop' || action.action === 'remove'))
+    throw Error('invalid')
   const dock: DockTarget | null =
     token === undefined || !owner ? null : { parent: owner, key: viewKey(token), rect: null }
   const id =
@@ -293,6 +297,36 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
     const profile = await load(root, id)
     const legacy = id.startsWith('legacy')
     if (!windows.has(id) && (await external(profile))) throw Error('legacyBusy')
+    if (action.action === 'remove') {
+      if (!owner || legacy || owner.isDestroyed()) throw Error('invalid')
+      if (windows.has(id) || renewals.has(id)) throw Error('stopFirst')
+      await removeProfile(root, id, {
+        confirm: async (name) => {
+          const choice = await dialog.showMessageBox(owner, {
+            type: 'warning',
+            title: t('isolation.remove'),
+            message: t('isolation.ask', { name }),
+            detail: t('isolation.detail'),
+            buttons: [t('isolation.trash'), t('isolation.cancel')],
+            cancelId: 1,
+            defaultId: 1,
+            noLink: true,
+          })
+          return choice.response === 0 && !owner.isDestroyed()
+        },
+        idle: async (config) =>
+          !windows.has(id) &&
+          !renewals.has(id) &&
+          (await callEngine(config, 'release').catch(() => null))?.status === 'prepared',
+        trash: async (folder) => {
+          if (owner.isDestroyed()) throw Error('invalid')
+          await shell.trashItem(folder).catch(() => {
+            throw Error('trashFailed')
+          })
+        },
+      })
+      return
+    }
     if (action.action === 'chatAccess') {
       if (!owner || legacy || !profile.shared || owner.isDestroyed()) throw Error('invalid')
       if (action.allow && (await status(profile)) !== 'ready') throw Error('notReady')
@@ -346,11 +380,33 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
     ) {
       if ((await status(profile)) !== 'ready') throw Error('notReady')
     }
+    if (!legacy && !windows.has(id)) {
+      try {
+        await ensureTransfers(root, id, async () => {
+          if (!owner || owner.isDestroyed()) return
+          const choice = await dialog.showOpenDialog(owner, {
+            title: t('isolation.pick'),
+            properties: ['openDirectory', 'createDirectory'],
+          })
+          if (!choice.canceled && !owner.isDestroyed()) return choice.filePaths[0]
+        })
+      } catch (e) {
+        if (e instanceof Error && ['stopFirst', 'chooseTransfer'].includes(e.message)) throw e
+        throw Error('transfer', { cause: e })
+      }
+    }
     await listenForClones(legacy ? legacyAccess(root).base : root, (clone) => {
       void manageIsolation({ action: 'open', id: legacy ? 'legacy-' + clone : clone })
     })
     await open(profile, action.action, dock)
-    return id
+    const win = windows.get(id)
+    if (win && Object.hasOwn(sections, action.action)) {
+      const shown = await showSettings(win.contents, action.action as keyof typeof sections).catch(
+        () => false,
+      )
+      return { current: id, settingsPending: !shown }
+    }
+    return { current: id }
   } finally {
     stopping.delete(id)
     busy.delete(id)
@@ -443,7 +499,7 @@ export async function manageIsolation(
   }
   const { root } = isolationRuntime()
   let error: IsolationResult['error']
-  let current: string | undefined
+  let opened: Pick<IsolationResult, 'current' | 'settingsPending'> | undefined
   let update: IsolationResult['update']
   try {
     if (kind === 'checkEngine' || kind === 'rollbackEngine') {
@@ -454,7 +510,7 @@ export async function manageIsolation(
       } catch (e) {
         throw Error(e instanceof Error && e.message === 'busy' ? 'busy' : 'release', { cause: e })
       }
-    } else if (kind !== 'activation') current = await perform(request, root, owner)
+    } else if (kind !== 'activation') opened = await perform(request, root, owner)
   } catch (e) {
     const code = e instanceof Error ? e.message : 'failed'
     error = [
@@ -462,6 +518,10 @@ export async function manageIsolation(
       'duplicate',
       'busy',
       'stopFailed',
+      'stopFirst',
+      'trashFailed',
+      'transfer',
+      'chooseTransfer',
       'legacyBusy',
       'legacyMissing',
       'notReady',
@@ -478,7 +538,7 @@ export async function manageIsolation(
       engine: updateInfo(),
       ...(update ? { update } : {}),
       ...(error ? { error } : {}),
-      ...(current ? { current } : {}),
+      ...opened,
     }
   } catch {
     return { spaces: [], error: 'failed' }

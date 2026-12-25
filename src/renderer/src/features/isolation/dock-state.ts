@@ -1,6 +1,8 @@
 import { createContext } from 'react'
 import { create } from 'zustand'
 import type { IsolationAction } from '@shared/isolation'
+import { toast } from '@renderer/components/ui/toast'
+import { i18n } from '@renderer/lib/i18n'
 import { randomId } from '@shared/random-id'
 import { closeSettings, useViewStore } from '@renderer/stores/view'
 
@@ -35,6 +37,8 @@ export async function openInKite(request: IsolationAction, panel: string | null 
       },
     })
     if (useViewStore.getState().settings.open) closeSettings()
+    if (result.settingsPending)
+      toast(i18n.getFixedT(null, 'settings')('isolation.loginFirst'), undefined, { duration: 8200 })
   }
   return result
 }

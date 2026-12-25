@@ -140,6 +140,26 @@ export function IsolationDock({
         <span className="min-w-0 flex-1 truncate text-sm font-medium">
           {t('isolation.workbench')} · {target.name}
         </span>
+        <button
+          type="button"
+          className="app-region-no-drag shrink-0 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true)
+            try {
+              const response = await window.kettu.app.isolation?.({ action: 'settings', id, key })
+              if (!response || response.error) throw Error('failed')
+              if (response.settingsPending)
+                toast(t('isolation.loginFirst'), undefined, { duration: 8200 })
+            } catch {
+              toast(t('isolation.error.failed'), undefined, { tone: 'warning' })
+            } finally {
+              setBusy(false)
+            }
+          }}
+        >
+          {t('isolation.actions.settings')}
+        </button>
         <DockButton label={t('isolation.manage')} onClick={() => openSettings('isolation')}>
           <PaneIcon icon={Settings02Icon} />
         </DockButton>
