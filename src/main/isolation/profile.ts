@@ -18,15 +18,25 @@ export const idFormat = /^[a-f0-9]{10}$/
 
 export function parseRequest(value: unknown): IsolationRequest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('invalid')
-  const { action, name, id } = value as Record<string, unknown>
+  const { action, name, id, shared } = value as Record<string, unknown>
   if (action === 'list') return { action }
   if (action === 'create' && typeof name === 'string') {
+    if (shared !== undefined && shared !== true) throw Error('invalid')
     // Limit names to the subset whose case fold is identical in Go and JavaScript.
     const clean = name.trim().normalize('NFC')
     if (/^[A-Za-z0-9\u3400-\u9fff][A-Za-z0-9\u3400-\u9fff _.-]{0,31}$/.test(clean))
-      return { action, name: clean }
+      return { action, name: clean, ...(shared === true ? { shared: true as const } : {}) }
   }
-  if ((action === 'open' || action === 'stop') && typeof id === 'string' && idFormat.test(id))
+  if (
+    (action === 'open' ||
+      action === 'stop' ||
+      action === 'browser' ||
+      action === 'terminal' ||
+      action === 'project' ||
+      action === 'settings') &&
+    typeof id === 'string' &&
+    idFormat.test(id)
+  )
     return { action, id }
   throw Error('invalid')
 }
@@ -54,17 +64,18 @@ async function spaceFolder(root: string): Promise<string> {
   return folder
 }
 
-export async function createProfile(root: string, name: string): Promise<string> {
+export async function createProfile(root: string, name: string, shared = false): Promise<string> {
   const folder = await spaceFolder(root)
   const id = spaceId(name)
   const finalDir = join(folder, id)
   if ((await readdir(folder)).some((entry) => entry.toLowerCase() === id)) throw Error('duplicate')
   const stage = await mkdtemp(join(folder, '.creating-'))
   const options = { mode: 0o600, flag: 'wx' }
-  await writeFile(join(stage, 'account-space.json'), JSON.stringify({ version: 1 }), options)
+  if (!shared)
+    await writeFile(join(stage, 'account-space.json'), JSON.stringify({ version: 1 }), options)
   await writeFile(
     join(stage, 'clone.json'),
-    JSON.stringify({ id, name, single_account: true }),
+    JSON.stringify({ id, name, ...(!shared ? { single_account: true } : {}) }),
     options,
   )
   // A partially written profile must never be offered to the launcher.
@@ -84,15 +95,28 @@ export async function loadProfile(root: string, id: string) {
   const dir = join(await spaceFolder(root), id)
   await privateDirectory(dir)
   const marker = await readMarker(dir, 'clone.json')
-  const account = await readMarker(dir, 'account-space.json')
+  // Native multi-account clones omit the flag. Never downgrade a bound profile
+  // if its marker is missing, damaged or inconsistent with the account record.
+  const shared = !Object.hasOwn(marker, 'single_account')
+  if (shared) {
+    if ((await readdir(dir)).some((name) => name.toLowerCase() === 'account-space.json'))
+      throw Error('invalid')
+  } else {
+    const account = await readMarker(dir, 'account-space.json')
+    if (
+      marker.single_account !== true ||
+      account.version !== 1 ||
+      (account.subject !== undefined &&
+        (typeof account.subject !== 'string' || !/^[a-f0-9]{64}$/.test(account.subject)))
+    )
+      throw Error('invalid')
+  }
   const req = parseRequest({ action: 'create', name: marker.name })
   if (
     req.action !== 'create' ||
     req.name !== marker.name ||
     spaceId(req.name) !== id ||
-    marker.id !== id ||
-    marker.single_account !== true ||
-    account.version !== 1
+    marker.id !== id
   )
     throw Error('invalid')
   for (const name of [
@@ -107,7 +131,7 @@ export async function loadProfile(root: string, id: string) {
     })
     if (stat?.isSymbolicLink()) throw Error('invalid')
   }
-  return { id, name: req.name, config: join(dir, 'config.json') }
+  return { id, name: req.name, config: join(dir, 'config.json'), shared }
 }
 
 export async function profileIds(root: string): Promise<string[]> {
@@ -120,6 +144,7 @@ export function trustedEntry(raw: unknown): URL {
   if (
     url.protocol !== 'http:' ||
     url.hostname !== 'localhost' ||
+    url.pathname !== '/' ||
     !url.port ||
     Number(url.port) < 1 ||
     url.username ||

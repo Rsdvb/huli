@@ -52,6 +52,21 @@ it('publishes two independent single-account records before starting the desktop
   await expect(loadProfile(root, a)).rejects.toThrow('invalid')
   expect(await loadProfile(root, b)).toEqual(other)
 })
+it('keeps shared workbenches distinct and rejects downgraded bindings', async () => {
+  const root = await temp()
+  const id = await createProfile(root, 'Group', true)
+  expect((await loadProfile(root, id)).shared).toBe(true)
+  expect(() => parseRequest({ action: 'create', name: 'name', shared: 'true' })).toThrow()
+  expect(() => parseRequest({ action: 'browser', id: 'c:/other' })).toThrow()
+  const single = await createProfile(root, 'Solo')
+  await writeFile(
+    join(root, 'clones', single, 'clone.json'),
+    JSON.stringify({ name: 'Solo', id: single }),
+  )
+  await expect(loadProfile(root, single)).rejects.toThrow()
+  await writeFile(join(root, 'clones', id, 'account-space.json'), '{}')
+  await expect(loadProfile(root, id)).rejects.toThrow()
+})
 it('refuses credentials, untrusted origins and cross-environment web sockets', () => {
   const origin = 'http://localhost:41325'
   expect(trustedEntry(origin + '/#credential').origin).toBe(origin)

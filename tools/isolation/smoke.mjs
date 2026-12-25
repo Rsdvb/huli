@@ -2,7 +2,15 @@
 /* global window, document */
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync, readdirSync, existsSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  writeFileSync,
+  readFileSync,
+  readdirSync,
+  existsSync,
+} from 'node:fs'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -56,7 +64,7 @@ writeFileSync(
     version: 1,
     initialSetup: { done: true },
     onboarding: { done: true },
-    general: { defaultAgent: 'fake-agent' },
+    general: { defaultAgent: 'fake-agent', language: 'zh-CN' },
   }),
 )
 const child = spawn(
@@ -68,6 +76,20 @@ console.log('scratch', dir)
 let browser, page
 const call = (request) => page.evaluate((request) => window.kettu.app.isolation(request), request)
 try {
+  const helper = resolve('resources/Cage.exe')
+  const dummy = '12345678-'.repeat(7) + '12345678'
+  const keyfile = join(dir, 'test-only.txt')
+  const save = 'save ' + Buffer.from(keyfile).toString('base64') + ' ' + dummy + '\n'
+  const records = execFileSync(helper, ['--platform'], {
+    env,
+    windowsHide: true,
+    timeout: 10000,
+    encoding: 'utf8',
+    input: save + save,
+  })
+  assert.deepEqual(records.trim().split(/\r?\n/), ['ok saved', 'failed'])
+  assert.equal(readFileSync(keyfile, 'utf8'), dummy + '\n')
+  console.log('native helper, private file and overwrite guard OK')
   const address = 'http://127.0.0.1:' + port
   for (let i = 0; i < 80; i++) {
     if (child.exitCode !== null) break
@@ -138,11 +160,12 @@ try {
   console.log('ACP controls', controls)
   assert.ok(['model', 'effort', 'cage-environment'].every((id) => controls.controls?.includes(id)))
   const ids = []
-  for (const name of ['WorkA', 'WorkB']) {
-    const r = await call({ action: 'create', name })
+  for (const name of ['WorkA', 'WorkB', 'Group']) {
+    const r = await call({ action: 'create', name, ...(name === 'Group' ? { shared: true } : {}) })
     console.log('create', r)
     const entry = r.spaces.find((s) => s.name === name)
     assert.ok(entry?.opened)
+    assert.equal(!!entry.shared, name === 'Group')
     ids.push(entry.id)
   }
   assert.equal((await call({ action: 'create', name: 'worka' })).error, 'duplicate')
@@ -156,20 +179,56 @@ try {
     new Set(spaces.map((p) => new URL(p.url()).origin)).size,
   )
   for (const [i, p] of spaces.entries()) {
-    const safe = await p.evaluate(() => ({
+    const safe = await p.evaluate(async () => ({
       title: document.title,
       body: document.body.innerText.slice(0, 120),
       preload: typeof window.kettu,
       node: typeof window.require,
+      native: typeof window.cageNativeBridge?.postMessage,
+      managed: await window.cageNativeBridge
+        ?.postMessage({ action: 'appUpdate', operation: 'status' })
+        .then((value) => value?.phase),
+      forbidden: await window.cageNativeBridge?.postMessage({ action: 'run' }).then(
+        () => false,
+        () => true,
+      ),
+      supported: await window.cageNativeBridge
+        ?.postMessage({ action: 'accountDevice', operation: 'status' })
+        .then((value) => value?.supported),
     }))
     console.log('isolation screen', safe)
     assert.equal(safe.preload, 'undefined')
     assert.equal(safe.node, 'undefined')
+    assert.equal(safe.native, 'function')
+    assert.equal(safe.managed, 'managed')
+    assert.equal(safe.forbidden, true)
+    assert.equal(safe.supported, false)
+    const session = await p.context().newCDPSession(p)
+    const trusted = (
+      await session.send('Network.getCookies', { urls: [new URL(p.url()).origin + '/'] })
+    ).cookies.some((c) => c.name.endsWith('-desktop'))
+    await session.detach()
+    console.log('trusted window', trusted)
+    assert.ok(trusted)
     assert.ok(safe.body.length > 5)
     await p.screenshot({ path: join(dir, 'environment-' + i + '.png') })
   }
-  assert.equal(spaces.length, 2)
-  assert.equal(new Set(spaces.map((p) => new URL(p.url()).origin)).size, 2)
+  assert.equal(spaces.length, 3)
+  assert.equal(new Set(spaces.map((p) => new URL(p.url()).origin)).size, 3)
+  await spaces[0].evaluate(() => {
+    document.cookie = 'isolation_probe=one; Path=/'
+  })
+  assert.equal(await spaces[1].evaluate(() => document.cookie.includes('isolation_probe=')), false)
+  const before = new URL(spaces[0].url()).origin
+  await spaces[0].evaluate(() => window.cageNativeBridge.postMessage({ action: 'reconnect' }))
+  for (let i = 0; i < 60 && !spaces[0].isClosed(); i++) await wait(250)
+  assert.ok(spaces[0].isClosed())
+  assert.ok(!spaces[1].isClosed() && !spaces[2].isClosed())
+  const renewed = pages().find((p) => p.url().startsWith(before + '/'))
+  assert.ok(renewed)
+  await renewed.waitForFunction(() => !!window.cageNativeBridge, {}, { timeout: 6000 })
+  assert.equal(await renewed.evaluate(() => document.cookie.includes('isolation_probe=')), false)
+  console.log('fresh partition after reconnect OK')
   const view = await call({ action: 'list' })
   assert.ok(view.spaces.every((s) => s.state === 'setup'))
   await page
@@ -178,7 +237,33 @@ try {
     .click({ timeout: 3000 })
   await wait(900)
   await page.screenshot({ path: join(dir, 'spaces.png') })
-  const [first, second] = ids
+  await page.setViewportSize({ width: 920, height: 700 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.evaluate(() => {
+    document.documentElement.classList.add('dark')
+    document.documentElement.dataset.theme = 'dark'
+  })
+  await wait(350)
+  await page.screenshot({ path: join(dir, 'narrow.png') })
+  const [first, second, group] = ids
+  assert.ok(!(await call({ action: 'stop', id: group })).error)
+  const root = join(dir, 'data-Isolation')
+  const config = join(root, 'clones', group, 'config.json')
+  const pipe =
+    'kite-space-' + createHash('sha256').update(root.toLowerCase()).digest('hex').slice(0, 32)
+  execFileSync(helper, [], {
+    env: { ...env, CLAUDE_CAGE_CONFIG: config, KITE_ISOLATION_PIPE: pipe },
+    windowsHide: true,
+    timeout: 6000,
+  })
+  let reopened = false
+  for (let i = 0; i < 35 && !reopened; i++) {
+    await wait(400)
+    reopened = (await call({ action: 'list' })).spaces.some((s) => s.id === group && s.opened)
+  }
+  assert.ok(reopened, 'native clone request')
+  assert.ok(!(await call({ action: 'stop', id: group })).error)
+  console.log('native clone handoff OK')
   const stopped = await call({ action: 'stop', id: first })
   console.log('stop A', stopped)
   assert.ok(!stopped.error && stopped.spaces.find((s) => s.id === second)?.opened)

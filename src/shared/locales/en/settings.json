@@ -7,7 +7,19 @@
   },
   "isolation": {
     "group": "Local virtual machines",
-    "keywords": "Cage isolation VM accounts proxy disk shared folders Claude SSH",
+    "keywords": "Cage isolation VM accounts proxy disk shared folders browser terminal clipboard Claude SSH Tailscale",
+    "mode": "Account mode for new environment",
+    "single": "Dedicated VM",
+    "shared": "Multi-account VM",
+    "sharedHint": "Accounts share a VM, projects and network with separate browser profiles. Multi-account environments are available in the workbench only. Kite chats use dedicated VMs.",
+    "actions": {
+      "browser": "Isolated browser",
+      "terminal": "New terminal",
+      "project": "Share project",
+      "settings": "VM settings"
+    },
+    "browserLabel": "Open inside a virtual machine",
+    "manage": "Manage isolation",
     "hint": "Each environment binds to the first Claude account you sign in to. Set up storage and a proxy separately. In a chat, select Claude · 纸鸢隔离 and choose the environment.",
     "label": "Environment name",
     "placeholder": "e.g. Work",
@@ -21,7 +33,7 @@
     "cancel": "Cancel",
     "confirm": "Stopping this environment interrupts its sessions and background service. Save your work first.",
     "empty": "Create an environment to set up a virtual machine in Kite.",
-    "notice": "The same proxy can give environments the same public IP. Share only trusted project folders. Write access changes local files.",
+    "notice": "Browser and terminal shortcuts appear after egress verification. A proxy may share a public IP. Writing to a shared project affects local files. Clipboard sync needs permission and only works in the foreground.",
     "state": {
       "offline": "Service offline",
       "setup": "Create a local account",
@@ -3548,7 +3560,7 @@
     }
   },
   "pages": {
-    "isolation": "Use a separate virtual machine, disk and proxy configuration for each Claude account.",
+    "isolation": "Manage virtual machines, browsers, proxy settings and shared projects in Kite.",
     "general": "Interface language, how Kettu starts, and window behavior.",
     "conversation": "The composer, how messages show, session titles, the board and questions.",
     "appearance": "Theme, color mode, zoom and text size. Changes apply at once.",

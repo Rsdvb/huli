@@ -2,6 +2,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
+  createReadStream,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -50,9 +51,9 @@ function accounts(profile) {
   try {
     data = JSON.parse(readFileSync(file, 'utf8'))
   } catch {
-    throw new UserError('无法读取 Cage 账号列表，请检查工作台')
+    throw new UserError('无法读取 隔离账号列表，请检查工作台')
   }
-  check(Array.isArray(data.accounts) || data.accounts == null, 'Cage 账号列表格式无效')
+  check(Array.isArray(data.accounts) || data.accounts == null, '隔离账号列表格式无效')
   return (data.accounts ?? [])
     .filter(
       (a) =>
@@ -65,7 +66,7 @@ function accounts(profile) {
     .map((a) => ({
       selector: a.id,
       value: 'cage-' + digest(profile + '\0' + a.id).slice(0, 24),
-      name: 'Claude · Cage #' + a.number,
+      name: 'Claude · 纸鸢隔离 #' + a.number,
     }))
 }
 
@@ -90,7 +91,7 @@ function projectPath(request, profile, runtime, collection) {
   ]
   check(
     !privatePaths.some((p) => inside(p, dir) || inside(dir, p)),
-    '请勿共享凭据、Cage 配置、插件或它们的上级目录',
+    '请勿共享凭据、隔离配置、纸鸢数据或它们的上级目录',
   )
   if (collection)
     check(!inside(dir, collection), '请在纸鸢中打开一个具体子项目，不能共享整个项目总目录')
@@ -159,7 +160,7 @@ export function selectAccount(profile, choice) {
   const roster = choices(profile)
   check(choice !== DEFAULT, '请先在纸鸢设置的「隔离环境」登录 Claude，然后在新对话选择已授权的环境')
   const chosen = roster.find((a) => a.value === choice)
-  check(chosen, '原账号不可用，请在 Cage 中重新授权')
+  check(chosen, '原账号不可用，请在纸鸢的隔离工作台中重新授权')
   check(
     roster.filter((a) => a.profile === chosen.profile).length === 1,
     '同一环境有多个账号，请先将账号分到独立环境',
@@ -194,7 +195,7 @@ function callCage(cli, profile, action, payload, signal) {
           reject(
             new UserError(
               action === 'status'
-                ? '无法确认 Cage 状态，请打开并解锁目标环境，再检查出口'
+                ? '无法确认 隔离环境状态，请打开并解锁目标环境，再检查出口'
                 : '原项目仍在使用或无法解除共享，请先结束其会话和编辑器',
             ),
           )
@@ -209,7 +210,7 @@ function callCage(cli, profile, action, payload, signal) {
 export function validateStatus(data, dir) {
   check(
     data?.ready === true && data.vm_running === true && !data.account_locked && !data.job?.running,
-    '请在 Cage 工作台启动并解锁当前虚拟机，等待环境就绪',
+    '请在 隔离工作台启动并解锁当前虚拟机，等待环境就绪',
   )
   const gate = data.safety?.gate
   check(
@@ -220,7 +221,7 @@ export function validateStatus(data, dir) {
       gate.policy_verified === true &&
       !gate.fault &&
       Date.parse(gate.until) > Date.now(),
-    'Cage 出口尚未通过校验，已暂停发送。请检查代理和工作台网络状态',
+    '隔离出口尚未通过校验，已暂停发送。请检查代理和工作台网络状态',
   )
   check(
     Object.hasOwn(data, 'projects') &&
@@ -228,16 +229,16 @@ export function validateStatus(data, dir) {
       (data.project_groups == null || Array.isArray(data.project_groups)) &&
       !data.project_error &&
       !data.project_errors?.length,
-    '无法确认当前共享目录，请检查 Cage 工作台',
+    '无法确认当前共享目录，请检查 隔离工作台',
   )
   const grants = data.projects ?? []
   const groups = data.project_groups ?? []
   check(
     grants.length <= 1 && groups.length <= 1,
-    '此环境已共享多个项目，请先在 Cage 中收窄共享范围',
+    '此环境已共享多个项目，请先在纸鸢的隔离工作台中收窄共享范围',
   )
   if (!grants.length) {
-    check(!groups.length && !data.workspace, 'Cage 共享记录不一致，请重新检查项目列表')
+    check(!groups.length && !data.workspace, '隔离环境的共享记录不一致，请重新检查项目列表')
     return null
   }
   const root = grants[0]
@@ -251,11 +252,11 @@ export function validateStatus(data, dir) {
         (groups[0]?.workspace === root &&
           groups[0].folders?.length === 1 &&
           groups[0].folders[0] === root)),
-    '共享目录包含关联文件夹、链接或状态不一致，请在 Cage 中确认',
+    '共享目录包含关联文件夹、链接或状态不一致，请在纸鸢的隔离工作台中确认',
   )
   check(
     root === dir || (!inside(root, dir) && !inside(dir, root)),
-    'Cage 已共享上级或下级目录，请先在工作台解除重叠的共享',
+    '此环境已共享上级或下级目录，请先在工作台解除重叠的共享',
   )
   return root
 }
@@ -267,14 +268,17 @@ function pin(file, value) {
     writeFileSync(file, value, { flag: 'wx', mode: 0o600 })
   } catch (error) {
     if (error.code !== 'EEXIST') throw error
-    check(readFileSync(file, 'utf8') === value, '环境已绑定其他账号，请在 Cage 中另建独立环境')
+    check(
+      readFileSync(file, 'utf8') === value,
+      '环境已绑定其他账号，请在纸鸢的隔离工作台中另建独立环境',
+    )
   }
 }
 
 // These are Claude Code aliases, not a claim about an account's entitlements.
 // Omit both CLI flags by default so existing Cage settings continue to apply.
 const models = [
-  { value: 'default', name: '跟随 Cage', description: '使用当前环境的 Claude Code 配置' },
+  { value: 'default', name: '跟随环境', description: '使用当前环境的 Claude Code 配置' },
   { value: 'opus', name: 'Claude Opus' },
   { value: 'sonnet', name: 'Claude Sonnet' },
   { value: 'haiku', name: 'Claude Haiku' },
@@ -351,7 +355,7 @@ function configure(s, roster, { configId, value }) {
     check(configId === 'cage-environment', '未知会话选项')
     check(
       value === DEFAULT || roster.some((a) => a.value === value),
-      '账号不可用，请在 Cage 中重新授权',
+      '账号不可用，请在纸鸢的隔离工作台中重新授权',
     )
     check(!s.used || s.choice === value, '切换账号请新建会话')
     s.choice = value
@@ -432,7 +436,7 @@ export class Bridge {
     call = callCage,
     collection,
   }) {
-    check(path.isAbsolute(cli) && path.isAbsolute(profile), '请重新配置 Cage 插件')
+    check(path.isAbsolute(cli) && path.isAbsolute(profile), '请重新检查纸鸢隔离引擎')
     Object.assign(this, { cli, profile, send, runtime, start, call, collection })
   }
 
@@ -479,7 +483,7 @@ export class Bridge {
             message:
               error instanceof UserError
                 ? error.message
-                : 'Cage 本地操作失败，请检查程序、配置和文件夹权限',
+                : '本机隔离操作失败，请检查程序、配置和文件夹权限',
           },
         })
     }
@@ -489,7 +493,7 @@ export class Bridge {
     if (method === 'initialize')
       return {
         protocolVersion: 1,
-        agentInfo: { name: 'cage-direct', title: 'Claude · Cage', version: '0.3.1' },
+        agentInfo: { name: 'cage-direct', title: 'Claude · 纸鸢隔离', version: '0.3.1' },
         agentCapabilities: {
           promptCapabilities: {},
           sessionCapabilities: { resume: {}, close: {} },
@@ -508,7 +512,7 @@ export class Bridge {
       if (resume) {
         s.dir = folder(p.cwd)
         const file = this.record(s)
-        check(existsSync(file), '此目录或 Cage 环境没有该会话，请新建会话')
+        check(existsSync(file), '此目录或隔离环境没有该会话，请新建会话')
         restoreRecord(s, file)
       }
       const config = options(s, choices(this.profile))
@@ -654,7 +658,10 @@ export class Bridge {
       if (turn.cancelled) return { stopReason: 'cancelled' }
       const switching = current && current !== dir
       if (switching) {
-        check(trusted(current), '当前环境另有共享项目，请先在 Cage 中解除原共享，或选择独立环境')
+        check(
+          trusted(current),
+          '当前环境另有共享项目，请先在纸鸢的隔离工作台中解除原共享，或选择独立环境',
+        )
       }
       if (current !== dir || !trusted(dir)) {
         const title =
@@ -756,7 +763,7 @@ export class Bridge {
       }
       const reset = () => {
         clearTimeout(timer)
-        timer = setTimeout(() => fail('Cage 长时间没有响应，请检查环境和网络'), 15 * 60_000)
+        timer = setTimeout(() => fail('隔离引擎长时间没有响应，请检查环境和网络'), 15 * 60_000)
       }
       const write = (data) => {
         if (!ended && !turn.cancelled && proc.stdin.writable)
@@ -784,7 +791,7 @@ export class Bridge {
       const respond = async (msg) => {
         const r = msg.request,
           key = msg.request_id
-        if (typeof key !== 'string' || control.has(key)) return fail('Cage 权限请求格式错误')
+        if (typeof key !== 'string' || control.has(key)) return fail('隔离引擎权限请求格式错误')
         if (
           r?.subtype !== 'can_use_tool' ||
           typeof r.tool_name !== 'string' ||
@@ -878,21 +885,21 @@ export class Bridge {
         }
       }
       reset()
-      proc.once('error', () => fail('无法启动 Cage，请检查 CLI 路径和执行权限'))
+      proc.once('error', () => fail('无法启动隔离引擎，请检查安装包和执行权限'))
       proc.stdin.on('error', () => {
-        if (!result && !turn.cancelled) fail('Cage 输入管道已断开')
+        if (!result && !turn.cancelled) fail('隔离引擎输入管道已断开')
       })
       // CLI diagnostics may include local account details. Do not echo them to the chat.
       proc.stderr.resume()
       const lines = createInterface({ input: proc.stdout, crlfDelay: Infinity })
-      lines.on('error', () => fail('Cage 输出管道已断开'))
+      lines.on('error', () => fail('隔离引擎输出管道已断开'))
       lines.on('line', (line) => {
         if (turn.cancelled || result || failure || !line.trim()) return
         reset()
         try {
           handle(JSON.parse(line))
         } catch {
-          fail('Cage 返回了无法解析的数据，请检查 CLI 版本')
+          fail('隔离引擎返回了无法解析的数据，请检查 CLI 版本')
         }
       })
       proc.once('close', (code) => {
@@ -903,10 +910,10 @@ export class Bridge {
         if (turn.cancelled) return resolve({ stopReason: 'cancelled' })
         if (failure) return reject(failure)
         if (!result || result.is_error || result.subtype !== 'success' || (code && code !== 0)) {
-          return reject(new UserError('Cage 未完成本轮，请检查工作台解锁、账号授权和网络状态'))
+          return reject(new UserError('隔离引擎未完成本轮，请检查工作台解锁、账号授权和网络状态'))
         }
         if (result.session_id && result.session_id !== s.id)
-          return reject(new UserError('Cage 会话编号不一致'))
+          return reject(new UserError('隔离引擎会话编号不一致'))
         try {
           this.remember(s)
         } catch {
@@ -936,6 +943,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     !root.endsWith('-Isolation')
   )
     throw Error('Missing Kite isolation runtime')
+  // The chat adapter can launch before Settings has loaded the VM manager.
+  const image = lstatSync(cli)
+  if (!image.isFile() || image.isSymbolicLink()) throw Error('Invalid Kite isolation engine')
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(cli)) hash.update(chunk)
+  if (hash.digest('hex') !== '49615282d1c766838b3757c73eb6e923d5999caf35cfa6af4512b2dc18394c07')
+    throw Error('Unexpected Kite isolation engine')
   const profile = path.join(root, 'config.json')
   const runtime = path.join(root, 'acp')
   const bridge = new Bridge({

@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, session } from 'electron'
 import { access } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import type { IsolationResult, IsolationSpace } from '@shared/isolation'
+import type { IsolationRequest, IsolationResult, IsolationSpace } from '@shared/isolation'
+import { desktopFile } from '../desktop-output'
+import { isDocument } from './policy'
+import { nativeWorkbench } from './bridge'
+import { closeListener, listenForClones } from './platform'
 import { backgroundPlace, keepInBackground, testInBackground } from '../test-window'
 import {
   createProfile,
@@ -16,6 +20,7 @@ import { callEngine, engine, isolationRuntime } from './runtime'
 
 const windows = new Map<string, BrowserWindow>()
 const busy = new Set<string>()
+app.once('will-quit', closeListener)
 type Profile = Awaited<ReturnType<typeof loadProfile>>
 
 async function status(profile: Profile): Promise<IsolationSpace['state']> {
@@ -65,7 +70,13 @@ async function list(root: string): Promise<IsolationSpace[]> {
           const opened = windows.has(id)
           try {
             const profile = await loadProfile(root, id)
-            return { id, name: profile.name, opened, state: await status(profile) }
+            return {
+              id,
+              name: profile.name,
+              opened,
+              state: await status(profile),
+              ...(profile.shared ? { shared: true } : {}),
+            }
           } catch {
             return { id, name: id, opened, state: 'invalid' }
           }
@@ -76,26 +87,57 @@ async function list(root: string): Promise<IsolationSpace[]> {
   return result.sort((a, b) => a.name.localeCompare(b.name))
 }
 
-async function open(profile: Profile): Promise<void> {
+async function launch(profile: Profile) {
+  const entry = await callEngine(profile.config, 'open')
+  if (entry.status !== 'ready' || entry.clone_name !== profile.name) throw Error('failed')
+  return trustedEntry(entry.url)
+}
+
+const shortcuts = {
+  browser: 'newTab',
+  terminal: 'newTerminal',
+  project: 'openProject',
+  settings: 'settings',
+} as const
+type Shortcut = keyof typeof shortcuts
+
+async function shortcut(win: BrowserWindow, action: Shortcut) {
+  // Fixed native actions only. Never send the address or cookies of Kite's host browser.
+  const current = win.webContents
+  const command = JSON.stringify(shortcuts[action])
+  const accepted = await current.executeJavaScript(
+    "(async()=>{for(let n=0;n<40;n++){if(typeof window.cageWorkbenchAction==='function'){await window.cageWorkbenchAction(" +
+      command +
+      ');return true}await new Promise(r=>setTimeout(r,100))}return false})()',
+  )
+  if (!accepted) throw Error('failed')
+}
+
+async function open(
+  profile: Profile,
+  action: IsolationRequest['action'] = 'open',
+  replacing?: BrowserWindow,
+): Promise<void> {
   const current = windows.get(profile.id)
-  if (current && !current.isDestroyed()) {
+  if (current && !current.isDestroyed() && !replacing) {
     if (current.isMinimized()) current.restore()
     current.show()
     current.focus()
+    if (action in shortcuts) await shortcut(current, action as Shortcut)
     return
   }
-  const entry = await callEngine(profile.config, 'open')
-  if (entry.status !== 'ready' || entry.clone_name !== profile.name) throw Error('failed')
-  const target = trustedEntry(entry.url)
+  const target = await launch(profile)
+  if (replacing && (windows.get(profile.id) !== replacing || replacing.isDestroyed())) return
   // This session has no Kite preload or account cookies. Even localhost ports
   // must not share a partition, since cookies do not distinguish ports.
   const space = session.fromPartition('kite-vm-' + randomUUID(), { cache: false })
   await space.setProxy({ mode: 'direct' })
-  space.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
-  space.setPermissionCheckHandler(() => false)
   space.on('will-download', (event) => event.preventDefault())
   space.webRequest.onBeforeRequest((details, done) => {
-    const local = sameWorkbench(details.url, target.origin)
+    const local =
+      details.resourceType === 'mainFrame'
+        ? isDocument(details.url, target.origin)
+        : sameWorkbench(details.url, target.origin)
     const asset =
       details.resourceType !== 'mainFrame' &&
       (details.url.startsWith('blob:' + target.origin + '/') || details.url.startsWith('data:'))
@@ -112,6 +154,7 @@ async function open(profile: Profile): Promise<void> {
     show: false,
     ...(testInBackground() ? backgroundPlace() : {}),
     webPreferences: {
+      preload: desktopFile('preload', 'isolation.js'),
       session: space,
       sandbox: true,
       contextIsolation: true,
@@ -124,30 +167,62 @@ async function open(profile: Profile): Promise<void> {
   })
   if (testInBackground()) keepInBackground(win)
   win.setMenu(null)
-  windows.set(profile.id, win)
+  nativeWorkbench(
+    win,
+    target.origin,
+    profile.config,
+    () => launch(profile),
+    async () => {
+      if (busy.has(profile.id) || windows.get(profile.id) !== win) return
+      busy.add(profile.id)
+      try {
+        const fresh = await loadProfile(isolationRuntime().root, profile.id)
+        await open(fresh, 'open', win)
+      } finally {
+        busy.delete(profile.id)
+      }
+    },
+  )
   win.on('page-title-updated', (e) => e.preventDefault())
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (event, url) => {
-    if (!sameWorkbench(url, target.origin)) event.preventDefault()
+    if (!isDocument(url, target.origin)) event.preventDefault()
   })
   win.on('closed', () => {
-    windows.delete(profile.id)
+    if (windows.get(profile.id) === win) {
+      windows.delete(profile.id)
+      if (!busy.has(profile.id)) {
+        busy.add(profile.id)
+        void callEngine(profile.config, 'release')
+          .catch(() => {})
+          .finally(() => busy.delete(profile.id))
+      }
+    }
     space.webRequest.onBeforeRequest(null)
     void space.clearStorageData().catch(() => {})
   })
   try {
     await win.loadURL(target.href)
+    if (replacing && replacing.isDestroyed()) {
+      win.destroy()
+      return
+    }
+    windows.set(profile.id, win)
+    replacing?.destroy()
     win.show()
   } catch {
     if (!win.isDestroyed()) win.destroy()
+    if (!replacing) await callEngine(profile.config, 'release').catch(() => {})
     throw Error('failed')
   }
+  if (action in shortcuts) await shortcut(win, action as Shortcut)
 }
 
 async function perform(request: unknown, root: string): Promise<IsolationResult['error']> {
   const action = parseRequest(request)
   if (action.action === 'list') return
-  const id = action.action === 'create' ? await createProfile(root, action.name) : action.id
+  const id =
+    action.action === 'create' ? await createProfile(root, action.name, action.shared) : action.id
   if (busy.has(id)) return 'busy'
   busy.add(id)
   try {
@@ -160,7 +235,12 @@ async function perform(request: unknown, root: string): Promise<IsolationResult[
         reply = await callEngine(profile.config, 'stop').catch(() => null)
       if (reply?.status !== 'prepared') return 'stopFailed'
       windows.get(id)?.destroy()
-    } else await open(profile)
+    } else {
+      await listenForClones(root, (id) => {
+        void manageIsolation({ action: 'open', id })
+      })
+      await open(profile, action.action)
+    }
     return
   } finally {
     busy.delete(id)

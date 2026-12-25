@@ -28,3 +28,4 @@ foreach ($required in @('cage.exe','runtime/qemu/qemu-system-x86_64.exe','mihomo
     if ((Get-Item -LiteralPath (Join-Path $dest $required)).Length -eq 0) { throw "Missing $required" }
 }
 (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dest 'cage.exe')).Hash
+& (Join-Path $PSScriptRoot '../isolation/platform.ps1')

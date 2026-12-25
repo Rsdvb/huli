@@ -6,11 +6,14 @@ export interface IsolationSpace {
   id: string
   name: string
   opened: boolean
+  shared?: boolean
   state: 'offline' | 'setup' | 'locked' | 'stopped' | 'running' | 'ready' | 'blocked' | 'invalid'
 }
 
 export type IsolationRequest =
-  { action: 'list' } | { action: 'create'; name: string } | { action: 'open' | 'stop'; id: string }
+  | { action: 'list' }
+  | { action: 'create'; name: string; shared?: true }
+  | { action: 'open' | 'stop' | 'browser' | 'terminal' | 'project' | 'settings'; id: string }
 
 export interface IsolationResult {
   spaces: IsolationSpace[]

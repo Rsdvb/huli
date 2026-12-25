@@ -13,6 +13,7 @@ import {
   Key01Icon,
   LinkSquare02Icon,
   RefreshIcon,
+  Shield01Icon,
   Settings02Icon,
   Tick02Icon,
   ViewOffIcon,
@@ -45,11 +46,18 @@ import { loadSources } from '@renderer/stores/sign-ins'
 import { openSettings } from '@renderer/stores/view'
 import './external-browser.css'
 import { rowGlide } from '@renderer/lib/row-glide'
+import { toast } from '@renderer/components/ui/toast'
+import type { IsolationSpace } from '@shared/isolation'
 
 const TABS_GLIDE = rowGlide('.k-ext-tab')
 
 const readProfiles = async (): Promise<ExternalExtensionInstance[]> =>
   (await window.kettu.browser.externalStatus()).extensionInstances
+
+async function readEnvironments(): Promise<IsolationSpace[]> {
+  const result = await window.kettu.app.isolation?.({ action: 'list' })
+  return result?.spaces.filter((item) => item.state === 'ready') ?? []
+}
 
 export function BrowserEngineSwitcher({
   engine,
@@ -71,6 +79,19 @@ export function BrowserEngineSwitcher({
   const { t } = useTranslation('browser')
   const reasonOf = useBrowserListReason()
   const profiles = useBrowserList(readProfiles)
+  const { t: settingsText } = useTranslation('settings')
+  const environments = useBrowserList(readEnvironments)
+  const isolation = window.kettu.app.isolation
+  const openGuest = async (id: string) => {
+    try {
+      if (!isolation) return
+      const reply = await isolation({ action: 'browser', id })
+      if (!reply.error) return
+    } catch {
+      /* Keep a failed guest launch out of the host browser. */
+    }
+    toast(settingsText('isolation.error.failed'), undefined, { tone: 'warning' })
+  }
   const extensionInstances = profiles.items ?? []
   const menu = useRef<HTMLDivElement>(null)
   // Try again goes away once it worked; the menu keeps the keyboard.
@@ -105,6 +126,7 @@ export function BrowserEngineSwitcher({
     <DropdownMenu
       onOpenChange={(open) => {
         if (open) profiles.read()
+        if (open && isolation) environments.read()
       }}
     >
       <DropdownMenuTrigger
@@ -212,6 +234,28 @@ export function BrowserEngineSwitcher({
               <PaneIcon icon={RefreshIcon} size={15} />
               <span>{t('actions.tryAgain')}</span>
             </DropdownMenuItem>
+          </>
+        )}
+        {isolation && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>{settingsText('isolation.browserLabel')}</DropdownMenuLabel>
+              {environments.items?.map((space) => (
+                <DropdownMenuItem
+                  key={space.id}
+                  disabled={environments.reading}
+                  onClick={() => void openGuest(space.id)}
+                >
+                  <PaneIcon icon={Shield01Icon} size={15} />
+                  <span className="max-w-56 truncate">{space.name}</span>
+                </DropdownMenuItem>
+              ))}
+              <DropdownMenuItem onClick={() => openSettings('isolation')}>
+                <PaneIcon icon={Settings02Icon} size={15} />
+                <span>{settingsText('isolation.manage')}</span>
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
           </>
         )}
         <DropdownMenuSeparator />

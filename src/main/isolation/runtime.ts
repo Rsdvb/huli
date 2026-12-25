@@ -17,18 +17,32 @@ export function isolationRuntime(): IsolationRuntime {
   return { adapter, bundle, root: app.getPath('userData') + '-Isolation' }
 }
 
-let verified: { file: string; changed: number; size: number } | undefined
-export async function engine(): Promise<string> {
-  const file = join(isolationRuntime().bundle, 'cage.exe')
+declare const __KITE_ISOLATION_PLATFORM__: string
+const checked = new Map<string, { changed: number; size: number; ino: number }>()
+async function verify(file: string, expected: string): Promise<string> {
   const meta = await lstat(file)
-  if (!meta.isFile() || meta.isSymbolicLink()) throw Error('unavailable')
-  if (verified?.file === file && verified.changed === meta.ctimeMs && verified.size === meta.size)
+  if (!expected || !meta.isFile() || meta.isSymbolicLink()) throw Error('unavailable')
+  const verified = checked.get(file)
+  if (
+    verified?.ino === meta.ino &&
+    verified.changed === meta.ctimeMs &&
+    verified.size === meta.size
+  )
     return file
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(file)) hash.update(chunk)
-  if (hash.digest('hex') !== digest) throw Error('unavailable')
-  verified = { file, changed: meta.ctimeMs, size: meta.size }
+  if (hash.digest('hex') !== expected) throw Error('unavailable')
+  checked.set(file, { changed: meta.ctimeMs, size: meta.size, ino: meta.ino })
   return file
+}
+
+export function platformHelper(): Promise<string> {
+  return verify(join(isolationRuntime().bundle, '..', 'Cage.exe'), __KITE_ISOLATION_PLATFORM__)
+}
+
+export async function engine(): Promise<string> {
+  await platformHelper()
+  return verify(join(isolationRuntime().bundle, 'cage.exe'), digest)
 }
 
 export function engineEnvironment(config: string): NodeJS.ProcessEnv {
@@ -44,9 +58,65 @@ export function engineEnvironment(config: string): NodeJS.ProcessEnv {
   return env
 }
 
+export function pipeName(root: string): string {
+  return 'kite-space-' + createHash('sha256').update(root.toLowerCase()).digest('hex').slice(0, 32)
+}
+
+type FileAction =
+  | 'diagnostics'
+  | 'upload-files'
+  | 'browser-file'
+  | 'desktop-file'
+  | 'share-project'
+  | 'clipboard-files'
+
+export async function nativeFile(
+  config: string,
+  command: FileAction,
+  connection: string,
+  args: string[],
+  signal?: AbortSignal,
+) {
+  const cli = await engine()
+  const cache = command === 'clipboard-files' && args[0] === 'cache'
+  if (!cache && !/^(local|[a-f0-9]{64})$/.test(connection)) throw Error('invalid')
+  return new Promise<Record<string, unknown>>((resolve, reject) => {
+    const child = execFile(
+      cli,
+      [command, '--json', ...(cache ? [] : ['--connection', connection]), ...args],
+      {
+        env: engineEnvironment(config),
+        cwd: isolationRuntime().bundle,
+        windowsHide: true,
+        encoding: 'utf8',
+        timeout: cache ? 10000 : 1800000,
+        maxBuffer: cache ? 30 * 1024 * 1024 : 2 * 1024 * 1024,
+        signal,
+      },
+      (error, stdout) => {
+        try {
+          if (error) throw Error()
+          const data = JSON.parse(stdout)
+          if (!data || typeof data !== 'object' || Array.isArray(data) || data.status === 'error')
+            throw Error()
+          resolve(data)
+        } catch {
+          reject(Error('failed'))
+        }
+      },
+    )
+    child.stdin?.end()
+  })
+}
+
 // Only a parsed, local result is used. Neither errors nor stdout may escape to IPC/logs.
 export async function callEngine(config: string, action: 'open' | 'status' | 'stop' | 'release') {
   const cli = await engine()
+  const env = engineEnvironment(config)
+  if (action === 'open') {
+    env.CAGE_DESKTOP_OWNER_PID = String(process.pid)
+    env.KITE_ISOLATION_PIPE = pipeName(isolationRuntime().root)
+  }
   const args =
     action === 'open'
       ? ['desktop', '--json']
@@ -60,7 +130,7 @@ export async function callEngine(config: string, action: 'open' | 'status' | 'st
       cli,
       args,
       {
-        env: engineEnvironment(config),
+        env,
         cwd: isolationRuntime().bundle,
         timeout: action === 'status' ? 4500 : action === 'open' ? 45000 : 180000,
         maxBuffer: 4 * 1024 * 1024,

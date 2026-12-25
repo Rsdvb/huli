@@ -3,6 +3,7 @@ appId: local.kite.isolation
 productName: Kite Isolation
 extraMetadata:
   productName: Kite Isolation
+  version: 0.2.0
 directories:
   buildResources: build
   output: dist
@@ -10,6 +11,8 @@ directories:
 extraResources:
   - from: resources/kite-isolation
     to: kite-isolation
+  - from: resources/Cage.exe
+    to: Cage.exe
   - from: tools/isolation/adapter.mjs
     to: kite-isolation/adapter.mjs
   - from: out/third-party-notices.txt
