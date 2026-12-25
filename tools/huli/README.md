@@ -4721,6 +4721,12 @@ disables every other workflow after each merge, new ones included.
   differ, and not while a sync is running (the sync starts its own build) nor for a commit whose
   build failed already (run it by hand to retry); otherwise every job is skipped. Versions stay
   `0.<UTC date>.<run number>`, and skipped runs use up run numbers, so they only grow.
+  Windows, macOS and iOS build on each release. Linux and Android build together every third
+  release. If either of the two latest published Kite releases lists both the APK and AppImage
+  checksums, the next release leaves their update feeds in place. Skipped nights and dry runs
+  do not count. Run `gh workflow run huli-build.yml --ref main -f all_platforms=true` for an
+  earlier full build, which starts the interval again. The iOS dry run still takes precedence.
+  A change confined to this workflow and this guide does not start a nightly app build.
   The macOS app and the iOS app build on GitHub's `macos-26` runners; `tools/huli/restore-apple-keys.sh`
   first unpacks the `HULI_APPLE_KEYS` secret (the Developer ID and Apple Distribution certificates,
   the build keychain's password and the App Store Connect key) into `~/.huli-keys`, where

@@ -1,9 +1,9 @@
 name: Huli build
 
-# Builds Huli for Windows, Linux, macOS, iOS and Android on GitHub's runners (macOS and iOS on the
-# owner's Mac instead while the HULI_MAC_RUNNER variable is `true`, which a public repository must
-# never set) and Huli Cloud's bundle; then puts them on Huli's update channel. The version is
-# 0.<UTC date>.<run number>.
+# Builds Windows, macOS and iOS each release, plus Linux and Android every third release.
+# Huli Cloud builds each time too. All use GitHub's runners, except macOS and iOS on the owner's
+# Mac while HULI_MAC_RUNNER is `true` (never enable it on a public repository). The version on
+# Huli's update channel is 0.<UTC date>.<run number>.
 #
 # The repository is public but its builds are not: they go only to the update channel, whose path
 # comes from the HULI_UPDATE_PATH secret (tools/huli/update-path.mjs fills it into the code) and
@@ -15,10 +15,14 @@ name: Huli build
 # the team's registered devices can install it.
 #
 # It runs by hand, after huli-sync.yml merges Kettu's main, and every night; a night's run builds
-# only when main has commits the latest release lacks, and skips every job otherwise.
+# only when main has unreleased changes outside this workflow and its guide.
 on:
   workflow_dispatch:
     inputs:
+      all_platforms:
+        description: Include Android and Linux this time, even if the last two releases include them
+        type: boolean
+        default: false
       # Tries the iOS signing and both exports on a branch: no other job, no TestFlight upload, no
       # artifact and no release.
       ios_dry_run:
@@ -67,6 +71,14 @@ jobs:
             echo "main ($GITHUB_SHA) is released already as $tag."
             exit 0
           fi
+          # Changing this workflow alone should not trigger a nightly app build.
+          if [ -n "$tag" ]; then
+            changes="$(gh api "repos/$GH_REPO/compare/$tag...$GITHUB_SHA" --jq '.files[].filename')"
+            if [ -n "$changes" ] && ! grep -qvxF -e .github/workflows/huli-build.yml -e tools/huli/README.md <<< "$changes"; then
+              echo "Only the release workflow or its documentation changed."
+              exit 0
+            fi
+          fi
           # A commit whose build failed is not retried every night; a run by hand retries it.
           failed="$(gh api "repos/$GH_REPO/actions/workflows/huli-build.yml/runs?head_sha=$GITHUB_SHA&status=failure&per_page=1" \
             --jq .total_count)"
@@ -83,6 +95,8 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
+      desktop: ${{ steps.platforms.outputs.desktop }}
+      extras: ${{ steps.platforms.outputs.extras }}
     steps:
       # Every job seals its files with this key; a run without it stops here, before building.
       - name: Check the artifact key
@@ -95,6 +109,50 @@ jobs:
           fi
       - id: version
         run: echo "version=0.$(date -u +%Y%m%d).${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+      # Run numbers also count empty nights, dry runs and failures. Only published
+      # Kite notes carry the sums for the files actually shipped by each release.
+      - id: platforms
+        name: Choose release platforms
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_ALL: ${{ inputs.all_platforms }}
+          IOS_ONLY: ${{ inputs.ios_dry_run }}
+        run: |
+          import json, os, re, subprocess
+
+          def due():
+              if os.environ['IOS_ONLY'] == 'true':
+                  return False
+              if os.environ['FORCE_ALL'] == 'true':
+                  return True
+              url = f"repos/{os.environ['GITHUB_REPOSITORY']}/releases?per_page=20"
+              try:
+                  releases = json.loads(subprocess.check_output(['gh', 'api', url], timeout=30))
+              except (subprocess.SubprocessError, ValueError):
+                  print('::warning::Cannot read release history. Building all platforms.')
+                  return True
+              versions = [r for r in releases if not r['draft'] and r['published_at']
+                          and re.fullmatch(r'v0\.\d{8}\.\d+', r['tag_name'])]
+              versions.sort(key=lambda r: r['published_at'], reverse=True)
+              for release in versions[:2]:
+                  notes = release['body'] or ''
+                  files = re.findall(r'(?m)^[a-f0-9]{64}  ([^\r\n]+)\r?$', notes)
+                  if all(any(f.endswith(ext) for f in files) for ext in ('.apk', '.AppImage')):
+                      print(f"Android and Linux last shipped together in {release['tag_name']}")
+                      return False
+              return True
+
+          extras = due()
+          desktop = [dict(name='Windows x64', os='windows-latest', target='--win --x64',
+                          bridge='--os win32 --arch x64')]
+          if extras:
+              desktop.append(dict(name='Linux x64', os='ubuntu-24.04', target='--linux --x64',
+                                  bridge='--os linux --arch x64'))
+          print(f"Include Android and Linux: {extras}")
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('extras=' + str(extras).lower(), file=out)
+              print('desktop=' + json.dumps({'include': desktop}), file=out)
 
   desktop:
     name: ${{ matrix.name }}
@@ -102,16 +160,7 @@ jobs:
     if: ${{ !inputs.ios_dry_run }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: Windows x64
-            os: windows-latest
-            target: --win --x64
-            bridge: --os win32 --arch x64
-          - name: Linux x64
-            os: ubuntu-24.04
-            target: --linux --x64
-            bridge: --os linux --arch x64
+      matrix: ${{ fromJSON(needs.version.outputs.desktop) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -437,7 +486,7 @@ jobs:
   android:
     name: Android
     needs: version
-    if: ${{ !inputs.ios_dry_run }}
+    if: ${{ !inputs.ios_dry_run && needs.version.outputs.extras == 'true' }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -594,7 +643,10 @@ jobs:
           ssh="ssh -i $HOME/.ssh/huli_upload -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
           host=huli-upload@132.145.200.0
           mkdir channel
-          cp release/*-setup.exe* release/*.AppImage release/*.dmg release/*-mac.zip* release/latest*.yml* channel/ 2>/dev/null || true
+          # Omit absent formats and keep the old Linux feed intact between Linux builds.
+          shopt -s nullglob
+          cp release/*-setup.exe* release/*.AppImage release/*.dmg release/*-mac.zip* release/latest*.yml* channel/
+          shopt -u nullglob
           rsync -rt --mkpath --chmod=D755,F644 -e "$ssh" channel/ "$host:download/v$VERSION/"
           rsync -rt --mkpath --chmod=D755,F644 -e "$ssh" release/latest*.yml "$host:latest/download/"
           # The phone's download link stays the same from version to version.
