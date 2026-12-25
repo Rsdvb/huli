@@ -577,7 +577,10 @@ export function FindInSession({
       flushPendingReveal()
       schedule()
     }
-    const cancelPendingReveal = (): void => {
+    const cancelPendingReveal = (event: Event): void => {
+      // takeOver sends a synthetic wheel with no movement to stop following the tail.
+      // Let the pending jump finish when the diff paints in its shadow root.
+      if (event instanceof WheelEvent && !event.isTrusted && !event.deltaX && !event.deltaY) return
       pendingReveal.current = null
     }
     view.addEventListener('scroll', schedule, { passive: true })

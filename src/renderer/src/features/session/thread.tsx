@@ -1004,36 +1004,6 @@ export const Thread = memo(function Thread({
     [sessionId, items, shownFrom, showFrom],
   )
   const [pinnedKey, setPinnedKey] = useState<string | null>(null)
-  useEffect(() => {
-    void revealTick
-    const waiting = revealing.current
-    if (!waiting) return
-    const index = findItemForEntry(items, waiting.key)
-    if (index < 0) {
-      // Huli: one the 简洁视图 hides opens its turn, and is found once that renders.
-      const turn = zenned.turnOf.get(waiting.key)
-      if (turn) {
-        openTurn(turn)
-        return
-      }
-      if (allOrder?.includes(waiting.key)) {
-        revealing.current = null
-        waiting.resolve(undefined)
-      }
-      return
-    }
-    const itemKey = items[index]!.key
-    if (pinnedKey !== itemKey) {
-      setPinnedKey(itemKey)
-      return
-    }
-    if (shownFrom > index) {
-      revealFrom(index)
-      return
-    }
-    revealing.current = null
-    waiting.resolve(itemKey)
-  }, [items, pinnedKey, shownFrom, allOrder, revealFrom, revealTick, zenned, openTurn])
   const gapStart = gap ? items.findIndex((item) => item.key === gap.start) : -1
   const gapEnd = gap ? items.findIndex((item) => item.key === gap.end) : -1
   const gapOpen = gapStart >= 0 && gapStart < gapEnd
@@ -1358,6 +1328,12 @@ export const Thread = memo(function Thread({
     if (!waiting) return
     const index = findItemForEntry(items, waiting.key)
     if (index < 0) {
+      // Huli: one the 简洁视图 hides opens its turn, and is found once that renders.
+      const turn = zenned.turnOf.get(waiting.key)
+      if (turn) {
+        openTurn(turn)
+        return
+      }
       if (allOrder?.includes(waiting.key)) {
         revealing.current = null
         waiting.resolve(undefined)
@@ -1393,6 +1369,8 @@ export const Thread = memo(function Thread({
     allOrder,
     revealFrom,
     revealTick,
+    zenned,
+    openTurn,
     gapOpen,
     gapStart,
     gapEnd,
