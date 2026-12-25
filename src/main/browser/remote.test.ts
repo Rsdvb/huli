@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { BrowserCallAnswer, BrowserForward } from '@shared/browser'
 import { forwardedUrl, parseDeviceCall, RemoteBrowser, unmapped } from './remote'
+import { pauseGuest, restoreHost, useGuest } from '../isolation/browser-route'
 
 const HOST_ID = '0123456789abcdef0123456789abcdef'
 
@@ -39,6 +40,35 @@ function makeRemote(
   })
   return { remote, run, forward, closeForwards, request }
 }
+
+it('rejects remote control and forwarding while a guest route is active or paused', async () => {
+  const { remote, run, forward, request } = makeRemote(async () => 8123)
+  const sessionId = 'local-guest'
+  const key = 'c'.repeat(32)
+  const guest = vi.fn()
+  useGuest(sessionId, { key, owner: 11, run: guest })
+  try {
+    for (const callId of [1, 2]) {
+      await remote.call(HOST_ID, {
+        callId,
+        sessionId,
+        tool: 'browser_navigate',
+        args: { url: 'http://localhost:3100/' },
+        projectPath: '/proj',
+        forward: { host: 'localhost', port: 3100 },
+      })
+      pauseGuest(key)
+    }
+    expect(forward).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
+    expect(guest).not.toHaveBeenCalled()
+    expect(request).toHaveBeenCalledTimes(2)
+    for (const [, , answer] of request.mock.calls)
+      expect(answer).toHaveProperty('answer.error.code', 'no_page')
+  } finally {
+    restoreHost(sessionId, 11)
+  }
+})
 
 describe('parseDeviceCall', () => {
   it('accepts valid companion forwards and rejects malformed or excessive ones', () => {

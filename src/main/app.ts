@@ -130,6 +130,7 @@ import { inferExtensionDownloadTarget } from '@shared/browser-extension-updates'
 import { BrowserExtensionUpdater } from './browser/extension-updates'
 import { ExternalBrowserManager } from './browser/external'
 import { BrowserTools } from './browser/tools'
+import { guestBrowserCall, endGuestTurn } from './isolation/browser-route'
 import { BrowserOriginStore } from './browser/origins'
 import { createNetIconFetch, SiteIcons } from './browser/site-icons'
 import { startSignIns } from './browser/signins'
@@ -389,7 +390,7 @@ import { attachWindowShortcuts } from './window-shortcuts'
 
 // Huli: must match appId in electron-builder.yml so Windows groups taskbar entries correctly;
 // app-icon.ts takes it too, for the windows' and shortcuts' ids.
-const APP_USER_MODEL_ID = 'local.huli.app'
+const APP_USER_MODEL_ID = 'local.kite.isolation'
 // Outbound patch pace (ms) requested from remote hosts while all desktop windows are hidden/minimized.
 const HIDDEN_REMOTE_PACE_MS = 250
 // 本地桌面窗口隐藏或被完全遮挡时的流式补丁合并节拍（毫秒）；session.summary 不受此限制。
@@ -1683,6 +1684,9 @@ async function start(): Promise<void> {
       }),
     )
   }
+  if (process.platform === 'win32') {
+    await (await import('./isolation/update')).restoreEngine()
+  }
   const agentHost = new AgentHost({
     settings: () => buildHostSettings(),
     // The menu bar panel's port takes only the events it draws, never sessions or requests.
@@ -1879,6 +1883,7 @@ async function start(): Promise<void> {
     botRemote: (call) => botRemoteHandler(call),
     hostBridge: (call) => hostBridgeHandler(call),
     onBrowserTurnEnded: (sessionId) => {
+      endGuestTurn(sessionId)
       if (!remoteBrowser.isRemote(sessionId)) browserTools?.turnEnded(sessionId)
     },
     onBrowserAskAnswer: (sessionId, outcome) => {
@@ -1899,7 +1904,8 @@ async function start(): Promise<void> {
     },
     browser: (request) =>
       remoteBrowser.claimLocal(request.sessionId)
-        ? browserTools!.call(
+        ? (guestBrowserCall(request, browserViews.isReadOnly(request.sessionId)) ??
+          browserTools!.call(
             request.callId,
             request.sessionId,
             request.tool,
@@ -1921,7 +1927,7 @@ async function start(): Promise<void> {
                 }
               : undefined,
             placeOf(request),
-          )
+          ))
         : Promise.resolve({
             error: { code: 'no_page', message: t('browserRemote.otherHost') },
           }),

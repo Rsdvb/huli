@@ -341,6 +341,7 @@ describe('Kite Settings nav regrouping, aliases, and zh-CN Model providers renam
       'account',
       'browser',
       'agent-network',
+      'isolation',
       'backup',
       'features',
       'agents',
@@ -360,7 +361,7 @@ describe('Kite Settings nav regrouping, aliases, and zh-CN Model providers renam
       'updates',
       'about',
     ])
-    expect(SETTINGS_SECTIONS).toHaveLength(27)
+    expect(SETTINGS_SECTIONS).toHaveLength(28)
 
     expect(Object.hasOwn(SETTINGS_PARTS, 'hosts')).toBe(true)
     expect(Object.hasOwn(SETTINGS_PARTS, 'ssh-servers')).toBe(false)

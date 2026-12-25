@@ -4752,6 +4752,16 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'action',
   },
+  'isolation.spaces': {
+    section: 'isolation',
+    row: 'spaces',
+    group: 'isolation.group',
+    name: 'isolation.group',
+    description: 'pages.isolation',
+    keywords: 'isolation.keywords',
+    part: 'desktop',
+    kind: 'info',
+  },
   'agent-network.enabled': {
     section: 'agent-network',
     row: 'enabled',

@@ -1,4 +1,6 @@
 import { resolve } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
@@ -16,6 +18,12 @@ import { thirdPartyNotices } from './tools/build/third-party-notices'
 import { devBrand } from './tools/huli/dev-brand.mjs'
 
 const sharedAlias = { '@shared': resolve('src/shared') }
+// Pin the private Win32 helper in the built main bundle, not in a sidecar
+// next to the executable. Other platforms build without this Windows file.
+const helper = resolve('resources/Cage.exe')
+const platformDigest = existsSync(helper)
+  ? createHash('sha256').update(readFileSync(helper)).digest('hex')
+  : ''
 const notices = thirdPartyNotices(resolve('.'))
 const runtime = (): ReturnType<typeof pageRuntime> =>
   pageRuntime(resolve('src/shared/artifact-runtime/runtime.ts'))
@@ -116,6 +124,7 @@ const PAGES = {
 
 export default defineConfig({
   main: {
+    define: { __KITE_ISOLATION_PLATFORM__: JSON.stringify(platformDigest) },
     resolve: { alias: sharedAlias },
     plugins: [ssh2PureJs(), csstreeInlineData(), notices(), runtime(), brand()],
     build: {
@@ -148,6 +157,7 @@ export default defineConfig({
       rolldownOptions: {
         input: {
           index: resolve('src/preload/index.ts'),
+          isolation: resolve('src/preload/isolation.ts'),
           tray: resolve('src/preload/tray.ts'),
           overlay: resolve('src/preload/overlay.ts'),
           'computer-overlay': resolve('src/preload/computer-overlay.ts'),

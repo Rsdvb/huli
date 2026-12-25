@@ -22,6 +22,7 @@ import type { Platform } from '@shared/platform'
 import type { SettingId } from '@shared/settings-catalog'
 import { useAdvancedSection } from './advanced-section'
 import { useAgentNetworkSection } from './agent-network-section'
+import { useIsolationSection } from './isolation-section'
 import { useBackupSection } from './backup-section'
 import { useFeaturesSection } from './features-section'
 import { ArtifactsBuiltinMcpControl } from './artifacts-section'
@@ -210,6 +211,7 @@ export function useClientParts() {
   // Huli: Settings > Features can leave the mobile devices out.
   const devicesOn = useEntry('settings.devices')
   const agentNetwork = useAgentNetworkSection()
+  const isolation = useIsolationSection()
   const backup = useBackupSection()
   const features = useFeaturesSection()
   const updates = useUpdatesSection()
@@ -231,6 +233,7 @@ export function useClientParts() {
       devices,
       devicesOn,
       agentNetwork,
+      isolation,
       backup,
       features,
       updates,
@@ -250,6 +253,7 @@ export function useClientParts() {
       devices,
       devicesOn,
       agentNetwork,
+      isolation,
       backup,
       features,
       updates,
@@ -300,6 +304,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     devices,
     devicesOn,
     agentNetwork,
+    isolation,
     backup,
     features,
     updates,
@@ -841,6 +846,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         accountPage,
         browserPage,
         agentNetwork,
+        ...(window.kettu.app.isolation ? [isolation] : []),
         backup,
         features,
       ],
@@ -878,6 +884,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     devices,
     devicesOn,
     agentNetwork,
+    isolation,
     backup,
     features,
     updates,

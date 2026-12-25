@@ -1,0 +1,454 @@
+import { randomUUID } from 'node:crypto'
+import { app, type BrowserWindow, session } from 'electron'
+import { access } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import type { IsolationRequest, IsolationResult, IsolationSpace } from '@shared/isolation'
+import { desktopFile } from '../desktop-output'
+import { isDocument } from './policy'
+import { nativeWorkbench } from './bridge'
+import { closeListener, listenForClones } from './platform'
+import { Surface, type DockTarget } from './surface'
+import { dockRequest, viewKey } from './dock-policy'
+import { legacyAccess, controllerIdentity } from './legacy'
+import { changeEngine, checkAlerts, setAlerts, updateInfo } from './update'
+import { guestMode, restoreHost, checkSession } from './browser-route'
+import { attachBrowser } from './guest-browser'
+import {
+  createProfile,
+  loadProfile,
+  parseRequest,
+  profileIds,
+  sameWorkbench,
+  trustedEntry,
+} from './profile'
+import { confirmExit, summarize } from './status'
+import { allowAccount, chatAccounts } from './chat-access'
+import { agentCall, callEngine, engine, isolationRuntime } from './runtime'
+
+const windows = new Map<string, Surface>()
+const busy = new Set<string>()
+const stopping = new Set<string>()
+const renewals = new Map<string, Set<Promise<URL>>>()
+const ownedControllers = new Map<string, string>()
+
+async function external(config: string) {
+  const identity = await controllerIdentity(config)
+  if (!identity) ownedControllers.delete(config)
+  return !!identity && identity !== ownedControllers.get(config)
+}
+app.once('will-quit', closeListener)
+type Profile = Awaited<ReturnType<typeof loadProfile>>
+
+function load(root: string, id: string) {
+  return id.startsWith('legacy') ? legacyAccess(root).profile(id) : loadProfile(root, id)
+}
+async function inspectState(
+  profile: Profile,
+): Promise<Pick<IsolationSpace, 'state' | 'installation'>> {
+  try {
+    await access(join(dirname(profile.config), 'control.json'))
+    return summarize(await callEngine(profile.config, 'status'))
+  } catch {
+    return { state: windows.has(profile.id) ? 'running' : 'offline' }
+  }
+}
+async function status(profile: Profile) {
+  return (await inspectState(profile)).state
+}
+
+async function list(root: string): Promise<IsolationSpace[]> {
+  const result: IsolationSpace[] = []
+  const ids = await profileIds(root)
+  const linked = await legacyAccess(root)
+    .ids()
+    .catch(() => ['legacy'])
+  ids.push(...linked)
+  // Limit concurrent native processes even with a long list of environments.
+  for (let n = 0; n < ids.length; n += 3) {
+    result.push(
+      ...(await Promise.all(
+        ids.slice(n, n + 3).map(async (id): Promise<IsolationSpace> => {
+          const opened = windows.has(id)
+          try {
+            const profile = await load(root, id)
+            return {
+              id,
+              name: profile.name,
+              opened,
+              ...(id.startsWith('legacy') && !opened && (await external(profile.config))
+                ? { state: 'external' as const }
+                : await inspectState(profile)),
+              ...(profile.shared && !id.startsWith('legacy')
+                ? { accounts: await chatAccounts(profile.config, id).catch(() => []) }
+                : {}),
+              ...(profile.shared ? { shared: true } : {}),
+            }
+          } catch {
+            return { id, name: id, opened, state: 'invalid' }
+          }
+        }),
+      )),
+    )
+  }
+  return result.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+async function launch(profile: Profile) {
+  const entry = await callEngine(profile.config, 'open')
+  if (
+    entry.status !== 'ready' ||
+    (profile.id === 'legacy' ? !!entry.clone_name : entry.clone_name !== profile.name)
+  )
+    throw Error('failed')
+  const target = trustedEntry(entry.url)
+  if (profile.id.startsWith('legacy')) {
+    const identity = await controllerIdentity(profile.config)
+    if (identity) ownedControllers.set(profile.config, identity)
+  }
+  return target
+}
+
+// Refreshing a desktop ticket can start the gateway. Drain existing requests
+// before handoff and never issue another ticket during a confirmed stop.
+async function renew(profile: Profile) {
+  const { id } = profile
+  if (stopping.has(id)) throw Error('busy')
+  const pending = renewals.get(id) ?? new Set<Promise<URL>>()
+  renewals.set(id, pending)
+  const ticket = launch(profile)
+  pending.add(ticket)
+  try {
+    const entry = await ticket
+    if (stopping.has(id)) throw Error('busy')
+    return entry
+  } finally {
+    pending.delete(ticket)
+    if (!pending.size) renewals.delete(id)
+  }
+}
+
+const shortcuts = {
+  browser: 'newTab',
+  terminal: 'newTerminal',
+  project: 'openProject',
+  settings: 'settings',
+} as const
+type Shortcut = keyof typeof shortcuts
+
+async function shortcut(win: Surface, action: Shortcut) {
+  // Fixed native actions only. Never send the address or cookies of Kite's host browser.
+  const current = win.contents
+  const command = JSON.stringify(shortcuts[action])
+  const accepted = await current.executeJavaScript(
+    "(async()=>{for(let n=0;n<40;n++){if(typeof window.cageWorkbenchAction==='function'){await window.cageWorkbenchAction(" +
+      command +
+      ');return true}await new Promise(r=>setTimeout(r,100))}return false})()',
+  )
+  if (!accepted) throw Error('failed')
+}
+
+async function open(
+  profile: Profile,
+  action: IsolationRequest['action'] = 'open',
+  dock: DockTarget | null = null,
+  replacing?: Surface,
+): Promise<void> {
+  const current = windows.get(profile.id)
+  if (current && !current.isDestroyed() && !replacing) {
+    current.present(dock)
+    if (action in shortcuts) await shortcut(current, action as Shortcut)
+    return
+  }
+  const target = await launch(profile)
+  if (replacing && (windows.get(profile.id) !== replacing || replacing.isDestroyed())) return
+  // This session has no Kite preload or account cookies. Even localhost ports
+  // must not share a partition, since cookies do not distinguish ports.
+  const space = session.fromPartition('kite-vm-' + randomUUID(), { cache: false })
+  await space.setProxy({ mode: 'direct' })
+  space.on('will-download', (event) => event.preventDefault())
+  space.webRequest.onBeforeRequest((details, done) => {
+    const local =
+      details.resourceType === 'mainFrame'
+        ? isDocument(details.url, target.origin)
+        : sameWorkbench(details.url, target.origin)
+    const asset =
+      details.resourceType !== 'mainFrame' &&
+      (details.url.startsWith('blob:' + target.origin + '/') || details.url.startsWith('data:'))
+    done({ cancel: stopping.has(profile.id) || (!local && !asset) })
+  })
+  const title = 'Kite · ' + profile.name
+  const win = new Surface(title, {
+    preload: desktopFile('preload', 'isolation.js'),
+    session: space,
+    sandbox: true,
+    contextIsolation: true,
+    nodeIntegration: false,
+    webSecurity: true,
+    webviewTag: false,
+    devTools: !app.isPackaged,
+    spellcheck: false,
+  })
+  nativeWorkbench(
+    win,
+    target.origin,
+    profile.config,
+    () => renew(profile),
+    async () => {
+      if (busy.has(profile.id) || windows.get(profile.id) !== win) return
+      busy.add(profile.id)
+      try {
+        const fresh = await load(isolationRuntime().root, profile.id)
+        await open(fresh, 'open', win.placement, win)
+      } finally {
+        busy.delete(profile.id)
+      }
+    },
+  )
+
+  win.contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.contents.on('will-navigate', (event, url) => {
+    if (!isDocument(url, target.origin)) event.preventDefault()
+  })
+  win.onClose = () => {
+    if (windows.get(profile.id) === win) {
+      windows.delete(profile.id)
+      if (!busy.has(profile.id)) {
+        busy.add(profile.id)
+        void callEngine(profile.config, 'release')
+          .catch(() => {})
+          .finally(() => busy.delete(profile.id))
+      }
+    }
+    space.webRequest.onBeforeRequest(null)
+    void space.clearStorageData().catch(() => {})
+  }
+  try {
+    await win.contents.loadURL(target.href)
+    if (replacing && replacing.isDestroyed()) {
+      win.destroy()
+      return
+    }
+    win.present(replacing ? replacing.placement : dock)
+    windows.set(profile.id, win)
+    replacing?.destroy()
+  } catch {
+    if (!win.isDestroyed()) win.destroy()
+    if (!replacing) await callEngine(profile.config, 'release').catch(() => {})
+    throw Error('failed')
+  }
+  if (action in shortcuts) await shortcut(win, action as Shortcut)
+}
+
+async function perform(request: unknown, root: string, owner?: BrowserWindow) {
+  const action = parseRequest(request)
+  if (action.action === 'checkEngine' || action.action === 'rollbackEngine') throw Error('invalid')
+  if (action.action === 'list') {
+    if (
+      owner &&
+      !owner.isDestroyed() &&
+      (request as { checkAlerts?: unknown }).checkAlerts === true
+    )
+      checkAlerts()
+    return
+  }
+  if (action.action === 'engineAlerts') {
+    if (!owner || owner.isDestroyed()) throw Error('invalid')
+    await profileIds(root)
+    await setAlerts(action.enabled)
+    return
+  }
+  if (action.action === 'link' || action.action === 'unlink') {
+    if (!owner || (request as { confirmed?: boolean }).confirmed !== true) throw Error('invalid')
+    if ([...busy, ...windows.keys()].some((id) => id.startsWith('legacy')))
+      throw Error('legacyBusy')
+    await profileIds(root)
+    if (action.action === 'link') await legacyAccess(root).link()
+    else {
+      for (const [file, identity] of ownedControllers) {
+        if ((await controllerIdentity(file)) === identity) throw Error('legacyBusy')
+      }
+      await legacyAccess(root).unlink()
+      ownedControllers.clear()
+    }
+    return
+  }
+  const token = (request as { key?: unknown }).key
+  if (token !== undefined && (!owner || action.action === 'stop')) throw Error('invalid')
+  const dock: DockTarget | null =
+    token === undefined || !owner ? null : { parent: owner, key: viewKey(token), rect: null }
+  const id =
+    action.action === 'create' ? await createProfile(root, action.name, action.shared) : action.id
+  if (busy.has(id)) throw Error('busy')
+  busy.add(id)
+  try {
+    const profile = await load(root, id)
+    const legacy = id.startsWith('legacy')
+    if (legacy && !windows.has(id) && (await external(profile.config))) throw Error('legacyBusy')
+    if (action.action === 'chatAccess') {
+      if (!owner || legacy || !profile.shared || owner.isDestroyed()) throw Error('invalid')
+      if (action.allow && (await status(profile)) !== 'ready') throw Error('notReady')
+      await allowAccount(profile.config, id, action.token, action.allow)
+      return
+    }
+    if (action.action === 'power') {
+      if (!owner || !windows.has(id) || (await status(profile)) !== 'stopped')
+        throw Error('notReady')
+      const setup = await agentCall(profile.config, 'initialization.status')
+      if (setup.desktop_active || setup.required !== false || setup.prepared !== true)
+        throw Error('setupFirst')
+      await agentCall(profile.config, 'environment.start')
+      return
+    }
+    if (action.action === 'stop') {
+      stopping.add(id)
+      // Only this workbench's ephemeral partition. Its outstanding long poll
+      // can otherwise keep the gateway locked past the CLI exit deadline.
+      const win = windows.get(id)
+      if (win && !win.isDestroyed())
+        await win.contents.session.closeAllConnections().catch(() => {})
+      await Promise.allSettled(renewals.get(id) ?? [])
+      const previous = await controllerIdentity(profile.config)
+      const result = await callEngine(profile.config, 'release').catch(() => null)
+      if (
+        result?.status === 'stop_required' &&
+        previous !== (await controllerIdentity(profile.config))
+      )
+        throw Error('stopFailed')
+      const stopped =
+        result?.status === 'stop_required'
+          ? await callEngine(profile.config, 'stop').catch(() => null)
+          : result
+      if (stopped?.status === 'exiting') {
+        const done = await confirmExit(
+          previous,
+          () => controllerIdentity(profile.config),
+          async () => (await callEngine(profile.config, 'release')).status === 'prepared',
+        ).catch(() => false)
+        if (!done) throw Error('stopFailed')
+      } else if (stopped?.status !== 'prepared') throw Error('stopFailed')
+      ownedControllers.delete(profile.config)
+      windows.get(id)?.destroy()
+      return
+    }
+    if (
+      action.action === 'browser' ||
+      action.action === 'terminal' ||
+      action.action === 'project'
+    ) {
+      if ((await status(profile)) !== 'ready') throw Error('notReady')
+    }
+    await listenForClones(legacy ? legacyAccess(root).base : root, (clone) => {
+      void manageIsolation({ action: 'open', id: legacy ? 'legacy-' + clone : clone })
+    })
+    await open(profile, action.action, dock)
+    return id
+  } finally {
+    stopping.delete(id)
+    busy.delete(id)
+  }
+}
+
+export async function manageIsolation(
+  request: unknown,
+  owner?: BrowserWindow,
+): Promise<IsolationResult> {
+  try {
+    const frame = dockRequest(request)
+    const item = request as Record<string, unknown> | null
+    if (
+      item &&
+      (item.action === 'browserMode' ||
+        item.action === 'browserHost' ||
+        item.action === 'browserGuest')
+    ) {
+      if (!owner || owner.isDestroyed()) throw Error('invalid')
+      const sessionID = checkSession(item.session)
+      if (item.action === 'browserMode')
+        return {
+          spaces: [],
+          browserMode: guestMode(sessionID, item.key === undefined ? undefined : viewKey(item.key)),
+        }
+      if (item.confirmed !== true) throw Error('invalid')
+      if (item.action === 'browserHost') {
+        restoreHost(sessionID, owner.id)
+        return { spaces: [], browserMode: 'host' }
+      }
+      const key = viewKey(item.key)
+      if (typeof item.id !== 'string' || !/^[0-9a-f]{10}$/.test(item.id)) throw Error('invalid')
+      const win = windows.get(item.id)
+      if (!win || win.placement?.parent !== owner || win.placement.key !== key || !win.isVisible())
+        return { spaces: [], error: 'stale' }
+      const profile = await loadProfile(isolationRuntime().root, item.id)
+      if (profile.shared || (await status(profile)) !== 'ready')
+        return { spaces: [], error: 'notReady' }
+      if (
+        win.placement?.key !== key ||
+        win.placement.parent !== owner ||
+        !win.isVisible() ||
+        windows.get(item.id) !== win
+      )
+        return { spaces: [], error: 'stale' }
+      attachBrowser(sessionID, key, win, profile.name, profile.config)
+      return { spaces: [], browserMode: 'guest' }
+    }
+    if (frame) {
+      const win = windows.get(frame.id)
+      const target = win?.placement
+      if (!win || !owner || !target || target.parent !== owner || target.key !== frame.key)
+        return { spaces: [], error: 'stale' }
+      if (frame.action === 'closeView') win.destroy()
+      else win.layout(frame.rect)
+      return { spaces: [] }
+    }
+  } catch (e) {
+    return { spaces: [], error: e instanceof Error && e.message === 'busy' ? 'busy' : 'invalid' }
+  }
+  try {
+    await engine()
+  } catch {
+    return { spaces: [], error: 'unavailable' }
+  }
+  const { root } = isolationRuntime()
+  let error: IsolationResult['error']
+  let current: string | undefined
+  let update: IsolationResult['update']
+  try {
+    const kind = (request as { action?: unknown } | null)?.action
+    if (kind === 'checkEngine' || kind === 'rollbackEngine') {
+      if (!owner || owner.isDestroyed()) throw Error('invalid')
+      await profileIds(root)
+      try {
+        update = await changeEngine(owner, kind === 'rollbackEngine')
+      } catch (e) {
+        throw Error(e instanceof Error && e.message === 'busy' ? 'busy' : 'release', { cause: e })
+      }
+    } else current = await perform(request, root, owner)
+  } catch (e) {
+    const code = e instanceof Error ? e.message : 'failed'
+    error = [
+      'invalid',
+      'duplicate',
+      'busy',
+      'stopFailed',
+      'legacyBusy',
+      'legacyMissing',
+      'notReady',
+      'setupFirst',
+      'stale',
+      'release',
+    ].includes(code)
+      ? (code as IsolationResult['error'])
+      : 'failed'
+  }
+  try {
+    return {
+      spaces: await list(root),
+      engine: updateInfo(),
+      ...(update ? { update } : {}),
+      ...(error ? { error } : {}),
+      ...(current ? { current } : {}),
+    }
+  } catch {
+    return { spaces: [], error: 'failed' }
+  }
+}

@@ -87,6 +87,8 @@ import { addressText } from './address'
 import { AddressField } from './address-field'
 import { BrowserDevToolsDock } from './browser-devtools-dock'
 import { ElsewhereBrowserPane } from './browser-elsewhere'
+import { IsolationDock } from '@renderer/features/isolation/dock'
+import { BrowserPanelContext, useDock } from '@renderer/features/isolation/dock-state'
 import { BrowserFindBar } from './browser-find-bar'
 import { useBrowserHostOf } from './browser-place'
 import { attachBrowserGlideController } from './browser-glide'
@@ -141,10 +143,16 @@ function sameReportedBounds(a: ReportedBoundsState, b: ReportedBounds): boolean 
 export function BrowserPane({ panel, maximized }: { panel: string; maximized: boolean }) {
   const sessionId = panelSession(panel)
   const elsewhere = useBrowserHostOf(sessionId)
+  const target = useDock((s) => (s.target?.panel === panel ? s.target : null))
   if (sessionId && elsewhere !== null) {
     return <ElsewhereBrowserPane sessionId={sessionId} hostId={elsewhere} />
   }
-  return <LocalBrowserPane panel={panel} maximized={maximized} />
+  if (target) return <IsolationDock target={target} />
+  return (
+    <BrowserPanelContext.Provider value={panel}>
+      <LocalBrowserPane panel={panel} maximized={maximized} />
+    </BrowserPanelContext.Provider>
+  )
 }
 
 /**

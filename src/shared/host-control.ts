@@ -183,6 +183,7 @@ export type MainToHost =
       // The Antigravity SQLite worker's bundle, built the same way; optional in tests.
       agyWorkerPath?: string
       // The session router's bundle, which a per-session agent's process runs under the user's Node.js.
+      isolationRuntime?: import('./isolation').IsolationRuntime
       sessionRouterPath: string
       // The bundle of the process that runs Cline's SDK, which runs on `nodeRuntime`.
       clineHostPath: string

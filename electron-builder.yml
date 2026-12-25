@@ -1,12 +1,20 @@
-# Huli: the app is named Kite, but keeps Huli's appId (so installs update in place, and Windows
-# keeps its taskbar pins and notifications) and its data folder (src/main/user-data.ts).
-appId: local.huli.app
-productName: Kite
+# A side-by-side Windows build. Do not register as an update of the existing desktop.
+appId: local.kite.isolation
+productName: Kite Isolation
+extraMetadata:
+  productName: Kite Isolation
+  version: 0.4.0
 directories:
   buildResources: build
   output: dist
 # Outside app.asar, where the system's app for text files can open it.
 extraResources:
+  - from: resources/kite-isolation
+    to: kite-isolation
+  - from: resources/Cage.exe
+    to: Cage.exe
+  - from: tools/isolation/adapter.mjs
+    to: kite-isolation/adapter.mjs
   - from: out/third-party-notices.txt
     to: third-party-notices.txt
   # The tray's images, read from the file system by src/main/tray.ts.

@@ -79,7 +79,13 @@ import { SETTINGS_SECTIONS } from '@shared/settings-catalog'
 import { haystackOf, SEARCH_ACTIONS, type SearchAction, type SearchEntry } from './search-model'
 
 /** Huli: sections the web client's Settings leave out whole (web-sections.ts). */
-const DESKTOP_SECTIONS: readonly string[] = ['account', 'agent-network', 'backup', 'features']
+const DESKTOP_SECTIONS: readonly string[] = [
+  'account',
+  'agent-network',
+  'isolation',
+  'backup',
+  'features',
+]
 
 const ACTION_SHORTCUT: Partial<Record<SearchAction, ShortcutAction>> = {
   newSession: 'newSession',

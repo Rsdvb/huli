@@ -1,7 +1,8 @@
 // Side-panel control surface for a session connected to desktop Chrome 144+.
 // Displays live status, Kettu/shared tabs, Chrome tab picker, and tab-isolation footer.
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { BrowserPanelContext, openInKite } from '@renderer/features/isolation/dock-state'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -13,6 +14,7 @@ import {
   Key01Icon,
   LinkSquare02Icon,
   RefreshIcon,
+  Shield01Icon,
   Settings02Icon,
   Tick02Icon,
   ViewOffIcon,
@@ -42,14 +44,21 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneEmpty, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { loadSources } from '@renderer/stores/sign-ins'
-import { openSettings } from '@renderer/stores/view'
+import { openSettings, panelSession } from '@renderer/stores/view'
 import './external-browser.css'
 import { rowGlide } from '@renderer/lib/row-glide'
+import { toast } from '@renderer/components/ui/toast'
+import type { IsolationSpace } from '@shared/isolation'
 
 const TABS_GLIDE = rowGlide('.k-ext-tab')
 
 const readProfiles = async (): Promise<ExternalExtensionInstance[]> =>
   (await window.kettu.browser.externalStatus()).extensionInstances
+
+async function readEnvironments(): Promise<IsolationSpace[]> {
+  const result = await window.kettu.app.isolation?.({ action: 'list' })
+  return result?.spaces.filter((item) => !['invalid', 'external'].includes(item.state)) ?? []
+}
 
 export function BrowserEngineSwitcher({
   engine,
@@ -71,6 +80,40 @@ export function BrowserEngineSwitcher({
   const { t } = useTranslation('browser')
   const reasonOf = useBrowserListReason()
   const profiles = useBrowserList(readProfiles)
+  const { t: settingsText } = useTranslation('settings')
+  const environments = useBrowserList(readEnvironments)
+  const isolation = window.kettu.app.isolation
+  const panel = useContext(BrowserPanelContext)
+  const panelId = panel && panelSession(panel)
+  const [paused, setPaused] = useState(false)
+  const restoreTools = async () => {
+    if (!panelId || !isolation) return
+    try {
+      const result = await isolation({ action: 'browserHost', session: panelId, confirmed: true })
+      if (result.browserMode === 'host') {
+        setPaused(false)
+        return
+      }
+    } catch {
+      /* No fallback while the guest still owns the session. */
+    }
+    toast(settingsText('isolation.error.busy'), undefined, { tone: 'warning' })
+  }
+  const openGuest = async (space: IsolationSpace) => {
+    try {
+      if (!isolation) return
+      const reply = await openInKite(
+        { action: space.state === 'ready' ? 'browser' : 'open', id: space.id },
+        panel,
+      )
+      if (!reply.error) return
+      toast(settingsText(`isolation.error.${reply.error}`), undefined, { tone: 'warning' })
+      return
+    } catch {
+      /* Keep a failed guest launch out of the host browser. */
+    }
+    toast(settingsText('isolation.error.failed'), undefined, { tone: 'warning' })
+  }
   const extensionInstances = profiles.items ?? []
   const menu = useRef<HTMLDivElement>(null)
   // Try again goes away once it worked; the menu keeps the keyboard.
@@ -105,6 +148,12 @@ export function BrowserEngineSwitcher({
     <DropdownMenu
       onOpenChange={(open) => {
         if (open) profiles.read()
+        if (open && isolation) environments.read()
+        if (open && isolation && panelId) {
+          void isolation({ action: 'browserMode', session: panelId })
+            .then((reply) => setPaused(reply.browserMode === 'paused'))
+            .catch(() => {})
+        }
       }}
     >
       <DropdownMenuTrigger
@@ -212,6 +261,39 @@ export function BrowserEngineSwitcher({
               <PaneIcon icon={RefreshIcon} size={15} />
               <span>{t('actions.tryAgain')}</span>
             </DropdownMenuItem>
+          </>
+        )}
+        {isolation && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>{settingsText('isolation.browserLabel')}</DropdownMenuLabel>
+              {paused && (
+                <DropdownMenuItem onClick={() => void restoreTools()}>
+                  <PaneIcon icon={Globe02Icon} size={15} />
+                  <span>{settingsText('isolation.hostTools')}</span>
+                </DropdownMenuItem>
+              )}
+              {environments.items?.map((space) => (
+                <DropdownMenuItem
+                  key={space.id}
+                  disabled={environments.reading}
+                  onClick={() => void openGuest(space)}
+                >
+                  <PaneIcon icon={Shield01Icon} size={15} />
+                  <span className="max-w-56 truncate">{space.name}</span>
+                  {space.state !== 'ready' && (
+                    <span className="text-muted-foreground">
+                      {settingsText(`isolation.state.${space.state}`)}
+                    </span>
+                  )}
+                </DropdownMenuItem>
+              ))}
+              <DropdownMenuItem onClick={() => openSettings('isolation')}>
+                <PaneIcon icon={Settings02Icon} size={15} />
+                <span>{settingsText('isolation.manage')}</span>
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
           </>
         )}
         <DropdownMenuSeparator />

@@ -1132,6 +1132,10 @@ export function registerIpcHandlers({
   onRetryRelay,
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
+  handle('app:isolation', 1, async ({ window }, request) => {
+    if (!window || process.platform !== 'win32') throw Error('Desktop required')
+    return (await import('./isolation/manager')).manageIsolation(request, window)
+  })
   handle('app:user-at-window', 0, ({ window }) => window !== null && userAtWindow(window))
   handle('app:default-browser', 0, () => defaultBrowser(app))
   handle('app:caret-blink', 0, () => caretBlinkForRun())

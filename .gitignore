@@ -26,6 +26,8 @@ tools/huli/brand/package-lock.json
 # The island helper's layout tests (swift test)
 native/island/.build/
 resources/remote-desktop/
+resources/kite-isolation/
 
 # Screenshots and reports of local GUI smoke runs (tools/gui-smoke/run.mjs)
 gui-smoke-results/
+/resources/Cage.exe

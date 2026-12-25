@@ -4,6 +4,7 @@
 import type { ChildProcess } from 'node:child_process'
 import path from 'node:path'
 import { harnessOf } from '@shared/agents'
+import { ISOLATION_AGENT_ID, ISOLATION_OWNER } from '@shared/isolation'
 import type { Platform } from '@shared/platform'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { STOP_TIMINGS } from '../agent-process'
@@ -53,7 +54,12 @@ function connect(
     ...hooks,
     ...(requestLog ? { requestLog } : {}),
     ...(extraHooks ?? {}),
-    agentId: def.id,
+    // The built-in adapter has its own close-only option probe. Third-party
+    // plugin agents are binary launches and retain the generic policy.
+    agentId:
+      def.launch.kind === 'node-script' && def.plugin?.id === ISOLATION_OWNER
+        ? ISOLATION_AGENT_ID
+        : def.id,
     name: def.name,
     ...(def.movedAccounts ? { movedAccounts: def.movedAccounts } : {}),
     ...(def.stackableCommands ? { stackableCommands: def.stackableCommands } : {}),
