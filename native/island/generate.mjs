@@ -173,10 +173,16 @@ const TOKENS_USED = [
   'merged',
 ]
 
-function hex(tokens, name) {
+function hex(tokens, name, seen = new Set()) {
   const value = tokens[`--${name}`]
-  if (!/^#[0-9a-f]{6}$/i.test(value ?? ''))
+  const ref = value && /^var\(--([\w-]+)\)$/.exec(value)?.[1]
+  if (ref && !seen.has(ref)) {
+    seen.add(ref)
+    return hex(tokens, ref, seen)
+  }
+  if (!/^#[0-9a-f]{6}$/i.test(value ?? '')) {
     throw new Error(`--${name} is not a plain color: ${value}`)
+  }
   return value
 }
 
