@@ -6,7 +6,7 @@
 
 import type { ThreadEntry } from '@shared/thread'
 import type { ToolCallView } from '@shared/zen-view'
-import type { Row } from './turns'
+import type { Row } from './rowTypes'
 
 /** The line that stands for a turn's hidden steps, which opens the turn. */
 export interface HiddenRow {

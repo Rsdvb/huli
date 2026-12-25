@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import type { Row } from '../src/ui/session/turns'
+import type { Row } from '../src/ui/session/rowTypes'
 import { rowOf, zenRowBuilder } from '../src/ui/session/zenRows'
 
 const open = new Set<string>()
