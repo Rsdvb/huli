@@ -487,5 +487,21 @@
     "trash": "Move to Recycle Bin",
     "cancel": "Cancel",
     "pick": "Choose a local downloads folder on the same drive with no spaces in its path"
+  },
+  "dataMove": {
+    "pick": "Choose a local folder for Kite data",
+    "confirm": "Restart and move Kite data?",
+    "detail": "From {{current}}\nTo {{target}}\n\nChats, settings, attachments and private account files will be copied. Choose a private local disk and keep it connected. Kite switches only after verification and keeps the original folder. Projects and VMs stay in place.",
+    "restart": "Restart and move",
+    "cancel": "Cancel",
+    "failed": "Could not change folders. The original folder is still active."
+  },
+  "vm": {
+    "save": "Export VM",
+    "load": "Import VM",
+    "saveConfirm": "Encrypt and export “{{name}}”?",
+    "sensitive": "Destination {{path}}\nIncludes the current disk, accounts and network configuration. Shared projects, host downloads, host plugins and pre-migration backups are excluded. Store securely.",
+    "loadConfirm": "Import “{{name}}”?",
+    "trusted": "Restore about {{size}} MiB under {{path}}. Only import trusted files from your own computer. Disks may contain executable programs and login data. The VM stays stopped. Do not run both copies at once."
   }
 }

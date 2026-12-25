@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import type { IsolationRequest, IsolationResult, IsolationSpace } from '@shared/isolation'
 import { t } from '../i18n'
 import { ensureTransfers } from './transfers'
+import { transferVM } from './vm-dialog'
 import { removeProfile } from './remove'
 import { sections, showSettings } from './navigation'
 import { desktopFile } from '../desktop-output'
@@ -91,8 +92,13 @@ async function list(root: string): Promise<IsolationSpace[]> {
                 : {}),
               ...(profile.shared ? { shared: true } : {}),
             }
-          } catch {
-            return { id, name: id, opened, state: 'invalid' }
+          } catch (e) {
+            return {
+              id,
+              name: id,
+              opened,
+              state: e instanceof Error && e.message === 'diskMissing' ? 'diskMissing' : 'invalid',
+            }
           }
         }),
       )),
@@ -254,6 +260,30 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
     action.action === 'activation'
   )
     throw Error('invalid')
+  if (action.action === 'importVM' || action.action === 'exportVM') {
+    if (!owner || owner.isDestroyed() || (request as { key?: unknown }).key !== undefined)
+      throw Error('invalid')
+    const id = action.action === 'exportVM' ? action.id : undefined
+    if (busy.has('transfer') || (id && busy.has(id))) throw Error('busy')
+    busy.add('transfer')
+    if (id) busy.add(id)
+    try {
+      if (id) {
+        const p = await loadProfile(root, id)
+        if (
+          windows.has(id) ||
+          renewals.has(id) ||
+          (await controllerIdentity(p.config)) ||
+          (await callEngine(p.config, 'release').catch(() => null))?.status !== 'prepared'
+        )
+          throw Error('stopFirst')
+      }
+      return { vmTransfer: await transferVM(owner, root, action.password, id) }
+    } finally {
+      if (id) busy.delete(id)
+      busy.delete('transfer')
+    }
+  }
   if (action.action === 'list') {
     if (
       owner &&
@@ -499,7 +529,7 @@ export async function manageIsolation(
   }
   const { root } = isolationRuntime()
   let error: IsolationResult['error']
-  let opened: Pick<IsolationResult, 'current' | 'settingsPending'> | undefined
+  let opened: Pick<IsolationResult, 'current' | 'settingsPending' | 'vmTransfer'> | undefined
   let update: IsolationResult['update']
   try {
     if (kind === 'checkEngine' || kind === 'rollbackEngine') {
@@ -520,6 +550,10 @@ export async function manageIsolation(
       'stopFailed',
       'stopFirst',
       'trashFailed',
+      'badVM',
+      'vmSource',
+      'vmSpace',
+      'vmDestination',
       'transfer',
       'chooseTransfer',
       'legacyBusy',

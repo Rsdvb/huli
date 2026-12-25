@@ -293,12 +293,43 @@ export function DataFolderText() {
 
 export function DataFolderActions() {
   const { t } = useTranslation('settings')
+  const { hostId } = useHostScope()
+  const [changing, setChanging] = useState(false)
+  const [problem, setProblem] = useState('')
   const path = useAppInfo()?.userDataPath
   if (!path) return null
   return (
     <>
       <RevealButton path={path} />
       <CopyAction text={path} label={t('advanced.dataFolder.copy')} />
+      {!isWeb && hostId === null && window.kettu.app.chooseDataHome && (
+        <>
+          {problem && (
+            <span role="alert" className="text-destructive text-xs">
+              {problem}
+            </span>
+          )}
+          <SetButton
+            loading={changing}
+            disabled={changing}
+            onClick={async () => {
+              setChanging(true)
+              setProblem('')
+              try {
+                const result = await window.kettu.app.chooseDataHome?.()
+                if (result === 'unsupported' || result === 'failed')
+                  setProblem(t(`advanced.dataFolder.${result}`))
+              } catch {
+                setProblem(t('advanced.dataFolder.failed'))
+              } finally {
+                setChanging(false)
+              }
+            }}
+          >
+            {t('advanced.dataFolder.move')}
+          </SetButton>
+        </>
+      )}
     </>
   )
 }

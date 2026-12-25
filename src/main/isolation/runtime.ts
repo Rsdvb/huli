@@ -38,7 +38,7 @@ export function shippingRuntime(): IsolationRuntime {
   // Keep the standalone edition's VM path stable across the switch to Kite.
   // An explicit test profile must never point at the installed profile.
   const root =
-    app.isPackaged && data === join(app.getPath('appData'), 'Huli')
+    app.isPackaged && !app.commandLine.getSwitchValue('user-data-dir').trim()
       ? join(app.getPath('appData'), 'Kite Isolation-Isolation')
       : data + '-Isolation'
   return { adapter, bundle, root }

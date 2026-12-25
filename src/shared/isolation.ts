@@ -33,6 +33,7 @@ export interface IsolationSpace {
     | 'blocked'
     | 'invalid'
     | 'external'
+    | 'diskMissing'
 }
 
 export type IsolationAction =
@@ -41,6 +42,8 @@ export type IsolationAction =
   | { action: 'engineAlerts'; enabled: boolean }
   | { action: 'power'; id: string }
   | { action: 'remove'; id: string }
+  | { action: 'importVM'; password: string }
+  | { action: 'exportVM'; id: string; password: string }
   | { action: 'recovery' | 'network' | 'storage' | 'reset'; id: string }
   | { action: 'chatAccess'; id: string; token: string; allow: boolean; confirmed: true }
   | { action: 'checkEngine' }
@@ -81,6 +84,7 @@ export interface IsolationResult {
   update?: 'saved' | 'current' | 'cancelled'
   current?: string
   settingsPending?: boolean
+  vmTransfer?: 'imported' | 'exported'
   error?:
     | 'unavailable'
     | 'invalid'
@@ -88,6 +92,10 @@ export interface IsolationResult {
     | 'failed'
     | 'busy'
     | 'stopFailed'
+    | 'badVM'
+    | 'vmSource'
+    | 'vmSpace'
+    | 'vmDestination'
     | 'transfer'
     | 'chooseTransfer'
     | 'stopFirst'

@@ -24,7 +24,14 @@ export async function openInKite(request: IsolationAction, panel: string | null 
   const call = window.kettu.app.isolation
   if (!call) throw Error('unavailable')
   const key = randomId().replaceAll('-', '')
-  const result = await call({ ...request, key })
+  // Attach the workbench before asking its DOM to open a page. A hidden
+  // WebContentsView can throttle timers until its placement has arrived.
+  const navigate =
+    'id' in request &&
+    ['settings', 'network', 'recovery', 'reset', 'storage'].includes(request.action)
+  const result = await call(
+    navigate ? { action: 'open', id: request.id, key } : { ...request, key },
+  )
   const space = result.spaces.find((item) => item.id === result.current)
   if (!result.error && space) {
     useDock.setState({
@@ -37,7 +44,17 @@ export async function openInKite(request: IsolationAction, panel: string | null 
       },
     })
     if (useViewStore.getState().settings.open) closeSettings()
-    if (result.settingsPending)
+    let pending = result.settingsPending
+    if (navigate) {
+      const shown = await call({ ...request, key })
+      if (useDock.getState().target?.key !== key) return result
+      if (shown.error)
+        toast(i18n.getFixedT(null, 'settings')('isolation.error.failed'), undefined, {
+          tone: 'warning',
+        })
+      pending = shown.settingsPending
+    }
+    if (pending)
       toast(i18n.getFixedT(null, 'settings')('isolation.loginFirst'), undefined, { duration: 8200 })
   }
   return result

@@ -5,6 +5,7 @@ import { openInKite } from '@renderer/features/isolation/dock-state'
 import type { Installation, IsolationAction, IsolationResult } from '@shared/isolation'
 import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import { Segmented, SetButton, SetInput, SettingSwitch, LoadingDots } from './controls'
+import { VMTransfer } from './vm-transfer'
 import { GroupNote } from './rows'
 
 function SetupMeter({ job }: { job: Installation }) {
@@ -47,6 +48,7 @@ export function IsolationPanel() {
     data?.spaces.some((item) => item.state === 'running' || item.installation?.mode === 'active')
   const linked = data?.spaces.some((space) => space.id === 'legacy')
   const [busy, setBusy] = useState(false)
+  const [operation, setOperation] = useState<IsolationAction['action'] | null>(null)
   const pending = useRef<'refresh' | 'user' | null>(null)
   const sequence = useRef(0)
   const run = useCallback(async (request: IsolationAction, quiet = false) => {
@@ -55,7 +57,10 @@ export function IsolationPanel() {
     // A refresh may take several seconds. It must never eat the next click.
     const ticket = ++sequence.current
     pending.current = quiet ? 'refresh' : 'user'
-    if (!quiet) setBusy(true)
+    if (!quiet) {
+      setBusy(true)
+      setOperation(request.action)
+    }
     const poll =
       request.action === 'activation'
         ? window.setInterval(() => {
@@ -92,7 +97,12 @@ export function IsolationPanel() {
         setManaging(null)
         setAccess(null)
       }
-      if ((request.action === 'chatAccess' || request.action === 'remove') && !result.error) {
+      if (
+        (request.action === 'chatAccess' ||
+          request.action === 'remove' ||
+          result.vmTransfer === 'imported') &&
+        !result.error
+      ) {
         void window.kettu.agents
           .request('agents.refreshOptions', { agentId: ISOLATION_AGENT_ID })
           .catch(() => {})
@@ -108,6 +118,7 @@ export function IsolationPanel() {
       window.clearInterval(poll)
       if (sequence.current === ticket) {
         pending.current = null
+        setOperation(null)
         setBusy(false)
       }
     }
@@ -228,7 +239,27 @@ export function IsolationPanel() {
           {t('isolation.refresh')}
         </SetButton>
       </form>
-      <GroupNote>{t('isolation.rule')}</GroupNote>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <GroupNote>{t('isolation.rule')}</GroupNote>
+        <VMTransfer run={run} disabled={busy} />
+      </div>
+      {data?.vmTransfer && (
+        <div role="status" className="text-sm">
+          {t(`isolation.${data.vmTransfer}`)}
+        </div>
+      )}
+      {operation && operation !== 'list' && (
+        <div role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+          <LoadingDots />
+          {t(
+            operation === 'exportVM'
+              ? 'isolation.packing'
+              : operation === 'importVM'
+                ? 'isolation.unpacking'
+                : 'isolation.working',
+          )}
+        </div>
+      )}
       {data?.error && (
         <div role="alert" className="text-destructive">
           {t(`isolation.error.${data.error}`)}
@@ -240,7 +271,7 @@ export function IsolationPanel() {
           <div className="min-w-32 flex-1">
             <div className="break-all font-medium">{space.name}</div>
             <GroupNote>
-              {space.state !== 'invalid' && (
+              {!['invalid', 'diskMissing'].includes(space.state) && (
                 <>{space.shared ? t('isolation.shared') : t('isolation.single')} · </>
               )}
               {t(`isolation.state.${space.state}`)}
@@ -281,13 +312,13 @@ export function IsolationPanel() {
               </SetButton>
               {(space.opened ||
                 (data.error === 'stopFirst' && space.state === 'offline') ||
-                !['offline', 'invalid', 'external'].includes(space.state)) && (
+                !['offline', 'invalid', 'external', 'diskMissing'].includes(space.state)) && (
                 <SetButton variant="ghost" disabled={busy} onClick={() => setStopping(space.id)}>
                   {t('isolation.stop')}
                 </SetButton>
               )}
               <SetButton
-                disabled={busy || ['invalid', 'external'].includes(space.state)}
+                disabled={busy || ['invalid', 'external', 'diskMissing'].includes(space.state)}
                 onClick={() => void run({ action: 'open', id: space.id })}
               >
                 {space.installation && space.installation.mode !== 'active'
@@ -309,7 +340,9 @@ export function IsolationPanel() {
                     <SetButton
                       key={action}
                       size="sm"
-                      disabled={busy || ['external', 'invalid'].includes(space.state)}
+                      disabled={
+                        busy || ['external', 'invalid', 'diskMissing'].includes(space.state)
+                      }
                       onClick={() => void run({ action, id: space.id })}
                     >
                       {t(`isolation.actions.${action}`)}
@@ -318,8 +351,14 @@ export function IsolationPanel() {
                 )}
               </div>
               <GroupNote>{t('isolation.nativeHint')}</GroupNote>
+              <GroupNote>{t('isolation.networkHint')}</GroupNote>
               {!space.id.startsWith('legacy') && (
-                <div className="flex items-center justify-between gap-2 border-t pt-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2">
+                  <VMTransfer
+                    run={run}
+                    id={space.id}
+                    disabled={busy || space.opened || space.state !== 'offline'}
+                  />
                   <GroupNote>
                     {t(
                       space.opened || space.state !== 'offline'

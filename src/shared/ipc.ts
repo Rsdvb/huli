@@ -487,6 +487,7 @@ export type AppIconBundleStatus =
 export interface IpcInvokeContract
   extends screens.ScreenWindowInvokes, unread.UnreadFilesInvokes, SharingPageInvokes, CrashInvokes {
   'app:get-info': { args: []; result: AppInfo }
+  'app:choose-data-home': { args: []; result: 'cancelled' | 'scheduled' | 'failed' | 'unsupported' }
   'app:isolation': { args: [IsolationRequest]; result: IsolationResult }
   'app:user-at-window': { args: []; result: boolean }
   'caret:usual-blink': { args: []; result: number | null }
@@ -1579,6 +1580,7 @@ export interface KettuApi extends screens.ScreenWindowsPart, unread.UnreadFilesP
   systemLocale: Locale
   app: {
     getInfo(): Promise<AppInfo>
+    chooseDataHome?(): Promise<'cancelled' | 'scheduled' | 'failed' | 'unsupported'>
     isolation?(request: IsolationRequest): Promise<IsolationResult>
     /** Whether the user is at the computer and this window is the one they look at. */
     userAtWindow(): Promise<boolean>

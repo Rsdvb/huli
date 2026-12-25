@@ -3,11 +3,12 @@ import { lstat, mkdir, readFile, realpath, rename, symlink, writeFile } from 'no
 import { dirname, join, resolve, isAbsolute, parse } from 'node:path'
 import { privateDirectory, idFormat } from './profile'
 import { controllerIdentity } from './legacy'
+import { writeFileAtomic } from '../json-file'
 
 // Direct.3 resolves this exact download slot with filepath.EvalSymlinks before
 // writing environment.json. Only this per-clone public transfer slot can be a
 // junction. Keep the private profile, its disk and the VM identity in place.
-export async function present(path: string) {
+async function present(path: string) {
   try {
     return await lstat(path)
   } catch (e) {
@@ -22,6 +23,27 @@ async function slotFor(root: string, id: string) {
   const folder = resolve(root) + '-clone-downloads'
   if (await present(folder)) await privateDirectory(folder)
   return join(folder, id)
+}
+
+// The engine resolves a junction before comparing the previous and current
+// transfer paths. Pin the original VM naming input first, even if its download
+// directory is empty. Never replace an identity already chosen by Cage.
+async function preserveDisk(profile: string, slot: string) {
+  const path = join(profile, 'environment.json')
+  const stat = await present(path)
+  if (!stat) return
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 65536) throw Error('transfer')
+  const text = await readFile(path, 'utf8')
+  const record = JSON.parse(text)
+  if (typeof record.directory !== 'string' || !isAbsolute(record.directory)) throw Error('transfer')
+  if (!same(record.directory, slot) || record.identity_directory) return
+  if (await controllerIdentity(join(profile, 'config.json'))) throw Error('stopFirst')
+  if ((await readFile(path, 'utf8')) !== text) throw Error('transfer')
+  await writeFileAtomic(
+    path,
+    JSON.stringify({ ...record, identity_directory: record.directory }, null, 2) + '\n',
+    0o600,
+  )
 }
 
 export async function ensureTransfers(
@@ -93,6 +115,7 @@ export async function ensureTransfers(
   const exists = await present(target)
   if (old && exists) throw Error('transfer')
   if (await controllerIdentity(config)) throw Error('stopFirst')
+  await preserveDisk(profile, slot)
   if (old) await rename(slot, target)
   else if (!exists) await mkdir(target, { mode: 0o700 })
   await privateDirectory(target)

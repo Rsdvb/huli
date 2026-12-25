@@ -339,6 +339,7 @@ import { TRAY_HOST_EVENTS } from '@shared/tray'
 import { Updater } from './updater'
 import { clearUpdateResume, saveUpdateResume } from './update-resume'
 import { devUserDataPath, PACKAGED_DATA_FOLDER } from './user-data'
+import { applyDataHome } from './data-location-dialog'
 import {
   applyVerbose,
   cancelPendingSessionEnd,
@@ -426,7 +427,6 @@ if (devUserData) {
 } else if (app.isPackaged && !userDataSwitch.trim()) {
   app.setPath('userData', join(app.getPath('appData'), PACKAGED_DATA_FOLDER))
 }
-startGraphics()
 
 /**
  * Has the main window's page load over the app's scheme, once what it kept under its file's address
@@ -4142,6 +4142,8 @@ async function start(): Promise<void> {
 if (!app.requestSingleInstanceLock(lockData())) {
   app.quit()
 } else {
+  applyDataHome(userDataSwitch)
+  startGraphics()
   // Register any embedded deep-link secrets before opening the log so argv keys never leak.
   registerDeepLinkArgvSecrets(process.argv, addLogSecret)
   // Open logs only after acquiring the single-instance lock so secondary launches do not write

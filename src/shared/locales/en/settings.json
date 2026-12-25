@@ -73,7 +73,8 @@
       "ready": "Ready · egress verified",
       "blocked": "Network closed",
       "invalid": "Invalid binding. Start blocked.",
-      "external": "In use outside Kite"
+      "external": "In use outside Kite",
+      "diskMissing": "Storage unavailable. Reconnect it and refresh."
     },
     "error": {
       "unavailable": "This build lacks the isolation engine.",
@@ -92,7 +93,11 @@
       "stopFirst": "Stop the environment and close any other workbench using it first.",
       "trashFailed": "Could not move to the Recycle Bin. Check disk space and folder permissions.",
       "transfer": "Could not prepare downloads. Check permissions, links and open files.",
-      "chooseTransfer": "Choose a local folder on the same drive with no spaces in its path."
+      "chooseTransfer": "Choose a local folder on the same drive with no spaces in its path.",
+      "badVM": "Check the VM password, file integrity and destination permissions.",
+      "vmSource": "Check the VM disk, links, permissions and running state. Use a local NTFS volume.",
+      "vmSpace": "Not enough disk space.",
+      "vmDestination": "Choose a new file outside the VM folders."
     },
     "workbench": "Isolated workspace",
     "popout": "Move to separate window",
@@ -143,8 +148,21 @@
     "nativeHint": "Reset opens Environment & recovery in Cage. Review the scope and confirm there.",
     "remove": "Delete environment…",
     "removeHint": "Move to the Recycle Bin. Shared projects and downloads are kept.",
-    "mustStop": "Stop the environment and close its workbench before deleting.",
-    "loginFirst": "Unlock the workbench, finish setup or close the current dialog, then try Cage settings again."
+    "mustStop": "Stop the environment and close the workbench before exporting or deleting.",
+    "loginFirst": "Unlock the workbench, finish setup or close the current dialog, then try Cage settings again.",
+    "working": "Connecting to the isolation service…",
+    "packing": "Encrypting the VM. Keep Kite open.",
+    "unpacking": "Decrypting and verifying the VM. Keep Kite open.",
+    "exportVM": "Export VM…",
+    "importVM": "Import VM…",
+    "secret": "VM package password, 12 characters minimum",
+    "repeat": "Repeat password",
+    "mismatch": "Passwords do not match.",
+    "packNote": "Set a separate password for this .kitevm file. It contains the disk and local account data. A lost password cannot be recovered.",
+    "restoreNote": "Only import trusted .kitevm files you created. Existing names are protected. Check networking and reauthorize projects after import.",
+    "exported": "Encrypted VM exported. Keep the password separate from the file.",
+    "imported": "VM imported. Check networking and project access before starting.",
+    "networkHint": "Isolated Claude uses the verified guest network. Local Claude uses the host network settings."
   },
   "sections": {
     "isolation": "Isolation",
@@ -1990,9 +2008,12 @@
     },
     "dataFolder": {
       "name": "Data folder",
-      "description": "Settings and the session index.",
+      "description": "Chats, attachments, memories and settings. The previous folder is retained.",
       "show": "Show in {{name}}",
-      "copy": "Copy path"
+      "copy": "Copy path",
+      "move": "Change location…",
+      "failed": "Choose a writable local folder outside the current data folder without an existing KiteData folder.",
+      "unsupported": "The launch options override this folder."
     },
     "storage": {
       "name": "Storage & safe cleanup",

@@ -12,6 +12,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { diskDirectory } from './storage'
 import type { IsolationAction } from '@shared/isolation'
 
 export const idFormat = /^[a-f0-9]{10}$/
@@ -34,6 +35,19 @@ export function parseRequest(value: unknown): IsolationAction {
     )
       throw Error('invalid')
     return { action, source, confirmed }
+  }
+  if (action === 'importVM' || action === 'exportVM') {
+    const password = (value as Record<string, unknown>).password
+    if (
+      typeof password !== 'string' ||
+      !password.trim() ||
+      password.length < 12 ||
+      password.length > 256
+    )
+      throw Error('invalid')
+    if (action === 'importVM') return { action, password }
+    if (typeof id !== 'string' || !idFormat.test(id)) throw Error('invalid')
+    return { action, id, password }
   }
   if (action === 'list') return { action }
   if (action === 'engineAlerts') {
@@ -162,7 +176,7 @@ export async function loadProfile(root: string, id: string) {
     'config.json',
     'claude-accounts.json',
     'desktop-entry',
-    'state',
+    'environment.json',
     'control.json',
   ]) {
     const stat = await lstat(join(dir, name)).catch((e: NodeJS.ErrnoException) => {
@@ -170,6 +184,7 @@ export async function loadProfile(root: string, id: string) {
     })
     if (stat?.isSymbolicLink()) throw Error('invalid')
   }
+  await diskDirectory(dir)
   return { id, name: req.name, config: join(dir, 'config.json'), shared }
 }
 

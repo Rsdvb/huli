@@ -1132,6 +1132,12 @@ export function registerIpcHandlers({
   onRetryRelay,
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
+  handle('app:choose-data-home', 0, async ({ window }) => {
+    if (!window || window.isDestroyed()) throw Error('Desktop required')
+    return (await import('./data-location-dialog')).chooseDataHome(window, (after) =>
+      quit.restart(() => ({}), after),
+    )
+  })
   handle('app:isolation', 1, async ({ window }, request) => {
     if (!window || process.platform !== 'win32' || process.arch !== 'x64')
       throw Error('Desktop required')

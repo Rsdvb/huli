@@ -41,16 +41,34 @@ it('allows fixed settings destinations but never takes a path or removes a linke
 it('normalizes only the transfer slot and preserves existing downloads and the private profile', async () => {
   const { base, root, id, slot, profile } = await fixture()
   await mkdir(slot, { recursive: true })
+  const record = join(profile, 'environment.json')
+  await writeFile(record, JSON.stringify({ directory: slot }))
   await writeFile(join(slot, 'file'), 'download')
   const choose = vi.fn(async () => base)
   await ensureTransfers(root, id, choose)
   const target = await realpath(slot)
+  expect(JSON.parse(await readFile(record, 'utf8'))).toEqual({
+    directory: slot,
+    identity_directory: slot,
+  })
   expect(target).not.toMatch(/\s/)
   expect(await readFile(join(target, 'file'), 'utf8')).toBe('download')
   await ensureTransfers(root, id, choose)
   expect(await realpath(slot)).toBe(target)
   expect(choose).not.toHaveBeenCalled()
   expect((await loadProfile(root, id)).config).toBe(join(profile, 'config.json'))
+})
+
+it('keeps a pre-existing VM identity and refuses to modify broken records', async () => {
+  const { root, id, base, slot, profile } = await fixture()
+  const file = join(profile, 'environment.json')
+  await writeFile(file, '{')
+  await expect(ensureTransfers(root, id, async () => base)).rejects.toThrow()
+  expect(await readFile(file, 'utf8')).toBe('{')
+  const before = JSON.stringify({ directory: slot, identity_directory: join(base, 'original') })
+  await writeFile(file, before)
+  await ensureTransfers(root, id, async () => base)
+  expect(await readFile(file, 'utf8')).toBe(before)
 })
 
 it('allows a separate parent, supports cancelling, and never adopts an unrelated junction', async () => {
