@@ -6,12 +6,23 @@
     "openOptions": "Choose {{label}}"
   },
   "isolation": {
+    "route": {
+      "host": "Tools use the host browser",
+      "guest": "Tools use this isolated browser",
+      "paused": "Browser tools paused"
+    },
+    "toolHostHint": "Future tool calls in this chat can use your host browser again.",
+    "toolGuestHint": "Use this VM only. Confirm each new tab or screenshot. Other actions are blocked. Restarting Kite restores host tools.",
+    "hostTools": "Restore host tools",
+    "guestTools": "Use VM tools",
+    "changeTools": "Confirm switch",
+    "manualBrowser": "Manual workbench only. Guest tools require a dedicated Kite VM.",
     "group": "Local virtual machines",
     "keywords": "Cage isolation VM accounts proxy disk shared folders browser terminal clipboard Claude SSH Tailscale",
     "mode": "Account mode for new environment",
     "single": "Dedicated VM",
     "shared": "Multi-account VM",
-    "sharedHint": "Accounts share a VM, projects and network with separate browser profiles. Multi-account environments are available in the workbench only. Kite chats use dedicated VMs.",
+    "sharedHint": "Accounts share VM files, projects and network. Browser profiles are separate. Allow chat access for individual accounts after sign-in.",
     "actions": {
       "browser": "Isolated browser",
       "terminal": "New terminal",
@@ -56,7 +67,8 @@
       "legacyMissing": "No default Cage environment found on this computer.",
       "stale": "This view has moved or closed. Reopen it in Kite.",
       "notReady": "Wait for the VM and its network checks to finish.",
-      "release": "Engine update failed. Check GitHub CLI access to the repository, the release digest and free space."
+      "release": "Engine update failed. Check GitHub CLI access to the repository, the release digest and free space.",
+      "setupFirst": "Finish the first installation in the workbench before using Start VM."
     },
     "workbench": "Isolated workspace",
     "popout": "Move to separate window",
@@ -74,11 +86,35 @@
     "acceptUnlink": "Disconnect and keep files",
     "engine": "Isolation engine · Direct.{{version}}",
     "engineHint": "Check Rsdvb/Cage-Direct for compatible updates with the GitHub CLI.",
+    "engineAlerts": "Check GitHub when opening these settings, once per launch. Downloads require confirmation.",
+    "checking": "Checking for a compatible release…",
+    "available": "Direct.{{version}} is available. Check for updates to review it.",
     "check": "Check for updates",
     "rollback": "Restore bundled engine",
     "current": "No newer compatible engine was found.",
     "pending": "Save your work, stop the environments and reopen Kite to switch to Direct.{{version}}.",
-    "rejected": "Update verification failed. Using the bundled engine."
+    "rejected": "Update verification failed. Using the bundled engine.",
+    "power": "Start VM",
+    "resume": "Resume in setup",
+    "verify": "Verify system image",
+    "phase": {
+      "image": "System image",
+      "packages": "System packages",
+      "tools": "Developer tools",
+      "services": "Services"
+    },
+    "install": {
+      "active": "In progress",
+      "paused": "Paused",
+      "failed": "Open setup to retry"
+    },
+    "account": "Claude account #{{number}}",
+    "enabled": "Available to Kite chats",
+    "disabled": "Workbench only",
+    "grant": "Allow chats",
+    "revoke": "Revoke chat access",
+    "grantHint": "Other accounts in this VM can access shared project files. Each chat keeps its selected account.",
+    "revokeHint": "Blocks future turns. A running request or existing share will remain active."
   },
   "sections": {
     "isolation": "Isolation",

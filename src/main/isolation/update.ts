@@ -1,7 +1,7 @@
 import { app, dialog, safeStorage, type BrowserWindow } from 'electron'
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
-import { unlink } from 'node:fs/promises'
+import { lstat, readFile, unlink, writeFile } from 'node:fs/promises'
 import { findAsset, builtIn, selectedEngine, stageEngine, type Asset } from './release'
 import { activateEngine, bundledRuntime, engine } from './runtime'
 import { privateDirectory } from './profile'
@@ -10,11 +10,55 @@ let active = builtIn
 let next: number | undefined
 let rejected = false
 let busy = false
+let alerts = false
+let checking = false
+let checked = false
+let failed = false
+let available: number | undefined
+const alertFile = () => join(bundledRuntime().root, 'engine-alerts')
 export function updateInfo() {
-  return { active, next, rejected }
+  return { active, next, rejected, alerts, checking, available, failed }
+}
+
+// Only the isolation settings page requests a check. Background checks cannot
+// download or stage an executable and run at most once per desktop process.
+export function checkAlerts() {
+  if (!alerts || checked || checking || busy || next) return
+  checked = checking = true
+  void latest()
+    .then((asset) => {
+      available = alerts ? asset?.version : undefined
+    })
+    .catch(() => {
+      failed = alerts
+    })
+    .finally(() => {
+      checking = false
+    })
+}
+
+export async function setAlerts(enabled: boolean) {
+  if (alerts === enabled) return
+  if (busy || checking) throw Error('busy')
+  await privateDirectory(bundledRuntime().root)
+  if (enabled) await writeFile(alertFile(), 'opt-in', { flag: 'wx', mode: 0o600 })
+  else await unlink(alertFile())
+  alerts = enabled
+  failed = false
+  available = undefined
+  if (enabled) checkAlerts()
 }
 
 export async function restoreEngine() {
+  try {
+    const info = await lstat(alertFile())
+    if (info.isFile() && !info.isSymbolicLink() && info.size === 6) {
+      await privateDirectory(bundledRuntime().root)
+      alerts = (await readFile(alertFile(), 'utf8')) === 'opt-in'
+    }
+  } catch {
+    // Missing or unreadable preferences leave automatic checks off.
+  }
   try {
     const selected = await selectedEngine(
       bundledRuntime().root,
@@ -84,8 +128,12 @@ async function api(asset?: Asset): Promise<Buffer> {
   })
 }
 
+async function latest() {
+  return findAsset(JSON.parse((await api()).toString('utf8')), Math.max(active, next ?? 0))
+}
+
 export async function changeEngine(owner: BrowserWindow, rollback: boolean) {
-  if (busy) throw Error('busy')
+  if (busy || checking) throw Error('busy')
   busy = true
   try {
     const { root, bundle } = bundledRuntime()
@@ -111,7 +159,10 @@ export async function changeEngine(owner: BrowserWindow, rollback: boolean) {
       next = active === builtIn ? undefined : builtIn
       return 'saved'
     }
-    const asset = findAsset(JSON.parse((await api()).toString('utf8')), Math.max(active, next ?? 0))
+    const asset = await latest()
+    checked = true
+    failed = false
+    available = asset?.version
     if (!asset) return 'current'
     if (owner.isDestroyed()) throw Error('release')
     const answer = await dialog.showMessageBox(owner, {
@@ -136,6 +187,7 @@ export async function changeEngine(owner: BrowserWindow, rollback: boolean) {
       safeStorage.encryptStringAsync(value),
     )
     next = asset.version
+    available = undefined
     rejected = false
     return 'saved'
   } finally {

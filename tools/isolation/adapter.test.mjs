@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, lstatSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { choices, selectAccount, validateStatus } from './adapter.mjs'
@@ -56,4 +57,47 @@ test('paused, unverifiable or expired guest networks fail closed', () => {
   ]) {
     assert.throws(() => validateStatus({ ...state, ...patch }, process.cwd()))
   }
+})
+
+test('shared chat requires a current opt-in for each identity and never reassigns an old session', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'kite-shared-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const profile = join(root, 'config.json'),
+    id = 'd86acf3dc6',
+    dir = join(root, 'clones', id)
+  mkdirSync(dir, { recursive: true })
+  const save = (n, v) => writeFileSync(join(dir, n + '.json'), JSON.stringify(v))
+  save('clone', { name: 'WorkA', id })
+  save('config', {})
+  const rows = [1, 2, 3].map((number) => ({
+    number,
+    id: String(number).repeat(24),
+    status: 'ready',
+  }))
+  save('claude-accounts', { accounts: rows })
+  assert.deepEqual(choices(profile), [])
+  const info = lstatSync(dir, { bigint: true })
+  const grant = (account) => {
+    const token = createHash('sha256')
+      .update(
+        [id, String(info.dev), String(info.ino), account.id, String(account.number)].join(':'),
+      )
+      .digest('hex')
+    const file = join(dir, 'kite-chat-' + token + '.allow')
+    writeFileSync(file, token)
+    return file
+  }
+  const file = grant(rows[0])
+  grant(rows[1])
+  const roster = choices(profile)
+  assert.equal(roster.length, 2)
+  assert.equal(selectAccount(profile, roster[1].value).selector, rows[1].id)
+  rmSync(file)
+  assert.throws(() => selectAccount(profile, roster[0].value))
+  assert.equal(choices(profile).length, 1)
+  save('claude-accounts', { accounts: [{ ...rows[1], id: rows[2].id }] })
+  assert.throws(() => selectAccount(profile, roster[1].value))
+  save('claude-accounts', { accounts: rows })
+  save('account-space', { version: 1 })
+  assert.deepEqual(choices(profile), [])
 })

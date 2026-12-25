@@ -1,6 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, rename, writeFile } from 'node:fs/promises'
-import { join, basename } from 'node:path'
+import {
+  copyFile,
+  cp,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises'
+import { join, basename, dirname, resolve } from 'node:path'
 import { privateDirectory } from './profile'
 
 export const builtIn = 3
@@ -87,7 +97,28 @@ export async function stageEngine(
   )
     throw Error('release')
   await privateDirectory(root)
-  const stage = await mkdtemp(join(root, 'engine-'))
+  const stage = await mkdtemp(join(resolve(root), 'engine-'))
+  if (dirname(stage) !== resolve(root) || !/^engine-[a-zA-Z0-9]{6}$/.test(basename(stage)))
+    throw Error('release')
+  try {
+    await writeEngine(stage, original, asset, image, encrypt)
+  } catch (error) {
+    // Only the directory created by this attempt is disposable. A prior
+    // selection can still be running while this update is staged.
+    await privateDirectory(stage)
+      .then(() => rm(stage, { recursive: true, maxRetries: 2 }))
+      .catch(() => {})
+    throw error
+  }
+}
+
+async function writeEngine(
+  stage: string,
+  original: string,
+  asset: Asset,
+  image: Buffer,
+  encrypt: (text: string) => Promise<Buffer>,
+) {
   const bundle = join(stage, 'kite-isolation')
   await mkdir(bundle)
   const selection = {
@@ -119,7 +150,7 @@ export async function stageEngine(
   }
   await copyFile(join(original, '..', 'Cage.exe'), join(stage, 'Cage.exe'))
   await writeFile(join(bundle, 'cage.exe'), image, { flag: 'wx' })
-  const marker = join(root, 'engine-' + randomUUID() + '.tmp')
+  const marker = join(stage, 'engine-' + randomUUID() + '.tmp')
   await writeFile(marker, await encrypt(JSON.stringify(selection)), { flag: 'wx', mode: 0o600 })
-  await rename(marker, join(root, 'engine.bin'))
+  await rename(marker, join(dirname(stage), 'engine.bin'))
 }

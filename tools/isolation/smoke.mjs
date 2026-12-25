@@ -119,6 +119,9 @@ try {
   assert.deepEqual(initial.spaces, [])
   assert.equal(initial.engine?.active, 3)
   assert.equal(initial.engine?.rejected, false)
+  assert.equal(initial.engine?.alerts, false)
+  assert.equal((await call({ action: 'list', checkAlerts: true })).engine?.checking, false)
+  assert.equal((await call({ action: 'engineAlerts', enabled: 'false' })).error, 'invalid')
   await wait(1800)
   await page.keyboard.press('Control+,')
   await wait(1200)
@@ -344,6 +347,52 @@ try {
   await page.locator('.kp-pane [data-isolation-dock]').waitFor({ state: 'visible', timeout: 5000 })
   assert.equal(await dock.getAttribute('data-isolation-dock'), ids[0])
   await wait(700)
+  const control = dock.locator('[data-browser-route]')
+  await control.waitFor({ state: 'visible', timeout: 5000 })
+  assert.equal(await control.getAttribute('data-browser-route'), 'host')
+  await control.getByRole('button', { name: '改用隔离浏览器' }).click({ timeout: 3000 })
+  await control.getByRole('button', { name: '确认切换' }).click({ timeout: 3000 })
+  await wait(500)
+  assert.equal((await call({ action: 'browserMode', session: fakeId })).browserMode, 'host')
+  assert.equal(
+    (
+      await call({
+        action: 'browserGuest',
+        session: fakeId,
+        key: '0'.repeat(32),
+        id: ids[0],
+        confirmed: true,
+      })
+    ).error,
+    'stale',
+  )
+  assert.equal((await call({ action: 'power', id: ids[0] })).error, 'notReady')
+  assert.equal(
+    (
+      await call({
+        action: 'chatAccess',
+        id: ids[0],
+        token: '0'.repeat(64),
+        allow: true,
+        confirmed: true,
+      })
+    ).error,
+    'invalid',
+  )
+  assert.equal(
+    (
+      await call({
+        action: 'chatAccess',
+        id: ids[2],
+        token: '0'.repeat(64),
+        allow: true,
+        confirmed: true,
+      })
+    ).error,
+    'notReady',
+  )
+  console.log('browser and chat guards on empty environments OK')
+  await wait(800)
   await page.screenshot({ path: join(dir, 'side-docked.png') })
   const side = await attached()
   const inPane = side.findIndex((s) => s.width < 1100 && s.visible)

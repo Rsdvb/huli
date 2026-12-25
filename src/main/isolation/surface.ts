@@ -3,6 +3,7 @@ import type { IsolationBounds } from '@shared/isolation'
 import { backgroundPlace, keepInBackground, testInBackground } from '../test-window'
 import { liveContents } from '../live-contents'
 import { fitDock } from './dock-policy'
+import { pauseGuest } from './browser-route'
 
 export type DockTarget = { parent: BrowserWindow; key: string; rect: IsolationBounds | null }
 
@@ -84,6 +85,7 @@ export class Surface {
   }
 
   private releaseParent() {
+    if (this.dock) pauseGuest(this.dock.key)
     const previous = this.owner
     const popup = !this.dock
     this.unwatch?.()

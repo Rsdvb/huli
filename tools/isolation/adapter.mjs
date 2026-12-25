@@ -65,6 +65,7 @@ function accounts(profile) {
     )
     .map((a) => ({
       selector: a.id,
+      number: a.number,
       value: 'cage-' + digest(profile + '\0' + a.id).slice(0, 24),
       name: 'Claude · 纸鸢隔离 #' + a.number,
     }))
@@ -127,20 +128,25 @@ export function choices(profile) {
       const meta = path.join(dir, 'clone.json')
       const binding = path.join(dir, 'account-space.json')
       if (
-        [dir, meta, config, binding, path.join(dir, 'claude-accounts.json')].some((f) =>
+        [dir, meta, config, path.join(dir, 'claude-accounts.json')].some((f) =>
           lstatSync(f).isSymbolicLink(),
         )
       )
         continue
       const desc = JSON.parse(readFileSync(meta, 'utf8'))
-      const bound = JSON.parse(readFileSync(binding, 'utf8'))
-      if (
-        desc.single_account !== true ||
-        bound.version !== 1 ||
-        !/^[a-f0-9]{64}$/.test(bound.subject) ||
-        digest(desc.name.toLowerCase().normalize('NFC')).slice(0, 10) !== child.name
-      )
-        continue
+      const shared = !Object.hasOwn(desc, 'single_account')
+      if (shared) {
+        if (
+          lstatSync(binding, { throwIfNoEntry: false }) ||
+          existsSync(path.join(root, 'acp', 'bindings', digest(config)))
+        )
+          continue
+      } else {
+        if (desc.single_account !== true || lstatSync(binding).isSymbolicLink()) continue
+        const bound = JSON.parse(readFileSync(binding, 'utf8'))
+        if (bound.version !== 1 || !/^[a-f0-9]{64}$/.test(bound.subject)) continue
+      }
+      if (digest(desc.name.toLowerCase().normalize('NFC')).slice(0, 10) !== child.name) continue
       if (
         desc.id !== child.name ||
         typeof desc.name !== 'string' ||
@@ -148,7 +154,43 @@ export function choices(profile) {
       )
         continue
       const roster = accounts(config)
-      if (roster.length === 1) all.push({ ...roster[0], profile: config, name: desc.name })
+      if (!shared) {
+        if (roster.length === 1) all.push({ ...roster[0], profile: config, name: desc.name })
+        continue
+      }
+      const stat = lstatSync(dir, { bigint: true })
+      if (
+        new Set(roster.map((item) => item.number)).size !== roster.length ||
+        new Set(roster.map((item) => item.selector)).size !== roster.length
+      )
+        continue
+      for (const account of roster) {
+        const token = digest(
+          [
+            child.name,
+            String(stat.dev),
+            String(stat.ino),
+            account.selector,
+            String(account.number),
+          ].join(':'),
+        )
+        const file = path.join(dir, 'kite-chat-' + token + '.allow')
+        const receipt = lstatSync(file, { throwIfNoEntry: false })
+        if (
+          !receipt?.isFile() ||
+          receipt.isSymbolicLink() ||
+          receipt.size > 128 ||
+          readFileSync(file, 'utf8') !== token
+        )
+          continue
+        all.push({
+          ...account,
+          profile: config,
+          shared: true,
+          value: 'cage-' + digest('shared:' + token).slice(0, 24),
+          name: desc.name + ' · 共用虚拟机 #' + account.number,
+        })
+      }
     } catch {
       /* Incomplete or not initialized. Never fall back to a different profile. */
     }
@@ -162,7 +204,8 @@ export function selectAccount(profile, choice) {
   const chosen = roster.find((a) => a.value === choice)
   check(chosen, '原账号不可用，请在纸鸢的隔离工作台中重新授权')
   check(
-    roster.filter((a) => a.profile === chosen.profile).length === 1,
+    roster.filter((a) => a.value === chosen.value).length === 1 &&
+      (chosen.shared || roster.filter((a) => a.profile === chosen.profile).length === 1),
     '同一环境有多个账号，请先将账号分到独立环境',
   )
   return chosen
@@ -627,7 +670,7 @@ export class Bridge {
       '请单独发送本地命令',
     )
     check(existsSync(this.cli), '纸鸢隔离引擎不可用')
-    const { value, selector, profile, name } = selectAccount(this.profile, s.choice)
+    const { value, selector, profile, name, shared } = selectAccount(this.profile, s.choice)
     const original = s.dir
     const canonical = () => projectPath(original, profile, this.runtime, this.collection)
     const dir = canonical()
@@ -643,7 +686,7 @@ export class Bridge {
       check(canonical() === dir && directoryID(dir) === identity, '项目位置已改变，请重新确认')
       check(selectAccount(this.profile, s.choice).value === value, '账号已变化，请重新选择')
       check(
-        !existsSync(owner) || readFileSync(owner, 'utf8') === value,
+        !existsSync(owner) || (!shared && readFileSync(owner, 'utf8') === value),
         '该环境已绑定另一个账号，请使用独立环境',
       )
     }
@@ -666,6 +709,7 @@ export class Bridge {
       if (current !== dir || !trusted(dir)) {
         const title =
           (switching ? '解除空闲项目 ' + current + ' 的共享，改为' : '') +
+          (shared ? '共用虚拟机里的其他账号也能访问此项目。' : '') +
           '允许 ' +
           name +
           ' 持续读写 ' +
@@ -695,7 +739,7 @@ export class Bridge {
       }
       if (turn.cancelled) return { stopReason: 'cancelled' }
       verify()
-      pin(owner, value)
+      if (!shared) pin(owner, value)
       s.dir = dir
       s.choice = value
       const args = [

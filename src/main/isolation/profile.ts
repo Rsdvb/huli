@@ -27,6 +27,23 @@ export function parseRequest(value: unknown): IsolationAction {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('invalid')
   const { action, name, id, shared } = value as Record<string, unknown>
   if (action === 'list') return { action }
+  if (action === 'engineAlerts') {
+    const { enabled } = value as Record<string, unknown>
+    if (typeof enabled !== 'boolean') throw Error('invalid')
+    return { action, enabled }
+  }
+  if (action === 'power' && isProfileId(id)) return { action, id }
+  if (action === 'chatAccess' && typeof id === 'string' && idFormat.test(id)) {
+    const { token, allow, confirmed } = value as Record<string, unknown>
+    if (
+      confirmed !== true ||
+      typeof allow !== 'boolean' ||
+      typeof token !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(token)
+    )
+      throw Error('invalid')
+    return { action, id, token, allow, confirmed }
+  }
   if (action === 'link' || action === 'unlink') return { action }
   if (action === 'create' && typeof name === 'string') {
     if (shared !== undefined && shared !== true) throw Error('invalid')

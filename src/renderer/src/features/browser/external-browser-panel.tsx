@@ -44,7 +44,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneEmpty, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { loadSources } from '@renderer/stores/sign-ins'
-import { openSettings } from '@renderer/stores/view'
+import { openSettings, panelSession } from '@renderer/stores/view'
 import './external-browser.css'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { toast } from '@renderer/components/ui/toast'
@@ -84,6 +84,21 @@ export function BrowserEngineSwitcher({
   const environments = useBrowserList(readEnvironments)
   const isolation = window.kettu.app.isolation
   const panel = useContext(BrowserPanelContext)
+  const panelId = panel && panelSession(panel)
+  const [paused, setPaused] = useState(false)
+  const restoreTools = async () => {
+    if (!panelId || !isolation) return
+    try {
+      const result = await isolation({ action: 'browserHost', session: panelId, confirmed: true })
+      if (result.browserMode === 'host') {
+        setPaused(false)
+        return
+      }
+    } catch {
+      /* No fallback while the guest still owns the session. */
+    }
+    toast(settingsText('isolation.error.busy'), undefined, { tone: 'warning' })
+  }
   const openGuest = async (space: IsolationSpace) => {
     try {
       if (!isolation) return
@@ -134,6 +149,11 @@ export function BrowserEngineSwitcher({
       onOpenChange={(open) => {
         if (open) profiles.read()
         if (open && isolation) environments.read()
+        if (open && isolation && panelId) {
+          void isolation({ action: 'browserMode', session: panelId })
+            .then((reply) => setPaused(reply.browserMode === 'paused'))
+            .catch(() => {})
+        }
       }}
     >
       <DropdownMenuTrigger
@@ -248,6 +268,12 @@ export function BrowserEngineSwitcher({
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
               <DropdownMenuLabel>{settingsText('isolation.browserLabel')}</DropdownMenuLabel>
+              {paused && (
+                <DropdownMenuItem onClick={() => void restoreTools()}>
+                  <PaneIcon icon={Globe02Icon} size={15} />
+                  <span>{settingsText('isolation.hostTools')}</span>
+                </DropdownMenuItem>
+              )}
               {environments.items?.map((space) => (
                 <DropdownMenuItem
                   key={space.id}

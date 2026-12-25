@@ -1417,6 +1417,11 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
 
     extA.send({ type: 'hostInfo', hostBrowserId: 'dia' })
     extA.hello('dia-work', 'Work', { browserName: 'Google Chrome' })
+    // The first completed handshake owns the default. Separate TCP sockets
+    // can deliver their hello messages in either order.
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().getDefaultInstanceId()).toBe('dia-work')
+    })
     extB.send({ type: 'hostInfo', hostBrowserId: 'dia' })
     extB.hello('dia-personal', 'Personal', { browserName: 'Google Chrome' })
 
@@ -1493,6 +1498,9 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     cleanups.push(() => extB.close())
 
     extA.hello('prof-a', 'Work')
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().getDefaultInstanceId()).toBe('prof-a')
+    })
     extB.hello('prof-b', 'Personal')
     await vi.waitFor(() => {
       expect(external.getExtensionServer().listConnections()).toHaveLength(2)

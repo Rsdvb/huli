@@ -156,6 +156,13 @@ export async function callEngine(config: string, action: 'open' | 'status' | 'st
       (error, stdout) => {
         try {
           const result = JSON.parse(stdout)
+          if (
+            (action === 'release' || action === 'stop') &&
+            result?.status === 'error' &&
+            typeof result.message === 'string' &&
+            /^(桌面连接服务|后台)（进程 [0-9]+）尚未退出，未强制结束进程。/.test(result.message)
+          )
+            return resolve({ status: 'exiting' })
           if (action === 'status' && result?.config_path === config && result.status === 'error') {
             if (result.error?.code === 'account_missing') return resolve({ account: 'setup' })
             if (result.error?.code === 'account_locked') return resolve({ account: 'locked' })
@@ -175,5 +182,48 @@ export async function callEngine(config: string, action: 'open' | 'status' | 'st
       },
     )
     child.stdin?.end()
+  })
+}
+
+type Operation = 'initialization.status' | 'environment.start' | 'browser.new'
+
+export async function agentCall(
+  config: string,
+  operation: Operation,
+  payload?: { id?: string; url?: string },
+) {
+  const cli = await engine()
+  const args = ['agent', 'call', operation, '--config', config]
+  if (payload) args.push('--input', '-')
+  return new Promise<Record<string, unknown>>((resolve, reject) => {
+    const child = execFile(
+      cli,
+      args,
+      {
+        env: engineEnvironment(config),
+        cwd: isolationRuntime().bundle,
+        windowsHide: true,
+        encoding: 'utf8',
+        timeout: operation === 'browser.new' ? 30000 : 12000,
+        maxBuffer: 4 * 1024 * 1024,
+      },
+      (error, out) => {
+        try {
+          if (error) throw Error('failed')
+          const value = JSON.parse(out)
+          if (
+            value?.config_path !== config ||
+            (value.status !== 'completed' &&
+              !(operation === 'environment.start' && value.status === 'accepted'))
+          )
+            throw Error('invalid')
+          resolve(value.data && typeof value.data === 'object' ? value.data : {})
+        } catch {
+          reject(Error('failed'))
+        }
+      },
+    )
+    child.stdin?.on('error', () => reject(Error('failed')))
+    child.stdin?.end(payload ? JSON.stringify(payload) : undefined)
   })
 }

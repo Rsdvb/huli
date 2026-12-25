@@ -3,7 +3,7 @@ appId: local.kite.isolation
 productName: Kite Isolation
 extraMetadata:
   productName: Kite Isolation
-  version: 0.3.0
+  version: 0.4.0
 directories:
   buildResources: build
   output: dist

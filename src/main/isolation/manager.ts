@@ -10,7 +10,9 @@ import { closeListener, listenForClones } from './platform'
 import { Surface, type DockTarget } from './surface'
 import { dockRequest, viewKey } from './dock-policy'
 import { legacyAccess, controllerIdentity } from './legacy'
-import { changeEngine, updateInfo } from './update'
+import { changeEngine, checkAlerts, setAlerts, updateInfo } from './update'
+import { guestMode, restoreHost, checkSession } from './browser-route'
+import { attachBrowser } from './guest-browser'
 import {
   createProfile,
   loadProfile,
@@ -19,10 +21,14 @@ import {
   sameWorkbench,
   trustedEntry,
 } from './profile'
-import { callEngine, engine, isolationRuntime } from './runtime'
+import { confirmExit, summarize } from './status'
+import { allowAccount, chatAccounts } from './chat-access'
+import { agentCall, callEngine, engine, isolationRuntime } from './runtime'
 
 const windows = new Map<string, Surface>()
 const busy = new Set<string>()
+const stopping = new Set<string>()
+const renewals = new Map<string, Set<Promise<URL>>>()
 const ownedControllers = new Map<string, string>()
 
 async function external(config: string) {
@@ -36,40 +42,18 @@ type Profile = Awaited<ReturnType<typeof loadProfile>>
 function load(root: string, id: string) {
   return id.startsWith('legacy') ? legacyAccess(root).profile(id) : loadProfile(root, id)
 }
-async function status(profile: Profile): Promise<IsolationSpace['state']> {
+async function inspectState(
+  profile: Profile,
+): Promise<Pick<IsolationSpace, 'state' | 'installation'>> {
   try {
     await access(join(dirname(profile.config), 'control.json'))
-    const result = await callEngine(profile.config, 'status')
-    if (result.account === 'setup' || result.account === 'locked') return result.account
-    const data = result.data as {
-      account_locked?: boolean
-      vm_running?: boolean
-      ready?: boolean
-      job?: { running?: boolean }
-      network_open?: boolean
-      network_paused?: boolean
-      network_error?: string
-      safety?: {
-        gate?: { mode?: string; policy_verified?: boolean; fault?: string; until?: string }
-      }
-    }
-    if (!data || data.account_locked) return 'locked'
-    if (data.job?.running) return 'running'
-    if (!data.vm_running) return 'stopped'
-    const gate = data.safety?.gate
-    return data.ready === true &&
-      data.network_open === true &&
-      !data.network_paused &&
-      !data.network_error &&
-      gate?.mode === 'open' &&
-      gate.policy_verified === true &&
-      !gate.fault &&
-      Date.parse(gate.until ?? '') > Date.now()
-      ? 'ready'
-      : 'blocked'
+    return summarize(await callEngine(profile.config, 'status'))
   } catch {
-    return windows.has(profile.id) ? 'running' : 'offline'
+    return { state: windows.has(profile.id) ? 'running' : 'offline' }
   }
+}
+async function status(profile: Profile) {
+  return (await inspectState(profile)).state
 }
 
 async function list(root: string): Promise<IsolationSpace[]> {
@@ -91,10 +75,12 @@ async function list(root: string): Promise<IsolationSpace[]> {
               id,
               name: profile.name,
               opened,
-              state:
-                id.startsWith('legacy') && !opened && (await external(profile.config))
-                  ? 'external'
-                  : await status(profile),
+              ...(id.startsWith('legacy') && !opened && (await external(profile.config))
+                ? { state: 'external' as const }
+                : await inspectState(profile)),
+              ...(profile.shared && !id.startsWith('legacy')
+                ? { accounts: await chatAccounts(profile.config, id).catch(() => []) }
+                : {}),
               ...(profile.shared ? { shared: true } : {}),
             }
           } catch {
@@ -120,6 +106,25 @@ async function launch(profile: Profile) {
     if (identity) ownedControllers.set(profile.config, identity)
   }
   return target
+}
+
+// Refreshing a desktop ticket can start the gateway. Drain existing requests
+// before handoff and never issue another ticket during a confirmed stop.
+async function renew(profile: Profile) {
+  const { id } = profile
+  if (stopping.has(id)) throw Error('busy')
+  const pending = renewals.get(id) ?? new Set<Promise<URL>>()
+  renewals.set(id, pending)
+  const ticket = launch(profile)
+  pending.add(ticket)
+  try {
+    const entry = await ticket
+    if (stopping.has(id)) throw Error('busy')
+    return entry
+  } finally {
+    pending.delete(ticket)
+    if (!pending.size) renewals.delete(id)
+  }
 }
 
 const shortcuts = {
@@ -169,7 +174,7 @@ async function open(
     const asset =
       details.resourceType !== 'mainFrame' &&
       (details.url.startsWith('blob:' + target.origin + '/') || details.url.startsWith('data:'))
-    done({ cancel: !local && !asset })
+    done({ cancel: stopping.has(profile.id) || (!local && !asset) })
   })
   const title = 'Kite · ' + profile.name
   const win = new Surface(title, {
@@ -187,7 +192,7 @@ async function open(
     win,
     target.origin,
     profile.config,
-    () => launch(profile),
+    () => renew(profile),
     async () => {
       if (busy.has(profile.id) || windows.get(profile.id) !== win) return
       busy.add(profile.id)
@@ -237,7 +242,21 @@ async function open(
 async function perform(request: unknown, root: string, owner?: BrowserWindow) {
   const action = parseRequest(request)
   if (action.action === 'checkEngine' || action.action === 'rollbackEngine') throw Error('invalid')
-  if (action.action === 'list') return
+  if (action.action === 'list') {
+    if (
+      owner &&
+      !owner.isDestroyed() &&
+      (request as { checkAlerts?: unknown }).checkAlerts === true
+    )
+      checkAlerts()
+    return
+  }
+  if (action.action === 'engineAlerts') {
+    if (!owner || owner.isDestroyed()) throw Error('invalid')
+    await profileIds(root)
+    await setAlerts(action.enabled)
+    return
+  }
   if (action.action === 'link' || action.action === 'unlink') {
     if (!owner || (request as { confirmed?: boolean }).confirmed !== true) throw Error('invalid')
     if ([...busy, ...windows.keys()].some((id) => id.startsWith('legacy')))
@@ -265,13 +284,48 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
     const profile = await load(root, id)
     const legacy = id.startsWith('legacy')
     if (legacy && !windows.has(id) && (await external(profile.config))) throw Error('legacyBusy')
+    if (action.action === 'chatAccess') {
+      if (!owner || legacy || !profile.shared || owner.isDestroyed()) throw Error('invalid')
+      if (action.allow && (await status(profile)) !== 'ready') throw Error('notReady')
+      await allowAccount(profile.config, id, action.token, action.allow)
+      return
+    }
+    if (action.action === 'power') {
+      if (!owner || !windows.has(id) || (await status(profile)) !== 'stopped')
+        throw Error('notReady')
+      const setup = await agentCall(profile.config, 'initialization.status')
+      if (setup.desktop_active || setup.required !== false || setup.prepared !== true)
+        throw Error('setupFirst')
+      await agentCall(profile.config, 'environment.start')
+      return
+    }
     if (action.action === 'stop') {
+      stopping.add(id)
+      // Only this workbench's ephemeral partition. Its outstanding long poll
+      // can otherwise keep the gateway locked past the CLI exit deadline.
+      const win = windows.get(id)
+      if (win && !win.isDestroyed())
+        await win.contents.session.closeAllConnections().catch(() => {})
+      await Promise.allSettled(renewals.get(id) ?? [])
+      const previous = await controllerIdentity(profile.config)
       const result = await callEngine(profile.config, 'release').catch(() => null)
+      if (
+        result?.status === 'stop_required' &&
+        previous !== (await controllerIdentity(profile.config))
+      )
+        throw Error('stopFailed')
       const stopped =
         result?.status === 'stop_required'
           ? await callEngine(profile.config, 'stop').catch(() => null)
           : result
-      if (stopped?.status !== 'prepared') throw Error('stopFailed')
+      if (stopped?.status === 'exiting') {
+        const done = await confirmExit(
+          previous,
+          () => controllerIdentity(profile.config),
+          async () => (await callEngine(profile.config, 'release')).status === 'prepared',
+        ).catch(() => false)
+        if (!done) throw Error('stopFailed')
+      } else if (stopped?.status !== 'prepared') throw Error('stopFailed')
       ownedControllers.delete(profile.config)
       windows.get(id)?.destroy()
       return
@@ -289,6 +343,7 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
     await open(profile, action.action, dock)
     return id
   } finally {
+    stopping.delete(id)
     busy.delete(id)
   }
 }
@@ -299,6 +354,43 @@ export async function manageIsolation(
 ): Promise<IsolationResult> {
   try {
     const frame = dockRequest(request)
+    const item = request as Record<string, unknown> | null
+    if (
+      item &&
+      (item.action === 'browserMode' ||
+        item.action === 'browserHost' ||
+        item.action === 'browserGuest')
+    ) {
+      if (!owner || owner.isDestroyed()) throw Error('invalid')
+      const sessionID = checkSession(item.session)
+      if (item.action === 'browserMode')
+        return {
+          spaces: [],
+          browserMode: guestMode(sessionID, item.key === undefined ? undefined : viewKey(item.key)),
+        }
+      if (item.confirmed !== true) throw Error('invalid')
+      if (item.action === 'browserHost') {
+        restoreHost(sessionID, owner.id)
+        return { spaces: [], browserMode: 'host' }
+      }
+      const key = viewKey(item.key)
+      if (typeof item.id !== 'string' || !/^[0-9a-f]{10}$/.test(item.id)) throw Error('invalid')
+      const win = windows.get(item.id)
+      if (!win || win.placement?.parent !== owner || win.placement.key !== key || !win.isVisible())
+        return { spaces: [], error: 'stale' }
+      const profile = await loadProfile(isolationRuntime().root, item.id)
+      if (profile.shared || (await status(profile)) !== 'ready')
+        return { spaces: [], error: 'notReady' }
+      if (
+        win.placement?.key !== key ||
+        win.placement.parent !== owner ||
+        !win.isVisible() ||
+        windows.get(item.id) !== win
+      )
+        return { spaces: [], error: 'stale' }
+      attachBrowser(sessionID, key, win, profile.name, profile.config)
+      return { spaces: [], browserMode: 'guest' }
+    }
     if (frame) {
       const win = windows.get(frame.id)
       const target = win?.placement
@@ -308,8 +400,8 @@ export async function manageIsolation(
       else win.layout(frame.rect)
       return { spaces: [] }
     }
-  } catch {
-    return { spaces: [], error: 'invalid' }
+  } catch (e) {
+    return { spaces: [], error: e instanceof Error && e.message === 'busy' ? 'busy' : 'invalid' }
   }
   try {
     await engine()
@@ -341,6 +433,8 @@ export async function manageIsolation(
       'legacyBusy',
       'legacyMissing',
       'notReady',
+      'setupFirst',
+      'stale',
       'release',
     ].includes(code)
       ? (code as IsolationResult['error'])

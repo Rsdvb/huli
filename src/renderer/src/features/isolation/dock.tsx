@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDock, forget, type Target } from './dock-state'
+import { BrowserAccess } from './browser-access'
 import {
   ArrowUpRight01Icon,
   Cancel01Icon,
@@ -158,6 +159,14 @@ export function IsolationDock({
           <PaneIcon icon={Cancel01Icon} />
         </DockButton>
       </div>
+      {target.panel &&
+        (target.canControl ? (
+          <BrowserAccess key={key} target={target} />
+        ) : (
+          <div className="shrink-0 border-b px-3 py-2 text-xs text-muted-foreground">
+            {t('isolation.manualBrowser')}
+          </div>
+        ))}
       <div ref={area} className="min-h-0 flex-1 bg-muted/30" />
     </div>
   )

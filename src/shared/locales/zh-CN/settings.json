@@ -6,12 +6,23 @@
     "openOptions": "选择{{label}}"
   },
   "isolation": {
+    "route": {
+      "host": "工具当前使用本机浏览器",
+      "guest": "工具已连接此隔离浏览器",
+      "paused": "浏览器工具已暂停"
+    },
+    "toolHostHint": "切换后，本会话后续工具请求将使用本机浏览器。",
+    "toolGuestHint": "仅使用此虚拟机。新开标签和截图逐次确认，其他操作会被拦截。重启纸鸢后恢复本机工具。",
+    "hostTools": "恢复本机浏览器工具",
+    "guestTools": "改用隔离浏览器",
+    "changeTools": "确认切换",
+    "manualBrowser": "此环境仅支持手动操作。浏览器工具接入需选纸鸢单账号虚拟机。",
     "group": "本机虚拟机",
     "keywords": "Cage 隔离 虚拟机 独立环境 账号 代理 磁盘 共享目录 浏览器 终端 剪贴板 Claude SSH Tailscale",
     "mode": "新环境的账号模式",
     "single": "单账号独立虚拟机",
     "shared": "多账号共用虚拟机",
-    "sharedHint": "同一环境内的多个账号共用虚拟机、项目和网络，各自保留浏览器资料。此模式只在工作台中使用，不接入纸鸢的隔离对话。",
+    "sharedHint": "共用虚拟机内的账号共享文件、项目和网络，各有独立浏览器资料。登录后可逐个允许纸鸢对话使用。",
     "actions": {
       "browser": "隔离浏览器",
       "terminal": "新建终端",
@@ -56,7 +67,8 @@
       "legacyMissing": "本机未找到默认的 Cage 环境。",
       "stale": "视图已移动或关闭，请重新打开。",
       "notReady": "请等待虚拟机启动并通过出口验证。",
-      "release": "引擎更新失败，请检查 GitHub CLI 的仓库访问权限、发布包校验信息和剩余空间。"
+      "release": "引擎更新失败，请检查 GitHub CLI 的仓库访问权限、发布包校验信息和剩余空间。",
+      "setupFirst": "请先在工作台完成首次安装，之后可在这里直接启动。"
     },
     "workbench": "隔离工作台",
     "popout": "移到独立窗口",
@@ -74,11 +86,35 @@
     "acceptUnlink": "确认解除并保留文件",
     "engine": "隔离引擎 · Direct.{{version}}",
     "engineHint": "使用 GitHub CLI 检查 Rsdvb/Cage-Direct 的兼容版本。",
+    "engineAlerts": "打开隔离设置时自动检查 GitHub 更新。每次启动最多检查一次，下载前需确认。",
+    "checking": "正在检查兼容版本…",
+    "available": "发现兼容版本 Direct.{{version}}。点击检查更新可查看详情。",
     "check": "检查引擎更新",
     "rollback": "恢复内置版",
     "current": "暂未发现更高的兼容版本。",
     "pending": "请保存工作并停止环境。重新打开纸鸢后会切换到 Direct.{{version}}。",
-    "rejected": "更新校验未通过，已使用内置引擎。"
+    "rejected": "更新校验未通过，已使用内置引擎。",
+    "power": "启动虚拟机",
+    "resume": "继续安装向导",
+    "verify": "校验系统镜像",
+    "phase": {
+      "image": "系统镜像",
+      "packages": "系统软件",
+      "tools": "开发工具",
+      "services": "环境服务"
+    },
+    "install": {
+      "active": "进行中",
+      "paused": "已暂停",
+      "failed": "安装中断，可重试"
+    },
+    "account": "Claude 账号 #{{number}}",
+    "enabled": "已允许纸鸢对话使用",
+    "disabled": "仅工作台可用",
+    "grant": "允许对话使用",
+    "revoke": "撤销对话权限",
+    "grantHint": "此虚拟机的其他账号也能访问你共享的项目文件。对话开始后将固定使用该账号。",
+    "revokeHint": "撤销后不能再发起请求，正在执行的任务和已有项目共享会保留。"
   },
   "sections": {
     "isolation": "隔离环境",

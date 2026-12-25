@@ -1,11 +1,27 @@
 export const ISOLATION_OWNER = 'pca9e00000001'
 export const ISOLATION_AGENT_ID = `plugin~${ISOLATION_OWNER}-isolated` as const
 
+export interface Installation {
+  phase: 'image' | 'packages' | 'tools' | 'services'
+  mode: 'active' | 'paused' | 'failed'
+  verifying: boolean
+  received?: number
+  total?: number
+  speed?: number
+}
+export interface IsolationAccount {
+  number: number
+  enabled: boolean
+  token: string
+}
+
 /** A public summary. Credentials, the launch fragment and config paths stay off IPC. */
 export interface IsolationSpace {
   id: string
   name: string
   opened: boolean
+  installation?: Installation
+  accounts?: IsolationAccount[]
   shared?: boolean
   state:
     | 'offline'
@@ -20,7 +36,10 @@ export interface IsolationSpace {
 }
 
 export type IsolationAction =
-  | { action: 'list' }
+  | { action: 'list'; checkAlerts?: true }
+  | { action: 'engineAlerts'; enabled: boolean }
+  | { action: 'power'; id: string }
+  | { action: 'chatAccess'; id: string; token: string; allow: boolean; confirmed: true }
   | { action: 'checkEngine' }
   | { action: 'rollbackEngine' }
   | { action: 'link'; confirmed?: true }
@@ -35,13 +54,25 @@ export interface IsolationBounds {
   height: number
 }
 export type IsolationRequest =
+  | { action: 'browserMode'; session: string; key?: string }
+  | { action: 'browserHost'; session: string; confirmed: true }
+  | { action: 'browserGuest'; session: string; key: string; id: string; confirmed: true }
   | (IsolationAction & { key?: string })
   | { action: 'layout'; id: string; key: string; rect: IsolationBounds | null }
   | { action: 'closeView'; id: string; key: string }
 
 export interface IsolationResult {
+  browserMode?: 'host' | 'guest' | 'paused'
   spaces: IsolationSpace[]
-  engine?: { active: number; next?: number; rejected: boolean }
+  engine?: {
+    active: number
+    next?: number
+    rejected: boolean
+    alerts: boolean
+    checking: boolean
+    available?: number
+    failed: boolean
+  }
   update?: 'saved' | 'current' | 'cancelled'
   current?: string
   error?:
@@ -55,6 +86,7 @@ export interface IsolationResult {
     | 'legacyBusy'
     | 'stale'
     | 'notReady'
+    | 'setupFirst'
     | 'release'
 }
 

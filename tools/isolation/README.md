@@ -27,15 +27,30 @@ This edition uses a separate Windows application id and desktop profile.
 Use `pnpm exec vitest run src/main/isolation src/main/ipc.test.ts src/agent-host/settings/tools.test.ts` for the desktop
 and `node --test tools/isolation/adapter.test.mjs` for ACP. After building, the
 off-screen check `node tools/isolation/smoke.mjs` uses fresh temporary profiles,
-the local fake agent, and no sign-ins.
+the local fake agent, and no sign-ins. Include `src/main/browser/remote.test.ts`
+when testing a change to browser routing. On Windows with WHPX,
+`node tools/isolation/boot-check.mjs <cached-debian-13-amd64-base>` verifies
+the pinned SHA-512 on a scratch copy and boots it with the bundled QEMU in
+snapshot mode without networking or shares. This checks local boot only.
 
 ## Use
 
 Choose Settings → Isolation. Name your VM, register its local account, set up
 storage and a proxy, install the guest and sign into Claude inside it. In a new
 chat select Claude · 纸鸢隔离, choose the environment and review project access.
-The first verified Claude identity binds the profile. Existing Cage and Kite
-profiles are never migrated automatically.
+For dedicated VMs the first verified Claude identity binds the profile.
+Existing Cage and Kite profiles are never migrated automatically.
+
+The workbench handles first installation and recovery. The settings list
+reports installation phases and any available byte counts and speeds. Open
+an installed environment before starting its stopped VM from Settings.
+Finishing onboarding and passing the engine's network checks are still required.
+
+In a new shared VM, each ready account starts with chat access off. Enable
+it by number in Settings and refresh the agent options. A chat stays on one
+account. Revoke access to block later turns. Active tasks and existing shares
+remain until closed. Accounts in one VM share its disk, network and projects.
+Use a dedicated VM per identity for separate storage and guest configuration.
 
 Settings opens a docked workbench. Its pop-out control moves the same page
 into a separate window. Choose Show in Kite to bring it back. Closing the view
@@ -46,9 +61,17 @@ Verified environments also start a guest browser tab. Locked or unconfigured
 environments open the setup or sign-in screen first. The active
 workbench chooses the browser profile. Kite's browser tabs, host cookies and
 current URL are never forwarded. Select the appropriate account inside a
-multi-account workbench. Only Kite-created dedicated profiles are available
-through ACP. An isolated side panel leaves the session's host browser tools
-bound to their original browser.
+multi-account workbench. Linked legacy profiles stay outside ACP.
+
+Opening the panel alone leaves host browser tools selected. On local sessions
+with a ready, dedicated Kite VM, switch tools explicitly in the side panel.
+The guest must be in the foreground. Each HTTP(S) URL, blank tab or screenshot
+requires confirmation. Navigation opens a new tab. For a screenshot, first
+open a tab with the tool, then focus its account browser in the workbench.
+Only its visible canvas can be shared. DOM tools, file transfers, port forwards
+and remote control are blocked on this route. Detaching the guest pauses these
+tools. Reattach and select it again or restore host tools from the browser
+menu. Restarting Kite resets the selection to the host.
 
 The sandboxed workbench has one origin-checked bridge and no Kite preload.
 File selections are short-lived, single-use and bound to the current connection.
@@ -70,7 +93,10 @@ Avoid running the old desktop and Kite against the same environment.
 
 ## Engine updates
 
-Check for updates is explicit. The Windows GitHub CLI needs read access to
+Automatic alerts are off by default. When enabled, opening the isolation
+settings checks release metadata at most once per desktop launch. Download
+and activation still require confirmation through Check for updates.
+The Windows GitHub CLI needs read access to
 Rsdvb/Cage-Direct. Kite looks at the 50 latest releases for the same Direct
 series. For compatibility with Direct.3 runtime files, the release maintainer
 must review the CLI, guest files, storage and network gate, then attach
@@ -83,7 +109,8 @@ trust boundary. SHA-256 checks the downloaded bytes against GitHub metadata.
 
 After confirmation, Kite stages the engine beside a copy of the bundled
 dependencies and saves the selected version and digest via Electron safeStorage.
-On a new launch the desktop verifies the chosen engine and helper. Invalid
+If staging fails, Kite discards that attempt's temporary folder and keeps
+the previous selection. On a new launch the desktop verifies the chosen engine and helper. Invalid
 selections fall back to the built-in version. ACP checks the expected digest
 independently. To restore the bundled engine use Settings → Isolation and
 restart Kite after stopping all environments. A rollback changes the binary

@@ -1,10 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Bar } from '@renderer/components/ui/bar'
 import { openInKite } from '@renderer/features/isolation/dock-state'
-import type { IsolationAction, IsolationResult } from '@shared/isolation'
+import type { Installation, IsolationAction, IsolationResult } from '@shared/isolation'
 import { ISOLATION_AGENT_ID } from '@shared/isolation'
-import { Segmented, SetButton, SetInput, LoadingDots } from './controls'
+import { Segmented, SetButton, SetInput, SettingSwitch, LoadingDots } from './controls'
 import { GroupNote } from './rows'
+
+function SetupMeter({ job }: { job: Installation }) {
+  const { t } = useTranslation('settings')
+  const percent =
+    job.total && job.received !== undefined ? Math.floor((100 * job.received) / job.total) : null
+  const format = (n: number) => (n / 1048576).toFixed(1) + ' MiB'
+  const phase = t(job.verifying ? 'isolation.verify' : `isolation.phase.${job.phase}`)
+  return (
+    <div className="flex w-full flex-col gap-1.5 py-1 text-xs" data-install-phase={job.phase}>
+      <div className="flex flex-wrap items-center justify-between gap-1">
+        <span>
+          {phase} · {t(`isolation.install.${job.mode}`)}
+        </span>
+        <span className="text-muted-foreground tabular-nums">
+          {job.received !== undefined && format(job.received)}
+          {!!job.total && job.received !== undefined && ' / ' + format(job.total)}
+          {!!job.speed && ' · ' + format(job.speed) + '/s'}
+          {percent !== null && ' · ' + percent + '%'}
+        </span>
+      </div>
+      <Bar value={percent} label={phase} className="w-full [--bar-height:6px]" />
+    </div>
+  )
+}
 
 export function IsolationPanel() {
   const { t } = useTranslation('settings')
@@ -13,6 +38,10 @@ export function IsolationPanel() {
   const [mode, setMode] = useState<'single' | 'shared'>('single')
   const [stopping, setStopping] = useState<string | null>(null)
   const [confirmLink, setConfirmLink] = useState<'link' | 'unlink' | null>(null)
+  const [access, setAccess] = useState<string | null>(null)
+  const tracking =
+    data?.engine?.checking ||
+    data?.spaces.some((item) => item.state === 'running' || item.installation?.mode === 'active')
   const linked = data?.spaces.some((space) => space.id === 'legacy')
   const [busy, setBusy] = useState(false)
   const pending = useRef<'refresh' | 'user' | null>(null)
@@ -32,6 +61,11 @@ export function IsolationPanel() {
         : await call(request)
       if (sequence.current !== ticket) return
       setData((old) => (quiet && old?.error ? { ...result, error: old.error } : result))
+      if (request.action === 'chatAccess' && !result.error) {
+        void window.kettu.agents
+          .request('agents.refreshOptions', { agentId: ISOLATION_AGENT_ID })
+          .catch(() => {})
+      }
       if (request.action === 'create' && !result.error) {
         setName('')
         setMode('single')
@@ -48,17 +82,17 @@ export function IsolationPanel() {
   }, [])
   useEffect(() => {
     const refresh = () => {
-      if (!document.hidden) void run({ action: 'list' }, true)
+      if (!document.hidden) void run({ action: 'list', checkAlerts: true }, true)
     }
     const start = window.setTimeout(refresh, 0)
     window.addEventListener('focus', refresh)
-    const timer = window.setInterval(refresh, 15000)
+    const timer = window.setInterval(refresh, tracking ? 2500 : 15000)
     return () => {
       window.clearTimeout(start)
       window.clearInterval(timer)
       window.removeEventListener('focus', refresh)
     }
-  }, [run])
+  }, [run, tracking])
   return (
     <div className="flex flex-col gap-3 p-4">
       <Segmented<'single' | 'shared'>
@@ -147,6 +181,14 @@ export function IsolationPanel() {
             </>
           ) : (
             <>
+              {space.opened && space.state === 'stopped' && !space.installation && (
+                <SetButton
+                  disabled={busy}
+                  onClick={() => void run({ action: 'power', id: space.id })}
+                >
+                  {t('isolation.power')}
+                </SetButton>
+              )}
               {(space.opened || !['offline', 'invalid', 'external'].includes(space.state)) && (
                 <SetButton variant="ghost" disabled={busy} onClick={() => setStopping(space.id)}>
                   {t('isolation.stop')}
@@ -156,10 +198,61 @@ export function IsolationPanel() {
                 disabled={busy || ['invalid', 'external'].includes(space.state)}
                 onClick={() => void run({ action: 'open', id: space.id })}
               >
-                {space.opened ? t('isolation.focus') : t('isolation.open')}
+                {space.installation && space.installation.mode !== 'active'
+                  ? t('isolation.resume')
+                  : space.opened
+                    ? t('isolation.focus')
+                    : t('isolation.open')}
               </SetButton>
             </>
           )}
+          {space.installation && <SetupMeter job={space.installation} />}
+          {space.accounts?.map((account) => (
+            <div
+              key={account.token}
+              className="flex w-full flex-wrap items-center gap-2 rounded-md bg-muted/40 px-3 py-2"
+            >
+              <div className="min-w-36 flex-1 text-sm">
+                {t('isolation.account', { number: account.number })}
+                <GroupNote>
+                  {t(account.enabled ? 'isolation.enabled' : 'isolation.disabled')}
+                </GroupNote>
+              </div>
+              {access !== account.token ? (
+                <SetButton
+                  variant="ghost"
+                  disabled={busy || (!account.enabled && space.state !== 'ready')}
+                  onClick={() => setAccess(account.token)}
+                >
+                  {t(account.enabled ? 'isolation.revoke' : 'isolation.grant')}
+                </SetButton>
+              ) : (
+                <div className="flex w-full flex-wrap items-center justify-end gap-2">
+                  <GroupNote>
+                    {t(account.enabled ? 'isolation.revokeHint' : 'isolation.grantHint')}
+                  </GroupNote>
+                  <SetButton variant="ghost" disabled={busy} onClick={() => setAccess(null)}>
+                    {t('isolation.cancel')}
+                  </SetButton>
+                  <SetButton
+                    disabled={busy || (!account.enabled && space.state !== 'ready')}
+                    onClick={() => {
+                      setAccess(null)
+                      void run({
+                        action: 'chatAccess',
+                        id: space.id,
+                        token: account.token,
+                        allow: !account.enabled,
+                        confirmed: true,
+                      })
+                    }}
+                  >
+                    {t(account.enabled ? 'isolation.revoke' : 'isolation.grant')}
+                  </SetButton>
+                </div>
+              )}
+            </div>
+          ))}
           {space.state === 'ready' && stopping !== space.id && (
             <div className="flex w-full flex-wrap gap-2">
               {(['browser', 'terminal', 'project', 'settings'] as const).map((action) => (
@@ -221,9 +314,15 @@ export function IsolationPanel() {
                 ? t('isolation.rejected')
                 : data.engine.next
                   ? t('isolation.pending', { version: data.engine.next })
-                  : data.update === 'current'
-                    ? t('isolation.current')
-                    : t('isolation.engineHint')}
+                  : data.engine.checking
+                    ? t('isolation.checking')
+                    : data.engine.available
+                      ? t('isolation.available', { version: data.engine.available })
+                      : data.engine.failed
+                        ? t('isolation.error.release')
+                        : data.update === 'current'
+                          ? t('isolation.current')
+                          : t('isolation.engineHint')}
             </GroupNote>
           </div>
           {(data.engine.active > 3 || data.engine.rejected || (data.engine.next ?? 0) > 3) &&
@@ -238,11 +337,20 @@ export function IsolationPanel() {
             )}
           <SetButton
             variant="ghost"
-            disabled={busy || !!data.engine.next}
+            disabled={busy || data.engine.checking || !!data.engine.next}
             onClick={() => void run({ action: 'checkEngine' })}
           >
             {t('isolation.check')}
           </SetButton>
+          <div className="flex w-full items-center justify-between gap-3">
+            <GroupNote>{t('isolation.engineAlerts')}</GroupNote>
+            <SettingSwitch
+              label={t('isolation.engineAlerts')}
+              checked={data.engine.alerts}
+              disabled={busy || data.engine.checking}
+              onChange={(enabled) => void run({ action: 'engineAlerts', enabled })}
+            />
+          </div>
         </div>
       )}
     </div>

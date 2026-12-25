@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
@@ -74,12 +74,14 @@ it('preserves the old selection on a bad image or encryption failure and can res
   expect(await readFile(join(saved!.bundle, 'cage.exe'))).toEqual(image)
   await expect(readFile(join(saved!.bundle, 'adapter.mjs'))).rejects.toThrow()
   expect(await readFile(join(src, 'cage.exe'), 'utf8')).toBe('old')
+  const before = await readdir(root)
   await expect(
     stageEngine(root, src, { ...asset, version: 5 }, image, async () => {
       throw Error('vault')
     }),
   ).rejects.toThrow()
   expect(await select()).toEqual(saved)
+  expect(await readdir(root)).toEqual(before)
   await rm(join(root, 'engine.bin'))
   expect(await select()).toBeUndefined()
 })

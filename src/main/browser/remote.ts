@@ -20,6 +20,7 @@ import {
 import { isControlOutcome, type ControlOutcome } from '@shared/control'
 import { DEVICE_ID } from '@shared/remote/device'
 import { t } from '../i18n'
+import { hasGuestRoute } from '../isolation/browser-route'
 
 const MAX_ID_CHARS = 256
 const MAX_PATH_CHARS = 32_767
@@ -322,7 +323,11 @@ export class RemoteBrowser {
       }
     }
     const owner = this.hosts.get(sessionId)
-    if ((owner !== undefined && owner !== hostId) || this.local.has(sessionId)) {
+    if (
+      (owner !== undefined && owner !== hostId) ||
+      this.local.has(sessionId) ||
+      hasGuestRoute(sessionId)
+    ) {
       return { error: { code: 'no_page', message: t('browserRemote.otherHost') } }
     }
     // Huli: downloads and PDFs go into the session's folder, which is on the agent's host.
@@ -392,6 +397,9 @@ export class RemoteBrowser {
       }
       args = { ...args, url }
     }
+    // A local user may have selected a guest while the forward was opening.
+    if (hasGuestRoute(sessionId))
+      return { error: { code: 'no_page', message: t('browserRemote.otherHost') } }
     const answer = await this.deps.run(
       callId,
       sessionId,

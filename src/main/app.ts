@@ -130,6 +130,7 @@ import { inferExtensionDownloadTarget } from '@shared/browser-extension-updates'
 import { BrowserExtensionUpdater } from './browser/extension-updates'
 import { ExternalBrowserManager } from './browser/external'
 import { BrowserTools } from './browser/tools'
+import { guestBrowserCall, endGuestTurn } from './isolation/browser-route'
 import { BrowserOriginStore } from './browser/origins'
 import { createNetIconFetch, SiteIcons } from './browser/site-icons'
 import { startSignIns } from './browser/signins'
@@ -1882,6 +1883,7 @@ async function start(): Promise<void> {
     botRemote: (call) => botRemoteHandler(call),
     hostBridge: (call) => hostBridgeHandler(call),
     onBrowserTurnEnded: (sessionId) => {
+      endGuestTurn(sessionId)
       if (!remoteBrowser.isRemote(sessionId)) browserTools?.turnEnded(sessionId)
     },
     onBrowserAskAnswer: (sessionId, outcome) => {
@@ -1902,7 +1904,8 @@ async function start(): Promise<void> {
     },
     browser: (request) =>
       remoteBrowser.claimLocal(request.sessionId)
-        ? browserTools!.call(
+        ? (guestBrowserCall(request, browserViews.isReadOnly(request.sessionId)) ??
+          browserTools!.call(
             request.callId,
             request.sessionId,
             request.tool,
@@ -1924,7 +1927,7 @@ async function start(): Promise<void> {
                 }
               : undefined,
             placeOf(request),
-          )
+          ))
         : Promise.resolve({
             error: { code: 'no_page', message: t('browserRemote.otherHost') },
           }),
