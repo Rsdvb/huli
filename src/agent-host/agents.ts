@@ -1849,7 +1849,7 @@ export class AgentManager {
         await ensureSharedAgyConfig(slot.added.configDir, { platform: this.deps.platform })
       }
     }
-    await this.deps.env.ready()
+    await Promise.all([this.deps.env.ready(), this.deps.waitForRoute?.(agentId)])
     const baseEnv = this.startEnv(slot)
     const env =
       protocolFor(slot.def, this.deps, slot.protocol) === 'codex-app-server'

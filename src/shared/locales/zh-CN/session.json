@@ -2053,6 +2053,16 @@
       "working": "处理中",
       "subagent": "子 Agent 在等你处理"
     },
+    "connection": {
+      "executable": "本机网络组件无法执行，请重新安装纸鸢后再试。",
+      "starting": "本机的智能体网络正在启动。",
+      "interface": "指定的网卡不可用，请检查智能体网络设置。",
+      "missing": "找不到本机的网络组件，请检查安装文件。",
+      "unavailable": "本机的智能体网络暂不可用，请检查网络设置。",
+      "refused": "连接被拒绝，请检查网络和代理是否可用。",
+      "interrupted": "连接中途断开。如果反复出现，请检查网络和代理。",
+      "timeout": "网络请求未完成，请检查连接后再试。"
+    },
     "modelWait": {
       "preparing": "正在准备下一步",
       "silentFor": "已 <time/>没有新输出",
@@ -4184,6 +4194,11 @@
       "enable": "没能打开 {{name}}：{{error}}"
     },
     "notice": {
+      "appsTimeout": "应用连接在 {{seconds}} 秒内未就绪，部分工具暂不可用。",
+      "details": "技术详情",
+      "recovered": "{{name}} 已恢复连接",
+      "reconnect": "重连全部 MCP",
+      "requested": "已请求重新连接，请在服务器列表查看状态。",
       "open": "查看 MCP 服务器",
       "dismiss": "关闭提示"
     }

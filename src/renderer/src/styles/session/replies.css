@@ -412,6 +412,16 @@
   white-space: nowrap;
   animation: ks-fade-in var(--duration-base) ease both;
 }
+/* The elapsed and idle clocks must not squeeze a retry label down to nothing. */
+.ks-status[data-model-wait] {
+  height: auto;
+  min-height: calc(20px * var(--ui-scale));
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+}
+.ks-status[data-model-wait] .ks-status__label {
+  max-width: 100%;
+}
 .ks-status[data-after-sent] {
   margin-top: 22px;
 }

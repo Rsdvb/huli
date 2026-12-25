@@ -9,6 +9,7 @@
 @import '@fontsource-variable/jetbrains-mono/wght.css';
 @import '@fontsource-variable/manrope/wght.css';
 @import './tokens.css';
+@import './turn-dots.css';
 @import './affect.css';
 @import './activity-bar.css';
 @import './sidebar-menu.css';
@@ -755,15 +756,10 @@ html[data-window-translucent] .ui-as-side {
   }
 }
 
-/* The running turn's dots (features/session/turn-dots.tsx), whose loops are Web Animations set
-   there (Huli: stepped). `contain: strict` isolates the 3x3 grid. */
+/* Confine repaints of the active grid to its own layer. */
 [data-turn-dots] {
-  contain: strict;
   isolation: isolate;
   transform: translateZ(0);
-}
-[data-turn-dots] > svg {
-  opacity: 0.22;
 }
 
 /* 环形加载指示器隔离绘制边界，侧栏及更新卡片内的旋转小环限帧至 20fps，避免高刷屏空烧 GPU。 */

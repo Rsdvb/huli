@@ -315,6 +315,27 @@ export class NodeProxy {
     return port
   }
 
+  /**
+   * A reserved port does not mean the listener or its outbound selection is ready.
+   * Join the current setup before launching a routed process. Do not hold unrelated
+   * programs or wait through an outage. The same listener is used even on timeout.
+   */
+  async waitForRoute(agentId: AgentId): Promise<void> {
+    if (this.closed || this.portFor(agentId) === null) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        this.queue,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, START_MS)
+          timer.unref?.()
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   /** Gives every agent that uses a node a port checked free, before anything asks for one. */
   portsReady(): Promise<void> {
     return this.ensurePorts()

@@ -12,7 +12,6 @@ import {
   GitPullRequestIcon,
   InformationCircleIcon,
   Layers01Icon,
-  PlugSocketIcon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -30,8 +29,6 @@ import {
   turnFailedNoticeState,
 } from '@shared/thread'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
-import { Button } from '@renderer/components/ui/button'
-import { toast } from '@renderer/components/ui/toast'
 import {
   Collapsible,
   CollapsibleContent,
@@ -48,8 +45,6 @@ import { press } from '@renderer/features/theme-components/press'
 import { Themed } from '@renderer/features/theme-components/themed'
 import { PANEL } from './helpers'
 import { RefusalEnd } from './refusal-end'
-import { useEntry as useFeatureEntry } from '@renderer/lib/features'
-import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { useFindRevealNonce } from '@renderer/stores/find'
@@ -66,7 +61,8 @@ import { EntryIdContext, SessionIdContext } from '../media/grants'
 import { TurnDots } from '../turn-dots'
 import { replicaWritingId } from '../turn-phase'
 import { useEntry, useEntryAnimation } from '../use-thread'
-import { askMcpPanel } from '../mcp/mcp-panel'
+import { mcpNoticeStatus } from '../connection-issue'
+import { McpNoticeActions, AppsTimeout, RecoveredMcp } from './mcp-notice'
 import { ConfigWarningEntry } from './config-warning'
 import { CutTurnEnd } from './cut-turn'
 import {
@@ -613,6 +609,10 @@ export const NoticeEntry = memo(function NoticeEntry({
       />
     )
   }
+  const { recovered, appsFailed, seconds } = mcpNoticeStatus(entry)
+  if (recovered) {
+    return <RecoveredMcp names={recovered} title={entry.title} description={entry.description} />
+  }
   const glyph = NOTICE_ICON[entry.severity]
   return (
     <Alert
@@ -629,12 +629,16 @@ export const NoticeEntry = memo(function NoticeEntry({
     >
       <HugeiconsIcon icon={glyph} strokeWidth={1.9} aria-hidden />
       <AlertTitle>{entry.title}</AlertTitle>
-      {entry.description && (
-        <AlertDescription className="wrap-anywhere whitespace-pre-wrap" data-selectable="">
-          {splitLinks(entry.description).map((part, i) =>
-            part.type === 'link' ? <ConfirmedLink key={i} url={part.url} /> : part.text,
-          )}
-        </AlertDescription>
+      {seconds && entry.description ? (
+        <AppsTimeout sessionId={sessionId} seconds={seconds} error={entry.description} />
+      ) : (
+        entry.description && (
+          <AlertDescription className="wrap-anywhere whitespace-pre-wrap" data-selectable="">
+            {splitLinks(entry.description).map((part, i) =>
+              part.type === 'link' ? <ConfirmedLink key={i} url={part.url} /> : part.text,
+            )}
+          </AlertDescription>
+        )
       )}
       {entry.severity === 'error' && <LimitContinueLine sessionId={sessionId} entryId={entryId} />}
       {entry.cause === 'turn_failed' && (
@@ -647,7 +651,12 @@ export const NoticeEntry = memo(function NoticeEntry({
         />
       )}
       {entry.mcpServers?.[0] !== undefined && (
-        <McpNoticeActions sessionId={sessionId} entryId={entryId} server={entry.mcpServers[0]} />
+        <McpNoticeActions
+          sessionId={sessionId}
+          entryId={entryId}
+          server={entry.mcpServers[0]}
+          appsFailed={appsFailed}
+        />
       )}
       {entry.cause === 'protocol_conversion_failed' && (
         <ProtocolConversionFailedActions sessionId={sessionId} entryId={entryId} />
@@ -655,48 +664,6 @@ export const NoticeEntry = memo(function NoticeEntry({
     </Alert>
   )
 })
-
-/**
- * Huli: a notice of an MCP server that failed or needs a sign-in opens the panel at it, and goes
- * once dismissed; the server is told of again only once its state changes.
- */
-function McpNoticeActions({
-  sessionId,
-  entryId,
-  server,
-}: {
-  sessionId: string
-  entryId: string
-  server: string
-}) {
-  const { t } = useTranslation('session')
-  const on = useFeatureEntry('notice.mcp')
-  const [dismissing, setDismissing] = useState(false)
-  const open = () => {
-    const summary = useSessionsStore.getState().byId[sessionId]
-    if (summary) askMcpPanel(summary, server)
-  }
-  const dismiss = () => {
-    setDismissing(true)
-    host('sessions.dismissNotice', { sessionId, entryId }).catch((e: unknown) => {
-      setDismissing(false)
-      toast(errorMessage(e), undefined, { tone: 'warning' })
-    })
-  }
-  return (
-    <div className="col-start-2 mt-2 flex flex-wrap gap-1.5">
-      {on && (
-        <Button size="compact" variant="outline" onClick={open}>
-          <HugeiconsIcon icon={PlugSocketIcon} strokeWidth={1.9} data-icon="inline-start" />
-          {t('mcp.notice.open')}
-        </Button>
-      )}
-      <Button size="compact" variant="ghost" disabled={dismissing} onClick={dismiss}>
-        {t('mcp.notice.dismiss')}
-      </Button>
-    </div>
-  )
-}
 
 const COMPACTION_KEY = {
   in_progress: 'inProgress',

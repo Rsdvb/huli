@@ -21,6 +21,7 @@ import { terminalInUse, useTerminalsStore } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { isRunningPhase } from './turn-dot-patterns'
 import { StatusGlint, TurnDots } from './turn-dots'
+import { ConnectionHint } from './connection-hint'
 import { clearBeat, setBeatTimeout } from '@renderer/lib/beat'
 import {
   askedStep,
@@ -269,6 +270,8 @@ export const TurnStatus = memo(function TurnStatus({
   if (!stale && !waiting && (writing || phase === 'writing')) return null
   const separator = <i aria-hidden>·</i>
   const showsModelWait =
+    !stale &&
+    !waiting &&
     phase === 'waiting_model' &&
     modelWait !== null &&
     asked === null &&
@@ -340,6 +343,7 @@ export const TurnStatus = memo(function TurnStatus({
       className="ks-status"
       data-after-sent={afterSent ? '' : undefined}
       data-stale={stale || undefined}
+      data-model-wait={showsModelWait || undefined}
     >
       {stale ? (
         <Glyph icon={WifiDisconnected01Icon} size={12} className="ks-status__away" />
@@ -384,10 +388,10 @@ export const TurnStatus = memo(function TurnStatus({
           (showsModelWait ? `waiting_model:${waitKind}:${modelWait.attempt ?? 0}` : phase)
         }
         title={text}
-        className="ks-status__label min-w-0 truncate"
+        className="ks-status__label ks-status__label--shimmer min-w-0 truncate"
       >
         {text}
-        {!waiting && <StatusGlint text={text} />}
+        {!waiting && !stale && <StatusGlint text={text} />}
       </span>
       {stale
         ? awaySince !== null && (
@@ -440,6 +444,7 @@ export const TurnStatus = memo(function TurnStatus({
     <div className="flex min-w-0 flex-col gap-1">
       {statusLine}
       <div className="min-w-0 pl-5">
+        <ConnectionHint sessionId={sessionId} error={modelWaitError} />
         <span className="block truncate font-mono text-meta text-tertiary" title={modelWaitError}>
           {t('thread.modelWait.lastError', { error: modelWaitError })}
         </span>

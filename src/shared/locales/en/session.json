@@ -2136,6 +2136,16 @@
       "working": "Working",
       "subagent": "A sub-agent is waiting for you"
     },
+    "connection": {
+      "executable": "The local network component could not run. Reinstall Kite and try again.",
+      "starting": "The agent network on this computer is starting.",
+      "interface": "The selected network interface is unavailable. Check the agent network settings.",
+      "missing": "The local network component is missing. Check the installation.",
+      "unavailable": "The agent network on this computer is unavailable. Check the network settings.",
+      "refused": "Connection refused. Check your network and proxy.",
+      "interrupted": "The connection closed early. If this keeps happening, check your network and proxy.",
+      "timeout": "The network request did not finish. Check your connection and try again."
+    },
     "modelWait": {
       "preparing": "Preparing the next step",
       "silentFor": "no new output for <time/>",
@@ -4383,6 +4393,11 @@
       "enable": "Couldn't turn on {{name}}: {{error}}"
     },
     "notice": {
+      "appsTimeout": "The apps connection did not start within {{seconds}} seconds. Some tools are unavailable.",
+      "details": "Technical details",
+      "recovered": "{{name}} reconnected",
+      "reconnect": "Reconnect all MCP servers",
+      "requested": "Reconnection requested. Check the server list for the current status.",
       "open": "View MCP servers",
       "dismiss": "Dismiss"
     }

@@ -483,13 +483,9 @@ export function ContextButton({
           : undefined
   const ariaParts: string[] = []
   if (hasCacheHit) ariaParts.push(cacheHitText)
-  if (hasQuota && activeLimit && quotaPercent !== null) {
-    ariaParts.push(
-      t(limitView === 'left' ? 'usage.limits.left' : 'usage.limits.used', {
-        limit: `${limitShort(activeLimit)} ${quotaPercent}%`,
-      }),
-    )
-  }
+  const label = limitView === 'left' ? 'usage.limits.trayLeft' : 'usage.limits.trayUsed'
+  const quotaText = quotaPercent === null ? '' : t(label, { percent: quotaPercent })
+  if (activeLimit && quotaText) ariaParts.push(`${limitShort(activeLimit)} ${quotaText}`)
   if (resetText && activeLimit?.resetsAt) {
     ariaParts.push(t('usage.limits.resets', { time: fullTime(activeLimit.resetsAt) }))
   }
@@ -563,7 +559,7 @@ export function ContextButton({
             >
               <Bar className="kettu-tray-quota__bar" value={quotaPercent} />
               <span className="kettu-tray-quota__window">{limitLength(activeLimit)}</span>
-              <span className="tabular kettu-tray-quota__percent">{quotaPercent}%</span>
+              <span className="tabular kettu-tray-quota__percent">{quotaText}</span>
               {resetText && <span className="tabular kettu-tray-quota__reset">{resetText}</span>}
             </span>
           )}

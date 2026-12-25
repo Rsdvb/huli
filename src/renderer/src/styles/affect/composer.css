@@ -813,6 +813,23 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   width: 16px;
   height: 16px;
 }
+/* Keep the hit target fixed when the composer changes its action. */
+.kettu-send > [data-turn-dots] {
+  color: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion='always'], [data-motion-none])
+    .kettu-send:is([data-send-state='stop'], [data-send-state='send'])
+    > svg {
+    animation: kite-send-enter var(--duration-base) var(--ease-standard) both;
+  }
+}
+@keyframes kite-send-enter {
+  from {
+    opacity: 0.45;
+    scale: 0.8;
+  }
+}
 .kettu-send-wrap {
   display: inline-flex;
   flex: none;

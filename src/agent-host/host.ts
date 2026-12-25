@@ -3470,6 +3470,7 @@ export class AgentHost {
       log,
     })
     this.agents = new AgentManager({
+      waitForRoute: (agentId) => this.nodeProxy.waitForRoute(agentId),
       catalog,
       platform,
       nodeRuntime: options.nodeRuntime,
@@ -3708,7 +3709,6 @@ export class AgentHost {
       isProjectRegistered: (folderPath) => this.projects.find(folderPath) !== undefined,
       findImported: (lookup) => this.sessions.findImportedSession(lookup),
     })
-
     this.toolSets = new SessionToolSets({
       library: () => this.settings.marketplace,
       bot: (botId) => this.bots.toolFields(botId),
@@ -5821,6 +5821,10 @@ export class AgentHost {
     host.agents.restoreRegistry(listing)
     host.agents.restoreManifest(manifest)
     host.agents.restoreUpdates(updates)
+    // Huli: the review demo computer starts nothing that runs on its own or reaches the network:
+    // no routines, GitHub reads, Marketplace sync, plugins, agents' network or update checks.
+    const demo = options.demo != null
+    if (!demo) host.nodeProxy.start()
     // 在发送 host:ready 前完成一次性旧版 API Key 迁移与 OpenCode 注入缓存预热，杜绝与首个 sessions.prepare 竞态。
     await host.migrateLegacyApiKeys(remembered).catch((error: unknown) => {
       writeLog('warn', 'providers', `旧版 API Key 迁移失败: ${(error as Error).message}`)
@@ -5834,9 +5838,6 @@ export class AgentHost {
       .catch(notReady('初始化 OpenCode 服务商注入缓存失败'))
     // Not waited for, as it looks for Codex; a session on such an agent waits for its own.
     void host.agentProviders.refreshAddedCodexConfigs().catch(notReady('Codex configurations'))
-    // Huli: the review demo computer starts nothing that runs on its own or reaches the network:
-    // no routines, GitHub reads, Marketplace sync, plugins, agents' network or update checks.
-    const demo = options.demo != null
     host.routines.setOn(!demo && host.featureOn('routines'))
     if (!demo) {
       // Huli: reads GitHub only for what a session or a routine turned on.
@@ -5890,7 +5891,6 @@ export class AgentHost {
     // Huli: the recycle bin's one timer purges deleted artifacts with the rest.
     host.recycleBin.start()
     host.idleRelease.start()
-    if (!demo) host.nodeProxy.start()
     host.syncCliAgents()
     await host.syncExternalMcp()
     host.sendServicePorts()

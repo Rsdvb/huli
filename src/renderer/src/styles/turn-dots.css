@@ -1,0 +1,12 @@
+/* Both windows render TurnDots as nine empty spans. Keep geometry here and
+   let the shared beat change only their opacity, including the static fallback. */
+[data-turn-dots] {
+  contain: strict;
+}
+[data-turn-dots] > span {
+  width: 70%;
+  height: 70%;
+  border-radius: 9999px;
+  background: currentColor;
+  opacity: 0.22;
+}

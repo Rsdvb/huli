@@ -279,6 +279,7 @@ export interface AgentManagerDeps extends DriverOverrides {
   nodeRuntime: NodeRuntime
   appVersion: string
   env: EnvironmentService
+  waitForRoute?(agentId: AgentId): Promise<void>
   /** The host's way out to the internet; without one, only the environment's proxies are known. */
   network?: HostNetwork
   diagnostics: Diagnostics

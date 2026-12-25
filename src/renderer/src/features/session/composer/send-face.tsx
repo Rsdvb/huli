@@ -17,6 +17,7 @@ export function SendFace({
     <button
       type="button"
       data-kettu-slot="composer-send"
+      data-send-state={state}
       {...props}
       className={cn('ui-ccc__send kettu-send', className)}
     >

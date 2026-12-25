@@ -744,6 +744,33 @@ describe('NodeProxy', () => {
     return { dir, service, events, log }
   }
 
+  it('joins pending route setup only for agents using the listener', async () => {
+    let unblock!: (value: null) => void
+    const detection = new Promise<null>((resolve) => {
+      unblock = resolve
+    })
+    const { service } = await proxy(
+      { ...DEFAULT_AGENT_NETWORK, enabled: true, agents: { 'claude-code': 'system' } },
+      { mihomoPath: process.execPath, detect: () => detection },
+    )
+    try {
+      service.start()
+      let ready = false
+      const pending = service.waitForRoute('codex' as AgentId).then(() => {
+        ready = true
+      })
+      await service.waitForRoute('claude-code' as AgentId)
+      expect(ready).toBe(false)
+      unblock(null)
+      await pending
+      expect(service.status().problem).toBe('interface')
+      expect(service.portFor('codex' as AgentId)).not.toBeNull()
+    } finally {
+      unblock(null)
+      await service.shutdown()
+    }
+  })
+
   it('keeps the address in its own file and shows only its host', async () => {
     const { dir, service, events } = await proxy({ ...DEFAULT_AGENT_NETWORK, enabled: true })
     service.start()

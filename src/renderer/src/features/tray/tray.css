@@ -3,6 +3,7 @@
 @import 'tailwindcss' source(none);
 @import '@fontsource-variable/inter/opsz.css';
 @import '../../styles/tokens.css';
+@import '../../styles/turn-dots.css';
 @import '../../styles/theme.css';
 
 @source './';
@@ -60,18 +61,6 @@ html[data-theme='dark'] {
     outline: 1.5px solid var(--tray-accent);
     outline-offset: 2px;
   }
-}
-
-/* Native 3x3 TurnDots layout isolated from main globals.css. */
-[data-turn-dots] {
-  contain: strict;
-}
-[data-turn-dots] > span {
-  width: 70%;
-  height: 70%;
-  border-radius: 9999px;
-  background: currentColor;
-  opacity: 0.22;
 }
 
 .tabular {

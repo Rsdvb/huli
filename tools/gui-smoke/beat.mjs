@@ -86,6 +86,30 @@ export async function checkBeat(app, page, folder) {
       document.head.append(style)
     })
     await page.waitForTimeout(2_000)
+    // A ticking scheduler alone cannot catch a stylesheet targeting the old SVG marks.
+    // The cells are empty spans, so verify their paint and geometry in the built app.
+    const dots = page.locator('.ks-status [data-turn-dots]').first()
+    const readDots = () =>
+      dots.evaluate((grid) => {
+        const cells = Array.from(grid.children)
+        if (cells.length !== 9) throw new Error('expected a grid of nine running dots')
+        return cells
+          .map((cell) => {
+            const { width, height } = cell.getBoundingClientRect()
+            const { backgroundColor, opacity } = window.getComputedStyle(cell)
+            if (!width || !height || backgroundColor === 'rgba(0, 0, 0, 0)') {
+              throw new Error('running dot has no size or fill')
+            }
+            return opacity
+          })
+          .join(',')
+      })
+    const before = await readDots()
+    const until = performance.now() + 2_000
+    while (before === (await readDots())) {
+      if (performance.now() > until) throw new Error('running dots did not advance')
+      await page.waitForTimeout(100)
+    }
     const frames = await countFrames(browser)
     console.log(`     ${frames.toFixed(1)} frames a second while a session runs`)
     if (frames > MOST_FRAMES || frames < LEAST_FRAMES) {
