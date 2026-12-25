@@ -29,5 +29,11 @@ appId: io.github.rsdvb.huli
     visible:
       text: '给 .* 发消息.*'
     timeout: 120000
-- hideKeyboard
+# Sending already dismisses the Android keyboard. A second Back leaves the session.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - hideKeyboard
+- assertVisible: '给 .* 发消息.*'
 - takeScreenshot: ${SHOT}

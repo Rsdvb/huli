@@ -1,9 +1,12 @@
-# measure.sh: waits until the open session's turn has ended, its keyboard down.
+# Check the actual reply and idle send button. Android exposes the placeholder
+# separately from the input's accessibility label.
 appId: io.github.rsdvb.huli
 ---
 - extendedWaitUntil:
-    visible:
-      text: '给 .* 发消息 回复.*'
+    visible: '(?s).*The login and clock tests pass.*'
     timeout: 120000
-- hideKeyboard
+- extendedWaitUntil:
+    visible: '发送'
+    timeout: 30000
+- assertVisible: '给 .* 发消息.*'
 - takeScreenshot: ${SHOT}

@@ -8,7 +8,8 @@
 # default. Results land in $RESULTS/measure. The Android run (../../android/run.sh) runs it too,
 # with its DEVICE and SAMPLER.
 # Huli's own; see tools/huli/README.md.
-set -uo pipefail
+# Stop at a failed flow instead of sampling the wrong screen and reporting success.
+set -euo pipefail
 DEVICE="${DEVICE:-${UDID:-}}"
 SAMPLER="${SAMPLER:-tools/huli/ios/sim/sample.mjs}"
 : "${DEVICE:?}" "${MAESTRO:?}" "${RESULTS:?}"
@@ -71,31 +72,38 @@ scrolled() {
 
 G=(-e GLASS=default)
 
-flow home idle "${G[@]}" -e SHOT=m01-idle && sample idle-home
-flow start done-start "${G[@]}" -e "PROMPT=/basic-turn perfdone" -e SHOT=m02-finished-start &&
-  flow done done "${G[@]}" -e SHOT=m02-finished && sample session-finished
-flow start run "${G[@]}" -e "PROMPT=/long-turn perfrun" -e SHOT=m03-running &&
-  sample session-running
+flow home idle "${G[@]}" -e SHOT=m01-idle
+sample idle-home
+flow start done-start "${G[@]}" -e "PROMPT=/basic-turn perfdone" -e SHOT=m02-finished-start
+flow done done "${G[@]}" -e SHOT=m02-finished
+sample session-finished
+flow start run "${G[@]}" -e "PROMPT=/long-turn perfrun" -e SHOT=m03-running
+sample session-running
 # The same session with the other surfaces, where the app has time to spare for each frame.
-flow open run-alt -e "GLASS=$ALT" -e WORD=perfrun -e "SHOT=m03-running-$ALT" &&
-  sample "session-running-$ALT"
-flow home home "${G[@]}" -e SHOT=m04-home-running && sample home-running
-flow background background && sample background-running
-flow open finished-busy "${G[@]}" -e WORD=perfdone -e SHOT=m05-finished-busy &&
-  sample session-finished-busy
+flow open run-alt -e "GLASS=$ALT" -e WORD=perfrun -e "SHOT=m03-running-$ALT"
+sample "session-running-$ALT"
+flow home home "${G[@]}" -e SHOT=m04-home-running
+sample home-running
+flow background background
+sample background-running
+flow open finished-busy "${G[@]}" -e WORD=perfdone -e SHOT=m05-finished-busy
+sample session-finished-busy
 
 # A reply of about 500 bytes a second, as an agent writes, for some four minutes: the other
 # surfaces first, then the default ones.
 flow start stream -e "GLASS=$ALT" -e "PROMPT=/long-stream perfstream --size 120k --rate 5" \
-  -e "SHOT=m06-streaming-$ALT" && sample "session-streaming-$ALT"
+  -e "SHOT=m06-streaming-$ALT"
+sample "session-streaming-$ALT"
 scrolled "session-streaming-scroll-$ALT"
-flow open stream-default "${G[@]}" -e WORD=perfstream -e SHOT=m08-streaming &&
-  sample session-streaming
+flow open stream-default "${G[@]}" -e WORD=perfstream -e SHOT=m08-streaming
+sample session-streaming
 scrolled session-streaming-scroll
 
 # Nothing running any more: the long turn stopped from its session.
-flow open rest "${G[@]}" -e WORD=perfrun -e SHOT=m10-stopping && flow stop stop
-flow home idle-after "${G[@]}" -e SHOT=m11-idle-after && sample idle-home-after
+flow open rest "${G[@]}" -e WORD=perfrun -e SHOT=m10-stopping
+flow stop stop
+flow home idle-after "${G[@]}" -e SHOT=m11-idle-after
+sample idle-home-after
 
 # The session screen in the dark, with each surface, to see the solid one beside the glass.
 if command -v xcrun > /dev/null; then
