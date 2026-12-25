@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   writeFileSync,
   readFileSync,
+  unlinkSync,
   readdirSync,
   existsSync,
 } from 'node:fs'
@@ -114,7 +115,30 @@ try {
     await wait(250)
   }
   assert.ok(page, 'desktop preload')
+  const hasIsolatedAgent = () =>
+    page.evaluate(async () => {
+      const agents = await window.kettu.agents.request('agents.list')
+      return agents.some((a) => a.id === 'plugin~pca9e00000001-isolated')
+    })
+  const enable = { action: 'activation', source: 'enable', confirmed: true }
+  const disable = { ...enable, source: 'disable' }
+  const dormant = await call({ action: 'list' })
+  assert.equal(dormant.activation, 'available')
+  assert.equal(await hasIsolatedAgent(), false)
+  assert.equal(existsSync(join(dir, 'data-Isolation')), false)
+  assert.equal((await call({ ...enable, confirmed: false })).error, 'invalid')
+  assert.equal((await call({ action: 'create', name: 'hidden' })).error, 'unavailable')
+  await wait(1300)
+  await page.keyboard.press('Control+,')
+  const section = page.getByText(/^(隔离环境|Isolation)$/).first()
+  await section.click({ timeout: 7000 })
+  const enableButton = page.getByRole('button', { name: /^启用隔离环境$|^Enable isolation$/ })
+  await enableButton.waitFor({ state: 'visible', timeout: 5000 })
+  await page.screenshot({ path: join(dir, 'activate.png') })
+  await enableButton.click()
+  await page.locator('[data-isolation-setup]').waitFor({ state: 'hidden', timeout: 6500 })
   const initial = await call({ action: 'list' })
+  console.log('opt-in and disabled state OK')
   console.log('initial', initial)
   assert.deepEqual(initial.spaces, [])
   assert.equal(initial.engine?.active, 3)
@@ -123,8 +147,6 @@ try {
   assert.equal((await call({ action: 'list', checkAlerts: true })).engine?.checking, false)
   assert.equal((await call({ action: 'engineAlerts', enabled: 'false' })).error, 'invalid')
   await wait(1800)
-  await page.keyboard.press('Control+,')
-  await wait(1200)
   const label = page.getByText(/^(隔离环境|Isolation)$/).first()
   const visible = await label.isVisible()
   if (visible) await label.click({ timeout: 2000 })
@@ -409,6 +431,7 @@ try {
   assert.ok((await attached()).every((s) => s.cookie && s.visible))
   console.log('browser menu, side pane and host restore OK')
   const [first, second, group] = ids
+  assert.equal((await call(disable)).error, 'busy')
   assert.ok(!(await call({ action: 'stop', id: group })).error)
   const root = join(dir, 'data-Isolation')
   const config = join(root, 'clones', group, 'config.json')
@@ -432,6 +455,39 @@ try {
   assert.ok(!stopped.error && stopped.spaces.find((s) => s.id === second)?.opened)
   const other = await call({ action: 'stop', id: second })
   assert.ok(!other.error && other.spaces.every((s) => !s.opened))
+  await wait(600)
+  const off = await call(disable)
+  assert.equal(off.activation, 'available')
+  for (let i = 0; i < 24 && (await hasIsolatedAgent()); i++) await wait(150)
+  assert.equal(await hasIsolatedAgent(), false)
+  assert.equal((await call({ action: 'list' })).spaces.length, 0)
+  const desktop = join(root, 'clones', first, 'desktop-entry')
+  const foreign = join(desktop, 'control.json')
+  mkdirSync(desktop, { recursive: true })
+  writeFileSync(foreign, '{}', { flag: 'wx' })
+  try {
+    assert.equal((await call(enable)).error, 'legacyBusy')
+    assert.equal(await hasIsolatedAgent(), false)
+  } finally {
+    unlinkSync(foreign)
+  }
+  const again = await call(enable)
+  assert.deepEqual(again.spaces.map((s) => s.id).sort(), [...ids].sort())
+  writeFileSync(foreign, '{}', { flag: 'wx' })
+  try {
+    const state = (await call({ action: 'list' })).spaces.find((s) => s.id === first)
+    assert.equal(state.state, 'external')
+    for (const action of ['open', 'stop']) {
+      assert.equal((await call({ action, id: first })).error, 'legacyBusy')
+    }
+    assert.equal(readFileSync(foreign, 'utf8'), '{}')
+  } finally {
+    unlinkSync(foreign)
+  }
+  console.log('other edition workbench protected OK')
+  for (let i = 0; i < 24 && !(await hasIsolatedAgent()); i++) await wait(150)
+  assert.equal(await hasIsolatedAgent(), true)
+  console.log('disable and re-enable preserved all profiles OK')
   assert.ok(visible, 'settings navigation')
   console.log('SMOKE OK')
 } catch (error) {

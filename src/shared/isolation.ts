@@ -36,6 +36,7 @@ export interface IsolationSpace {
 }
 
 export type IsolationAction =
+  | { action: 'activation'; source: 'enable' | 'download' | 'file' | 'disable'; confirmed: true }
   | { action: 'list'; checkAlerts?: true }
   | { action: 'engineAlerts'; enabled: boolean }
   | { action: 'power'; id: string }
@@ -62,6 +63,8 @@ export type IsolationRequest =
   | { action: 'closeView'; id: string; key: string }
 
 export interface IsolationResult {
+  activation?: 'available' | 'download'
+  installing?: { phase: 'download' | 'verify' | 'extract'; current: number; total: number }
   browserMode?: 'host' | 'guest' | 'paused'
   spaces: IsolationSpace[]
   engine?: {
@@ -88,6 +91,7 @@ export interface IsolationResult {
     | 'notReady'
     | 'setupFirst'
     | 'release'
+    | 'install'
 }
 
 export interface IsolationRuntime {

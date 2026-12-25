@@ -74,7 +74,7 @@ export async function restoreEngine() {
 }
 
 const repo = 'repos/Rsdvb/Cage-Direct/releases'
-async function api(asset?: Asset): Promise<Buffer> {
+export function githubClient() {
   const env: NodeJS.ProcessEnv = {
     GH_PROMPT_DISABLED: '1',
     GH_NO_UPDATE_NOTIFIER: '1',
@@ -97,6 +97,10 @@ async function api(asset?: Asset): Promise<Buffer> {
     'GitHub CLI',
     'gh.exe',
   )
+  return { gh, env }
+}
+async function api(asset?: Asset): Promise<Buffer> {
+  const { gh, env } = githubClient()
   const args = [
     'api',
     '--hostname',
@@ -143,7 +147,7 @@ export async function changeEngine(owner: BrowserWindow, rollback: boolean) {
       if (owner.isDestroyed()) throw Error('release')
       const result = await dialog.showMessageBox(owner, {
         type: 'question',
-        title: 'Kite Isolation',
+        title: 'Kite',
         message: '下次启动时恢复内置隔离引擎？',
         detail: '原环境数据会保留。请先确认数据格式与内置版本兼容。',
         buttons: ['取消', '恢复内置版本'],
@@ -167,7 +171,7 @@ export async function changeEngine(owner: BrowserWindow, rollback: boolean) {
     if (owner.isDestroyed()) throw Error('release')
     const answer = await dialog.showMessageBox(owner, {
       type: 'question',
-      title: 'Kite Isolation',
+      title: 'Kite',
       message: '下载并在下次启动时使用 Direct.' + asset.version + '？',
       detail:
         'GitHub · Rsdvb/Cage-Direct\n' +

@@ -3545,22 +3545,8 @@ export class AgentHost {
     })
     // A local ACP slot, owned by the desktop binary. Remote hosts have no runtime.
     // Reuse the restricted program environment and tree cleanup of added agents.
-    if (options.isolationRuntime && platform === 'win32') {
-      const { adapter, bundle, root, engineDigest } = options.isolationRuntime
-      void this.agents.addPluginAgent(ISOLATION_AGENT_ID, {
-        id: 'plugin',
-        name: 'Claude · 纸鸢隔离',
-        registryId: '',
-        plugin: { id: ISOLATION_OWNER, name: 'Kite', icon: null },
-        launch: { kind: 'node-script', script: adapter },
-        launchEnv: {
-          KITE_ISOLATION_ENGINE: path.join(bundle, 'cage.exe'),
-          KITE_ISOLATION_PIN: engineDigest ?? '',
-          KITE_ISOLATION_ROOT: root,
-        },
-        install: { hint: 'detect.hint.pluginAgent', url: '' },
-      })
-    }
+    if (options.isolationRuntime && platform === 'win32')
+      void this.setIsolationRuntime(options.isolationRuntime)
     const routineHooks: RoutineSessionHooksRef = { current: null }
     const taskHooks: TaskSessionHooksRef = { current: null }
     this.worktrees = new WorktreeManager({
@@ -6469,6 +6455,26 @@ export class AgentHost {
   /** Effective display name of this computer: custom `remote.name` when set, else OS hostname. */
   private localHostName(): string {
     return this.settings.hostName?.trim() || os.hostname()
+  }
+
+  // The runtime is supplied through the main process channel only. No renderer
+  // request gets to choose the executable or its environment.
+  async setIsolationRuntime(runtime: import('@shared/isolation').IsolationRuntime | null) {
+    if (!runtime) return this.agents.removePluginAgent(ISOLATION_AGENT_ID)
+    const { adapter, bundle, root, engineDigest } = runtime
+    await this.agents.addPluginAgent(ISOLATION_AGENT_ID, {
+      id: 'plugin',
+      name: 'Claude · 纸鸢隔离',
+      registryId: '',
+      plugin: { id: ISOLATION_OWNER, name: 'Kite', icon: null },
+      launch: { kind: 'node-script', script: adapter },
+      launchEnv: {
+        KITE_ISOLATION_ENGINE: path.join(bundle, 'cage.exe'),
+        KITE_ISOLATION_PIN: engineDigest ?? '',
+        KITE_ISOLATION_ROOT: root,
+      },
+      install: { hint: 'detect.hint.pluginAgent', url: '' },
+    })
   }
 
   /** `host:settings`: binary overrides, the proxy and background fetch, applied live. */

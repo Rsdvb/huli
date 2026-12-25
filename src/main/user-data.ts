@@ -1,10 +1,13 @@
 import { join, resolve } from 'node:path'
 
 /** The folder beside the installed app's own that unpackaged runs use. */
-export const DEV_DATA_FOLDER = 'Kite Isolation Dev'
+export const DEV_DATA_FOLDER = 'Huli Dev'
 
-/** This build never shares sign-ins, backups, local state or locks with the stock app. */
-export const PACKAGED_DATA_FOLDER = 'Kite Isolation'
+/**
+ * Huli: the installed app's data folder. The product is named Kite now, which would move Electron's
+ * default folder to `Kite`; installs keep the folder they had while it was named Huli.
+ */
+export const PACKAGED_DATA_FOLDER = 'Huli'
 
 export interface UserDataInput {
   isPackaged: boolean

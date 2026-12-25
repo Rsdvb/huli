@@ -23,7 +23,8 @@ import {
 } from './profile'
 import { confirmExit, summarize } from './status'
 import { allowAccount, chatAccounts } from './chat-access'
-import { agentCall, callEngine, engine, isolationRuntime } from './runtime'
+import { agentCall, callEngine, engine, isolationRuntime, activeRuntime } from './runtime'
+import { activate, activationView, changingIsolation } from './activation'
 
 const windows = new Map<string, Surface>()
 const busy = new Set<string>()
@@ -31,7 +32,10 @@ const stopping = new Set<string>()
 const renewals = new Map<string, Set<Promise<URL>>>()
 const ownedControllers = new Map<string, string>()
 
-async function external(config: string) {
+async function external({ id, config }: Profile) {
+  // A VM may keep running without a workbench. Never take over the other
+  // edition's live desktop gateway when both editions share the same VM root.
+  if (!id.startsWith('legacy')) return !!(await controllerIdentity(config, true))
   const identity = await controllerIdentity(config)
   if (!identity) ownedControllers.delete(config)
   return !!identity && identity !== ownedControllers.get(config)
@@ -75,7 +79,7 @@ async function list(root: string): Promise<IsolationSpace[]> {
               id,
               name: profile.name,
               opened,
-              ...(id.startsWith('legacy') && !opened && (await external(profile.config))
+              ...(!opened && (await external(profile))
                 ? { state: 'external' as const }
                 : await inspectState(profile)),
               ...(profile.shared && !id.startsWith('legacy')
@@ -241,7 +245,12 @@ async function open(
 
 async function perform(request: unknown, root: string, owner?: BrowserWindow) {
   const action = parseRequest(request)
-  if (action.action === 'checkEngine' || action.action === 'rollbackEngine') throw Error('invalid')
+  if (
+    action.action === 'checkEngine' ||
+    action.action === 'rollbackEngine' ||
+    action.action === 'activation'
+  )
+    throw Error('invalid')
   if (action.action === 'list') {
     if (
       owner &&
@@ -283,7 +292,7 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
   try {
     const profile = await load(root, id)
     const legacy = id.startsWith('legacy')
-    if (legacy && !windows.has(id) && (await external(profile.config))) throw Error('legacyBusy')
+    if (!windows.has(id) && (await external(profile))) throw Error('legacyBusy')
     if (action.action === 'chatAccess') {
       if (!owner || legacy || !profile.shared || owner.isDestroyed()) throw Error('invalid')
       if (action.allow && (await status(profile)) !== 'ready') throw Error('notReady')
@@ -403,6 +412,30 @@ export async function manageIsolation(
   } catch (e) {
     return { spaces: [], error: e instanceof Error && e.message === 'busy' ? 'busy' : 'invalid' }
   }
+  const kind = (request as { action?: unknown } | null)?.action
+  if (kind === 'activation') {
+    try {
+      const action = parseRequest(request)
+      if (!owner || owner.isDestroyed() || action.action !== 'activation') throw Error('invalid')
+      await activate(owner, action.source, () => !busy.size && !windows.size)
+      if (!activeRuntime()) closeListener()
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : ''
+      const error =
+        reason === 'busy' || reason === 'legacyBusy' || reason === 'invalid' ? reason : 'install'
+      return {
+        ...(activeRuntime()
+          ? await manageIsolation({ action: 'list' }, owner)
+          : await activationView()),
+        error,
+      }
+    }
+  }
+  if (!activeRuntime()) {
+    const view = await activationView()
+    return kind === 'list' || kind === 'activation' ? view : { ...view, error: 'unavailable' }
+  }
+  if (changingIsolation() && kind !== 'list') return { spaces: [], error: 'busy' }
   try {
     await engine()
   } catch {
@@ -413,7 +446,6 @@ export async function manageIsolation(
   let current: string | undefined
   let update: IsolationResult['update']
   try {
-    const kind = (request as { action?: unknown } | null)?.action
     if (kind === 'checkEngine' || kind === 'rollbackEngine') {
       if (!owner || owner.isDestroyed()) throw Error('invalid')
       await profileIds(root)
@@ -422,7 +454,7 @@ export async function manageIsolation(
       } catch (e) {
         throw Error(e instanceof Error && e.message === 'busy' ? 'busy' : 'release', { cause: e })
       }
-    } else current = await perform(request, root, owner)
+    } else if (kind !== 'activation') current = await perform(request, root, owner)
   } catch (e) {
     const code = e instanceof Error ? e.message : 'failed'
     error = [

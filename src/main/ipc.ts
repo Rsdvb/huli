@@ -1133,7 +1133,8 @@ export function registerIpcHandlers({
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
   handle('app:isolation', 1, async ({ window }, request) => {
-    if (!window || process.platform !== 'win32') throw Error('Desktop required')
+    if (!window || process.platform !== 'win32' || process.arch !== 'x64')
+      throw Error('Desktop required')
     return (await import('./isolation/manager')).manageIsolation(request, window)
   })
   handle('app:user-at-window', 0, ({ window }) => window !== null && userAtWindow(window))

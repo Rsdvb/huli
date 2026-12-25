@@ -205,6 +205,10 @@ jobs:
           cache-dependency-path: native/bridge/go.sum
       - name: Build the protocol bridge
         run: node tools/huli/build-bridge.mjs ${{ matrix.bridge }}
+      - name: Build the optional VM workbench helper
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/isolation/platform.ps1
       - run: pnpm build
         env:
           # The renderer's type check outgrew Node's default heap on the smaller runners.

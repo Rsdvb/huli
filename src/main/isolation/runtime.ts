@@ -1,22 +1,52 @@
 import { app } from 'electron'
 import { join, dirname, basename } from 'node:path'
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { lstat } from 'node:fs/promises'
+import { copyFile, lstat, rename, unlink } from 'node:fs/promises'
+import { privateDirectory } from './profile'
 import type { IsolationRuntime } from '@shared/isolation'
 
 import { baseDigest } from './release'
 
 let selected: { bundle: string; digest: string } | undefined
-export function bundledRuntime(): IsolationRuntime {
+let installed: string | undefined
+let enabled = false
+let notify: (() => void) | undefined
+
+export function onIsolationChanged(callback: () => void) {
+  notify = callback
+}
+
+export function publishRuntime(on: boolean) {
+  if (enabled === on) return
+  enabled = on
+  notify?.()
+}
+
+export function activeRuntime() {
+  return enabled ? isolationRuntime() : undefined
+}
+
+export function shippingRuntime(): IsolationRuntime {
   const resource = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources')
-  // A sibling, so VM disks and credentials never enter Kite's backup or sync.
   const bundle = join(resource, 'kite-isolation')
   const adapter = app.isPackaged
     ? join(bundle, 'adapter.mjs')
     : join(app.getAppPath(), 'tools', 'isolation', 'adapter.mjs')
-  return { adapter, bundle, root: app.getPath('userData') + '-Isolation' }
+  const data = app.getPath('userData')
+  // Keep the standalone edition's VM path stable across the switch to Kite.
+  // An explicit test profile must never point at the installed profile.
+  const root =
+    app.isPackaged && data === join(app.getPath('appData'), 'Huli')
+      ? join(app.getPath('appData'), 'Kite Isolation-Isolation')
+      : data + '-Isolation'
+  return { adapter, bundle, root }
+}
+
+export function bundledRuntime(): IsolationRuntime {
+  const base = shippingRuntime()
+  return installed ? { ...base, bundle: installed } : base
 }
 
 export function isolationRuntime(): IsolationRuntime {
@@ -25,9 +55,42 @@ export function isolationRuntime(): IsolationRuntime {
 }
 
 export async function activateEngine(candidate: { bundle: string; digest: string }) {
-  await verify(join(candidate.bundle, '..', 'Cage.exe'), __KITE_ISOLATION_PLATFORM__)
   await verify(join(candidate.bundle, 'cage.exe'), candidate.digest)
+  await refreshHelper(candidate.bundle)
   selected = { bundle: candidate.bundle, digest: candidate.digest }
+}
+
+export async function useInstalledBundle(bundle: string) {
+  await privateDirectory(dirname(bundle))
+  await privateDirectory(bundle)
+  await verify(join(bundle, 'cage.exe'), baseDigest)
+  await refreshHelper(bundle)
+  installed = bundle
+}
+
+export async function shippedHelper() {
+  return verify(join(shippingRuntime().bundle, '..', 'Cage.exe'), __KITE_ISOLATION_PLATFORM__)
+}
+
+// The helper is built by Kite. A desktop update can change its digest while
+// the separately downloaded engine and the VM stay on the same version.
+async function refreshHelper(bundle: string) {
+  const target = join(dirname(bundle), 'Cage.exe')
+  try {
+    await verify(target, __KITE_ISOLATION_PLATFORM__)
+  } catch {
+    const source = await shippedHelper()
+    const temp = join(dirname(bundle), randomUUID() + '.tmp')
+    try {
+      await copyFile(source, temp)
+      await verify(temp, __KITE_ISOLATION_PLATFORM__)
+      await rename(temp, target)
+      await verify(target, __KITE_ISOLATION_PLATFORM__)
+    } finally {
+      checked.delete(temp)
+      await unlink(temp).catch(() => {})
+    }
+  }
 }
 
 declare const __KITE_ISOLATION_PLATFORM__: string

@@ -26,6 +26,15 @@ export function isProfileId(value: unknown): value is string {
 export function parseRequest(value: unknown): IsolationAction {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('invalid')
   const { action, name, id, shared } = value as Record<string, unknown>
+  if (action === 'activation') {
+    const { source, confirmed } = value as Record<string, unknown>
+    if (
+      confirmed !== true ||
+      (source !== 'enable' && source !== 'download' && source !== 'file' && source !== 'disable')
+    )
+      throw Error('invalid')
+    return { action, source, confirmed }
+  }
   if (action === 'list') return { action }
   if (action === 'engineAlerts') {
     const { enabled } = value as Record<string, unknown>

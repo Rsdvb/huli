@@ -179,7 +179,7 @@ const api: KettuApi = {
   systemLocale: systemLocale(),
   app: {
     getInfo: () => invoke('app:get-info'),
-    ...(process.platform === 'win32'
+    ...(process.platform === 'win32' && process.arch === 'x64'
       ? {
           isolation: (request: import('../shared/isolation').IsolationRequest) =>
             invoke('app:isolation', request),

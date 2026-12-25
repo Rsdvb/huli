@@ -6,6 +6,21 @@
     "openOptions": "Choose {{label}}"
   },
   "isolation": {
+    "optional": "Use Claude Code in a separate VM",
+    "optionalHint": "Local Claude and other agents stay available. Choose Claude · 纸鸢隔离 in a new chat after enabling it. Linux downloads during setup. Dedicated accounts have separate disks.",
+    "included": "The components are ready. Quit Kite Isolation first. Enabling this feature reuses its existing environments and grants.",
+    "obtain": "Download Direct.3 with the GitHub CLI (about 425 MiB) or import Cage-Direct-0.2.9-rc-direct.3-win64.zip. Kite checks the full archive. Quit Kite Isolation first.",
+    "enable": "Enable isolation",
+    "download": "Download and enable",
+    "fromFile": "Import offline archive",
+    "turnOff": "Disable isolation",
+    "confirmOff": "Confirm disable",
+    "offHint": "Stop all VMs and close their workbenches first. Disabling keeps accounts, grants and VM disks.",
+    "component": {
+      "download": "Downloading components",
+      "verify": "Checking the archive",
+      "extract": "Installing components"
+    },
     "route": {
       "host": "Tools use the host browser",
       "guest": "Tools use this isolated browser",
@@ -58,12 +73,13 @@
     },
     "error": {
       "unavailable": "This build lacks the isolation engine.",
+      "install": "Could not enable isolation. Check GitHub CLI access, the offline archive version and free space.",
       "invalid": "Check the name or account binding.",
       "duplicate": "This name already exists. Open it from the list.",
       "failed": "Operation incomplete. Refresh and retry. Existing data is intact.",
       "busy": "The environment is busy.",
       "stopFailed": "Stop unconfirmed. Check active tasks in the environment.",
-      "legacyBusy": "Close all linked workspaces and quit Cage first.",
+      "legacyBusy": "Stop active environments and quit Kite Isolation or Cage first.",
       "legacyMissing": "No default Cage environment found on this computer.",
       "stale": "This view has moved or closed. Reopen it in Kite.",
       "notReady": "Wait for the VM and its network checks to finish.",

@@ -39,7 +39,9 @@ export function IsolationPanel() {
   const [stopping, setStopping] = useState<string | null>(null)
   const [confirmLink, setConfirmLink] = useState<'link' | 'unlink' | null>(null)
   const [access, setAccess] = useState<string | null>(null)
+  const [confirmOff, setConfirmOff] = useState(false)
   const tracking =
+    !!data?.installing ||
     data?.engine?.checking ||
     data?.spaces.some((item) => item.state === 'running' || item.installation?.mode === 'active')
   const linked = data?.spaces.some((space) => space.id === 'legacy')
@@ -53,6 +55,17 @@ export function IsolationPanel() {
     const ticket = ++sequence.current
     pending.current = quiet ? 'refresh' : 'user'
     if (!quiet) setBusy(true)
+    const poll =
+      request.action === 'activation'
+        ? window.setInterval(() => {
+            void call({ action: 'list' })
+              .then((view) => {
+                if (ticket === sequence.current && pending.current === 'user' && view.installing)
+                  setData(view)
+              })
+              .catch(() => {})
+          }, 1000)
+        : undefined
     try {
       const result = ['create', 'open', 'browser', 'terminal', 'project', 'settings'].includes(
         request.action,
@@ -74,6 +87,7 @@ export function IsolationPanel() {
       if (sequence.current !== ticket) return
       setData((old) => ({ spaces: old?.spaces ?? [], error: 'failed' }))
     } finally {
+      window.clearInterval(poll)
       if (sequence.current === ticket) {
         pending.current = null
         setBusy(false)
@@ -93,6 +107,58 @@ export function IsolationPanel() {
       window.removeEventListener('focus', refresh)
     }
   }, [run, tracking])
+  const change = (source: Extract<IsolationAction, { action: 'activation' }>['source']) =>
+    void run({ action: 'activation', source, confirmed: true })
+  if (!data)
+    return (
+      <div className="p-4">
+        <LoadingDots />
+      </div>
+    )
+  if (data.activation) {
+    const installing = data.installing
+    const available = data.activation === 'available'
+    const disabled = busy || !!installing
+    const percent =
+      installing?.total && installing.current
+        ? Math.min(100, Math.floor((100 * installing.current) / installing.total))
+        : null
+    return (
+      <div className="flex flex-col gap-3 p-4" data-isolation-setup={data.activation}>
+        <div className="font-medium">{t('isolation.optional')}</div>
+        <GroupNote>{t('isolation.optionalHint')}</GroupNote>
+        <GroupNote>{t(available ? 'isolation.included' : 'isolation.obtain')}</GroupNote>
+        {installing && (
+          <div className="flex flex-col gap-2 text-xs">
+            <span>
+              {t(`isolation.component.${installing.phase}`)}
+              {percent !== null && ' · ' + percent + '%'}
+            </span>
+            <Bar value={percent} label={t(`isolation.component.${installing.phase}`)} />
+          </div>
+        )}
+        {data.error && (
+          <div role="alert" className="text-destructive">
+            {t(`isolation.error.${data.error}`)}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <SetButton
+            disabled={disabled}
+            loading={busy}
+            onClick={() => change(available ? 'enable' : 'download')}
+          >
+            {t(available ? 'isolation.enable' : 'isolation.download')}
+          </SetButton>
+          {!available && (
+            <SetButton variant="ghost" disabled={disabled} onClick={() => change('file')}>
+              {t('isolation.fromFile')}
+            </SetButton>
+          )}
+        </div>
+      </div>
+    )
+  }
   return (
     <div className="flex flex-col gap-3 p-4">
       <Segmented<'single' | 'shared'>
@@ -145,7 +211,6 @@ export function IsolationPanel() {
         </SetButton>
       </form>
       <GroupNote>{t('isolation.rule')}</GroupNote>
-      {!data && <LoadingDots />}
       {data?.error && (
         <div role="alert" className="text-destructive">
           {t(`isolation.error.${data.error}`)}
@@ -350,6 +415,26 @@ export function IsolationPanel() {
               disabled={busy || data.engine.checking}
               onChange={(enabled) => void run({ action: 'engineAlerts', enabled })}
             />
+          </div>
+          <div className="flex w-full flex-wrap items-center justify-end gap-2 border-t pt-3">
+            <div className="min-w-36 flex-1">
+              <GroupNote>{t('isolation.offHint')}</GroupNote>
+            </div>
+            {confirmOff && (
+              <SetButton variant="ghost" onClick={() => setConfirmOff(false)}>
+                {t('isolation.cancel')}
+              </SetButton>
+            )}
+            <SetButton
+              disabled={busy || data.engine.checking || data.spaces.some((s) => s.opened)}
+              variant="ghost"
+              onClick={() => {
+                if (confirmOff) change('disable')
+                setConfirmOff(!confirmOff)
+              }}
+            >
+              {t(confirmOff ? 'isolation.confirmOff' : 'isolation.turnOff')}
+            </SetButton>
           </div>
         </div>
       )}

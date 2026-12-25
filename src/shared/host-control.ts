@@ -227,6 +227,7 @@ export type MainToHost =
   // travels in the transfer list; under Node.js this is the first message on the socket's port.
   | { type: 'host:connect'; device: PortDevice }
   | { type: 'host:settings'; settings: HostSettings }
+  | { type: 'host:isolation'; runtime: import('./isolation').IsolationRuntime | null }
   // The values of the Marketplace servers' inputs, by server id and input name, all of them each
   // time: right after host:init at every start, and whenever they change.
   // The key store, whole: input values by server id, then input name; and each OAuth server's

@@ -131,6 +131,7 @@ import { BrowserExtensionUpdater } from './browser/extension-updates'
 import { ExternalBrowserManager } from './browser/external'
 import { BrowserTools } from './browser/tools'
 import { guestBrowserCall, endGuestTurn } from './isolation/browser-route'
+import { onIsolationChanged } from './isolation/runtime'
 import { BrowserOriginStore } from './browser/origins'
 import { createNetIconFetch, SiteIcons } from './browser/site-icons'
 import { startSignIns } from './browser/signins'
@@ -390,7 +391,7 @@ import { attachWindowShortcuts } from './window-shortcuts'
 
 // Huli: must match appId in electron-builder.yml so Windows groups taskbar entries correctly;
 // app-icon.ts takes it too, for the windows' and shortcuts' ids.
-const APP_USER_MODEL_ID = 'local.kite.isolation'
+const APP_USER_MODEL_ID = 'local.huli.app'
 // Outbound patch pace (ms) requested from remote hosts while all desktop windows are hidden/minimized.
 const HIDDEN_REMOTE_PACE_MS = 250
 // 本地桌面窗口隐藏或被完全遮挡时的流式补丁合并节拍（毫秒）；session.summary 不受此限制。
@@ -1684,8 +1685,8 @@ async function start(): Promise<void> {
       }),
     )
   }
-  if (process.platform === 'win32') {
-    await (await import('./isolation/update')).restoreEngine()
+  if (process.platform === 'win32' && process.arch === 'x64') {
+    await (await import('./isolation/activation')).restoreIsolation()
   }
   const agentHost = new AgentHost({
     settings: () => buildHostSettings(),
@@ -1994,6 +1995,7 @@ async function start(): Promise<void> {
       }),
   })
   hostRef.current = agentHost
+  onIsolationChanged(() => agentHost.refreshIsolation())
   const hostName = (): string => settings.get().remote.name?.trim() || hostname()
   // Set once the sharing and artifacts services exist, which follow the signed-in account.
   let sharingKettuChanged: (() => void) | null = null

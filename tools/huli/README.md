@@ -28,6 +28,14 @@ Chinese copy says 纸鸢 wherever it names the product; English copy, window tit
 shortcuts, the macOS menu bar, the tray's tooltip and file names say Kite; About says 纸鸢 Kite in
 Chinese. The account service is Kite Cloud in both.
 
+## Optional Windows isolation
+
+Kite for Windows x64 includes an opt-in Claude environment under Settings →
+Isolation. Run `tools/isolation/platform.ps1` before building on Windows.
+The regular installer can fetch the pinned engine when requested or import
+it offline. See [the isolation guide](../isolation/README.md) for bundling
+the engine, reusing existing VM profiles and testing without real accounts.
+
 ## What differs from upstream
 
 Code (kept small so upstream merges stay clean):

@@ -1,4 +1,4 @@
-# Kite Isolation for Windows x64
+# Optional isolation in Kite for Windows x64
 
 Kite hosts a local Cage Direct engine and a sandboxed WebContentsView per
 profile. Each VM has its own guest disk and proxy settings. Dedicated
@@ -11,8 +11,11 @@ See LICENSE and the runtime notices in resources/kite-isolation.
 
 ## Build
 
-Follow tools/huli/README.md for Kite dependencies and Windows helpers.
-Run `tools/huli/stage-isolation.ps1 -Archive <Direct.3-win64.zip>` in PowerShell.
+Follow tools/huli/README.md for Kite dependencies and Windows helpers. A regular
+release runs `tools/isolation/platform.ps1` before the desktop build. It ships
+the helper and ACP adapter, and lets the user add the VM engine on demand.
+For an offline build, run
+`tools/huli/stage-isolation.ps1 -Archive <Direct.3-win64.zip>` in PowerShell.
 The pinned archive provides the engine, VM components and notices. Never put user
 profiles, credentials, disks, browser state or subscriptions in the resources.
 The staging script also builds tools/isolation/Platform.cs with the Windows
@@ -22,7 +25,8 @@ Kite process about an existing clone or serve a private stdio channel for
 Windows clipboard operations and saving a new recovery file with a private ACL.
 There is no WebView2 desktop or Cage update installer in this package.
 Run `pnpm build` and `pnpm exec electron-builder --win nsis --x64 --publish never`.
-This edition uses a separate Windows application id and desktop profile.
+Both builds use the regular Kite application id, Huli desktop profile and
+update channel. Use the normal rebrand step in a clean build directory.
 
 Use `pnpm exec vitest run src/main/isolation src/main/ipc.test.ts src/agent-host/settings/tools.test.ts` for the desktop
 and `node --test tools/isolation/adapter.test.mjs` for ACP. After building, the
@@ -35,11 +39,20 @@ snapshot mode without networking or shares. This checks local boot only.
 
 ## Use
 
-Choose Settings → Isolation. Name your VM, register its local account, set up
+Choose Settings → Isolation. Enable the bundled engine or install it from the
+pinned Direct.3 Windows x64 ZIP. Downloading requires the Windows GitHub CLI
+with access to Rsdvb/Cage-Direct. Local import verifies the same size and
+SHA-256. First-time guest installation is a separate step. Turning isolation
+off after stopping all environments keeps the disks, accounts and grants.
+
+Name your VM, register its local account, set up
 storage and a proxy, install the guest and sign into Claude inside it. In a new
 chat select Claude · 纸鸢隔离, choose the environment and review project access.
 For dedicated VMs the first verified Claude identity binds the profile.
-Existing Cage and Kite profiles are never migrated automatically.
+Exit the standalone 0.4.0 app before enabling isolation. The installed app
+uses its existing `%APPDATA%\Kite Isolation-Isolation` VM directory in place.
+The previous desktop's chat history stays in its original profile. Main Kite
+continues using `%APPDATA%\Huli`. Linking an original Cage profile is optional.
 
 The workbench handles first installation and recovery. The settings list
 reports installation phases and any available byte counts and speeds. Open

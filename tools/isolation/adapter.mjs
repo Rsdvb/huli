@@ -83,6 +83,7 @@ function projectPath(request, profile, runtime, collection) {
     runtime,
     root,
     root.replace(/-Isolation$/, ''),
+    path.join(path.dirname(root), 'Huli'),
     import.meta.dirname,
     path.dirname(profile),
     path.join(homedir(), '.claude-cage'),

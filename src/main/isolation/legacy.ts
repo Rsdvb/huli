@@ -31,10 +31,14 @@ async function inspect(dir: string, requireConfig = true) {
   return String(stat.dev) + '-' + String(stat.ino)
 }
 
-export async function controllerIdentity(config: string) {
+export async function controllerIdentity(config: string, desktopOnly = false) {
   const dir = dirname(config)
   const ids: string[] = []
-  for (const file of [join(dir, 'control.json'), join(dir, 'desktop-entry', 'control.json')]) {
+  const desktop = join(dir, 'desktop-entry')
+  const folder = await present(desktop)
+  if (folder && (!folder.isDirectory() || folder.isSymbolicLink())) throw Error('invalid')
+  for (const parent of desktopOnly ? [desktop] : [dir, desktop]) {
+    const file = join(parent, 'control.json')
     const stat = await present(file)
     if (!stat) continue
     if (!stat.isFile() || stat.isSymbolicLink()) throw Error('invalid')

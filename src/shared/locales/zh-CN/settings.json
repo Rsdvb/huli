@@ -6,6 +6,21 @@
     "openOptions": "选择{{label}}"
   },
   "isolation": {
+    "optional": "在独立虚拟机中使用 Claude Code",
+    "optionalHint": "本机 Claude 和其他智能体照常使用。启用后，在新对话中选择「Claude · 纸鸢隔离」。首次创建环境时再下载 Linux 系统，单账号模式下每个账号使用独立磁盘。",
+    "included": "隔离组件已就绪。启用后可继续使用隔离版 0.4.0 的环境和原有授权。请先退出旧隔离版。",
+    "obtain": "使用 GitHub CLI 下载已锁定的 Direct.3 组件（约 425 MiB），或导入 Cage-Direct-0.2.9-rc-direct.3-win64.zip。会校验完整安装包。请先退出旧隔离版。",
+    "enable": "启用隔离环境",
+    "download": "下载并启用",
+    "fromFile": "导入离线包",
+    "turnOff": "停用隔离环境",
+    "confirmOff": "确认停用",
+    "offHint": "先停止所有环境并关闭工作台。停用后保留账号、授权和虚拟磁盘。",
+    "component": {
+      "download": "正在下载隔离组件",
+      "verify": "正在校验安装包",
+      "extract": "正在安装隔离组件"
+    },
     "route": {
       "host": "工具当前使用本机浏览器",
       "guest": "工具已连接此隔离浏览器",
@@ -58,12 +73,13 @@
     },
     "error": {
       "unavailable": "此版本未包含完整的隔离引擎。",
+      "install": "无法启用隔离环境。请检查 GitHub CLI 访问权限、离线包版本和磁盘空间。",
       "invalid": "请检查环境名称或绑定记录。",
       "duplicate": "名称已存在，请从列表打开。",
       "failed": "操作未完成。请刷新后重试，原数据已保留。",
       "busy": "当前环境正在处理其他操作。",
       "stopFailed": "未确认停止，请回到环境窗口检查正在执行的任务。",
-      "legacyBusy": "请先停止已接入的环境并完全退出 Cage。",
+      "legacyBusy": "请先停止正在运行的环境并退出旧隔离版或 Cage。",
       "legacyMissing": "本机未找到默认的 Cage 环境。",
       "stale": "视图已移动或关闭，请重新打开。",
       "notReady": "请等待虚拟机启动并通过出口验证。",

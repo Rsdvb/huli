@@ -1,4 +1,4 @@
-import { dialog } from 'electron'
+import { app, dialog } from 'electron'
 import type { Surface } from './surface'
 import { lstat, readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
@@ -25,10 +25,14 @@ export async function confirm(win: Surface, message: string, detail: string): Pr
 function validateFolder(path: string) {
   const dir = resolve(localPath(path)).toLowerCase()
   const state = resolve(isolationRuntime().root).toLowerCase()
+  const data = resolve(app.getPath('userData')).toLowerCase()
   const home = resolve(homedir()).toLowerCase()
   if (
     dirname(dir) === dir ||
     dir === home ||
+    dir === data ||
+    dir.startsWith(data + sep) ||
+    data.startsWith(dir + sep) ||
     dir === state ||
     dir.startsWith(state + sep) ||
     state.startsWith(dir + sep) ||

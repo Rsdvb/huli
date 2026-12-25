@@ -189,6 +189,9 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'host:init':
         init(message)
         break
+      case 'host:isolation':
+        withHost((h) => h.setIsolationRuntime(message.runtime))
+        break
       case 'host:settings':
         if (host) applyPriority(message.settings)
         withHost((h) => h.updateSettings(message.settings))
