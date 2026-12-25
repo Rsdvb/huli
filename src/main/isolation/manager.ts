@@ -323,6 +323,7 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
     action.action === 'create' ? await createProfile(root, action.name, action.shared) : action.id
   if (busy.has(id)) throw Error('busy')
   busy.add(id)
+  let navigating = false
   try {
     const profile = await load(root, id)
     const legacy = id.startsWith('legacy')
@@ -400,7 +401,10 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
         if (!done) throw Error('stopFailed')
       } else if (stopped?.status !== 'prepared') throw Error('stopFailed')
       ownedControllers.delete(profile.config)
-      windows.get(id)?.destroy()
+      // Closing WebContents emits destroyed asynchronously. This stop has
+      // already released the controller, so don't start a second release.
+      windows.delete(id)
+      win?.destroy()
       return
     }
     if (
@@ -431,6 +435,14 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
     await open(profile, action.action, dock)
     const win = windows.get(id)
     if (win && Object.hasOwn(sections, action.action)) {
+      // Page navigation cannot change the VM. Let Stop take precedence and
+      // never dispatch to a view replaced while its account state was read.
+      navigating = true
+      busy.delete(id)
+      const view = await inspectState(profile)
+      if (win !== windows.get(id) || win.isDestroyed() || stopping.has(id)) throw Error('stale')
+      if (view.state === 'setup' || view.state === 'locked' || view.installation?.mode === 'active')
+        return { current: id, settingsPending: true }
       const shown = await showSettings(win.contents, action.action as keyof typeof sections).catch(
         () => false,
       )
@@ -438,8 +450,10 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
     }
     return { current: id }
   } finally {
-    stopping.delete(id)
-    busy.delete(id)
+    if (!navigating) {
+      stopping.delete(id)
+      busy.delete(id)
+    }
   }
 }
 

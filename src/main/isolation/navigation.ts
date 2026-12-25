@@ -13,10 +13,14 @@ export const sections = {
 
 export async function showSettings(contents: WebContents, section: keyof typeof sections) {
   const target = JSON.stringify(sections[section])
-  return contents.executeJavaScript(`(async()=>{
+  // Chromium throttles hidden pages. Bound this wait in the main process so
+  // a minimized or detached view never holds the environment busy.
+  const deadline = Date.now() + 4000
+  const navigate = contents.executeJavaScript(`(async()=>{
+    const expired=()=>Date.now()>=${deadline}
     const {icon,label,focus}=${target}
     const wait=()=>new Promise(r=>setTimeout(r,100))
-    const gated=()=>document.querySelector('.account-gate, main.initialization, [data-environment-dialog]')
+    const gated=()=>expired()||document.querySelector('.account-gate, main.initialization, [data-environment-dialog]')
     for(let i=0;i<35 && typeof window.cageWorkbenchAction!=='function';i++){
       if(gated())return false
       await wait()
@@ -35,6 +39,7 @@ export async function showSettings(contents: WebContents, section: keyof typeof 
       if(tab.getAttribute('aria-current')!=='page')tab.click()
       for(let n=0;n<20;n++){
         await wait()
+        if(gated())return false
         if(tab.getAttribute('aria-current')!=='page')continue
         if(!focus)return true
         const block=document.querySelector('.settings-page .settings-content '+focus)
@@ -44,4 +49,15 @@ export async function showSettings(contents: WebContents, section: keyof typeof 
     }
     return false
   })()`) as Promise<boolean>
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      navigate,
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), 4000)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
 }
