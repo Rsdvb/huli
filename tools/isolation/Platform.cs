@@ -78,6 +78,7 @@ static class Platform {
             if (args.Length == 0) return OpenClone();
             if (args.Length == 1 && args[0] == "--confirm-ssh") return DirectLink.Confirm();
             if (args.Length == 5 && args[0] == "--ssh-link") return DirectLink.Run(args);
+            if (args.Length == 4 && args[0] == "--ssh-tail") return DirectLink.Run(args);
             if (args.Length != 1 || args[0] != "--platform") return 2;
             using (var input = new StreamReader(Console.OpenStandardInput(), Encoding.ASCII))
             using (var output = new StreamWriter(Console.OpenStandardOutput(), Encoding.ASCII)) {

@@ -1,11 +1,12 @@
 // Host side only. The guest can propose a remote command. It cannot select a
 // route, an identity, a host, or a local program, or receive a socket.
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { Duplex } from 'node:stream'
 import { promisify } from 'node:util'
 import { isIPv4 } from 'node:net'
-import { homedir, networkInterfaces } from 'node:os'
+import { networkInterfaces } from 'node:os'
 import { join, dirname } from 'node:path'
-import { lstat, readFile, realpath } from 'node:fs/promises'
+import { readFile, realpath } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 
 const run = promisify(execFile)
@@ -18,7 +19,7 @@ export const remoteInstruction =
   toolName +
   ' with the single destination selected by the user. Never retry via Bash, SSH, another transport or a relay. A failure or cancellation may happen after execution. Do not repeat a command without user confirmation.'
 export const directHelp =
-  '发送 /direct-ssh 用户名@IPv4[:端口] [密钥文件名]，仅为本次会话选择一台远程主机。默认使用 Windows 用户目录下 .ssh 中的 id_ed25519。请先核对并保存主机指纹到 known_hosts。不要填写密码或密钥内容。每条命令单独确认，输出会发给模型。发送 /direct-ssh off 关闭。'
+  '发送 /direct-ssh 用户名@IPv4[:端口] [密钥文件名]，仅为本次会话选择一台远程主机。默认使用虚拟机内 ~/.ssh/id_ed25519。请先在虚拟机内核对主机指纹并保存到 ~/.ssh/known_hosts。不会尝试 Windows 密钥。不要填写密码或密钥内容。每条命令单独确认，输出会发给模型。发送 /direct-ssh off 关闭。'
 
 export function parseTarget(text) {
   const match =
@@ -34,7 +35,6 @@ export function parseTarget(text) {
     a === 0 ||
     a === 127 ||
     a >= 224 ||
-    (a === 100 && b >= 64 && b <= 127) ||
     (a === 169 && b === 254) ||
     (a === 198 && b >= 18 && b <= 21) ||
     /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(key) ||
@@ -93,49 +93,6 @@ export async function directRequest(rpc, approve, execute) {
   }
 }
 
-export function sshArgs(target, command, key, index, source) {
-  const { host, user, port } = target
-  // No host ssh_config, jump host, agent, local commands or inherited forwards.
-  // ProxyCommand is a fixed local stdio transport, with numeric arguments only.
-  return [
-    '-F',
-    'none',
-    '-T',
-    '-n',
-    '-i',
-    key,
-    '-l',
-    user,
-    '-p',
-    String(port),
-    ...[
-      'BatchMode=yes',
-      'PasswordAuthentication=no',
-      'KbdInteractiveAuthentication=no',
-      'PreferredAuthentications=publickey',
-      'IdentitiesOnly=yes',
-      'IdentityAgent=none',
-      'ForwardAgent=no',
-      'ForwardX11=no',
-      'ClearAllForwardings=yes',
-      'PermitLocalCommand=no',
-      'StrictHostKeyChecking=yes',
-      'UpdateHostKeys=no',
-      'UserKnownHostsFile=~/.ssh/known_hosts',
-      'GlobalKnownHostsFile=none',
-      'ControlPath=none',
-      'ConnectionAttempts=1',
-      'ConnectTimeout=10',
-      'ServerAliveInterval=10',
-      'ServerAliveCountMax=2',
-      'ProxyCommand=.\\Cage.exe --ssh-link ' + [index, source, host, port].join(' '),
-    ].flatMap((value) => ['-o', value]),
-    '--',
-    host,
-    command,
-  ]
-}
-
 // Read only Windows' active physical routes. Never insert guest text into the script.
 const routes = String.raw`$ErrorActionPreference = 'Stop'
 $indices = @(NetAdapter\Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' } | ForEach-Object { $_.ifIndex })
@@ -150,7 +107,7 @@ foreach ($r in NetTCPIP\Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStor
 }`
 const numberIP = (ip) => ip.split('.').reduce((n, b) => n * 256 + Number(b), 0)
 export function physicalRoute(host, lines, local) {
-  if (!isIPv4(host) || local.has(host)) return null
+  if (!isIPv4(host) || isTailAddress(host) || local.has(host)) return null
   const privateAddress = /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(host)
   const candidates = []
   for (const line of lines.trim().split(/\r?\n/)) {
@@ -197,7 +154,14 @@ export async function confirmDirect({ target, command, signal, helper, pin }) {
   await verifyHelper(helper, pin)
   signal.throwIfAborted()
   const label =
-    target.user + '@' + target.host + ':' + target.port + '    Windows .ssh/' + target.key
+    target.user +
+    '@' +
+    target.host +
+    ':' +
+    target.port +
+    (isTailAddress(target.host) ? '  ·  Tailscale 点对点检测，线路可变化' : '  ·  物理网卡') +
+    '    虚拟机 ~/.ssh/' +
+    target.key
   const task = run(helper, ['--confirm-ssh'], {
     cwd: dirname(helper),
     signal,
@@ -206,7 +170,6 @@ export async function confirmDirect({ target, command, signal, helper, pin }) {
       SystemRoot: process.env.SystemRoot,
       WINDIR: process.env.WINDIR,
       ProgramData: process.env.ProgramData,
-      USERPROFILE: homedir(),
     },
   })
   task.child.stdin.on('error', () => {})
@@ -216,65 +179,236 @@ export async function confirmDirect({ target, command, signal, helper, pin }) {
     () => false,
   )
 }
-export async function executeDirect({ target, command, signal, helper, pin, validate }) {
+
+export function isTailAddress(host) {
+  if (!isIPv4(host)) return false
+  const [first, second] = host.split('.').map(Number)
+  return first === 100 && second >= 64 && second <= 127
+}
+
+function localAddresses() {
+  return new Set(
+    Object.values(networkInterfaces())
+      .flat()
+      .filter(Boolean)
+      .map((row) => row.address),
+  )
+}
+
+// A pipe to the verified helper, never to the VM. No shell or automatic
+// ssh2 socket fallback. Windows confirms the interface and local address.
+export function openSocket(helper, opts, route, target, signal) {
+  const args = route.tail
+    ? ['--ssh-tail', route.source, target.host, String(target.port)]
+    : ['--ssh-link', String(route.index), route.source, target.host, String(target.port)]
+  const process = spawn(helper, args, {
+    cwd: opts.cwd,
+    env: opts.env,
+    signal,
+    windowsHide: true,
+    stdio: ['pipe', 'pipe', 'ignore'],
+  })
+  const link = Duplex.from({ readable: process.stdout, writable: process.stdin })
+  process.on('error', () => link.destroy())
+  process.on('close', () => link.destroy())
+  link.once('close', () => {
+    if (process.exitCode === null) process.kill()
+  })
+  return link
+}
+
+export async function executeDirect({
+  target,
+  command,
+  signal,
+  helper,
+  pin,
+  validate,
+  revalidate,
+  cli,
+  guestEnv,
+}) {
   const failed = (text) => ({ text, failed: true })
   if (
     process.platform !== 'win32' ||
-    !pin ||
-    !helper ||
+    !cli ||
+    !guestEnv?.CLAUDE_CAGE_CONFIG ||
     !directCommand({ command }) ||
     !parseTarget(target.user + '@' + target.host + ':' + target.port + ' ' + target.key)
   )
     throw Error()
-  const sshDir = join(homedir(), '.ssh')
-  const key = join(sshDir, target.key)
-  const known = join(sshDir, 'known_hosts')
-  const base = dirname(helper)
   await verifyHelper(helper, pin)
-  if ((await realpath(sshDir)) !== sshDir) throw Error()
-  for (const file of [key, known]) {
-    if (!(await lstat(file).catch(() => null))?.isFile() || (await realpath(file)) !== file)
-      return failed('请在 Windows 的 .ssh 中检查指定密钥和 known_hosts 文件。未连接。')
-  }
   const root = process.env.SystemRoot
   const system = join(root, 'System32')
   const shell = join(system, 'WindowsPowerShell', 'v1.0')
   const env = {
     ProgramData: process.env.ProgramData,
-    USERNAME: process.env.USERNAME,
     SystemRoot: root,
     WINDIR: root,
-    USERPROFILE: homedir(),
     PATH: system + ';' + root,
     ComSpec: join(system, 'cmd.exe'),
     PSModulePath: join(shell, 'Modules'),
-    SSH_ASKPASS_REQUIRE: 'never',
   }
-  const opts = { cwd: base, env, windowsHide: true, signal, encoding: 'utf8', maxBuffer: 65536 }
-  const { stdout } = await run(
-    join(shell, 'powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-Command', routes],
-    { ...opts, timeout: 8000 },
-  )
-  const local = new Set(
-    Object.values(networkInterfaces())
-      .flat()
-      .map((row) => row.address),
-  )
-  const route = physicalRoute(target.host, stdout, local)
-  if (!route) return failed('未确认物理直连线路或目标是本机。未连接。')
-  const args = sshArgs(target, command, key, route.index, route.source)
-  await validate()
-  signal.throwIfAborted()
+  const task = new AbortController()
+  const stop = AbortSignal.any([signal, task.signal])
+  const opts = {
+    cwd: dirname(helper),
+    env,
+    windowsHide: true,
+    signal: stop,
+    encoding: 'utf8',
+    maxBuffer: 65536,
+  }
+  const local = localAddresses()
+  if (local.has(target.host)) return failed('目标是本机，请使用已授权的项目共享。未连接。')
+  const tail = isTailAddress(target.host)
+  let route,
+    watch,
+    changed = false
   try {
-    const output = await run(join(system, 'OpenSSH', 'ssh.exe'), args, { ...opts, timeout: 60000 })
-    return { text: output.stdout || '命令成功，无标准输出。' }
+    await validate()
+    if (tail) {
+      route = await selectTailRoute(target.host, opts)
+      if (!route) return failed('未确认 Tailscale 点对点线路。未发送 SSH 命令，不会改用中继。')
+      watch = watchTailRoute(route, opts, () => {
+        changed = true
+        task.abort()
+      })
+    } else {
+      const { stdout } = await run(
+        join(shell, 'powershell.exe'),
+        ['-NoProfile', '-NonInteractive', '-Command', routes],
+        { ...opts, timeout: 8000 },
+      )
+      route = physicalRoute(target.host, stdout, local)
+      if (!route) return failed('未确认物理直连线路。未连接。')
+    }
+    const { guestCommand, launchSigner } = await import('./guest-ssh.mjs')
+    await verifyHelper(helper, pin)
+    stop.throwIfAborted()
+    const output = await guestCommand({
+      target,
+      command,
+      signal: stop,
+      signerProcess: (signal) => launchSigner({ cli, env: guestEnv, target, signal }),
+      openLink: (signal) => openSocket(helper, opts, route, target, signal),
+      checkRoute: async () => {
+        stop.throwIfAborted()
+        await revalidate()
+        if (watch) await watch.check()
+        stop.throwIfAborted()
+      },
+    })
+    if (watch && !changed && !stop.aborted) await watch.check()
+    return changed
+      ? failed('Tailscale 点对点状态改变，已断开。请检查远程任务，不要自动重试。')
+      : output
   } catch (error) {
-    // Local SSH diagnostics can include host paths. Never forward them.
-    if (error.code === 255)
-      return failed('SSH 连接或认证失败。请核对线路、主机指纹和登录密钥。不要自动重试。')
-    if (Number.isInteger(error.code) && error.code > 0 && error.code < 255)
-      return failed('远程退出码 ' + error.code + '\n' + (error.stdout ?? ''))
+    if (changed) return failed('Tailscale 点对点状态改变，已断开。请检查远程任务，不要自动重试。')
     throw error
+  } finally {
+    watch?.close()
+    task.abort()
   }
+}
+
+// A node's Relay field is its home DERP region even on a direct connection.
+// Require an active endpoint and no peer relay. Pin both device identities
+// across checks to catch address reassignment and account changes.
+export function tailPeer(state, host, local) {
+  if (
+    !isTailAddress(host) ||
+    local.has(host) ||
+    state?.BackendState !== 'Running' ||
+    !state.Self?.ID
+  )
+    return null
+  const source = state.Self.TailscaleIPs?.find((ip) => isTailAddress(ip) && local.has(ip))
+  const matches = Object.values(state.Peer ?? {}).filter((p) => p?.TailscaleIPs?.includes(host))
+  if (!source || matches.length !== 1) return null
+  const peer = matches[0]
+  if (!peer.ID || peer.ID === state.Self.ID || !peer.Online || !peer.InNetworkMap) return null
+  return {
+    tail: true,
+    host,
+    source,
+    self: state.Self.ID,
+    peer: peer.ID,
+    direct:
+      peer.Active === true &&
+      typeof peer.CurAddr === 'string' &&
+      peer.CurAddr.trim().length > 0 &&
+      !peer.PeerRelay,
+  }
+}
+
+async function tailCLI(args, opts, timeout) {
+  const base = process.env.ProgramW6432 || process.env.ProgramFiles
+  if (!base) throw Error()
+  const { stdout } = await run(join(base, 'Tailscale', 'tailscale.exe'), args, {
+    ...opts,
+    timeout,
+    maxBuffer: 4 * 1024 * 1024,
+  })
+  return String(stdout)
+}
+
+async function readPeer(host, opts) {
+  const json = await tailCLI(['status', '--json'], opts, 2500)
+  return tailPeer(JSON.parse(json), host, localAddresses())
+}
+
+const samePeer = (a, b) =>
+  b?.direct === true &&
+  a.host === b.host &&
+  a.source === b.source &&
+  a.self === b.self &&
+  a.peer === b.peer
+
+export async function selectTailRoute(host, opts, read = readPeer, probe = tailCLI) {
+  try {
+    const initial = await read(host, opts)
+    if (!initial || initial.direct) return initial
+    // Discovery can involve DERP. No SSH socket is opened before a direct
+    // connection has actually been reported by the local client.
+    await probe(['ping', '--c=3', '--timeout=2s', '--until-direct=true', host], opts, 8000)
+    const ready = await read(host, opts)
+    return samePeer(initial, ready) ? ready : null
+  } catch {
+    return null
+  }
+}
+
+export function watchTailRoute(route, opts, lost, read = readPeer) {
+  let timer,
+    pending,
+    closed = false
+  const close = () => {
+    closed = true
+    clearTimeout(timer)
+  }
+  const check = async () => {
+    if (closed || opts.signal.aborted) throw Error()
+    if (pending) return pending
+    clearTimeout(timer)
+    pending = (async () => {
+      try {
+        if (!samePeer(route, await read(route.host, opts))) throw Error()
+        if (!closed)
+          timer = setTimeout(() => {
+            void check().catch(() => {})
+          }, 750)
+      } catch {
+        if (!closed && !opts.signal.aborted) {
+          close()
+          lost()
+        }
+        throw Error()
+      } finally {
+        pending = undefined
+      }
+    })()
+    return pending
+  }
+  return { check, close }
 }

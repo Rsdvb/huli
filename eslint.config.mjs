@@ -26,6 +26,8 @@ export default defineConfig([
   globalIgnores([
     'out',
     'dist',
+    // The bundled SSH client. The original module in tools/isolation is linted.
+    'resources/kite-isolation/guest-ssh.mjs',
     // Huli Cloud's bundle, which vite.cloud.config.mts builds.
     'cloud/dist',
     '.worktrees',

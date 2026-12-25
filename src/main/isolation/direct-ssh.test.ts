@@ -1,22 +1,29 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { EventEmitter } from 'node:events'
-import { PassThrough } from 'node:stream'
+import { Duplex, PassThrough, Transform } from 'node:stream'
+import type { Socket } from 'node:net'
+import { createHash } from 'node:crypto'
+import { AgentProtocol, Server, utils, type ParsedKey } from 'ssh2'
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { guestCommand, signerArgs } from '../../../tools/isolation/guest-ssh.mjs'
 import { Bridge, choices } from '../../../tools/isolation/adapter.mjs'
 import {
   parseTarget,
   physicalRoute,
   directCommand,
-  sshArgs,
+  isTailAddress,
+  tailPeer,
+  selectTailRoute,
+  watchTailRoute,
   directRequest,
 } from '../../../tools/isolation/direct-ssh.mjs'
 
 const address = 'ops@192.168.33.20:2222'
 const target = { user: 'ops', host: '192.168.33.20', port: 2222, key: 'id_ed25519' }
-test('only an explicit unicast IPv4 destination and a single local identity name are accepted', () => {
+test('only an explicit unicast IPv4 destination and a single guest identity name are accepted', () => {
   assert.deepEqual(parseTarget(address), target)
   assert.equal(parseTarget('ops@8.8.8.8 id_test')?.port, 22)
   for (const bad of [
@@ -28,7 +35,6 @@ test('only an explicit unicast IPv4 destination and a single local identity name
     'a@127.23.0.1',
     'a@0.0.0.0',
     'a@224.1.2.3',
-    'a@100.64.2.3',
     'a@169.254.169.254',
     'a@198.18.2.3',
     'a@198.20.0.2',
@@ -52,25 +58,6 @@ test('the guest supplies just one visible command, never SSH options or a replac
     { command: 'a'.repeat(2049) },
   ])
     assert.equal(directCommand(bad), null)
-  const args = sshArgs(
-    target,
-    'uname -s',
-    'C:\\Users\\test user\\.ssh\\id_ed25519',
-    12,
-    '192.168.33.10',
-  )
-  for (const flag of [
-    'StrictHostKeyChecking=yes',
-    'BatchMode=yes',
-    'ForwardAgent=no',
-    'IdentityAgent=none',
-    'ClearAllForwardings=yes',
-    'IdentitiesOnly=yes',
-    'PermitLocalCommand=no',
-  ])
-    assert.ok(args.includes(flag), flag)
-  assert.equal(args.at(-1), 'uname -s')
-  assert.ok(args.some((a: string) => a.startsWith('ProxyCommand=') && !a.includes('uname')))
 })
 test('no direct call without a fresh approval and no transport for an unrecognized tool', async () => {
   const rpc = {
@@ -119,6 +106,7 @@ test('routes require a matching physical source and never spill local destinatio
   ])
     assert.equal(physicalRoute(host, routes, local), null, host)
   assert.equal(physicalRoute('8.8.8.8', routes, new Set()), null)
+  assert.equal(physicalRoute('100.64.2.3', routes, local), null)
 })
 
 test('an isolated turn revalidates the share after confirmation, rejects replay and forgets its direct target on resume', async (t) => {
@@ -170,7 +158,10 @@ test('an isolated turn revalidates the share after confirmation, rejects replay 
         },
       },
     }),
-    confirm: async () => {
+    confirm: async (input: unknown) => {
+      const { guestEnv } = input as { guestEnv: Record<string, string> }
+      assert.equal(guestEnv.CLAUDE_CAGE_CONFIG, join(dir, 'config.json'))
+      assert.equal(guestEnv.SSH_AUTH_SOCK, undefined)
       asked++
       paused = mode === 'pause'
       return mode !== 'deny'
@@ -275,4 +266,205 @@ test('an isolated turn revalidates the share after confirmation, rejects replay 
   assert.equal(started, 5)
   assert.equal(asked, 4)
   assert.equal(ran, 1)
+})
+
+test('only the selected VM has the identity and known_hosts, with no host path, key transfer, or remote command', () => {
+  const args = signerArgs(target)
+  assert.deepEqual(args.slice(0, 7), [
+    'run',
+    '--workdir',
+    '/',
+    '/usr/bin/env',
+    '-i',
+    'PATH=/usr/bin:/bin',
+    '/usr/bin/ssh-agent',
+  ])
+  assert.deepEqual(args.slice(-2), ['id_ed25519', '[192.168.33.20]:2222'])
+  assert.ok(args.at(-3)?.includes('/usr/bin/ssh-keygen'))
+  assert.ok(args.at(-3)?.includes('/usr/bin/ssh-add'))
+  for (const invalid of ['../private', 'C:\\Windows\\file', '/tmp/key', '.', 'x\nid', '-X'])
+    assert.throws(() => signerArgs({ ...target, key: invalid }))
+})
+
+test('Tailscale requires an active peer endpoint, keeps the same device, and never falls back to the default route', async () => {
+  const host = '100.64.2.3',
+    source = '100.127.255.18'
+  const local = new Set([source])
+  const peer = {
+    ID: 'other',
+    Online: true,
+    InNetworkMap: true,
+    TailscaleIPs: [host],
+    Active: true,
+    CurAddr: '192.168.2.88:41641',
+    Relay: 'sfo',
+    PeerRelay: '',
+  }
+  const state = {
+    BackendState: 'Running',
+    Self: { TailscaleIPs: [source], ID: 'me' },
+    Peer: { key: peer },
+  }
+  assert.equal(parseTarget('user@' + host)?.host, host)
+  for (const ip of ['100.64.0.0', '100.127.255.255']) assert.equal(isTailAddress(ip), true)
+  for (const ip of ['100.63.255.255', '100.128.0.0', '10.0.1.1'])
+    assert.equal(isTailAddress(ip), false)
+  assert.equal(tailPeer(state, host, new Set()), null)
+  assert.equal(tailPeer(state, source, local), null)
+  assert.equal(tailPeer({ ...state, BackendState: 'Stopped' }, host, local), null)
+  assert.equal(tailPeer({ ...state, Peer: { key: peer, mirror: peer } }, host, local), null)
+  const route = tailPeer(state, host, local)
+  assert.ok(route?.direct)
+  for (const patch of [
+    { Active: false },
+    { CurAddr: '' },
+    { Online: false },
+    { PeerRelay: 'peer' },
+    { InNetworkMap: false },
+  ]) {
+    const result = tailPeer({ ...state, Peer: { key: { ...peer, ...patch } } }, host, local)
+    assert.ok(!result?.direct)
+  }
+  const idle = { ...route, direct: false }
+  let probes = 0
+  const probe = async () => {
+    probes++
+    return ''
+  }
+  const opts = { signal: new AbortController().signal }
+  assert.equal(await selectTailRoute(host, opts, async () => null, probe), null)
+  assert.equal(probes, 0)
+  assert.equal(await selectTailRoute(host, opts, async () => idle, probe), null)
+  for (const after of [route, { ...route, peer: 'reassigned' }]) {
+    let first = true
+    const result = await selectTailRoute(
+      host,
+      opts,
+      async () => {
+        if (first) {
+          first = false
+          return idle
+        }
+        return after
+      },
+      probe,
+    )
+    assert.equal(result, after === route ? route : null)
+  }
+  assert.equal(probes, 3)
+  for (const after of [
+    null,
+    idle,
+    { ...route, source: '100.64.1.2' },
+    { ...route, self: 'changed' },
+  ]) {
+    let lost = 0,
+      first = true
+    const monitor = watchTailRoute(
+      route,
+      opts,
+      () => {
+        lost++
+      },
+      async () => {
+        if (first) {
+          first = false
+          return route
+        }
+        return after
+      },
+    )
+    await monitor.check()
+    await assert.rejects(monitor.check())
+    assert.equal(lost, 1)
+    monitor.close()
+  }
+})
+
+// In-memory SSH server and guest signer. Neither side can contact a real host.
+test('only the pinned server can obtain a guest signature and execute the approved command', async (t) => {
+  const host = utils.generateKeyPairSync('ed25519')
+  const key = utils.parseKey(utils.generateKeyPairSync('ed25519').private) as ParsedKey
+  const pin = createHash('sha256')
+    .update((utils.parseKey(host.public) as ParsedKey).getPublicSSH())
+    .digest('hex')
+  let signatures = 0,
+    executions = 0
+  for (const testCase of ['success', 'wrong host', 'no key', 'route lost']) {
+    // SSH packet handling assumes socket writes do not synchronously re-enter the peer.
+    const wire = () =>
+      new Transform({
+        transform(data, _encoding, done) {
+          const copy = Buffer.from(data)
+          setImmediate(() => done(null, copy))
+        },
+      })
+    const forward = wire(),
+      back = wire()
+    const local = Duplex.from({ readable: back, writable: forward }),
+      remote = Duplex.from({ readable: forward, writable: back })
+    const server = new Server({ hostKeys: [host.private] }, (client) => {
+      client.on('error', () => {})
+      client.on('authentication', (auth) => {
+        if (auth.method !== 'publickey' || !auth.key.data.equals(key.getPublicSSH()))
+          return auth.reject()
+        if (auth.signature && (!auth.blob || !key.verify(auth.blob, auth.signature)))
+          return auth.reject()
+        auth.accept()
+      })
+      client.on('ready', () =>
+        client.on('session', (accept) =>
+          accept().on('exec', (accept, _reject, info) => {
+            executions++
+            assert.equal(info.command, 'pwd')
+            const channel = accept()
+            channel.write('approved')
+            channel.exit(0)
+            channel.end()
+          }),
+        ),
+      )
+    })
+    t.onTestFinished(() => {
+      local.destroy()
+      remote.destroy()
+      server.close()
+    })
+    const protocol = new AgentProtocol(false)
+    const stdin = new PassThrough(),
+      stdout = new PassThrough()
+    const signer = Object.assign(new EventEmitter(), { stdin, stdout })
+    stdin.on('data', (data) => protocol.write(Buffer.from(String(data).trim(), 'base64')))
+    protocol.on('data', (data: Buffer) => stdout.write(data.toString('base64') + '\n'))
+    protocol.on('identities', (req) =>
+      protocol.getIdentitiesReply(req, testCase === 'no key' ? [] : [key]),
+    )
+    protocol.on('sign', (req, _pub, data) => {
+      signatures++
+      protocol.signReply(req, key.sign(data))
+    })
+    let checks = 0
+    const result = await guestCommand({
+      target,
+      command: 'pwd',
+      signal: AbortSignal.timeout(3000),
+      signerProcess: () => {
+        const fingerprint = testCase === 'wrong host' ? '0'.repeat(64) : pin
+        queueMicrotask(() => stdout.write('guest-pins ' + fingerprint + '\n'))
+        return signer
+      },
+      openLink: () => {
+        server.injectSocket(remote as Socket)
+        return local
+      },
+      checkRoute: async () => {
+        checks++
+        if (testCase === 'route lost' && checks > 1) throw Error('lost')
+      },
+    })
+    if (testCase === 'success') assert.deepEqual(result, { text: 'approved' })
+    else assert.ok((result as { failed: boolean }).failed)
+    assert.equal(executions, 1, testCase)
+    assert.equal(signatures, testCase === 'route lost' ? 2 : 1, testCase)
+  }
 })

@@ -19,6 +19,7 @@ import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
 import {
   directHelp,
+  isTailAddress,
   confirmDirect,
   directRequest,
   executeDirect,
@@ -451,8 +452,7 @@ function localChoice(s, text) {
     const target = parseTarget(input)
     if (!target)
       return (
-        '目标无效。仅支持物理网卡可达的公网或同网段 IPv4，不能使用本机、虚拟地址或 Tailscale。已关闭直连。\n\n' +
-        directHelp
+        '目标无效。请输入公网、同网段局域网或 Tailscale 的 IPv4 地址。已关闭直连。\n\n' + directHelp
       )
     check(s.choice !== DEFAULT, '请先选择纸鸢隔离环境')
     const address = target.user + '@' + target.host + ':' + target.port
@@ -460,7 +460,10 @@ function localChoice(s, text) {
     return (
       '已选择 ' +
       address +
-      '。使用 Windows 的 .ssh/' +
+      (isTailAddress(target.host)
+        ? '。仅在 Tailscale 检测为点对点时连接，期间检测到中继会断开。'
+        : '。使用物理网卡。') +
+      '密钥来自虚拟机 ~/.ssh/' +
       target.key +
       '，每条命令在 Windows 窗口单独确认。标准输出会发送给 Claude。会话恢复后需重新选择。发送 /direct-ssh off 关闭。'
     )
@@ -922,6 +925,8 @@ export class Bridge {
         const cancel = { finish: () => abort.abort() }
         const context = {
           target: direct.target,
+          cli: this.cli,
+          guestEnv: childEnvironment(profile),
           signal: abort.signal,
           helper: process.env.KITE_ISOLATION_HELPER,
           pin: process.env.KITE_ISOLATION_HELPER_PIN,
@@ -976,16 +981,22 @@ export class Bridge {
                 status: 'in_progress',
               })
           }
-          update('SSH 直连 · 核对物理网卡与远程主机')
+          const route = isTailAddress(direct.target.host) ? 'Tailscale 点对点' : '物理网卡'
+          update('SSH 直连 · 核对虚拟机身份与' + route)
           const start = Date.now()
-          const output = await this.connect({ ...context, command, validate: monitor })
+          const output = await this.connect({
+            ...context,
+            command,
+            validate: monitor,
+            revalidate: turn.validate,
+          })
           if (!available()) throw Error()
           await turn.validate()
           const elapsed = Math.max(0, Date.now() - start) / 1000
           update(
             output.failed
               ? 'SSH 直连 · 命令未成功'
-              : 'SSH 直连 · 物理网卡 · 总耗时 ' + elapsed.toFixed(1) + ' 秒',
+              : 'SSH 直连 · ' + route + ' · 总耗时 ' + elapsed.toFixed(1) + ' 秒',
           )
           return output
         }

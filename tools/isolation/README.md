@@ -18,8 +18,8 @@ For an offline build, run
 `tools/huli/stage-isolation.ps1 -Archive <Direct.3-win64.zip>` in PowerShell.
 The pinned archive provides the engine, VM components and notices. Never put user
 profiles, credentials, disks, browser state or subscriptions in the resources.
-The staging script also builds tools/isolation/Platform.cs with the Windows
-.NET Framework compiler. Direct.3 looks for ../Cage.exe when opening a clone,
+The staging script compiles Platform.cs and DirectLink.cs with the Windows
+.NET Framework compiler and bundles the guest SSH adapter using Vite. Direct.3 looks for ../Cage.exe when opening a clone,
 so this small Kite helper occupies that location. It notifies the local Kite
 process about existing clones, serves private stdio requests for the clipboard
 and recovery files, and handles the confirmation and socket for direct SSH.
@@ -101,31 +101,41 @@ internal SSH to the local VM and serves the folder over reverse SSHFS. Do not
 open an SSH server on Windows to work in the project. A shell in the chat
 runs in the VM. The feature below does not provide a Windows shell or desktop.
 
-To send a remote command over a physical Windows interface, choose a dedicated
-environment. In that chat send `/direct-ssh user@192.168.1.42:22 my_vm_key`
-on its own, replacing the example destination. Then ask Claude to run the
-command. Use `/direct-ssh` for status and `/direct-ssh off` to stop using it.
-The selection is in memory only, bound to one chat, account and project.
-It expires on adapter restart or session resume. Shared VMs do not qualify.
+For remote commands, choose a dedicated environment. In that chat send
+`/direct-ssh user@192.168.1.42:22 my_vm_key` on its own, replacing the example
+destination. Then ask Claude to run the command. Use `/direct-ssh` for status
+and `/direct-ssh off` to stop. The selection is in memory only, bound to one
+chat, account and project. It expires on adapter restart or session resume.
+Shared VMs do not qualify.
 
-- Use a least-privilege remote account. The optional final argument names one
-  key file in the Windows user's `.ssh` folder and defaults to `id_ed25519`.
-  Windows OpenSSH must be able to use it in batch mode. Verify the host key
-  independently and save it in that user's `known_hosts` first. Kite never
-  accepts new keys or writes SSH config. Never paste passwords or keys into chat.
-- Review the exact destination, key name and single-line remote command in
-  the Windows prompt for each invocation, even in Full access mode. Decline
-  commands that would disclose secrets, forward traffic, or open remote shells.
-  The destination sees the physical connection's source address. Standard output
-  goes back to the model. Local diagnostics and SSH credentials do not.
-- Only numeric IPv4 on a physical LAN or via a physical default route is
-  supported. The Windows OpenSSH stdio transport binds the source and interface.
-  It creates no listener and does not consult jump hosts, SSH agents, user
-  SSH config, Tailscale or relay services. A failed direct connection is not
-  retried. Existing guest network policy and ordinary guest SSH are unchanged.
-- Execution is noninteractive, with a 60 second limit and 64 KiB per stream.
-  A cancelled or disconnected command may have already run on the remote
-  machine. Check its status before trying again.
+- Use a least-privilege remote account. The optional final argument names
+  one file in the **guest** user's `~/.ssh` folder, defaulting to `id_ed25519`.
+  The guest needs Python 3, OpenSSH client tools, and a regular guest-owned
+  private key usable without an interactive passphrase prompt. Independently
+  verify the server key and save it in the guest's `~/.ssh/known_hosts` for
+  that IP and port. Use `[IP]:port` for a non-default port. Do not paste a
+  private key into chat. Windows identities and agent sockets are never a
+  fallback. If the server knows only a Windows identity, enroll the guest's
+  public key on that server separately.
+- The host asks for one native confirmation per command, even in Full access
+  mode. A fresh guest agent loads the selected key for one authentication.
+  The host SSH client receives host fingerprints, a public identity and a
+  signature. It owns the SSH socket and runs only the confirmed command.
+  No private key, agent forwarding, general-purpose guest tunnel, interactive
+  shell on the host or additional project share is required. The destination
+  sees the source address of the selected connection. Standard output goes
+  back to Claude. Local diagnostics stay out of chat.
+- Public and same-subnet LAN IPv4 use a physical Windows interface and
+  bound source address. Tailscale IPv4 uses the local Windows Tailscale
+  client. Discovery may involve DERP. SSH waits for a known, online peer
+  with an active direct path. The client verifies both node identities and
+  checks the path again before execution and periodically while connected.
+  An observed relay, unknown state or changed peer stops the connection.
+  Tailscale can change paths between samples, so this is not a per-packet
+  guarantee. Ordinary guest SSH and model network policies are unchanged.
+- Commands are noninteractive with a 60 second SSH timeout and a 64 KiB
+  output limit. A disconnected command may have already run. Check its
+  remote status before trying again. There is no automatic command retry.
 
 ## Existing environments
 
