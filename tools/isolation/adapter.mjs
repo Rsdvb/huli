@@ -948,8 +948,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!image.isFile() || image.isSymbolicLink()) throw Error('Invalid Kite isolation engine')
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(cli)) hash.update(chunk)
-  if (hash.digest('hex') !== '49615282d1c766838b3757c73eb6e923d5999caf35cfa6af4512b2dc18394c07')
-    throw Error('Unexpected Kite isolation engine')
+  const pin = process.env.KITE_ISOLATION_PIN
+  const staged = /^engine-[a-zA-Z0-9]{6}\/kite-isolation\/cage\.exe$/.test(
+    path.relative(root, cli).split(path.sep).join('/'),
+  )
+  if (staged && !/^[a-f0-9]{64}$/.test(pin ?? '')) throw Error('Missing Kite engine pin')
+  const expected = staged ? pin : '49615282d1c766838b3757c73eb6e923d5999caf35cfa6af4512b2dc18394c07'
+  if (hash.digest('hex') !== expected) throw Error('Unexpected Kite isolation engine')
   const profile = path.join(root, 'config.json')
   const runtime = path.join(root, 'acp')
   const bridge = new Bridge({

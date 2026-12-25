@@ -1,13 +1,15 @@
 import { app } from 'electron'
-import { join } from 'node:path'
+import { join, dirname, basename } from 'node:path'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { lstat } from 'node:fs/promises'
 import type { IsolationRuntime } from '@shared/isolation'
 
-const digest = '49615282d1c766838b3757c73eb6e923d5999caf35cfa6af4512b2dc18394c07'
-export function isolationRuntime(): IsolationRuntime {
+import { baseDigest } from './release'
+
+let selected: { bundle: string; digest: string } | undefined
+export function bundledRuntime(): IsolationRuntime {
   const resource = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources')
   // A sibling, so VM disks and credentials never enter Kite's backup or sync.
   const bundle = join(resource, 'kite-isolation')
@@ -15,6 +17,17 @@ export function isolationRuntime(): IsolationRuntime {
     ? join(bundle, 'adapter.mjs')
     : join(app.getAppPath(), 'tools', 'isolation', 'adapter.mjs')
   return { adapter, bundle, root: app.getPath('userData') + '-Isolation' }
+}
+
+export function isolationRuntime(): IsolationRuntime {
+  const base = bundledRuntime()
+  return selected ? { ...base, bundle: selected.bundle, engineDigest: selected.digest } : base
+}
+
+export async function activateEngine(candidate: { bundle: string; digest: string }) {
+  await verify(join(candidate.bundle, '..', 'Cage.exe'), __KITE_ISOLATION_PLATFORM__)
+  await verify(join(candidate.bundle, 'cage.exe'), candidate.digest)
+  selected = { bundle: candidate.bundle, digest: candidate.digest }
 }
 
 declare const __KITE_ISOLATION_PLATFORM__: string
@@ -42,7 +55,7 @@ export function platformHelper(): Promise<string> {
 
 export async function engine(): Promise<string> {
   await platformHelper()
-  return verify(join(isolationRuntime().bundle, 'cage.exe'), digest)
+  return verify(join(isolationRuntime().bundle, 'cage.exe'), selected?.digest ?? baseDigest)
 }
 
 export function engineEnvironment(config: string): NodeJS.ProcessEnv {
@@ -115,7 +128,10 @@ export async function callEngine(config: string, action: 'open' | 'status' | 'st
   const env = engineEnvironment(config)
   if (action === 'open') {
     env.CAGE_DESKTOP_OWNER_PID = String(process.pid)
-    env.KITE_ISOLATION_PIPE = pipeName(isolationRuntime().root)
+    const dir = dirname(config)
+    env.KITE_ISOLATION_PIPE = pipeName(
+      basename(dirname(dir)) === 'clones' ? dirname(dirname(dir)) : dir,
+    )
   }
   const args =
     action === 'open'

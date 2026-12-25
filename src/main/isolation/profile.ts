@@ -12,14 +12,22 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import type { IsolationRequest } from '@shared/isolation'
+import type { IsolationAction } from '@shared/isolation'
 
 export const idFormat = /^[a-f0-9]{10}$/
 
-export function parseRequest(value: unknown): IsolationRequest {
+export function isProfileId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    (idFormat.test(value) || value === 'legacy' || /^legacy-[a-f0-9]{10}$/.test(value))
+  )
+}
+
+export function parseRequest(value: unknown): IsolationAction {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('invalid')
   const { action, name, id, shared } = value as Record<string, unknown>
   if (action === 'list') return { action }
+  if (action === 'link' || action === 'unlink') return { action }
   if (action === 'create' && typeof name === 'string') {
     if (shared !== undefined && shared !== true) throw Error('invalid')
     // Limit names to the subset whose case fold is identical in Go and JavaScript.
@@ -34,8 +42,7 @@ export function parseRequest(value: unknown): IsolationRequest {
       action === 'terminal' ||
       action === 'project' ||
       action === 'settings') &&
-    typeof id === 'string' &&
-    idFormat.test(id)
+    isProfileId(id)
   )
     return { action, id }
   throw Error('invalid')
@@ -45,7 +52,7 @@ export function spaceId(name: string): string {
   return createHash('sha256').update(name.toLowerCase().normalize('NFC')).digest('hex').slice(0, 10)
 }
 
-async function privateDirectory(dir: string): Promise<void> {
+export async function privateDirectory(dir: string): Promise<void> {
   const stat = await lstat(dir)
   if (
     !stat.isDirectory() ||

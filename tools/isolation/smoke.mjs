@@ -116,7 +116,9 @@ try {
   assert.ok(page, 'desktop preload')
   const initial = await call({ action: 'list' })
   console.log('initial', initial)
-  assert.deepEqual(initial, { spaces: [] })
+  assert.deepEqual(initial.spaces, [])
+  assert.equal(initial.engine?.active, 3)
+  assert.equal(initial.engine?.rejected, false)
   await wait(1800)
   await page.keyboard.press('Control+,')
   await wait(1200)
@@ -245,6 +247,118 @@ try {
   })
   await wait(350)
   await page.screenshot({ path: join(dir, 'narrow.png') })
+  const openDock = page.getByRole('button', { name: /^(在纸鸢中查看|Show in Kite)$/ }).first()
+  const dock = page.locator('[data-isolation-dock]')
+  const moved = pages().filter((p) => p.url().startsWith('http://localhost:'))
+  for (const p of moved)
+    await p.evaluate(() => {
+      document.cookie = 'move_probe=1; Path=/'
+    })
+  await openDock.click({ timeout: 3000 })
+  await dock.waitFor({ state: 'visible', timeout: 8000 })
+  await wait(800)
+  const dockedId = await dock.getAttribute('data-isolation-dock')
+  assert.ok(ids.includes(dockedId))
+  assert.equal(
+    (await call({ action: 'layout', id: dockedId, key: '0'.repeat(32), rect: null })).error,
+    'stale',
+  )
+  const attached = async () =>
+    Promise.all(
+      moved.map((p) =>
+        p.evaluate(() => ({
+          width: window.innerWidth,
+          visible: window.cageWindowVisible,
+          cookie: document.cookie.includes('move_probe=1'),
+        })),
+      ),
+    )
+  const sizes = await attached()
+  console.log('docked', sizes)
+  assert.ok(sizes.every((s) => s.cookie))
+  await page.screenshot({ path: join(dir, 'dock.png') })
+  await dock
+    .getByRole('button', { name: /^(管理隔离环境|Manage isolation)$/ })
+    .click({ timeout: 3000 })
+  await openDock.waitFor({ state: 'visible', timeout: 4000 })
+  await wait(500)
+  const hidden = await attached()
+  assert.equal(hidden.filter((s) => s.visible === false).length, 1)
+  const active = hidden.findIndex((s) => s.visible === false)
+  assert.equal(sizes[active].visible, true)
+  await page.keyboard.press('Escape')
+  await wait(400)
+  if (await openDock.isVisible()) {
+    await page
+      .getByRole('button', { name: /^(关闭|关闭设置|Close|Close settings)$/ })
+      .last()
+      .click({ timeout: 3000 })
+  }
+  await openDock.waitFor({ state: 'hidden', timeout: 3000 })
+  await page.screenshot({ path: join(dir, 'return.png') })
+  await moved[active].waitForFunction(
+    () => window.cageWindowVisible === true,
+    {},
+    { timeout: 5000 },
+  )
+  assert.equal((await attached())[active].visible, true)
+  await moved[active].screenshot({ path: join(dir, 'guest.png') })
+  await dock
+    .getByRole('button', { name: /^(移到独立窗口|Move to separate window)$/ })
+    .click({ timeout: 3000 })
+  await dock.waitFor({ state: 'hidden', timeout: 6000 })
+  assert.ok((await attached()).every((s) => s.cookie && s.visible))
+  console.log('dock, overlay, pop-out and cookie continuity OK')
+  assert.equal((await call({ action: 'link' })).error, 'invalid')
+  assert.equal((await call({ action: 'unlink' })).error, 'invalid')
+  const fakeId = await page.evaluate(async (path) => {
+    const { agents } = window.kettu
+    const agentsList = await agents.request('agents.list')
+    if (!agentsList.some((a) => a.id === 'fake-agent')) return
+    await agents.request('projects.add', { path })
+    const made = await agents.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: path,
+      prompt: [{ type: 'text', text: 'hello' }],
+    })
+    return made.id
+  }, project)
+  assert.ok(fakeId)
+  await page
+    .locator('[data-session-id="' + fakeId + '"]')
+    .first()
+    .click({ timeout: 6000 })
+  await wait(750)
+  await page.setViewportSize({ width: 1350, height: 810 })
+  if (!(await page.locator('.kp-pane').first().isVisible()))
+    await page.getByRole('button', { name: '显示侧边面板' }).first().click({ timeout: 3500 })
+  await wait(600)
+  await page.screenshot({ path: join(dir, 'side.png') })
+  const web = page.getByText('网页', { exact: true }).first()
+  if (!(await web.isVisible()))
+    await page.getByRole('button', { name: '在侧边面板里打开' }).first().click({ timeout: 3000 })
+  await web.click({ timeout: 3000 })
+  const switcher = page.locator('button.k-ext-switcher:visible').first()
+  await switcher.click({ timeout: 5000 })
+  await page.getByRole('menuitem', { name: /WorkA/ }).first().click({ timeout: 5000 })
+  await page.locator('.kp-pane [data-isolation-dock]').waitFor({ state: 'visible', timeout: 5000 })
+  assert.equal(await dock.getAttribute('data-isolation-dock'), ids[0])
+  await wait(700)
+  await page.screenshot({ path: join(dir, 'side-docked.png') })
+  const side = await attached()
+  const inPane = side.findIndex((s) => s.width < 1100 && s.visible)
+  assert.ok(
+    inPane !== -1 && side[inPane].cookie,
+    'guest view lives inside the narrow browser panel',
+  )
+  await moved[inPane].screenshot({ path: join(dir, 'side-guest.png') })
+  console.log('browser guest sizes', side)
+  await dock
+    .getByRole('button', { name: /移到独立窗口|Move to separate window/ })
+    .click({ timeout: 3000 })
+  await switcher.waitFor({ state: 'visible', timeout: 5000 })
+  assert.ok((await attached()).every((s) => s.cookie && s.visible))
+  console.log('browser menu, side pane and host restore OK')
   const [first, second, group] = ids
   assert.ok(!(await call({ action: 'stop', id: group })).error)
   const root = join(dir, 'data-Isolation')
@@ -272,7 +386,13 @@ try {
   assert.ok(visible, 'settings navigation')
   console.log('SMOKE OK')
 } catch (error) {
-  console.error('Smoke failed', error.name, String(error.message).split('\n')[0].slice(0, 120))
+  await page?.screenshot({ path: join(dir, 'error.png') }).catch(() => {})
+  console.error(
+    'Smoke failed',
+    error.name,
+    String(error.message).split('\n')[0].slice(0, 120),
+    String(error.stack).match(/smoke\.mjs:\d+/)?.[0],
+  )
   process.exitCode = 1
 } finally {
   const folder = join(dir, 'data-Isolation', 'clones')

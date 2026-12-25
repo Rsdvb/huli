@@ -1,7 +1,8 @@
 // Side-panel control surface for a session connected to desktop Chrome 144+.
 // Displays live status, Kettu/shared tabs, Chrome tab picker, and tab-isolation footer.
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { BrowserPanelContext, openInKite } from '@renderer/features/isolation/dock-state'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -56,7 +57,7 @@ const readProfiles = async (): Promise<ExternalExtensionInstance[]> =>
 
 async function readEnvironments(): Promise<IsolationSpace[]> {
   const result = await window.kettu.app.isolation?.({ action: 'list' })
-  return result?.spaces.filter((item) => item.state === 'ready') ?? []
+  return result?.spaces.filter((item) => !['invalid', 'external'].includes(item.state)) ?? []
 }
 
 export function BrowserEngineSwitcher({
@@ -82,11 +83,17 @@ export function BrowserEngineSwitcher({
   const { t: settingsText } = useTranslation('settings')
   const environments = useBrowserList(readEnvironments)
   const isolation = window.kettu.app.isolation
-  const openGuest = async (id: string) => {
+  const panel = useContext(BrowserPanelContext)
+  const openGuest = async (space: IsolationSpace) => {
     try {
       if (!isolation) return
-      const reply = await isolation({ action: 'browser', id })
+      const reply = await openInKite(
+        { action: space.state === 'ready' ? 'browser' : 'open', id: space.id },
+        panel,
+      )
       if (!reply.error) return
+      toast(settingsText(`isolation.error.${reply.error}`), undefined, { tone: 'warning' })
+      return
     } catch {
       /* Keep a failed guest launch out of the host browser. */
     }
@@ -245,10 +252,15 @@ export function BrowserEngineSwitcher({
                 <DropdownMenuItem
                   key={space.id}
                   disabled={environments.reading}
-                  onClick={() => void openGuest(space.id)}
+                  onClick={() => void openGuest(space)}
                 >
                   <PaneIcon icon={Shield01Icon} size={15} />
                   <span className="max-w-56 truncate">{space.name}</span>
+                  {space.state !== 'ready' && (
+                    <span className="text-muted-foreground">
+                      {settingsText(`isolation.state.${space.state}`)}
+                    </span>
+                  )}
                 </DropdownMenuItem>
               ))}
               <DropdownMenuItem onClick={() => openSettings('isolation')}>

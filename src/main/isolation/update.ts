@@ -1,0 +1,144 @@
+import { app, dialog, safeStorage, type BrowserWindow } from 'electron'
+import { execFile } from 'node:child_process'
+import { join } from 'node:path'
+import { unlink } from 'node:fs/promises'
+import { findAsset, builtIn, selectedEngine, stageEngine, type Asset } from './release'
+import { activateEngine, bundledRuntime, engine } from './runtime'
+import { privateDirectory } from './profile'
+
+let active = builtIn
+let next: number | undefined
+let rejected = false
+let busy = false
+export function updateInfo() {
+  return { active, next, rejected }
+}
+
+export async function restoreEngine() {
+  try {
+    const selected = await selectedEngine(
+      bundledRuntime().root,
+      async (bytes) => (await safeStorage.decryptStringAsync(bytes)).result,
+    )
+    if (!selected) return
+    await activateEngine(selected)
+    active = selected.version
+  } catch {
+    // Keep the built-in binary if an update was moved, changed or cannot be decrypted.
+    rejected = true
+  }
+}
+
+const repo = 'repos/Rsdvb/Cage-Direct/releases'
+async function api(asset?: Asset): Promise<Buffer> {
+  const env: NodeJS.ProcessEnv = {
+    GH_PROMPT_DISABLED: '1',
+    GH_NO_UPDATE_NOTIFIER: '1',
+    GH_NO_EXTENSION_UPDATE_NOTIFIER: '1',
+  }
+  for (const k of [
+    'SystemRoot',
+    'WINDIR',
+    'LOCALAPPDATA',
+    'APPDATA',
+    'USERPROFILE',
+    'TEMP',
+    'TMP',
+    'ProgramFiles',
+    'ProgramData',
+  ])
+    if (process.env[k]) env[k] = process.env[k]
+  const gh = join(
+    process.env.ProgramW6432 || process.env.ProgramFiles || 'C:\\Program Files',
+    'GitHub CLI',
+    'gh.exe',
+  )
+  const args = [
+    'api',
+    '--hostname',
+    'github.com',
+    '--method',
+    'GET',
+    ...(asset
+      ? ['-H', 'Accept: application/octet-stream', repo + '/assets/' + asset.id]
+      : [repo + '?per_page=50']),
+  ]
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      gh,
+      args,
+      {
+        cwd: app.getPath('userData'),
+        env,
+        windowsHide: true,
+        encoding: 'buffer',
+        timeout: asset ? 300000 : 20000,
+        maxBuffer: asset ? asset.size + 1 : 6 * 1024 * 1024,
+      },
+      (error, stdout) => {
+        if (error) reject(Error('release'))
+        else resolve(stdout)
+      },
+    )
+    child.stdin?.end()
+  })
+}
+
+export async function changeEngine(owner: BrowserWindow, rollback: boolean) {
+  if (busy) throw Error('busy')
+  busy = true
+  try {
+    const { root, bundle } = bundledRuntime()
+    await privateDirectory(root)
+    if (rollback) {
+      if (active === builtIn && !rejected && !next) return 'current'
+      if (owner.isDestroyed()) throw Error('release')
+      const result = await dialog.showMessageBox(owner, {
+        type: 'question',
+        title: 'Kite Isolation',
+        message: '下次启动时恢复内置隔离引擎？',
+        detail: '原环境数据会保留。请先确认数据格式与内置版本兼容。',
+        buttons: ['取消', '恢复内置版本'],
+        cancelId: 0,
+        defaultId: 0,
+        noLink: true,
+      })
+      if (result.response !== 1) return 'cancelled'
+      await unlink(join(root, 'engine.bin')).catch((e: NodeJS.ErrnoException) => {
+        if (e.code !== 'ENOENT') throw e
+      })
+      rejected = false
+      next = active === builtIn ? undefined : builtIn
+      return 'saved'
+    }
+    const asset = findAsset(JSON.parse((await api()).toString('utf8')), Math.max(active, next ?? 0))
+    if (!asset) return 'current'
+    if (owner.isDestroyed()) throw Error('release')
+    const answer = await dialog.showMessageBox(owner, {
+      type: 'question',
+      title: 'Kite Isolation',
+      message: '下载并在下次启动时使用 Direct.' + asset.version + '？',
+      detail:
+        'GitHub · Rsdvb/Cage-Direct\n' +
+        Math.ceil(asset.size / 1048576) +
+        ' MiB · SHA-256 ' +
+        asset.digest +
+        '\n请先备份。更新只替换隔离引擎，保留内置版本。',
+      buttons: ['取消', '下载并校验'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    })
+    if (answer.response !== 1) return 'cancelled'
+    if (!(await safeStorage.isAsyncEncryptionAvailable())) throw Error('release')
+    await engine()
+    await stageEngine(root, bundle, asset, await api(asset), (value) =>
+      safeStorage.encryptStringAsync(value),
+    )
+    next = asset.version
+    rejected = false
+    return 'saved'
+  } finally {
+    busy = false
+  }
+}

@@ -1,4 +1,5 @@
-import { dialog, type BrowserWindow } from 'electron'
+import { dialog } from 'electron'
+import type { Surface } from './surface'
 import { lstat, readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
@@ -6,13 +7,9 @@ import { localPath, fileOperation, guid, type NativeMessage, type Selections } f
 import { encode, type Platform } from './platform'
 import { nativeFile, isolationRuntime } from './runtime'
 
-export async function confirm(
-  win: BrowserWindow,
-  message: string,
-  detail: string,
-): Promise<boolean> {
+export async function confirm(win: Surface, message: string, detail: string): Promise<boolean> {
   if (win.isDestroyed() || !win.isFocused()) return false
-  const result = await dialog.showMessageBox(win, {
+  const result = await dialog.showMessageBox(win.parent, {
     type: 'question',
     title: win.getTitle(),
     message,
@@ -43,7 +40,7 @@ function validateFolder(path: string) {
 }
 
 export async function nativeFiles(
-  win: BrowserWindow,
+  win: Surface,
   config: string,
   platform: Platform,
   selected: Selections,
@@ -53,7 +50,7 @@ export async function nativeFiles(
   if (!win.isFocused()) throw Error('inactive')
   const { action, connection, read, fields } = r
   const save = async (title: string, defaultPath: string, extension?: string) => {
-    const result = await dialog.showSaveDialog(win, {
+    const result = await dialog.showSaveDialog(win.parent, {
       title,
       defaultPath,
       ...(extension
@@ -80,7 +77,7 @@ export async function nativeFiles(
       return (await platform.request('save ' + encode(path) + ' ' + key)) === 'saved'
     }
     case 'importTheme': {
-      const result = await dialog.showOpenDialog(win, {
+      const result = await dialog.showOpenDialog(win.parent, {
         title: '导入主题',
         filters: [{ name: 'JSON', extensions: ['json'] }],
         properties: ['openFile'],
@@ -114,7 +111,7 @@ export async function nativeFiles(
             ? '远程环境可读取、修改和删除此项目中的文件'
             : '远程环境可读取此项目中的文件'
           : '选择要共享给当前环境的项目文件夹'
-      const result = await dialog.showOpenDialog(win, {
+      const result = await dialog.showOpenDialog(win.parent, {
         title,
         properties: ['openDirectory', 'createDirectory'],
       })
@@ -137,7 +134,7 @@ export async function nativeFiles(
       return cloud ? nativeFile(config, 'share-project', connection, [mode, path], signal) : path
     }
     case 'chooseUploadFiles': {
-      const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      const { canceled, filePaths } = await dialog.showOpenDialog(win.parent, {
         title: '选择要传入此环境的文件',
         properties: fields.multiple === true ? ['openFile', 'multiSelections'] : ['openFile'],
       })

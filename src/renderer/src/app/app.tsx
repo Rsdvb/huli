@@ -109,6 +109,7 @@ import {
   useSessionImportStore,
 } from '@renderer/stores/session-import'
 import { showSearch, useViewStore } from '@renderer/stores/view'
+import { IsolationSplit } from '@renderer/features/isolation/dock'
 import { useSignInTerminalStore } from '@renderer/stores/sign-in-terminal'
 import { useProjectFolderStore } from '@renderer/stores/project-folder'
 import { useSshSignInStore } from '@renderer/stores/ssh-sign-in'
@@ -470,9 +471,11 @@ export function App() {
             >
               {/* One drag scope for the sidebar and the main area: a session's row drags into
                   the split. */}
-              <SplitDragProvider>
-                <Workbench />
-              </SplitDragProvider>
+              <IsolationSplit>
+                <SplitDragProvider>
+                  <Workbench />
+                </SplitDragProvider>
+              </IsolationSplit>
             </div>
             {settingsLoaded && (
               <PartBoundary>

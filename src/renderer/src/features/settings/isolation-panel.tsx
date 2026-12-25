@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { IsolationRequest, IsolationResult } from '@shared/isolation'
+import { openInKite } from '@renderer/features/isolation/dock-state'
+import type { IsolationAction, IsolationResult } from '@shared/isolation'
 import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import { Segmented, SetButton, SetInput, LoadingDots } from './controls'
 import { GroupNote } from './rows'
@@ -11,10 +12,12 @@ export function IsolationPanel() {
   const [name, setName] = useState('')
   const [mode, setMode] = useState<'single' | 'shared'>('single')
   const [stopping, setStopping] = useState<string | null>(null)
+  const [confirmLink, setConfirmLink] = useState<'link' | 'unlink' | null>(null)
+  const linked = data?.spaces.some((space) => space.id === 'legacy')
   const [busy, setBusy] = useState(false)
   const pending = useRef<'refresh' | 'user' | null>(null)
   const sequence = useRef(0)
-  const run = useCallback(async (request: IsolationRequest, quiet = false) => {
+  const run = useCallback(async (request: IsolationAction, quiet = false) => {
     const call = window.kettu.app.isolation
     if (!call || pending.current === 'user' || (quiet && pending.current)) return
     // A refresh may take several seconds. It must never eat the next click.
@@ -22,7 +25,11 @@ export function IsolationPanel() {
     pending.current = quiet ? 'refresh' : 'user'
     if (!quiet) setBusy(true)
     try {
-      const result = await call(request)
+      const result = ['create', 'open', 'browser', 'terminal', 'project', 'settings'].includes(
+        request.action,
+      )
+        ? await openInKite(request)
+        : await call(request)
       if (sequence.current !== ticket) return
       setData((old) => (quiet && old?.error ? { ...result, error: old.error } : result))
       if (request.action === 'create' && !result.error) {
@@ -140,13 +147,13 @@ export function IsolationPanel() {
             </>
           ) : (
             <>
-              {(space.opened || (space.state !== 'offline' && space.state !== 'invalid')) && (
+              {(space.opened || !['offline', 'invalid', 'external'].includes(space.state)) && (
                 <SetButton variant="ghost" disabled={busy} onClick={() => setStopping(space.id)}>
                   {t('isolation.stop')}
                 </SetButton>
               )}
               <SetButton
-                disabled={busy || space.state === 'invalid'}
+                disabled={busy || ['invalid', 'external'].includes(space.state)}
                 onClick={() => void run({ action: 'open', id: space.id })}
               >
                 {space.opened ? t('isolation.focus') : t('isolation.open')}
@@ -170,6 +177,74 @@ export function IsolationPanel() {
         </div>
       ))}
       <GroupNote>{t('isolation.notice')}</GroupNote>
+      <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+        <div className="min-w-40 flex-1">
+          <div className="font-medium">{t('isolation.legacy')}</div>
+          <GroupNote>{t(linked ? 'isolation.linked' : 'isolation.legacyHint')}</GroupNote>
+        </div>
+        {!confirmLink ? (
+          <SetButton
+            variant="ghost"
+            disabled={busy || !data || data.error === 'unavailable'}
+            onClick={() => setConfirmLink(linked ? 'unlink' : 'link')}
+          >
+            {t(linked ? 'isolation.unlink' : 'isolation.link')}
+          </SetButton>
+        ) : (
+          <div className="flex w-full flex-wrap items-center justify-end gap-2">
+            <GroupNote>
+              {t(confirmLink === 'link' ? 'isolation.linkConsent' : 'isolation.unlinkConsent')}
+            </GroupNote>
+            <SetButton variant="ghost" onClick={() => setConfirmLink(null)}>
+              {t('isolation.cancel')}
+            </SetButton>
+            <SetButton
+              disabled={busy}
+              onClick={() => {
+                void run({ action: confirmLink, confirmed: true })
+                setConfirmLink(null)
+              }}
+            >
+              {t(confirmLink === 'link' ? 'isolation.acceptLink' : 'isolation.acceptUnlink')}
+            </SetButton>
+          </div>
+        )}
+      </div>
+      {data?.engine && (
+        <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+          <div className="min-w-40 flex-1">
+            <div className="font-medium">
+              {t('isolation.engine', { version: data.engine.active })}
+            </div>
+            <GroupNote>
+              {data.engine.rejected
+                ? t('isolation.rejected')
+                : data.engine.next
+                  ? t('isolation.pending', { version: data.engine.next })
+                  : data.update === 'current'
+                    ? t('isolation.current')
+                    : t('isolation.engineHint')}
+            </GroupNote>
+          </div>
+          {(data.engine.active > 3 || data.engine.rejected || (data.engine.next ?? 0) > 3) &&
+            data.engine.next !== 3 && (
+              <SetButton
+                variant="ghost"
+                disabled={busy}
+                onClick={() => void run({ action: 'rollbackEngine' })}
+              >
+                {t('isolation.rollback')}
+              </SetButton>
+            )}
+          <SetButton
+            variant="ghost"
+            disabled={busy || !!data.engine.next}
+            onClick={() => void run({ action: 'checkEngine' })}
+          >
+            {t('isolation.check')}
+          </SetButton>
+        </div>
+      )}
     </div>
   )
 }

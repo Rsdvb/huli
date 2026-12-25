@@ -3545,7 +3545,7 @@ export class AgentHost {
     // A local ACP slot, owned by the desktop binary. Remote hosts have no runtime.
     // Reuse the restricted program environment and tree cleanup of added agents.
     if (options.isolationRuntime && platform === 'win32') {
-      const { adapter, bundle, root } = options.isolationRuntime
+      const { adapter, bundle, root, engineDigest } = options.isolationRuntime
       void this.agents.addPluginAgent(ISOLATION_AGENT_ID, {
         id: 'plugin',
         name: 'Claude · 纸鸢隔离',
@@ -3554,6 +3554,7 @@ export class AgentHost {
         launch: { kind: 'node-script', script: adapter },
         launchEnv: {
           KITE_ISOLATION_ENGINE: path.join(bundle, 'cage.exe'),
+          KITE_ISOLATION_PIN: engineDigest ?? '',
           KITE_ISOLATION_ROOT: root,
         },
         install: { hint: 'detect.hint.pluginAgent', url: '' },

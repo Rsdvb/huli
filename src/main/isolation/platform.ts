@@ -4,15 +4,16 @@ import { createInterface } from 'node:readline'
 import { engineEnvironment, isolationRuntime, pipeName, platformHelper } from './runtime'
 import { idFormat } from './profile'
 
-let server: Server | undefined
-let listener: Promise<void> | undefined
+const listeners = new Map<string, { service: Server; ready: Promise<void> }>()
 
 // Native clone actions may only raise an existing, verified profile. No path,
 // command, argument or connection credential is accepted from this pipe.
 export function listenForClones(root: string, show: (id: string) => void): Promise<void> {
-  if (listener) return listener
-  listener = new Promise<void>((resolve, reject) => {
-    const service = createServer((socket) => {
+  const active = listeners.get(root)
+  if (active) return active.ready
+  let service: Server
+  const listener = new Promise<void>((resolve, reject) => {
+    service = createServer((socket) => {
       let value = ''
       socket.setTimeout(3000, () => socket.destroy())
       socket.on('error', () => socket.destroy())
@@ -25,23 +26,22 @@ export function listenForClones(root: string, show: (id: string) => void): Promi
       })
     })
     service.on('error', () => {
-      listener = undefined
+      listeners.delete(root)
       reject(Error('failed'))
     })
     service.maxConnections = 8
     service.listen('\\\\.\\pipe\\' + pipeName(root), () => {
-      server = service
       service.unref()
       resolve()
     })
   })
+  listeners.set(root, { service: service!, ready: listener })
   return listener
 }
 
 export function closeListener(): void {
-  server?.close()
-  server = undefined
-  listener = undefined
+  for (const entry of listeners.values()) entry.service.close()
+  listeners.clear()
 }
 
 export function encode(text: string): string {

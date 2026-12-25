@@ -1683,6 +1683,9 @@ async function start(): Promise<void> {
       }),
     )
   }
+  if (process.platform === 'win32') {
+    await (await import('./isolation/update')).restoreEngine()
+  }
   const agentHost = new AgentHost({
     settings: () => buildHostSettings(),
     // The menu bar panel's port takes only the events it draws, never sessions or requests.

@@ -25,8 +25,8 @@
     "placeholder": "例如 工作账号",
     "rule": "用中文、英文字母或数字开头，最多 32 个字符。",
     "create": "新建并打开",
-    "open": "打开",
-    "focus": "切回窗口",
+    "open": "在纸鸢中打开",
+    "focus": "在纸鸢中查看",
     "refresh": "刷新",
     "stop": "停止",
     "stopConfirm": "确认停止",
@@ -42,7 +42,8 @@
       "running": "正在准备",
       "ready": "可用 · 出口已验证",
       "blocked": "出口未放行",
-      "invalid": "绑定异常，已禁止启动"
+      "invalid": "绑定异常，已禁止启动",
+      "external": "其他程序正在使用"
     },
     "error": {
       "unavailable": "此版本未包含完整的隔离引擎。",
@@ -50,8 +51,34 @@
       "duplicate": "名称已存在，请从列表打开。",
       "failed": "操作未完成。请刷新后重试，原数据已保留。",
       "busy": "当前环境正在处理其他操作。",
-      "stopFailed": "未确认停止，请回到环境窗口检查正在执行的任务。"
-    }
+      "stopFailed": "未确认停止，请回到环境窗口检查正在执行的任务。",
+      "legacyBusy": "请先停止已接入的环境并完全退出 Cage。",
+      "legacyMissing": "本机未找到默认的 Cage 环境。",
+      "stale": "视图已移动或关闭，请重新打开。",
+      "notReady": "请等待虚拟机启动并通过出口验证。",
+      "release": "引擎更新失败，请检查 GitHub CLI 的仓库访问权限、发布包校验信息和剩余空间。"
+    },
+    "workbench": "隔离工作台",
+    "popout": "移到独立窗口",
+    "close": "关闭工作台视图",
+    "expand": "展开工作台",
+    "split": "左右并排",
+    "legacy": "已有的 Cage 环境",
+    "legacyHint": "可在工作台中使用原有环境。旧环境不会接入纸鸢的隔离对话。",
+    "linked": "已接入。工作台的改动会写入原 Cage 数据。",
+    "link": "接入原环境",
+    "unlink": "解除接入",
+    "linkConsent": "请先退出 Cage 并备份。纸鸢将直接使用原有磁盘和账号文件，解除接入后改动仍会保留。",
+    "unlinkConsent": "请先停止所有已接入的环境。解除接入后会保留原有文件。",
+    "acceptLink": "确认使用原数据",
+    "acceptUnlink": "确认解除并保留文件",
+    "engine": "隔离引擎 · Direct.{{version}}",
+    "engineHint": "使用 GitHub CLI 检查 Rsdvb/Cage-Direct 的兼容版本。",
+    "check": "检查引擎更新",
+    "rollback": "恢复内置版",
+    "current": "暂未发现更高的兼容版本。",
+    "pending": "请保存工作并停止环境。重新打开纸鸢后会切换到 Direct.{{version}}。",
+    "rejected": "更新校验未通过，已使用内置引擎。"
   },
   "sections": {
     "isolation": "隔离环境",

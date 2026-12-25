@@ -1,4 +1,5 @@
-import { Notification, shell, type BrowserWindow } from 'electron'
+import { Notification, shell } from 'electron'
+import type { Surface } from './surface'
 import { testInBackground } from '../test-window'
 import { confirm, nativeFiles } from './files'
 import { WindowClipboard } from './clipboard'
@@ -12,13 +13,13 @@ const references = new Map([
 ])
 
 export function nativeWorkbench(
-  win: BrowserWindow,
+  win: Surface,
   origin: string,
   config: string,
   renew: () => Promise<URL>,
   reconnect: () => Promise<void>,
 ) {
-  const contents = win.webContents
+  const contents = win.contents
   const session = contents.session
   const platform = new Platform(config)
   const selected = new Selections()
@@ -31,18 +32,21 @@ export function nativeWorkbench(
   let pending = 0
   let picker = false
   let lastNotice = 0
+  let lastState = ''
   const state = () => {
-    if (trusted())
-      contents.send('isolation:state', win.isFocused(), win.isVisible() && !win.isMinimized())
+    if (!trusted()) return
+    const active = win.isFocused()
+    const visible = win.isVisible()
+    const value = String(active) + String(visible)
+    if (value === lastState) return
+    lastState = value
+    if (!visible) recording = false
+    contents.send('isolation:state', active, visible)
   }
-  win.on('show', state)
-  win.on('hide', state)
-  win.on('minimize', state)
-  win.on('restore', state)
-  win.on('focus', state)
-  win.on('blur', state)
+  win.onState = state
   contents.on('did-finish-load', state)
   const reset = () => {
+    lastState = ''
     lifetime.abort()
     selected.clear()
     shared.reset()
@@ -57,13 +61,28 @@ export function nativeWorkbench(
       lifetime = new AbortController()
     }
   })
-  win.once('closed', reset)
+  win.onMove = () => {
+    // Revoke outstanding dialogs, audio and clipboard consent before reparenting.
+    lifetime.abort()
+    lifetime = new AbortController()
+    lastState = ''
+    if (trusted()) contents.send('isolation:state', false, false)
+    shared.reset()
+    selected.clear()
+    recording = false
+  }
+  contents.once('destroyed', () => {
+    reset()
+    session.setPermissionCheckHandler(null)
+    session.setPermissionRequestHandler(null)
+  })
   session.setPermissionCheckHandler(
     (source, kind, url, details) =>
       source === contents &&
       kind === 'media' &&
       url === origin &&
       trusted() &&
+      win.isVisible() &&
       recording &&
       details.mediaType === 'audio',
   )
@@ -85,7 +104,7 @@ export function nativeWorkbench(
     const signal = lifetime.signal
     void confirm(win, '允许此隔离窗口使用麦克风？', '声音可能传到当前虚拟机或远程主机。').then(
       (ok) => {
-        recording = ok && !signal.aborted && trusted()
+        recording = ok && !signal.aborted && trusted() && win.isVisible()
         done(recording)
       },
       () => done(false),
@@ -126,9 +145,7 @@ export function nativeWorkbench(
           return true
         }
         case 'appUpdate':
-          // The pinned engine must travel with Kite. Installing a stock desktop
-          // over this resource directory would invalidate the engine digest.
-          return { phase: 'managed', message: '隔离引擎随纸鸢更新。' }
+          return { phase: 'managed', message: '请在纸鸢设置的「隔离环境」中检查引擎更新。' }
         case 'appReference':
         case 'openNotificationSettings': {
           const address =

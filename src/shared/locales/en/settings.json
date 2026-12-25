@@ -25,8 +25,8 @@
     "placeholder": "e.g. Work",
     "rule": "Start with a Chinese character, English letter or digit. Up to 32 characters.",
     "create": "Create and open",
-    "open": "Open",
-    "focus": "Show window",
+    "open": "Open in Kite",
+    "focus": "Show in Kite",
     "refresh": "Refresh",
     "stop": "Stop",
     "stopConfirm": "Confirm stop",
@@ -42,7 +42,8 @@
       "running": "Preparing",
       "ready": "Ready · egress verified",
       "blocked": "Network closed",
-      "invalid": "Invalid binding. Start blocked."
+      "invalid": "Invalid binding. Start blocked.",
+      "external": "In use outside Kite"
     },
     "error": {
       "unavailable": "This build lacks the isolation engine.",
@@ -50,8 +51,34 @@
       "duplicate": "This name already exists. Open it from the list.",
       "failed": "Operation incomplete. Refresh and retry. Existing data is intact.",
       "busy": "The environment is busy.",
-      "stopFailed": "Stop unconfirmed. Check active tasks in the environment."
-    }
+      "stopFailed": "Stop unconfirmed. Check active tasks in the environment.",
+      "legacyBusy": "Close all linked workspaces and quit Cage first.",
+      "legacyMissing": "No default Cage environment found on this computer.",
+      "stale": "This view has moved or closed. Reopen it in Kite.",
+      "notReady": "Wait for the VM and its network checks to finish.",
+      "release": "Engine update failed. Check GitHub CLI access to the repository, the release digest and free space."
+    },
+    "workbench": "Isolated workspace",
+    "popout": "Move to separate window",
+    "close": "Close workspace view",
+    "expand": "Expand workspace",
+    "split": "Show side by side",
+    "legacy": "Existing Cage data",
+    "legacyHint": "Use your existing local environment in the workbench. Kite chats stay separate.",
+    "linked": "Changes in this workbench are saved to the original Cage data.",
+    "link": "Connect Cage",
+    "unlink": "Disconnect Cage",
+    "linkConsent": "Quit Cage and back up your data first. Kite will open the original files in place. Changes will persist after you disconnect.",
+    "unlinkConsent": "Stop all linked environments first. Disconnecting keeps your original files.",
+    "acceptLink": "Use original data",
+    "acceptUnlink": "Disconnect and keep files",
+    "engine": "Isolation engine · Direct.{{version}}",
+    "engineHint": "Check Rsdvb/Cage-Direct for compatible updates with the GitHub CLI.",
+    "check": "Check for updates",
+    "rollback": "Restore bundled engine",
+    "current": "No newer compatible engine was found.",
+    "pending": "Save your work, stop the environments and reopen Kite to switch to Direct.{{version}}.",
+    "rejected": "Update verification failed. Using the bundled engine."
   },
   "sections": {
     "isolation": "Isolation",

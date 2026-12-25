@@ -1,4 +1,5 @@
-import { clipboard, ClipboardItem, type BrowserWindow } from 'electron'
+import { clipboard, ClipboardItem } from 'electron'
+import type { Surface } from './surface'
 import { dirname, resolve, sep } from 'node:path'
 import { readOpenText } from '../clipboard-text'
 import { confirm } from './files'
@@ -31,7 +32,7 @@ export class WindowClipboard {
   private cacheChecked = false
   private generation = 0
   constructor(
-    private win: BrowserWindow,
+    private win: Surface,
     private config: string,
     private platform: Platform,
     private selections: Selections,
