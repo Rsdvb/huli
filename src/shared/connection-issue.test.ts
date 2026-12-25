@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentId } from '@shared/thread'
+import type { AgentId } from './thread'
 import { connectionIssue, mcpNoticeStatus } from './connection-issue'
 
 const agent = 'codex' as AgentId

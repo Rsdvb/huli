@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { useAgentNetworkStore } from '@renderer/stores/agent-network'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import { connectionIssue } from './connection-issue'
+import { connectionIssue } from '@shared/connection-issue'
 
 export function ConnectionHint({ sessionId, error }: { sessionId: string; error: string }) {
   const { t } = useTranslation('session')

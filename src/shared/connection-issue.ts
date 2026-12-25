@@ -1,5 +1,5 @@
-import type { AgentNetworkStatus } from '@shared/agent-network'
-import type { AgentId, McpNoticeState } from '@shared/thread'
+import type { AgentNetworkStatus } from './agent-network'
+import type { AgentId, McpNoticeState } from './thread'
 
 /** A local proxy diagnosis is relevant only to agents using it on this computer.
  * A transport error by itself cannot tell which end closed the stream. */
