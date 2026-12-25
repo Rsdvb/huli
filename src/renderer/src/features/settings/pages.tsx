@@ -15,7 +15,7 @@ import { useCloudOff } from '@renderer/lib/cloud'
 import { useEntry } from '@renderer/lib/features'
 import { useHostContext } from '@renderer/lib/host-features'
 import { useHostPlatform } from '@renderer/lib/host-platform'
-import { isWeb } from '@renderer/lib/platform'
+import { isWeb, supportsIsolation } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettingsItem, type SettingsSection } from '@renderer/stores/view'
 import type { Platform } from '@shared/platform'
@@ -846,7 +846,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         accountPage,
         browserPage,
         agentNetwork,
-        ...(window.kettu.app.isolation ? [isolation] : []),
+        ...(supportsIsolation ? [isolation] : []),
         backup,
         features,
       ],

@@ -29,12 +29,20 @@ it('finds only what it has', async () => {
   expect(chinese.all['注册表']).toEqual([])
 })
 
+it('finds the local VM settings by Cage in either language', async () => {
+  settings.seed('en')
+  expect((await settings.search(['Cage'])).all.Cage).toContain('Local virtual machines')
+  settings.seed('zh-CN')
+  expect((await settings.search(['Cage'])).all.Cage).toContain('本机虚拟机')
+})
+
 it('draws the rows only some systems have', () => {
   settings.seed()
   expect(settings.limitedRows()).toEqual([
     'computer-use.windows',
     'features.computer-elevated',
     'general.close-window',
+    'isolation.spaces',
     'notifications.badge',
     'terminal.ctrl-copy-paste',
   ])

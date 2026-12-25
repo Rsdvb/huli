@@ -32,7 +32,7 @@ import { useEntry } from '@renderer/lib/features'
 import { basename, dirname, shortAgo } from '@renderer/lib/format'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { i18n, useHasEnglish } from '@renderer/lib/i18n'
-import { isWeb } from '@renderer/lib/platform'
+import { isWeb, supportsIsolation } from '@renderer/lib/platform'
 import { useWindowArtifacts } from '@renderer/features/artifacts/window-artifacts'
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
 import { artifactHost, errorMessage, hostAt, routineHost } from '@renderer/lib/host'
@@ -1083,8 +1083,7 @@ function useSectionEntries(): SearchEntry[] {
     const english = i18n.getFixedT('en', ['settings', 'usage'])
     const shown = SETTINGS_SECTIONS.filter(
       (id) =>
-        !(isWeb && DESKTOP_SECTIONS.includes(id)) &&
-        (id !== 'isolation' || Boolean(window.kettu.app.isolation)),
+        !(isWeb && DESKTOP_SECTIONS.includes(id)) && (id !== 'isolation' || supportsIsolation),
     )
     return shown.map((id): SearchEntry => {
       const title = t(`settings:sections.${id}`)
