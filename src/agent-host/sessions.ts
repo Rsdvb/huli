@@ -149,7 +149,7 @@ import { botDeliveryOver } from '@shared/bot-delivery'
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import { readStartValues } from '@shared/bot-read-agents'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
-import { ISOLATION_AGENT_ID } from '@shared/isolation'
+import { ISOLATION_AGENT_ID, isolationSummary } from '@shared/isolation'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
 import {
   classifyProtectedPath,
@@ -3300,6 +3300,7 @@ export class SessionManager {
     return {
       id: record.id,
       agentId: record.agentId,
+      ...isolationSummary(record.agentId, session?.config, record.config),
       projectPath: record.projectPath,
       ...(record.projectOwner ? { projectOwner: record.projectOwner } : {}),
       ...(record.folders && record.folders.length > 1 ? { folders: [...record.folders] } : {}),
@@ -42485,8 +42486,6 @@ export class SessionManager {
     this.touch(live.id)
   }
 
-  // Config options.
-
   /** Runs config mutations for a session strictly one at a time without blocking on prior failures. */
   private serializeConfig<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
     const previous = this.configQueues.get(sessionId)
@@ -42502,8 +42501,11 @@ export class SessionManager {
     return result
   }
 
-  isolationAccess(p: import('@shared/isolation-panel').PanelRequest, portId: string) {
-    const id = p.sessionId
+  isolationTask<T>(
+    id: string,
+    portId: string,
+    run: (conn: AgentConnection, id: string) => Promise<T>,
+  ) {
     return this.serializeConfig(id, async () => {
       this.assertUserWritable(id)
       if (this.deps.portDevice?.(portId)?.guest || this.deps.isGuest?.(id)) {
@@ -42521,8 +42523,7 @@ export class SessionManager {
         throw new HostError('restricted', '请在自己的隔离对话空闲时管理权限。')
       }
       const conn = live.connection ?? (await this.attachClosed(live))
-      if (!conn.isolationAccess) throw invalidParams('请更新电脑端纸鸢。')
-      return conn.isolationAccess({ ...p, sessionId: live.record.acpSessionId })
+      return run(conn, live.record.acpSessionId)
     })
   }
 

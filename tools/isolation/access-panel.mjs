@@ -6,6 +6,7 @@ import { resolveHost } from './host-ssh.mjs'
 export function accessText(s) {
   const grant = s.access
   const labels = [
+    s.autoReview && '虚拟机内自动审查（本次会话）',
     grant?.vm && '虚拟机内工具',
     grant?.ssh && grant.ssh === s.direct && '当前 SSH 目标',
     grant?.windows && hostLabel + ' 本地命令',
@@ -23,23 +24,23 @@ export function accessText(s) {
     return (
       (s.direct ? 'SSH 目标已选，每次需确认。' : '严格隔离。') +
       info +
-      '点击输入框旁的「权限」管理授权，也可以发送 /access。'
+      '点击输入框旁的「隔离权限」管理授权，也可以发送 /access。'
     )
   const mode =
-    grant.windows && grant.browser && grant.apps === '*'
-      ? '完全开放'
-      : !grant.windows && grant.apps && grant.apps !== '*'
-        ? '智能融合'
+    grant?.windows && grant.browser && grant.apps === '*'
+      ? '完全访问本机'
+      : !grant?.windows && grant?.apps && grant.apps !== '*'
+        ? '受控访问'
         : '自定义权限'
   return (
     mode +
     ' · ' +
-    (grant.ticket ? '此项目已记住授权。' : '仅本次会话授权。') +
+    (grant?.ticket ? '此项目已记住授权。' : '仅本次会话授权。') +
     (labels.length ? '已授权 ' + labels.join('、') + '。' : '') +
     info +
-    (grant.windows ? hostLabel + ' 命令可访问项目外的文件和凭据。' : '') +
+    (grant?.windows ? hostLabel + ' 命令可访问项目外的文件和凭据。' : '') +
     (savedSSH ? '已记住的 SSH 权限仅在选回原目标后生效。' : '') +
-    '在「权限」中选择严格隔离并保存，或发送 /access off 撤销。'
+    '在「隔离权限」中选择严格隔离并保存，或发送 /access off 撤销。'
   )
 }
 
@@ -87,29 +88,20 @@ export async function accessPanel(bridge, s, p, ops) {
   try {
     await bridge.refreshAccess(s, account, dir, signal)
     verify()
-    const change = p.change
-    let programs, rows
-    if (change === undefined) {
-      const [apps, targets] = await Promise.all([
-        s.local ? panelHelper('--access-apps', signal).catch(() => '') : '',
-        panelHelper('targets', signal).catch(() => []),
-      ])
-      verify()
-      const list = new Map()
-      for (const line of apps.split(/\r?\n/)) {
-        const [id, name] = line.split('\t')
-        if (/^[a-f0-9]{64}$/.test(id) && name && name.length <= 255) list.set(id, name)
-      }
-      if (s.access?.apps && s.access.apps !== '*')
-        for (const id of s.access.apps.split(','))
-          if (!list.has(id)) list.set(id, '已授权 · 未运行')
-      programs = [...list].map(([id, name]) => ({ id, name: name + ' · ' + id.slice(0, 6) }))
-      rows = targets
-    } else {
-      const view = s.panel
+    const { change, inventory } = p
+    const section = inventory?.section
+    const view = s.panel
+    const lookup = ops.lookup ?? panelHelper
+    check(
+      inventory === undefined ||
+        (!change && (inventory === 'summary' || section === 'programs' || section === 'targets')),
+      stale,
+    )
+    const verifyView = () =>
       check(
         view &&
-          view.revision === change?.revision &&
+          s.panel === view &&
+          view.revision === (change ?? inventory)?.revision &&
           view.scope === scope &&
           view.direct === initial &&
           view.ticket === ticket &&
@@ -117,12 +109,51 @@ export async function accessPanel(bridge, s, p, ops) {
           Date.now() < view.until,
         stale,
       )
-      ;({ programs, rows } = view)
+    let programs = [],
+      rows = [],
+      pendingLists = []
+    if (change !== undefined || section) {
+      verifyView()
+      ;({ programs, rows, pendingLists } = view)
+    }
+    if (change === undefined) {
+      // Older clients receive both lists. New clients fetch just the list being
+      // opened. Keep the snapshot and its deadline so SSH indices never shift.
+      if (section) check(pendingLists.includes(section), stale)
+      const quick = inventory === 'summary'
+      const loadApps = s.local && (!inventory || section === 'programs')
+      const loadTargets = !inventory || section === 'targets'
+      const [apps, targets] = await Promise.all([
+        loadApps ? lookup('--access-apps', signal).catch(() => null) : '',
+        loadTargets ? lookup('targets', signal).catch(() => null) : rows,
+      ])
+      verify()
+      if (section) {
+        verifyView()
+        check(apps !== null && targets !== null, '读取列表失败，请检查电脑端连接后重试。')
+        pendingLists = pendingLists.filter((k) => k !== section)
+      }
+      if (quick) pendingLists = s.local ? ['programs', 'targets'] : ['targets']
+      if (section !== 'targets') {
+        const list = new Map()
+        for (const line of (apps ?? '').split(/\r?\n/)) {
+          const [id, name] = line.split('\t')
+          if (/^[a-f0-9]{64}$/.test(id) && name && name.length <= 255) list.set(id, name)
+        }
+        if (s.access?.apps && s.access.apps !== '*')
+          for (const id of s.access.apps.split(','))
+            if (!list.has(id)) list.set(id, quick ? '已授权 · 未读取名称' : '已授权 · 未运行')
+        programs = [...list].map(([id, name]) => ({ id, name: name + ' · ' + id.slice(0, 6) }))
+      }
+      rows = targets ?? []
+    } else {
       const { flags, all, apps, target, remember, login } = change
       check(
         Number.isInteger(flags) &&
           flags >= 0 &&
           flags <= 31 &&
+          (change.autoReview === undefined || (change.autoReview === true && !(flags & 1))) &&
+          (!remember || flags !== 0) &&
           typeof remember === 'boolean' &&
           typeof all === 'boolean' &&
           typeof target === 'string' &&
@@ -169,15 +200,17 @@ export async function accessPanel(bridge, s, p, ops) {
         check(/^[a-zA-Z0-9+/]{20,8000}={0,2}$/.test(next), '保存授权失败。')
       }
       verify()
+      verifyView()
       bridge.dropIdle(s)
       saveTicket(bridge.runtime, scope, next)
       s.direct = direct
+      s.autoReview = change.autoReview ? { scope, ticket: next } : undefined
       s.access = grant
         ? { ...grant, scope, ticket: next, ssh: grant.ssh ? direct : null }
         : undefined
     }
     const a = s.access
-    const revision = randomUUID()
+    const revision = section ? view.revision : randomUUID()
     s.panel = {
       scope,
       revision,
@@ -186,7 +219,8 @@ export async function accessPanel(bridge, s, p, ops) {
       access: a,
       direct: s.direct,
       ticket: a?.ticket,
-      until: Date.now() + 600000,
+      pendingLists,
+      until: section ? view.until : Date.now() + 600000,
     }
     const targets = rows.map((r, i) => ({
       id: String(i),
@@ -201,8 +235,11 @@ export async function accessPanel(bridge, s, p, ops) {
       })
     return {
       revision,
+      ...(inventory ? { pendingLists } : {}),
       account: account.name,
       project: basename(dir),
+      collection: ops.isCollection(dir, bridge.collection),
+      ...(s.autoReview ? { autoReview: true } : {}),
       host: hostLabel,
       connected: !!s.local,
       programs,

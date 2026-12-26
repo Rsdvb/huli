@@ -33,6 +33,52 @@ test('mobile keeps VM accounts separate and never translates an expired reading 
   expect(planAccounts({ ...agent, disabled: true }, 30)).toEqual([])
 })
 type Params = HostParams<'sessions.prepare'>
+test('only explicit opt-in starts the selected guest, keeping the same draft and grants', async () => {
+  const request = vi.fn(async (method: string, p: unknown) => {
+    if (method === 'sessions.isolationConnect')
+      return response({
+        agentId,
+        projectPath: null,
+        options: { [vm]: choiceB, model: 'default', effort: 'auto' },
+      }).prepared.config
+    const next = response(p as Params)
+    return {
+      ...next,
+      prepared: {
+        ...next.prepared,
+        config: next.prepared.config.map((o) =>
+          o.id === vm ? { ...o, description: 'kite-vm:stopped' } : o,
+        ),
+      },
+    }
+  })
+  const draft = isolationDraft({ request }, { projectPath: null })
+  await draft.refresh()
+  await draft.connect()
+  expect(draft.read().busy).toBe(false)
+  expect(request).toHaveBeenCalledTimes(1)
+  await draft.select(vm, choiceA)
+  expect(request).toHaveBeenCalledTimes(2)
+  await draft.select(vm, choiceB, true)
+  expect(request).toHaveBeenLastCalledWith('sessions.isolationConnect', {
+    sessionId: 'draft',
+    choice: choiceB,
+  })
+  expect(draft.read().summary?.id).toBe('draft')
+})
+test('a failed model read keeps the draft and two taps only submit one request', async () => {
+  const request = vi.fn(async (method: string, p: unknown) => {
+    if (method === 'sessions.isolationConnect') throw Error('offline')
+    return response(p as Params)
+  })
+  const draft = isolationDraft({ request }, { projectPath: null })
+  await draft.select(vm, choiceB)
+  await Promise.all([draft.connect(), draft.connect()])
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(draft.read().summary?.id).toBe('draft')
+  expect(draft.read().notice).toBeTruthy()
+  expect(draft.read().error).toBeUndefined()
+})
 function response({ options }: Params) {
   const row = (id: string, category: string, values: string[]) => ({
     id,
@@ -73,6 +119,8 @@ test('a live VM replaces the generic cache, with matching levels and explicit fi
   await draft.select(vm, choiceB)
   await draft.select('model', 'claude-live')
   await draft.select('effort', 'max')
+  await draft.select(vm, choiceB, true)
+  await draft.select('model', 'claude-live')
   const live = preparedOptions(cached, draft.read().summary, null)!
   expect(
     startConfig(live, {})

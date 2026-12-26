@@ -1082,6 +1082,7 @@ export interface AgentConnection {
   /** Drops the models it keeps, so the next session or options read asks the agent again. */
   refreshModels?(): Promise<void>
   readIsolationPlans?(): Promise<{ plans: import('@shared/isolation').IsolationPlan[] }>
+  isolationConnect?(p: import('@shared/isolation-panel').ConnectRequest): Promise<ConfigOption[]>
   isolationAccess?(
     p: import('@shared/isolation-panel').PanelRequest,
   ): Promise<import('@shared/isolation-panel').PanelState>

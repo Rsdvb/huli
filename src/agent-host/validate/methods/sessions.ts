@@ -1414,6 +1414,12 @@ export function sessionsValidators(
       }
       return { sessionId: sessionId(o), optionId: string(o, 'optionId', ID_CHARS), value }
     },
+    'sessions.isolationConnect': (params) => {
+      sessionId(fields(params))
+      if (!isPanelRequest(params) || 'change' in params || 'inventory' in params)
+        throw invalidParams('Invalid VM selection')
+      return params
+    },
     'sessions.isolationAccess': (params) => {
       sessionId(fields(params))
       if (!isPanelRequest(params)) throw invalidParams('Invalid isolation settings')

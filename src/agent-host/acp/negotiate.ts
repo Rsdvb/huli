@@ -242,6 +242,7 @@ export class DualAcpConnection implements AgentConnection {
   // Huli: Kite's own optional calls of the v1 connection, which reach the agent through this one.
   workflowAgent?: AgentConnection['workflowAgent']
   isolationAccess?: AgentConnection['isolationAccess']
+  isolationConnect?: AgentConnection['isolationConnect']
   readIsolationPlans?: AgentConnection['readIsolationPlans']
   toBackground?: AgentConnection['toBackground']
   cleanTasks?: AgentConnection['cleanTasks']
@@ -360,6 +361,10 @@ export class DualAcpConnection implements AgentConnection {
     this.isolationAccess =
       this.hooks.agentId === ISOLATION_AGENT_ID
         ? delegate.isolationAccess?.bind(delegate)
+        : undefined
+    this.isolationConnect =
+      this.hooks.agentId === ISOLATION_AGENT_ID
+        ? delegate.isolationConnect?.bind(delegate)
         : undefined
     this.readLiveLimits = delegate.readLiveLimits
       ? (existingLimits) => delegate.readLiveLimits!(existingLimits)

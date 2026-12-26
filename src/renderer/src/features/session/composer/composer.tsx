@@ -1,4 +1,4 @@
-import { IsolationAccess } from '../isolation-access'
+import { SessionIsolation } from '../isolation-connection'
 import { lazySoon } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import {
@@ -3940,10 +3940,10 @@ function ComposerInner({
           !starting && (
             <>
               {!mustSwitch && config.some((c) => c.id === 'cage-environment') && (
-                <IsolationAccess
+                <SessionIsolation
                   hostId={hostId}
                   sessionId={sessionId}
-                  choice={config.find((c) => c.id === 'cage-environment')?.value}
+                  config={config}
                   disabled={status === 'running' || status === 'awaiting_permission'}
                 />
               )}

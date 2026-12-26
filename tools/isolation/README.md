@@ -17,6 +17,13 @@ the initialization control request. It leaves session persistence off and
 does not pass the host's API keys. A catalog describes the CLI's options.
 Availability for a specific request still depends on the account.
 
+On the desktop or a paired owner's phone, turn on **Start VM on selection**
+to start a stopped VM when choosing it for a new chat. Each device keeps its
+own preference. To do this once, choose **Start and load models**. Refreshing
+models keeps the draft and its session grants. Quota checks and resuming a
+chat leave a stopped VM asleep. Complete setup, unlock and storage recovery
+in the workbench before starting.
+
 The CLI shares its working directory. Discovery reuses a share only when the
 current project was already confirmed for this account. With no active share
 it uses a fresh empty directory and requests its removal after the check.
@@ -223,6 +230,23 @@ Guest mode keeps credentials in the VM.
   remote status before trying again. There is no automatic command retry.
 
 ## Local permissions and attachments
+
+Open **Isolation permissions** beside the chat input after choosing a VM,
+or choose the conversation under **Settings → Isolation**. The desktop and
+paired owner devices use the same confirmation flow. It loads running apps
+and SSH destinations on demand. Check the account and project before saving.
+
+The VM review selector controls guest tools. Auto review requires Claude Code
+support and lasts for this session only. The host presets keep that choice
+and the separate SSH approval. Full host access enables local commands and,
+when connected, the host browser and all supported apps. Commands run as the
+desktop user and can reach files and credentials outside the project.
+Strict isolation clears extra grants, resets guest review to asking, and
+disconnects the selected SSH destination. Shared folders keep their own consent.
+
+For a project collection the guest works in a separate directory under
+`~/.kite-workspaces`. Changing permissions never shares the collection.
+Choose an individual project to work on its files through a shared mount.
 
 Send `/access` in a dedicated VM chat to review permissions in a native
 Windows dialog. Select the SSH destination first if you want to include it.

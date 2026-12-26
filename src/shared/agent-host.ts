@@ -2092,6 +2092,7 @@ export interface FilesRestored {
 export interface SessionSummary {
   id: string
   agentId: AgentId
+  isolationChoice?: string
   projectPath: string
   /** Primary path of the owning project when `projectPath` is one of its additional source folders. */
   projectOwner?: string
@@ -4860,11 +4861,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'sessions.setBoardStatus': { params: { sessionId: string; status: BoardStatus }; result: void }
   /** Huli: stops a turn that looks stuck, stops it and goes on again, or keeps waiting. */
   'sessions.stall': { params: { sessionId: string; action: StallAction }; result: void }
-  /**
-   * Huli: allows a call the agent's automatic review denied, once, where its entry's review offers
-   * an appeal: the agent is told, and with no turn running asked to try again. A call whose risk
-   * `appealConfirms` needs `confirmed`.
-   */
+  /** Allows one appeal of an automatically denied call. Risks that require confirmation need `confirmed`. */
   'sessions.allowDenied': {
     params: { sessionId: string; entryId: string; confirmed?: boolean }
     result: void
@@ -4875,8 +4872,9 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: { sessionId: string; optionId: string; value: string | boolean }
     result: void
   }
-  // Lists the models the agent offers now in a session that listed them when it attached.
   'sessions.isolationAccess': import('./isolation-panel').PanelMethod
+  'sessions.isolationConnect': import('./isolation-panel').ConnectMethod
+  // Lists the models the agent offers now in a session that listed them when it attached.
   'sessions.refreshModels': { params: { sessionId: string }; result: void }
   /**
    * Use now: the agent lets go of the session between turns, so its next attach has the
@@ -6596,6 +6594,7 @@ export const HOST_METHODS = [
   'sessions.blob',
   'sessions.setConfigOption',
   'sessions.isolationAccess',
+  'sessions.isolationConnect',
   'sessions.refreshModels',
   'sessions.applyMcp',
   'sessions.restart',

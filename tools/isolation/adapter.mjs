@@ -10,7 +10,6 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -42,6 +41,17 @@ import { localEndpoint, surfaces } from './surfaces.mjs'
 import { readPlans, turnMeter } from './usage.mjs'
 import { accessPanel, accessText } from './access-panel.mjs'
 import {
+  check,
+  UserError,
+  folder,
+  inside,
+  directoryID,
+  projectPath,
+  accessScope,
+  workspaceFor,
+  isCollection,
+} from './workspaces.mjs'
+import {
   configOptions,
   validModel,
   validEffort,
@@ -61,28 +71,6 @@ const nativeGrants =
 const digest = (text) => createHash('sha256').update(text).digest('hex')
 const DEFAULT = 'cage-default'
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
-class UserError extends Error {}
-function check(ok, message) {
-  if (!ok) throw new UserError(message)
-}
-
-function folder(cwd) {
-  check(
-    typeof cwd === 'string' && path.isAbsolute(cwd) && existsSync(cwd),
-    '请选择本机上的项目文件夹',
-  )
-  const dir = realpathSync(cwd)
-  const home = realpathSync(homedir())
-  const rel = path.relative(dir, home)
-  check(
-    statSync(dir).isDirectory() &&
-      dir !== path.parse(dir).root &&
-      (path.isAbsolute(rel) || rel === '..' || rel.startsWith('..' + path.sep)) &&
-      !dir.startsWith('\\\\'),
-    '请选择具体项目，不能共享磁盘根目录、用户主目录或网络路径',
-  )
-  return dir
-}
 
 function accounts(profile) {
   const file = path.join(path.dirname(profile), 'claude-accounts.json')
@@ -109,47 +97,6 @@ function accounts(profile) {
       value: 'cage-' + digest(profile + '\0' + a.id).slice(0, 24),
       name: 'Claude · 纸鸢隔离 #' + a.number,
     }))
-}
-
-function inside(parent, child) {
-  const rel = path.relative(parent, child)
-  return rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep))
-}
-
-function projectPath(request, profile, runtime, collection) {
-  const dir = folder(request)
-  const root = path.dirname(path.dirname(path.dirname(profile)))
-  const privatePaths = [
-    runtime,
-    root,
-    root.replace(/-Isolation$/, ''),
-    ...(process.platform === 'darwin' && process.env.KITE_ISOLATION_DATA
-      ? [process.env.KITE_ISOLATION_DATA]
-      : []),
-    path.join(path.dirname(root), 'Huli'),
-    import.meta.dirname,
-    path.dirname(profile),
-    path.join(homedir(), '.claude-cage'),
-    path.join(homedir(), '.ssh'),
-    path.join(homedir(), '.aws'),
-    path.join(homedir(), '.gnupg'),
-  ]
-  check(
-    !privatePaths.some((p) => inside(p, dir) || inside(dir, p)),
-    '请勿共享凭据、隔离配置、纸鸢数据或它们的上级目录',
-  )
-  if (collection)
-    check(!inside(dir, collection), '请在纸鸢中打开一个具体子项目，不能共享整个项目总目录')
-  check(
-    !existsSync(path.join(dir, '整理清单.md')),
-    '请在纸鸢中打开具体子项目，不能共享整个项目总目录',
-  )
-  return dir
-}
-
-function directoryID(dir) {
-  const st = statSync(dir, { bigint: true })
-  return digest([dir, st.dev, st.ino, st.birthtimeNs].join('\0'))
 }
 
 // Only native, local Cage clone metadata. Do not accept profile paths from messages.
@@ -265,7 +212,10 @@ export function selectAccount(profile, choice, hint = '') {
 }
 
 function callCage(cli, profile, action, payload, signal) {
-  const args = ['agent', 'call', action, '--config', profile]
+  const args =
+    action === 'service.start'
+      ? ['agent', 'service.start', '--config', profile]
+      : ['agent', 'call', action, '--config', profile]
   if (payload) args.push('--input', '-')
   return new Promise((resolve, reject) => {
     const proc = execFile(
@@ -274,7 +224,7 @@ function callCage(cli, profile, action, payload, signal) {
       {
         env: childEnvironment(profile),
         cwd: path.dirname(cli),
-        timeout: 12000,
+        timeout: action === 'service.start' ? 18000 : 12000,
         maxBuffer: 4 * 1024 * 1024,
         shell: false,
         windowsHide: true,
@@ -287,7 +237,13 @@ function callCage(cli, profile, action, payload, signal) {
         } catch {
           /* Never echo CLI output. */
         }
-        if (err || r?.status !== 'completed' || r.config_path !== profile || !r.data) {
+        const accepted = action === 'environment.start' && r?.status === 'accepted'
+        if (
+          err ||
+          (!accepted && r?.status !== 'completed') ||
+          r.config_path !== profile ||
+          (!accepted && !r.data)
+        ) {
           reject(
             new UserError(
               action === 'status'
@@ -355,21 +311,6 @@ export function validateStatus(data, dir) {
     '此环境已共享上级或下级目录，请先在工作台解除重叠的共享',
   )
   return root
-}
-
-// Profile bindings and remembered directory approvals contain only opaque identifiers.
-// A project can supply input, never its own authorization. Keep receipts
-// outside the mount, scoped to the clone, account binding and directory ID.
-function accessScope(account, dir) {
-  const clone = path.dirname(account.profile)
-  return digest(
-    JSON.stringify([
-      account.value,
-      directoryID(clone),
-      digest(readFileSync(path.join(clone, 'account-space.json'))),
-      directoryID(dir),
-    ]),
-  )
 }
 
 function destination(direct) {
@@ -478,9 +419,16 @@ function configure(s, roster, { configId, value }) {
     check(!s.used || s.choice === value, '切换账号请新建会话')
     if (s.choice !== value) {
       delete s.discovery
+      delete s.readState
+      delete s.autoReview
       delete s.panel
       delete s.catalog
-      if (!modelOptions({}).some((m) => m.value === s.model)) s.model = 'default'
+      // First prepare may send a deliberate model before the VM. Never carry
+      // the previous account's model or effort across a subsequent switch.
+      if (s.choice !== DEFAULT || !modelOptions({}).some((m) => m.value === s.model)) {
+        s.model = 'default'
+        s.effort = 'auto'
+      }
       delete s.direct
       delete s.access
     }
@@ -515,7 +463,7 @@ const guestTools = new Set([
 const localCommands = [
   {
     name: 'access',
-    description: '切换严格隔离、智能融合、完全开放，管理桌面、浏览器和 SSH 权限',
+    description: '管理本机、浏览器和 SSH 权限。虚拟机内自动审查请在「隔离权限」中设置',
     input: { hint: '直接发送以授权 | status | off' },
   },
   {
@@ -884,6 +832,23 @@ export class Bridge {
       return resume ? config : { sessionId: id, ...config }
     }
     if (method === '_kite/isolation/limits') return { plans: await readPlans(this, choices) }
+    if (method === '_kite/isolation/connect') {
+      const s = this.sessions.get(p.sessionId)
+      check(
+        s && !s.turn && s.choice === p.choice && p.choice !== DEFAULT,
+        '请先选择空闲的隔离环境。',
+      )
+      selectAccount(this.profile, s.choice, s.hint)
+      await this.refreshModels(s, true)
+      check(
+        this.sessions.get(s.id) === s && !s.turn && s.choice === p.choice,
+        '环境已改变，请重选。',
+      )
+      selectAccount(this.profile, s.choice, s.hint)
+      const result = options(s, choices(this.profile))
+      this.update(s, { sessionUpdate: 'config_option_update', ...result })
+      return result
+    }
     if (method === '_kite/isolation/access') {
       const s = this.sessions.get(p.sessionId)
       check(s, '找不到此会话')
@@ -891,6 +856,7 @@ export class Bridge {
         check,
         selectAccount,
         projectPath,
+        isCollection,
         accessScope,
         destination,
         ticketAt,
@@ -929,18 +895,29 @@ export class Bridge {
     }
   }
 
-  refreshModels(s) {
-    return refreshCatalog(this, s, {
-      selectAccount,
-      env: childEnvironment,
-      status: validateStatus,
-      approved: ({ value }, dir) =>
-        dir === folder(s.dir) &&
-        readFileSync(
-          path.join(this.runtime, 'approved', digest(value + '\0' + directoryID(dir))),
-          'utf8',
-        ) === 'confirmed',
-    })
+  refreshModels(s, wake = false) {
+    return refreshCatalog(
+      this,
+      s,
+      {
+        selectAccount,
+        env: childEnvironment,
+        status: validateStatus,
+        approved: (account, dir) =>
+          dir ===
+            workspaceFor(
+              projectPath(s.dir, account.profile, this.runtime),
+              account,
+              this.collection,
+              false,
+            ) &&
+          readFileSync(
+            path.join(this.runtime, 'approved', digest(account.value + '\0' + directoryID(dir))),
+            'utf8',
+          ) === 'confirmed',
+      },
+      wake,
+    )
   }
 
   // No projects, transcripts or account identifiers are written to this index.
@@ -1067,6 +1044,10 @@ export class Bridge {
     }
     const scope = accessScope(account, dir)
     const ticket = ticketAt(this.runtime, scope)
+    // Auto review is temporary even when the other grants are remembered.
+    // An account can be rebound without changing the VM's visible selector.
+    if (s.autoReview && (s.autoReview.scope !== scope || s.autoReview.ticket !== ticket))
+      delete s.autoReview
     if (s.access?.scope !== scope || s.access?.ticket !== ticket) delete s.access
     if (!ticket) return
     if (!s.access) {
@@ -1099,6 +1080,8 @@ export class Bridge {
     const project = projectPath(s.dir, account.profile, this.runtime, this.collection)
     const scope = accessScope(account, project)
     if (option === 'off') {
+      delete s.panel
+      delete s.autoReview
       delete s.access
       delete s.direct
       saveTicket(this.runtime, scope)
@@ -1153,6 +1136,8 @@ export class Bridge {
         '环境、目标或项目授权已更改，请重新确认。',
       )
       if (grant.strict) {
+        delete s.panel
+        delete s.autoReview
         saveTicket(this.runtime, scope)
         delete s.access
         delete s.direct
@@ -1165,6 +1150,8 @@ export class Bridge {
         (direct && grant.ssh)
       ) {
         saveTicket(this.runtime, scope, grant.ticket)
+        delete s.panel
+        delete s.autoReview
         s.access = {
           scope,
           ticket: grant.ticket,
@@ -1223,10 +1210,13 @@ export class Bridge {
     const { value, selector, profile, name, shared } = account
     const original = s.dir
     const canonical = () => projectPath(original, profile, this.runtime, this.collection)
-    const dir = canonical()
-    const identity = directoryID(dir)
+    const project = canonical()
+    const identity = directoryID(project)
+    const workspace = () => workspaceFor(project, account, this.collection)
+    const dir = workspace()
+    const mountID = directoryID(dir)
     const direct = s.direct
-    let extra
+    let extra, review
     if (direct)
       check(
         !shared && direct.choice === value && direct.identity === identity,
@@ -1240,14 +1230,22 @@ export class Bridge {
       return existsSync(file) && readFileSync(file, 'utf8') === 'confirmed'
     }
     const verify = () => {
-      check(canonical() === dir && directoryID(dir) === identity, '项目位置已改变，请重新确认')
-      if (extra)
+      check(
+        canonical() === project &&
+          directoryID(project) === identity &&
+          workspace() === dir &&
+          directoryID(dir) === mountID,
+        '项目位置已改变，请重新确认',
+      )
+      if (extra || review) {
+        const grant = extra ?? review
         check(
           !shared &&
-            extra.scope === accessScope(account, dir) &&
-            extra.ticket === ticketAt(this.runtime, extra.scope),
+            grant.scope === accessScope(account, project) &&
+            grant.ticket === ticketAt(this.runtime, grant.scope),
           '授权已更改，请检查 /access status。',
         )
+      }
       check(
         selectAccount(this.profile, s.choice, profile).value === value,
         '账号已变化，请重新选择',
@@ -1270,9 +1268,10 @@ export class Bridge {
       return current
     }
     try {
-      const restored = await this.refreshAccess(s, account, dir, turn.abort.signal)
+      const restored = await this.refreshAccess(s, account, project, turn.abort.signal)
       if (turn.cancelled) return { stopReason: 'cancelled' }
       extra = s.access
+      review = s.autoReview
       verify()
       if (restored) this.text(s, accessText(s) + '\n\n')
       const current = await status()
@@ -1289,6 +1288,7 @@ export class Bridge {
         const title =
           (switching ? '解除空闲项目 ' + current + ' 的共享，改为' : '') +
           (shared ? '共用虚拟机里的其他账号也能访问此项目。' : '') +
+          (dir !== project ? '仅共享独立工作目录，不共享项目总目录。本机命令授权另行管理。' : '') +
           '允许 ' +
           name +
           ' 持续读写 ' +
@@ -1319,7 +1319,8 @@ export class Bridge {
       if (turn.cancelled) return { stopReason: 'cancelled' }
       verify()
       if (!shared) pin(owner, value)
-      s.dir = dir
+      s.dir = project
+      turn.cwd = dir
       s.choice = value
       s.hint = profile
       const args = [
@@ -1337,7 +1338,7 @@ export class Bridge {
         '--permission-prompt-tool',
         'stdio',
         '--permission-mode',
-        'default',
+        review && !extra?.vm ? 'auto' : 'default',
         '--strict-mcp-config',
         '--setting-sources',
         'user',
@@ -1361,7 +1362,15 @@ export class Bridge {
           (turn.surfaces?.instruction ?? ''),
       )
       if (!shared && !direct && !extra?.windows && !extra?.browser && !extra?.apps)
-        turn.signature = JSON.stringify([identity, value, s.model, s.effort, !!extra?.vm])
+        turn.signature = JSON.stringify([
+          identity,
+          mountID,
+          value,
+          s.model,
+          s.effort,
+          !!extra?.vm,
+          !!review,
+        ])
       turn.extra = extra
       if (direct || extra || turn.surfaces) {
         if (direct) args.push('--disallowedTools', 'Bash(ssh:*)', 'Bash(scp:*)', 'Bash(sftp:*)')
@@ -1390,7 +1399,7 @@ export class Bridge {
       if (turn.cancelled) return { stopReason: 'cancelled' }
       verify()
       const result = await this.run(s, turn, args, prepared, profile, name)
-      if (result.stopReason === 'end_turn' && directoryID(dir) === identity)
+      if (result.stopReason === 'end_turn' && directoryID(dir) === mountID)
         pin(receipt(dir), 'confirmed')
       return result
     } catch (error) {
@@ -1464,7 +1473,7 @@ export class Bridge {
       const proc = reuse
         ? idle.proc
         : this.start(this.cli, args, {
-            cwd: s.dir,
+            cwd: turn.cwd,
             windowsHide: true,
             shell: false,
             env: childEnvironment(profile),

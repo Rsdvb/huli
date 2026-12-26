@@ -29,6 +29,7 @@ import { haptic } from '../../ui/haptics'
 import { HuliIcon } from '../../ui/HuliMark'
 import { Icon } from '../../ui/Icon'
 import { ListGroup, ListRow } from '../../ui/ListRow'
+import { IsolationSettings } from '../../components/IsolationSettings'
 import { NavBar } from '../../ui/NavBar'
 import { Press } from '../../ui/Press'
 import { Screen } from '../../ui/Screen'
@@ -335,6 +336,7 @@ export default function Settings() {
           />
         </ListGroup>
 
+        <IsolationSettings key={host.host?.id} />
         <ListGroup
           header="电脑上的纸鸢"
           footer="这些都存在电脑上，在这里改和在电脑上改一样，对所有配对的设备都生效。"

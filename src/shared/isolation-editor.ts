@@ -1,10 +1,19 @@
-import { canApply, panelDraft, type PanelChange, type PanelState } from './isolation-panel'
+import {
+  canApply,
+  panelDraft,
+  type PanelChange,
+  type PanelState,
+  type InventoryRequest,
+  type PanelList,
+} from './isolation-panel'
 
 export interface EditorView {
   open: boolean
   busy: boolean
   confirm: boolean
   error?: string
+  loadingList?: PanelList
+  listError?: string
   data?: { state: PanelState; draft: PanelChange }
 }
 const closed: EditorView = { open: false, busy: false, confirm: false }
@@ -19,7 +28,9 @@ function panelError(error: unknown): string {
 
 // Both devices confirm the exact draft displayed. A failed save must be read
 // back before retrying: the connection may have dropped after the commit.
-export function editor(request: (change?: PanelChange) => Promise<PanelState>) {
+export function editor(
+  request: (change?: PanelChange, inventory?: InventoryRequest) => Promise<PanelState>,
+) {
   let view = closed
   const listeners = new Set<() => void>()
   let sequence = 0
@@ -27,12 +38,38 @@ export function editor(request: (change?: PanelChange) => Promise<PanelState>) {
     view = v
     listeners.forEach((cb) => cb())
   }
+  async function overview() {
+    try {
+      return await request(undefined, 'summary')
+    } catch (e) {
+      // A .150 host rejects the optional read selector. Only retry this read,
+      // never a grant or a failed connection.
+      if (!/Invalid isolation settings/i.test(panelError(e))) throw e
+      return { ...(await request()), legacy: true as const }
+    }
+  }
+  async function expand(section: PanelList) {
+    const data = view.data
+    if (!data?.state.pendingLists?.includes(section) || view.loadingList || view.confirm) return
+    const n = ++sequence
+    show({ ...view, loadingList: section, listError: undefined })
+    try {
+      const revision = data.state.revision
+      const state = await request(undefined, { section, revision })
+      if (n !== sequence || !view.data) return
+      if (state.revision !== revision || state.pendingLists?.includes(section))
+        throw Error('授权范围已改变，请重新打开权限设置。')
+      show({ ...view, loadingList: undefined, data: { state, draft: view.data.draft } })
+    } catch (e) {
+      if (n === sequence) show({ ...view, loadingList: undefined, listError: panelError(e) })
+    }
+  }
   async function run(change?: PanelChange) {
     if (view.busy) return
     const n = ++sequence
     show({ open: true, busy: true, confirm: false })
     try {
-      const state = await request(change)
+      const state = change ? await request(change) : await overview()
       if (n === sequence)
         show(
           change
@@ -63,6 +100,7 @@ export function editor(request: (change?: PanelChange) => Promise<PanelState>) {
       }
     },
     open: () => run(),
+    expand,
     close: () => {
       sequence++
       show(closed)
@@ -72,7 +110,7 @@ export function editor(request: (change?: PanelChange) => Promise<PanelState>) {
     },
     back: () => show({ ...view, confirm: false }),
     submit: () => {
-      if (!view.data || !canApply(view.data.state, view.data.draft)) return
+      if (view.loadingList || !view.data || !canApply(view.data.state, view.data.draft)) return
       if (view.confirm) return run(view.data.draft)
       show({ ...view, confirm: true })
     },

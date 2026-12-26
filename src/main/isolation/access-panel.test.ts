@@ -1,4 +1,6 @@
-import { test, expect } from 'vitest'
+import { test, expect, vi } from 'vitest'
+import { accessPanel } from '../../../tools/isolation/access-panel.mjs'
+import { check } from '../../../tools/isolation/workspaces.mjs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -9,6 +11,50 @@ import { inProcessTransport, type InProcessAgentConnector } from '../../agent-ho
 import { DualAcpConnection } from '../../agent-host/acp/negotiate'
 import type { AgentConnection } from '../../agent-host/connection'
 
+test('the lightweight panel never probes other lists and never renumbers a displayed SSH target', async () => {
+  const session = { id: 'owner', choice: 'cage-' + 'c'.repeat(24), dir: 'work', local: true }
+  const bridge = {
+    hostAvailable: true,
+    sessions: new Map([[session.id, session]]),
+    refreshAccess: async () => {},
+  }
+  let scope = 'original'
+  const lookup = vi
+    .fn()
+    .mockResolvedValueOnce([{ name: 'Example', host: 'example.invalid' }])
+    .mockRejectedValueOnce(Error('unavailable'))
+    .mockResolvedValueOnce('a'.repeat(64) + '\tEditor')
+  const ops = {
+    check,
+    selectAccount: () => ({ name: 'VM', profile: 'example' }),
+    projectPath: () => session.dir,
+    accessScope: () => scope,
+    ticketAt: () => undefined,
+    isCollection: () => false,
+    lookup,
+  }
+  const read = (inventory: unknown) =>
+    accessPanel(bridge, session, { choice: session.choice, inventory }, ops)
+  const { revision, pendingLists } = await read('summary')
+  expect(pendingLists).toEqual(['programs', 'targets'])
+  expect(lookup).not.toHaveBeenCalled()
+  const targets = { revision, section: 'targets' }
+  const apps = { revision, section: 'programs' }
+  const first = await read(targets)
+  expect(first.targets[0]).toMatchObject({ id: '0', guest: true })
+  await expect(read(targets)).rejects.toThrow()
+  await expect(read(apps)).rejects.toThrow(/读取列表失败/)
+  const result = await read(apps)
+  expect(result.targets).toEqual(first.targets)
+  expect(result.programs).toHaveLength(1)
+  expect(result.revision).toBe(revision)
+  expect(result.pendingLists).toEqual([])
+  const fresh = await read('summary')
+  scope = 'replacement'
+  await expect(read({ ...apps, revision: fresh.revision })).rejects.toThrow()
+  expect(lookup.mock.calls.map((c) => c[0])).toEqual(['targets', '--access-apps', '--access-apps'])
+})
+
 test('only a fresh owner decision for this project, account and session can change a grant', async (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'kite panel ')))
   t.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
@@ -16,6 +62,7 @@ test('only a fresh owner decision for this project, account and session can chan
   const cwd = join(root, 'work')
   mkdirSync(dir, { recursive: true })
   mkdirSync(cwd)
+  writeFileSync(join(cwd, '整理清单.md'), 'collection')
   const save = (key: string, data: unknown) =>
     writeFileSync(join(dir, key + '.json'), JSON.stringify(data))
   save('config', {})
@@ -109,9 +156,35 @@ test('only a fresh owner decision for this project, account and session can chan
   const read = (change?: PanelChange) => conn.isolationAccess!({ sessionId, choice, change })
   await expect(read()).rejects.toThrow()
   await conn.setConfigOption(sessionId, 'cage-environment', choice)
+  expect(conn.isolationConnect).toBeTypeOf('function')
+  await expect(
+    conn.isolationConnect!({ sessionId, choice: 'cage-' + '0'.repeat(24) }),
+  ).rejects.toThrow()
   const first = await read()
+  expect(first.collection).toBe(true)
+  const light = await conn.isolationAccess!({ sessionId, choice, inventory: 'summary' })
+  expect(light.pendingLists).toEqual(['targets'])
+  expect(light.targets).toEqual([])
+  const inventory = { revision: light.revision, section: 'targets' as const }
+  expect(isPanelRequest({ sessionId, choice, inventory })).toBe(true)
+  expect(isPanelRequest({ sessionId, choice, inventory: { ...inventory, section: 'other' } })).toBe(
+    false,
+  )
+  expect(isPanelRequest({ sessionId, choice, inventory, change: {} })).toBe(false)
+  await expect(
+    conn.isolationAccess!({
+      sessionId,
+      choice,
+      inventory: { ...inventory, revision: first.revision },
+    }),
+  ).rejects.toThrow()
+  await expect(
+    conn.isolationAccess!({ sessionId, choice, inventory: { ...inventory, section: 'programs' } }),
+  ).rejects.toThrow()
+  const refreshed = await conn.isolationConnect!({ sessionId, choice })
+  expect(refreshed.find((o) => o.id === 'cage-environment')?.value).toBe(choice)
   const change = {
-    revision: first.revision,
+    revision: light.revision,
     flags: 1,
     apps: [],
     all: false,
@@ -119,6 +192,7 @@ test('only a fresh owner decision for this project, account and session can chan
     remember: false,
   }
   expect(isPanelRequest({ sessionId, choice, change })).toBe(true)
+  expect(isPanelRequest({ sessionId, choice, change: { ...change, autoReview: true } })).toBe(false)
   expect(isPanelRequest({ sessionId, choice, change: { ...change, flags: 32 } })).toBe(false)
   expect(isPanelRequest({ sessionId, choice, change: { ...change, remember: 'true' } })).toBe(false)
   await expect(read({ ...change, flags: 2 })).rejects.toThrow()
@@ -132,6 +206,12 @@ test('only a fresh owner decision for this project, account and session can chan
   await expect(read(ok)).rejects.toThrow()
   const strict = await read({ ...change, revision: grant.revision, flags: 0 })
   expect(strict.flags).toBe(0)
+  const auto = await read({ ...change, revision: strict.revision, flags: 0, autoReview: true })
+  expect(auto.autoReview).toBe(true)
+  expect((await read()).autoReview).toBe(true)
   save('account-space', { version: 1, subject: '2'.repeat(64) })
-  await expect(read({ ...change, revision: strict.revision })).rejects.toThrow()
+  expect((await read()).autoReview).toBeUndefined()
+  const fresh = await read()
+  save('account-space', { version: 1, subject: '3'.repeat(64) })
+  await expect(read({ ...change, revision: fresh.revision })).rejects.toThrow()
 })

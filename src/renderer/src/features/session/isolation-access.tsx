@@ -19,27 +19,48 @@ export function IsolationAccess({
   sessionId,
   choice,
   disabled,
+  onOpen,
 }: {
   hostId: string | null
   sessionId?: string
   choice?: unknown
   disabled?: boolean
+  onOpen?: () => void
 }) {
   const { i18n } = useTranslation()
   const zh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').startsWith('zh')
   const tr = (a: string, b: string) => (zh ? a : b)
   const edit = useMemo(
     () =>
-      editor((change) =>
+      editor((change, inventory) =>
         hostAt(hostId, 'sessions.isolationAccess', {
           sessionId: sessionId ?? '',
           choice: String(choice),
+          ...(inventory ? { inventory } : {}),
           change,
         }),
       ),
     [hostId, sessionId, choice],
   )
-  const { open, data, busy, error, confirm } = useSyncExternalStore(edit.subscribe, edit.read)
+  const { open, data, busy, error, confirm, loadingList, listError } = useSyncExternalStore(
+    edit.subscribe,
+    edit.read,
+  )
+  const loadList = (section: 'programs' | 'targets') =>
+    data?.state.pendingLists?.includes(section) && (
+      <button
+        type="button"
+        className="my-1 rounded-md border bg-background px-3 py-1.5 font-medium text-primary hover:bg-accent disabled:opacity-50"
+        disabled={!!loadingList}
+        onClick={() => void edit.expand(section)}
+      >
+        {loadingList === section
+          ? tr('正在读取…', 'Loading…')
+          : section === 'programs'
+            ? tr('读取软件列表', 'Load apps')
+            : tr('读取 SSH 和 Tailscale 设备', 'Load SSH and Tailscale devices')}
+      </button>
+    )
   const selected = typeof choice === 'string' && /^cage-[a-f0-9]{24}$/.test(choice)
   const rows = data && controls(data.state, data.draft, zh)
   const line = (item: Control) => (
@@ -62,9 +83,32 @@ export function IsolationAccess({
       <Switch
         checked={item.selected}
         disabled={item.disabled}
-        onCheckedChange={() => edit.change(item.next)}
+        onCheckedChange={() => {
+          edit.change(item.next)
+          if ((item.id === '16' || item.id === 'all') && item.next.flags & 16 && !item.next.all)
+            void edit.expand('programs')
+        }}
       />
     </label>
+  )
+  const segments = (items: Control[]) => (
+    <div className="flex gap-1 rounded-lg bg-muted p-1">
+      {items.map((m) => (
+        <button
+          type="button"
+          key={m.id}
+          aria-pressed={m.selected}
+          className={
+            'flex-1 rounded-md py-1.5 disabled:opacity-50 ' +
+            (m.selected ? 'bg-background font-medium shadow-sm' : 'text-muted-foreground')
+          }
+          disabled={m.disabled}
+          onClick={() => edit.change(m.next)}
+        >
+          {m.title}
+        </button>
+      ))}
+    </div>
   )
   const title = tr('隔离权限', 'VM permissions')
   return (
@@ -79,10 +123,13 @@ export function IsolationAccess({
               : title
         }
         disabled={!selected || !sessionId || disabled}
-        onClick={edit.open}
-        className="shrink-0 rounded-md px-2 py-1 text-small text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+        onClick={() => {
+          onOpen?.()
+          void edit.open()
+        }}
+        className="shrink-0 rounded-md border border-primary/20 bg-primary/5 px-2.5 py-1 text-small font-medium text-primary hover:bg-primary/10 disabled:opacity-50"
       >
-        {tr('权限', 'Access')}
+        {title}
       </button>
       <Dialog
         open={open}
@@ -121,32 +168,37 @@ export function IsolationAccess({
                 </div>
               ) : (
                 <>
-                  <div className="flex gap-1 rounded-lg bg-muted p-1">
-                    {rows.modes.map((m) => (
-                      <button
-                        type="button"
-                        key={m.id}
-                        aria-pressed={m.selected}
-                        className={
-                          'flex-1 rounded-md py-1.5 disabled:opacity-50 ' +
-                          (m.selected
-                            ? 'bg-background font-medium shadow-sm'
-                            : 'text-muted-foreground')
-                        }
-                        disabled={m.disabled}
-                        onClick={() => edit.change(m.next)}
-                      >
-                        {m.title}
-                      </button>
-                    ))}
-                  </div>
+                  {rows.collection && (
+                    <p className="mb-3 text-muted-foreground">{rows.collection}</p>
+                  )}
+                  <p className="mb-1 font-medium">{tr('快速设置', 'Presets')}</p>
+                  {segments(rows.modes)}
+                  <p
+                    className={
+                      data.draft.flags & 4
+                        ? 'mt-1 text-xs text-destructive'
+                        : 'mt-1 text-xs text-muted-foreground'
+                    }
+                  >
+                    {rows.hostHint}
+                  </p>
+                  <p className="mt-4 mb-1 font-medium">{tr('虚拟机内审批', 'Review in the VM')}</p>
+                  {segments(rows.reviews)}
+                  {data.state.legacy && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {tr('更新电脑端后可用自动审查。', 'Update the host for auto review.')}
+                    </p>
+                  )}
+                  <p className="mt-1 text-xs text-muted-foreground">{rows.reviewHint}</p>
+                  <p className="mt-4 border-t pt-3 font-medium">{tr('本机访问', 'Host access')}</p>
                   {rows.offline && <p className="mt-2 text-muted-foreground">{rows.offline}</p>}
-                  {rows.permissions.slice(0, 3).map(line)}
+                  {rows.permissions.slice(1, 3).map(line)}
                   {rows.programs.length > 0 && (
                     <div className="rounded-lg bg-muted px-3">
                       {!data.draft.all && (
                         <p className="pt-2 text-xs text-muted-foreground">{rows.appsHint}</p>
                       )}
+                      {!data.draft.all && loadList('programs')}
                       {rows.programs.map(line)}
                     </div>
                   )}
@@ -179,7 +231,8 @@ export function IsolationAccess({
                         }
                       />
                     )}
-                    {rows.targets.length === 1 && (
+                    {loadList('targets')}
+                    {rows.targets.length === 1 && !data.state.pendingLists?.includes('targets') && (
                       <p className="text-xs text-muted-foreground">{rows.sshHint}</p>
                     )}
                     {rows.pending && <p className="text-destructive">{rows.pending}</p>}
@@ -189,7 +242,12 @@ export function IsolationAccess({
                 </>
               ))}
           </div>
-          {rows?.blockedReason && (
+          {listError && (
+            <p role="alert" className="text-small text-destructive">
+              {listError}
+            </p>
+          )}
+          {!loadingList && rows?.blockedReason && (
             <p role="status" className="text-small text-muted-foreground">
               {rows.blockedReason}
             </p>
@@ -205,7 +263,7 @@ export function IsolationAccess({
             ) : (
               <Button
                 type="button"
-                disabled={!data || !canApply(data.state, data.draft)}
+                disabled={!!loadingList || !data || !canApply(data.state, data.draft)}
                 onClick={edit.submit}
               >
                 {confirm ? tr('确认保存', 'Confirm') : tr('检查变更', 'Review')}

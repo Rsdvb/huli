@@ -5,7 +5,7 @@
 // sub-session of that session, in its project.
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native'
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Stack, router, useIsFocused, useLocalSearchParams } from 'expo-router'
@@ -15,6 +15,8 @@ import { fallbackAgent, planQuota } from '@shared/plan-quota'
 import type { ConfigOption, UserContent } from '@shared/thread'
 import { ISOLATION_AGENT_ID, isolationPlanFor } from '@shared/isolation'
 import { environmentId, isVM, isolationDraft } from '../isolationDraft'
+import { vmReading } from '@shared/isolation-connect'
+import { usePrefs, setPrefs } from '../prefs'
 import { IsolationAccess } from '../components/IsolationAccess'
 import { preparedOptions } from '../startOptions'
 import { useAgentOptions } from '../agentOptions'
@@ -187,6 +189,8 @@ export default function NewSession() {
   const config: ConfigOption[] = entry ? startConfig(entry, picks) : []
   const vm = config.find((o) => o.id === environmentId)
   const choice = vm?.choices?.find((o) => isVM(o.value) && o.value === vm.value)
+  const autoStart = usePrefs().isolationAutoStart
+  const reading = vmReading(config, choice?.value)
   const selectedPlan =
     isolated && isVM(choice?.value)
       ? isolationPlanFor(agent?.isolationPlans, choice.value)
@@ -438,7 +442,7 @@ export default function NewSession() {
               label: o.name,
               checked: choice?.value === o.value,
               onPress: () => {
-                void environment.select(environmentId, o.value)
+                void environment.select(environmentId, o.value, autoStart)
               },
             })),
           empty: '暂无可用环境，请在电脑上添加或授权。',
@@ -681,33 +685,44 @@ export default function NewSession() {
                       <Pressable
                         disabled={draft.busy || !connected}
                         onPress={() =>
-                          choice
-                            ? Alert.alert(
-                                '重新读取虚拟机？',
-                                '刷新会重建当前草稿的连接，临时权限需要重新设置，永久授权保留。',
-                                [
-                                  { text: '取消', style: 'cancel' },
-                                  { text: '刷新', onPress: () => void environment.refresh() },
-                                ],
-                              )
-                            : void environment.refresh()
+                          choice ? void environment.connect() : void environment.refresh()
                         }
                         style={{ padding: 8 }}
                       >
-                        <Text style={{ color: c.tint }}>刷新</Text>
+                        <Text style={{ color: c.tint }}>
+                          {choice ? (reading.wake ? '启动并读取' : '重读模型') : '刷新'}
+                        </Text>
                       </Pressable>
                     </View>
+                    <View
+                      style={{ flexDirection: 'row', gap: 8, alignItems: 'center', paddingTop: 6 }}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 14, color: c.text }}>选中后自动启动</Text>
+                        {!!choice && (
+                          <Text
+                            accessibilityLiveRegion="polite"
+                            style={{ fontSize: 12, color: c.textSecondary }}
+                          >
+                            {draft.starting
+                              ? '正在连接虚拟机…'
+                              : draft.busy
+                                ? '正在读取…'
+                                : reading.message}
+                          </Text>
+                        )}
+                      </View>
+                      <Switch
+                        accessibilityLabel="选中后自动启动"
+                        value={autoStart}
+                        onValueChange={(isolationAutoStart) => setPrefs({ isolationAutoStart })}
+                      />
+                    </View>
+                    {!!draft.notice && <Text style={{ color: c.danger }}>{draft.notice}</Text>}
                     {!!draft.error && <Text style={{ color: c.danger }}>{draft.error}</Text>}
                     {!draft.error && !draft.busy && !vm?.choices?.some((o) => isVM(o.value)) && (
                       <Text style={{ color: c.textSecondary, fontSize: 12 }}>
                         请先在电脑的隔离环境中登录 Claude Code，然后点刷新。
-                      </Text>
-                    )}
-                    {!!choice && !draft.busy && (
-                      <Text style={{ color: c.textSecondary, fontSize: 12, paddingTop: 4 }}>
-                        {model?.option.choices?.some((o) => o.name.includes('预设'))
-                          ? '未读到环境模型，当前显示预设。启动虚拟机后可刷新。'
-                          : '模型和思考档位来自所选虚拟机'}
                       </Text>
                     )}
                   </View>

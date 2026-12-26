@@ -1,4 +1,6 @@
 import { ISOLATION_AGENT_ID } from '@shared/isolation'
+import { vmReading } from '@shared/isolation-connect'
+import type { ConfigOption } from '@shared/thread'
 import { hostErrorText } from './hostErrors'
 import type { HostParams, SessionSummary } from '@shared/agent-host'
 import type { HostLink } from '@shared/remote/link'
@@ -7,7 +9,13 @@ export const environmentId = 'cage-environment'
 export const isVM = (value: unknown): value is string =>
   typeof value === 'string' && /^cage-[a-f0-9]{24}$/.test(value)
 type Values = Record<string, string | boolean>
-type Snapshot = { summary?: SessionSummary; busy: boolean; error?: string }
+type Snapshot = {
+  summary?: SessionSummary
+  busy: boolean
+  error?: string
+  starting?: boolean
+  notice?: string
+}
 type Prepare = HostParams<'sessions.prepare'>
 
 // One prepared session per draft. Serialize writes so a slow discovery cannot
@@ -26,7 +34,35 @@ export function isolationDraft(
     view = next
     listeners.forEach((fn) => fn())
   }
-  function prepare(replace = false) {
+  async function readModels(summary: SessionSummary, n: number) {
+    if (!summary.prepared || n !== epoch) return
+    const choice = summary.prepared.config.find((o) => o.id === environmentId)?.value
+    if (!isVM(choice)) return
+    show({ summary, busy: true, starting: true })
+    try {
+      const config = (await link.request('sessions.isolationConnect', {
+        sessionId: summary.id,
+        choice,
+      })) as ConfigOption[]
+      if (n !== epoch) return
+      if (!Array.isArray(config) || config.find((o) => o.id === environmentId)?.value !== choice)
+        throw Error('请重新选择虚拟机。')
+      values = {
+        [environmentId]: choice,
+        model: config.find((o) => o.id === 'model')?.value ?? 'default',
+        effort: config.find((o) => o.id === 'effort')?.value ?? 'auto',
+      }
+      show({ busy: false, summary: { ...summary, prepared: { ...summary.prepared, config } } })
+    } catch (e) {
+      if (n === epoch)
+        show({
+          busy: false,
+          summary,
+          notice: hostErrorText(e, '读取失败，请检查电脑端版本和虚拟机状态。'),
+        })
+    }
+  }
+  function prepare(replace = false, auto = false) {
     const n = ++epoch
     const options = { ...values }
     show({ busy: true, summary: view.summary })
@@ -53,7 +89,8 @@ export function isolationDraft(
           values = { [environmentId]: returned, model: 'default', effort: 'auto' }
           throw Error('模型或思考档位已变更，请刷新后重选。')
         }
-        show({ summary, busy: false })
+        if (auto && vmReading(config, returned).wake) await readModels(summary, n)
+        else show({ summary, busy: false })
       } catch (e) {
         if (n === epoch)
           show({
@@ -67,6 +104,19 @@ export function isolationDraft(
     })
     return queue
   }
+  function connect() {
+    const { summary, busy } = view
+    if (
+      summary &&
+      !busy &&
+      isVM(summary.prepared?.config.find((o) => o.id === environmentId)?.value)
+    ) {
+      const n = ++epoch
+      show({ summary, busy: true, starting: true })
+      queue = queue.then(() => readModels(summary, n))
+    }
+    return queue
+  }
   return {
     read: () => view,
     subscribe: (fn: () => void) => {
@@ -76,13 +126,19 @@ export function isolationDraft(
       }
     },
     refresh: () => prepare(true),
-    select: (id: string, value: string | boolean) => {
+    connect,
+    select: (id: string, value: string | boolean, auto = false) => {
+      if (!view.busy && view.summary?.prepared?.config.find((o) => o.id === id)?.value === value) {
+        if (id === environmentId && auto && vmReading(view.summary.prepared.config, value).wake)
+          return connect()
+        return queue
+      }
       if (id === environmentId)
         values = { [environmentId]: value, model: 'default', effort: 'auto' }
       else if (id === 'model') values = { ...values, model: value, effort: 'auto' }
       else if (id === 'effort') values = { ...values, effort: value }
       else return
-      return prepare()
+      return prepare(false, id === environmentId && auto)
     },
     dispose: () => {
       ++epoch

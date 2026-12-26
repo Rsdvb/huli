@@ -709,6 +709,7 @@ export const HOST_METHODS_CLOSED = {
   ],
   trust: [
     'sessions.isolationAccess',
+    'sessions.isolationConnect',
     'projects.changeFolder',
     'projects.cancelFolderChange',
     'market.answerMcpChange',

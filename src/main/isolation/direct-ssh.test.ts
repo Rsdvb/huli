@@ -335,6 +335,7 @@ test('an isolated turn revalidates the share after confirmation, rejects replay 
     start: ((_exe: string, args: string[]) => {
       started++
       assert.ok(args.includes('--strict-mcp-config'))
+      assert.equal(args[args.indexOf('--permission-mode') + 1], mode === 'off' ? 'default' : 'auto')
       assert.equal(args.join(' ').includes(address), false)
       const proc = Object.assign(new EventEmitter(), {
         stdin: new PassThrough(),
@@ -396,6 +397,21 @@ test('an isolated turn revalidates the share after confirmation, rejects replay 
   })
   const prompt = (text: string) =>
     bridge.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] })
+  const params = { sessionId, choice: choices(config)[0].value }
+  const view = await bridge.request('_kite/isolation/access', params)
+  assert.ok('revision' in view)
+  await bridge.request('_kite/isolation/access', {
+    ...params,
+    change: {
+      revision: view.revision,
+      flags: 0,
+      autoReview: true,
+      apps: [],
+      all: false,
+      target: '',
+      remember: false,
+    },
+  })
   await prompt('/host-ssh')
   assert.equal(picks, 1)
   assert.equal(started, 0)

@@ -102,6 +102,7 @@ const OWNER_METHODS: ReadonlySet<string> = new Set([
   // Records the folder's MCP servers and hooks as trusted for every session of it.
   'sessions.allowProjectConfig',
   'sessions.isolationAccess',
+  'sessions.isolationConnect',
   // Trusts a folder for Gemini CLI, for every session of it.
   'sessions.trustGeminiFolder',
   // Every session's archived rows and their counts, which the agent host does not filter by guest.

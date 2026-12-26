@@ -6,7 +6,7 @@
 // with its add menu, the session's mode and model menus, and the computer's status under it, whose
 // rings open the plan's usage and what fills the context.
 
-import { IsolationAccess } from '../../components/IsolationAccess'
+import { SessionIsolation } from '../../components/SessionIsolation'
 import { ISOLATION_AGENT_ID, isolationPlanFor, isolationSelection } from '@shared/isolation'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import {
@@ -1500,6 +1500,7 @@ function Session() {
             }
             onCountChange={setAttachCount}
             top={(holds) =>
+              agentId === ISOLATION_AGENT_ID ||
               hasNotes ||
               pendingSwitch ||
               limitPause ||
@@ -1510,6 +1511,20 @@ function Session() {
               (cacheNoticeShown && holds) ||
               (predicted && !holds) ? (
                 <>
+                  {agentId === ISOLATION_AGENT_ID && (
+                    <SessionIsolation
+                      key={id}
+                      sessionId={id}
+                      config={session?.config}
+                      disabled={
+                        !connected ||
+                        config.setting !== null ||
+                        running ||
+                        starting ||
+                        !!pendingSwitch
+                      }
+                    />
+                  )}
                   {hasNotes && computerId ? (
                     <NotesStrip computer={computerId} sessionId={id} />
                   ) : null}
@@ -1577,13 +1592,7 @@ function Session() {
                 }
               : {})}
             left={
-              agentId === ISOLATION_AGENT_ID ? (
-                <IsolationAccess
-                  sessionId={id}
-                  choice={session?.config.find((o) => o.id === 'cage-environment')?.value}
-                  disabled={!connected || config.setting !== null || running || starting}
-                />
-              ) : (
+              agentId === ISOLATION_AGENT_ID && !shownMode ? null : (
                 // The button and its menu are disabled alike: it looked disabled while setting
                 // an option or starting, and still opened.
                 <NativeMenu

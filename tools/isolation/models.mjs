@@ -146,16 +146,92 @@ function initialize(cli, selector, cwd, env) {
   })
 }
 
-// "account run" shares cwd. Never grant a draft's directory to discover models.
-// Reuse only this account's already confirmed, currently shared project. With
-// no existing share, give the CLI a new empty directory and revoke only that one.
+function stateOf(data) {
+  if (data?.account_locked) return 'locked'
+  if (data?.storage_missing || data?.storage_recovery?.required) return 'storage'
+  if (data?.job?.running) return 'busy'
+  if (data?.environment_update_required || data?.untracked_base_build?.instance === 'base-building')
+    return 'setup'
+  if (data?.network_paused) return 'network'
+  if (data?.vm_running === false) return 'stopped'
+  if (data?.vm_running !== true) return 'offline'
+  if (!data.ready) return 'busy'
+  const gate = data.safety?.gate
+  return data.network_open === true &&
+    !data.network_error &&
+    gate?.mode === 'open' &&
+    gate.policy_verified === true &&
+    !gate.fault &&
+    Date.parse(gate.until) > Date.now()
+    ? 'ready'
+    : 'network'
+}
+
+// Only the explicit owner RPC reaches here. Option probes, resumes and usage
+// reads must never wake a guest. Never retry a mutation with an unknown outcome.
+export async function ensureEnvironment({
+  call,
+  current,
+  wait = () => new Promise((r) => setTimeout(r, 1300)),
+}) {
+  if (!current()) return 'changed'
+  let data
+  try {
+    data = await call('status')
+  } catch {
+    if (!current()) return 'changed'
+    const service = await call('service.start')
+    if (!current()) return 'changed'
+    if (service?.service_ready !== true) return 'offline'
+    data = await call('status')
+  }
+  if (!current()) return 'changed'
+  const state = stateOf(data)
+  if (state === 'stopped') {
+    const init = await call('initialization.status')
+    if (!current()) return 'changed'
+    if (init?.desktop_active || init?.required !== false || init?.prepared !== true) return 'setup'
+    await call('environment.start', {})
+  } else if (state !== 'busy' || data.job?.kind !== 'start') return state
+  const end = Date.now() + 42000
+  for (let i = 0; i < 32 && Date.now() < end; i++) {
+    await wait()
+    if (!current()) return 'changed'
+    data = await call('status')
+    if (!current()) return 'changed'
+    const next = stateOf(data)
+    if (
+      next === 'ready' ||
+      next === 'locked' ||
+      next === 'storage' ||
+      (data.job?.running && data.job.kind && data.job.kind !== 'start') ||
+      next === 'setup' ||
+      data.network_paused ||
+      data.network_error
+    )
+      return next
+    if (!data.job?.running && (data.job?.error || data.job?.canceled)) return 'failed'
+  }
+  return stateOf(data)
+}
+
+// "account run" shares cwd. Reuse only a confirmed share for this account,
+// otherwise provide an empty temporary directory and revoke only that one.
 export async function readModels(
   { profile, selector },
-  { cli, env, status, call, approved, current },
+  { cli, env, status, call, approved, current, report = () => {} },
 ) {
+  report('offline')
   const before = await call('status')
+  const state = stateOf(before)
+  if (state !== 'ready') {
+    report(state)
+    return
+  }
+  report('share')
   const root = status(before, path.join(tmpdir(), 'kite-model-' + randomUUID()))
   if (!current() || (root && !approved(root))) return
+  report('models')
   const cwd = root ?? (await realpath(await mkdtemp(path.join(tmpdir(), 'kite-model-'))))
   try {
     if (!current()) return
@@ -179,7 +255,7 @@ export async function readModels(
     }
   }
 }
-export async function refreshCatalog(bridge, s, services) {
+export async function refreshCatalog(bridge, s, services, wake = false) {
   if (!bridge.discover || s.choice === 'cage-default') return
   const token = (s.discovery = Symbol())
   const { selectAccount, env, status, approved } = services
@@ -187,7 +263,10 @@ export async function refreshCatalog(bridge, s, services) {
   try {
     const chosen = selectAccount(bridge.profile, s.choice, s.hint)
     const { profile, value } = chosen
-    if (bridge.busy.has(profile)) return
+    if (bridge.busy.has(profile)) {
+      s.readState = 'busy'
+      return
+    }
     // Keep a concurrent turn from treating our temporary share as a user project.
     bridge.busy.add(profile)
     reserved = profile
@@ -197,15 +276,32 @@ export async function refreshCatalog(bridge, s, services) {
       !s.turn &&
       bridge.sessions.get(s.id) === s &&
       selectAccount(bridge.profile, value, profile).selector === chosen.selector
+    const call = (action, payload) => bridge.call(bridge.cli, profile, action, payload)
+    const report = (state) => {
+      if (current()) s.readState = state
+    }
+    if (wake) {
+      report('failed')
+      const state = await ensureEnvironment({ call, current })
+      if (state !== 'ready' || !current()) {
+        report(state)
+        return
+      }
+    }
+    report('models')
     const rows = await bridge.discover(chosen, {
       cli: bridge.cli,
       env,
       status,
       current,
       approved: (root) => approved(chosen, root),
-      call: (action, payload) => bridge.call(bridge.cli, profile, action, payload),
+      call,
+      report,
     })
-    if (current()) applyCatalog(s, rows)
+    if (current() && rows?.length) {
+      applyCatalog(s, rows)
+      if (s.catalog) report('ready')
+    }
   } catch {
     /* A stopped or unavailable VM must not prevent a draft or resume. */
   } finally {
@@ -237,6 +333,7 @@ export function configOptions(session, choices) {
         id: 'cage-environment',
         category: 'model_config',
         name: '纸鸢隔离环境',
+        ...(session.readState ? { description: 'kite-vm:' + session.readState } : {}),
         type: 'select',
         currentValue: session.choice,
         options: session.used ? choices.filter((c) => c.value === session.choice) : choices,

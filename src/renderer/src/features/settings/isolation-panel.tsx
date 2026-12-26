@@ -9,6 +9,7 @@ import type { Installation, IsolationAction, IsolationResult } from '@shared/iso
 import { ISOLATION_AGENT_ID, supportsDedicatedVM } from '@shared/isolation'
 import { Segmented, SetButton, SetInput, SettingSwitch, LoadingDots } from './controls'
 import { VMTransfer } from './vm-transfer'
+import { IsolationConversationSettings } from './isolation-conversation-settings'
 import { GroupNote } from './rows'
 
 async function refreshAccounts() {
@@ -230,6 +231,7 @@ export function IsolationPanel() {
   const standard = !supportsDedicatedVM(data.macEngine)
   return (
     <div className="flex flex-col gap-3 p-4">
+      <IsolationConversationSettings />
       {data.macEngine && (
         <GroupNote>{t(standard ? 'isolation.macStandard' : 'isolation.macDirect')}</GroupNote>
       )}

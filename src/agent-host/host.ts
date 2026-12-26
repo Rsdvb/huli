@@ -49,6 +49,8 @@ import {
   type HostResult,
   type LocalThemePublishCandidate,
   type McpStatus,
+  type RegisterImportConfigDirParams,
+  type RegisterImportConfigDirResult,
 } from '@shared/agent-host'
 import { OWNER } from '@shared/artifact-comments'
 import { DEFAULT_WEBHOOK_PORT, ROUTINE_ID } from '@shared/routines'
@@ -606,6 +608,7 @@ import { ComputerToolError } from './computer/tools'
 import { SessionFiles } from './session-files'
 import { SessionToolSets } from './sessions/session-tool-sets'
 import { SessionManager } from './sessions'
+import { isolationHandlers } from './sessions/isolation'
 import type { SessionMcp } from './sessions/deps'
 import {
   canonicalizeConfigDir,
@@ -615,10 +618,6 @@ import {
 import { SessionImportDiscoveryService } from './session-import/discovery-service'
 import { MigrationService, MigratorRunner } from './migration'
 import { MULTI_AGENT_HARNESSES } from '@shared/agents'
-import type {
-  RegisterImportConfigDirParams,
-  RegisterImportConfigDirResult,
-} from '@shared/agent-host'
 import { EnvironmentService } from './shell-env'
 import { hasUsableBoundProvider, type AgentProvidersConfig } from '@shared/agent-providers'
 import { ProviderLibrary, type ProviderLibraryService } from './providers'
@@ -12999,7 +12998,7 @@ export class AgentHost {
         sessions.pluginRouting.userPicked(sessionId)
         return sessions.setConfigOption(sessionId, optionId, value)
       },
-      'sessions.isolationAccess': (p, { portId }) => sessions.isolationAccess(p, portId),
+      ...isolationHandlers(sessions),
       'sessions.refreshModels': ({ sessionId }) => sessions.refreshModels(sessionId),
       'sessions.applyMcp': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)

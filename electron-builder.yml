@@ -126,6 +126,7 @@ mac:
         - surfaces.mjs
         - usage.mjs
         - models.mjs
+        - workspaces.mjs
         - access-panel.mjs
         - LICENSE
     - from: node_modules/electron/dist/LICENSES.chromium.html
@@ -185,6 +186,8 @@ win:
       to: kite-isolation/usage.mjs
     - from: tools/isolation/models.mjs
       to: kite-isolation/models.mjs
+    - from: tools/isolation/workspaces.mjs
+      to: kite-isolation/workspaces.mjs
     - from: tools/isolation/access-panel.mjs
       to: kite-isolation/access-panel.mjs
     - from: tools/isolation/surfaces.mjs

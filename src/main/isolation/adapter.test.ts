@@ -140,6 +140,8 @@ test('a selected VM supplies its own models and per-model effort without sending
   assert.equal(calls, 1)
   await set('cage-environment', 'cage-default')
   const fallback = await set('cage-environment', vm)
+  assert.equal(fallback[0].currentValue, 'default')
+  assert.equal(fallback[1].currentValue, 'auto')
   assert.match(fallback[0].options[0].name, /预设/)
   assert.match(fallback[1].options[0].name, /预设/)
   assert.equal(calls, 2)

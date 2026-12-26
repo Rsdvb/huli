@@ -18,6 +18,7 @@ export type LockDelay = (typeof LOCK_DELAYS)[number]
 export interface Prefs {
   theme: ThemePref
   lock: boolean
+  isolationAutoStart: boolean
   lockAfter: LockDelay
   /** Notifications say only what kind of thing happened, never a session's title or text. */
   hidePreviews: boolean
@@ -56,6 +57,7 @@ const COLLAPSED_KEPT = 200
 const DEFAULTS: Prefs = {
   theme: 'system',
   lock: false,
+  isolationAutoStart: false,
   lockAfter: 0,
   hidePreviews: false,
   liveActivities: true,
@@ -86,6 +88,7 @@ function parse(text: string | null): Prefs {
     return {
       theme: raw.theme === 'light' || raw.theme === 'dark' ? raw.theme : 'system',
       lock: raw.lock === true,
+      isolationAutoStart: raw.isolationAutoStart === true,
       lockAfter: LOCK_DELAYS.includes(raw.lockAfter as LockDelay)
         ? (raw.lockAfter as LockDelay)
         : 0,

@@ -1,6 +1,19 @@
 export const ISOLATION_OWNER = 'pca9e00000001'
 export const ISOLATION_AGENT_ID = `plugin~${ISOLATION_OWNER}-isolated` as const
 
+export function isolationSummary(
+  agentId: string,
+  config: readonly import('./thread').ConfigOption[] | undefined,
+  saved?: Record<string, unknown>,
+) {
+  if (agentId !== ISOLATION_AGENT_ID) return
+  const key = 'cage-environment'
+  const choice = config?.find((o) => o.id === key)?.value ?? saved?.[key]
+  return typeof choice === 'string' && /^cage-[a-f0-9]{24}$/.test(choice)
+    ? { isolationChoice: choice }
+    : undefined
+}
+
 export function isolationDesktop(platform: string, arch: string) {
   return (
     (platform === 'win32' && arch === 'x64') ||

@@ -6475,10 +6475,8 @@ export class AcpConnection implements AgentConnection {
   private serializeConfig<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
     const previous = this.configQueues.get(sessionId)
     const result = previous ? previous.then(run) : run()
-    const tail = result.then(
-      () => {},
-      () => {},
-    )
+    const settle = () => undefined
+    const tail = result.then(settle, settle)
     this.configQueues.set(sessionId, tail)
     void tail.finally(() => {
       if (this.configQueues.get(sessionId) === tail) this.configQueues.delete(sessionId)
@@ -6490,7 +6488,12 @@ export class AcpConnection implements AgentConnection {
     this.call(() => this.connection.agent.request('_kite/isolation/limits', {}))
   isolationAccess: NonNullable<AgentConnection['isolationAccess']> = (p) =>
     this.call(() => this.connection.agent.request('_kite/isolation/access', { ...p }))
-
+  isolationConnect: NonNullable<AgentConnection['isolationConnect']> = async (p) => {
+    const reply: { configOptions: Parameters<typeof mapConfig>[0] } = await this.call(() =>
+      this.connection.agent.request('_kite/isolation/connect', { ...p }),
+    )
+    return mapConfig(reply.configOptions, null)
+  }
   setConfigOption(
     sessionId: string,
     optionId: string,

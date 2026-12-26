@@ -25,14 +25,54 @@ export function controls(s: PanelState, c: PanelChange, zh = true) {
       id: key,
       title: [
         label('严格隔离', 'Isolated'),
-        label('常用工具', 'Essentials'),
-        label('完全开放', 'Full access'),
+        label('受控访问', 'Controlled access'),
+        label('完全访问本机', 'Full host access'),
       ][i],
       next,
-      selected: c.flags === next.flags && c.all === next.all && c.target === next.target,
-      disabled: key === 'full' && !s.connected,
+      selected:
+        key === 'strict'
+          ? !c.flags && !c.autoReview && !c.target
+          : key === 'full'
+            ? !!(c.flags & 4)
+            : !(c.flags & 4) && !!(c.flags || c.autoReview || c.target),
     }
   })
+  const reviews: Control[] = [
+    label('按需询问', 'Ask as needed'),
+    label('自动审查', 'Auto review'),
+    label('完全访问', 'Full access'),
+  ].map((title, i) => {
+    const flags = (c.flags & ~1) | (i === 2 ? 1 : 0)
+    return {
+      id: 'review-' + i,
+      disabled: i === 1 && !!s.legacy,
+      title,
+      selected: i === (c.flags & 1 ? 2 : c.autoReview ? 1 : 0),
+      next: {
+        ...c,
+        flags,
+        autoReview: i === 1 ? true : undefined,
+        remember: !!flags && c.remember,
+      },
+    }
+  })
+  const reviewHint = c.autoReview
+    ? label(
+        '仅本次会话。自动审查需要虚拟机里的 Claude Code、模型和账号支持。',
+        'Session only. Requires support from Claude Code, the model and account.',
+      )
+    : c.flags & 1
+      ? label(
+          '自动允许虚拟机内常用工具。本机操作仍按下方授权执行。',
+          'Auto-approve supported VM tools. Host access is separate.',
+        )
+      : label('需要授权时由你确认。', 'Confirm requests when prompted.')
+  const collection = s.collection
+    ? label(
+        '当前是项目总目录。虚拟机使用独立工作区，不会共享整个目录。本机命令可以访问工作区外的文件。',
+        'The VM uses a separate workspace for this project collection. Host commands can still reach other files.',
+      )
+    : ''
   const titles = [
     label('虚拟机内工具', 'VM tools'),
     label('本机浏览器', 'Host browser'),
@@ -91,7 +131,7 @@ export function controls(s: PanelState, c: PanelChange, zh = true) {
     id: 'remember',
     title: label('永久记住此授权', 'Remember access'),
     note: label(
-      '仅限这台电脑上的当前环境、账号和项目。关闭并保存会清除已记住的授权。',
+      '仅限这台电脑上的当前环境、账号和项目。自动审查只在本次会话生效。关闭并保存会清除已记住的授权。',
       'Only for this computer, VM, account and project. Saving with this off clears stored grants.',
     ),
     selected: c.remember,
@@ -121,10 +161,16 @@ export function controls(s: PanelState, c: PanelChange, zh = true) {
   }
   const summary = [
     s.account + ' · ' + s.project,
-    ...permissions.filter((p) => p.selected).map((p) => p.title),
+    ...(collection ? [collection] : []),
+    label('虚拟机内审批 · ', 'VM review · ') + reviews.find((r) => r.selected)?.title,
+    reviewHint,
+    ...permissions
+      .slice(1)
+      .filter((p) => p.selected)
+      .map((p) => p.title),
     ...programs.filter((p) => p.selected).map((p) => p.title),
     ...(c.target ? [(guest ? c.login + '@' : '') + targets.find((t) => t.selected)?.title] : []),
-    !c.flags
+    !c.flags && !c.autoReview
       ? label('撤销工具授权', 'Revoke tool access')
       : c.remember
         ? label('永久授权', 'Persistent access')
@@ -136,6 +182,18 @@ export function controls(s: PanelState, c: PanelChange, zh = true) {
       label('将替换或清除原有的永久授权。', 'Previous saved grants will be replaced or removed.'),
     )
   return {
+    hostHint:
+      c.flags & 4
+        ? notes[3]
+        : c.flags & 24
+          ? label(
+              '本机浏览器和软件按下方开关授权。SSH 连接需单独选择。',
+              'Host browser and app access follow the switches below. Configure SSH separately.',
+            )
+          : label('本机命令、软件和浏览器均未授权。', 'Host commands, apps and browser are off.'),
+    reviews,
+    reviewHint,
+    collection,
     permissions,
     blockedReason: issue ? hints[issue] : '',
     programs,
@@ -157,7 +215,7 @@ export function controls(s: PanelState, c: PanelChange, zh = true) {
         )
       : '',
     appsHint: label(
-      '请选择最多 16 个运行中的软件，重新打开面板可刷新。',
+      '最多选择 16 个软件。重新打开面板可刷新。',
       'Choose up to 16 running apps. Reopen to refresh.',
     ),
     sshHint: label(
