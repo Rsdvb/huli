@@ -376,6 +376,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.allowDenied': AGENT_MS,
   'sessions.blob': HOST_MS,
   'sessions.setConfigOption': AGENT_MS,
+  'sessions.isolationAccess': AGENT_MS,
   'sessions.refreshModels': AGENT_MS,
   'sessions.applyMcp': AGENT_MS,
   'sessions.restart': AGENT_MS,

@@ -1,3 +1,4 @@
+import { IsolationAccess } from '../isolation-access'
 import { lazySoon } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import {
@@ -3938,6 +3939,14 @@ function ComposerInner({
         start={
           !starting && (
             <>
+              {!mustSwitch && config.some((c) => c.id === 'cage-environment') && (
+                <IsolationAccess
+                  hostId={hostId}
+                  sessionId={sessionId}
+                  choice={config.find((c) => c.id === 'cage-environment')?.value}
+                  disabled={status === 'running' || status === 'awaiting_permission'}
+                />
+              )}
               <OptionMenus
                 options={leftOthers}
                 onSelect={stableChangeOption}

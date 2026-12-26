@@ -12984,8 +12984,7 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.setAutoResume(sessionId, on)
       },
-      'sessions.setBoardStatus': ({ sessionId, status }) =>
-        sessions.setBoardStatus(sessionId, status),
+      'sessions.setBoardStatus': (p) => sessions.setBoardStatus(p.sessionId, p.status),
       'sessions.stall': ({ sessionId, action }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.stallAction(sessionId, action)
@@ -13000,6 +12999,7 @@ export class AgentHost {
         sessions.pluginRouting.userPicked(sessionId)
         return sessions.setConfigOption(sessionId, optionId, value)
       },
+      'sessions.isolationAccess': (p, { portId }) => sessions.isolationAccess(p, portId),
       'sessions.refreshModels': ({ sessionId }) => sessions.refreshModels(sessionId),
       'sessions.applyMcp': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)

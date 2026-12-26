@@ -6,6 +6,7 @@
 // with its add menu, the session's mode and model menus, and the computer's status under it, whose
 // rings open the plan's usage and what fills the context.
 
+import { IsolationAccess } from '../../components/IsolationAccess'
 import { ISOLATION_AGENT_ID, isolationPlanFor, isolationSelection } from '@shared/isolation'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import {
@@ -1571,26 +1572,34 @@ function Session() {
                 }
               : {})}
             left={
-              // The button and its menu are disabled alike: it looked disabled while setting
-              // an option or starting, and still opened.
-              <NativeMenu
-                source={transitionSettled ? { root: 'mode', pages } : null}
-                disabled={!connected || config.setting !== null || starting}
-              >
-                <ModeButton
-                  mode={
-                    shownMode
-                      ? { ...shownMode, look: modeLook(String(shownMode.option.value)) }
-                      : null
-                  }
-                  busy={config.setting !== null && config.setting === config.mode?.option.id}
-                  disabled={!connected || config.setting !== null || starting}
-                  anchor={modeAnchor}
-                  onPress={() =>
-                    menu.open('mode', modeAnchor, { placement: 'above', align: 'start' })
-                  }
+              agentId === ISOLATION_AGENT_ID ? (
+                <IsolationAccess
+                  sessionId={id}
+                  choice={session?.config.find((o) => o.id === 'cage-environment')?.value}
+                  disabled={!connected || config.setting !== null || running || starting}
                 />
-              </NativeMenu>
+              ) : (
+                // The button and its menu are disabled alike: it looked disabled while setting
+                // an option or starting, and still opened.
+                <NativeMenu
+                  source={transitionSettled ? { root: 'mode', pages } : null}
+                  disabled={!connected || config.setting !== null || starting}
+                >
+                  <ModeButton
+                    mode={
+                      shownMode
+                        ? { ...shownMode, look: modeLook(String(shownMode.option.value)) }
+                        : null
+                    }
+                    busy={config.setting !== null && config.setting === config.mode?.option.id}
+                    disabled={!connected || config.setting !== null || starting}
+                    anchor={modeAnchor}
+                    onPress={() =>
+                      menu.open('mode', modeAnchor, { placement: 'above', align: 'start' })
+                    }
+                  />
+                </NativeMenu>
+              )
             }
             right={
               !starting && (shownModel || shownEffort || switchable || mustSwitch) ? (

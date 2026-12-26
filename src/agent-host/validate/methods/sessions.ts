@@ -24,6 +24,7 @@ import {
   flag,
   time,
 } from '../fields'
+import { isPanelRequest } from '@shared/isolation-panel'
 import { parseBotToolSet } from '@shared/bot-tools'
 import {
   type HostParams,
@@ -1412,6 +1413,11 @@ export function sessionsValidators(
         throw invalidParams(`value must be 1 to ${TEXT_CHARS} characters`)
       }
       return { sessionId: sessionId(o), optionId: string(o, 'optionId', ID_CHARS), value }
+    },
+    'sessions.isolationAccess': (params) => {
+      sessionId(fields(params))
+      if (!isPanelRequest(params)) throw invalidParams('Invalid isolation settings')
+      return params
     },
     'sessions.refreshModels': session,
     'sessions.applyMcp': session,

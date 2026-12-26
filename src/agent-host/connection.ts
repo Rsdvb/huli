@@ -1081,6 +1081,9 @@ export interface AgentConnection {
   readAuthStatus?(options?: { force?: boolean }): Promise<void>
   /** Drops the models it keeps, so the next session or options read asks the agent again. */
   refreshModels?(): Promise<void>
+  isolationAccess?(
+    p: import('@shared/isolation-panel').PanelRequest,
+  ): Promise<import('@shared/isolation-panel').PanelState>
   logout(): Promise<void>
 
   /**

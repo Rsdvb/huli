@@ -402,6 +402,32 @@ export async function runWindows({ command, dir, signal, validate }) {
   }
 }
 
+export async function panelHelper(action, signal, input = '') {
+  const helper = process.env.KITE_ISOLATION_HELPER
+  const pin = process.env.KITE_ISOLATION_HELPER_PIN
+  await verifyHelper(helper, pin)
+  signal.throwIfAborted()
+  const opts = {
+    cwd: dirname(helper),
+    env: systemEnvironment(),
+    signal,
+    windowsHide: true,
+    encoding: 'utf8',
+  }
+  if (action === 'targets') {
+    const { hostChoices } = await import('./host-ssh.mjs')
+    const state = await tailCLI(['status', '--json'], opts, 2500)
+      .then(JSON.parse)
+      .catch(() => null)
+    return hostChoices(state, localAddresses())
+  }
+  if (action !== '--save-access' && action !== '--access-apps') throw Error()
+  const task = run(helper, [action], { ...opts, timeout: 8000, maxBuffer: 256 * 1024 })
+  task.child.stdin.on('error', () => {})
+  task.child.stdin.end(input)
+  return (await task).stdout.trim()
+}
+
 export async function pickDirect({ helper, pin, signal }) {
   await verifyHelper(helper, pin)
   const env = systemEnvironment()

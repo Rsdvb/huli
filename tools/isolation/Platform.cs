@@ -79,6 +79,8 @@ static class Platform {
             if (args.Length == 1 && args[0] == "--ssh-routes") return DirectLink.Routes();
             if (args.Length == 1 && args[0] == "--session-access") return DirectLink.Access();
             if (args.Length == 1 && args[0] == "--read-access") return DirectLink.ReadAccess();
+            if (args.Length == 1 && args[0] == "--save-access") return DirectLink.SaveAccess();
+            if (args.Length == 1 && args[0] == "--access-apps") return DirectLink.ListApps();
             if (args.Length == 1 && args[0] == "--pick-ssh") return DirectLink.Pick();
             if (args.Length == 1 && args[0] == "--confirm-ssh") return DirectLink.Confirm();
             if (args.Length == 5 && args[0] == "--ssh-link") return DirectLink.Run(args);

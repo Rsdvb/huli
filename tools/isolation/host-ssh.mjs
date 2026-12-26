@@ -178,9 +178,13 @@ export function pickedTarget(rows, reply) {
   return { target, route: row.route }
 }
 
-export async function pickHost(helper, opts, state, local) {
+export async function hostChoices(state, local) {
   const aliases = await readAliases().catch(() => [])
-  const rows = pickerRows(aliases, state, local)
+  return pickerRows(aliases, state, local)
+}
+
+export async function pickHost(helper, opts, state, local) {
+  const rows = await hostChoices(state, local)
   if (!rows.length)
     return {
       error:
@@ -195,6 +199,10 @@ export async function pickHost(helper, opts, state, local) {
   const { stdout } = await task
   const reply = stdout.replace(/\r?\n$/, '')
   if (reply === 'cancel') return null
+  return resolveHost(rows, reply)
+}
+
+export async function resolveHost(rows, reply) {
   const selected = pickedTarget(rows, reply)
   if (selected.target.alias) {
     try {

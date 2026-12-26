@@ -166,6 +166,22 @@ do {
     case "--platform": clipboardLoop()
     case "--session-access": _ = NSApplication.shared; try accessPanel()
     case "--read-access": try restore()
+    case "--save-access":
+        let scope = try scopeData()
+        let value = try field()
+        guard value.hasPrefix("v2 "), value.utf8.count <= 2048 else { throw Invalid.request }
+        let box = try AES.GCM.seal(Data(value.utf8), using: localKey(create:true), authenticating:scope)
+        guard let data = box.combined else { throw Invalid.request }
+        print(data.base64EncodedString())
+    case "--access-apps":
+        var seen = Set<String>()
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            guard let url = app.bundleURL else { continue }
+            let path = url.resolvingSymlinksInPath()
+            let name = path.lastPathComponent
+            guard seen.insert(path.path).inserted, name.rangeOfCharacter(from: .controlCharacters) == nil else { continue }
+            print(digest(path.path) + "\t" + name)
+        }
     case "--pick-ssh": _ = NSApplication.shared; try picker()
     case "--confirm-ssh":
         let label = try field(), command = try field()

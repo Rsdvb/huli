@@ -90,12 +90,29 @@ static class DirectLink {
         }
     }
 
-    // Only an executable path digest crosses the helper boundary. A stopped
-    // program keeps its saved selection until explicitly unchecked.
-    static string PickApps(string previous) {
+    public static int SaveAccess() {
+        using (var input = new StreamReader(Console.OpenStandardInput(), Encoding.ASCII))
+        using (var output = new StreamWriter(Console.OpenStandardOutput(), Encoding.ASCII)) {
+            var entropy = Entropy(input.ReadLine());
+            var line = input.ReadLine();
+            if (String.IsNullOrEmpty(line) || line.Length > 2048 || !line.StartsWith("v2 ")) return 2;
+            var data = Encoding.ASCII.GetBytes(line);
+            output.WriteLine(Convert.ToBase64String(ProtectedData.Protect(data, entropy, DataProtectionScope.CurrentUser)));
+        }
+        return 0;
+    }
+
+    // The UI only needs a display name and a stable identifier, never an executable path.
+    public static int ListApps() {
+        using (var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false))) {
+            foreach (var pair in RunningApps())
+                output.WriteLine(pair.Value+"\t"+Path.GetFileName(pair.Key));
+        }
+        return 0;
+    }
+
+    static SortedDictionary<string,string> RunningApps() {
         var files = new SortedDictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-        var saved = new List<string>();
-        if (previous != "-" && previous != "*") saved.AddRange(previous.Split(','));
         foreach (var proc in System.Diagnostics.Process.GetProcesses()) {
             using (proc) {
                 try {
@@ -109,6 +126,13 @@ static class DirectLink {
                   catch (NotSupportedException) {}
             }
         }
+        return files;
+    }
+
+    static string PickApps(string previous) {
+        var files = RunningApps();
+        var saved = new List<string>();
+        if (previous != "-" && previous != "*") saved.AddRange(previous.Split(','));
         using (var picker = new Form()) {
             picker.Text = "智能融合 · 选择 Windows 软件";
             picker.Font = System.Drawing.SystemFonts.MessageBoxFont;

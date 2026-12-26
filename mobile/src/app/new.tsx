@@ -4,8 +4,8 @@
 // picker, the branch it is on, and the agent's plan usage. Opened with `parent`, it starts a
 // sub-session of that session, in its project.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Stack, router, useIsFocused, useLocalSearchParams } from 'expo-router'
@@ -13,6 +13,9 @@ import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import { limitsForModel } from '@shared/plan-limits'
 import { fallbackAgent, planQuota } from '@shared/plan-quota'
 import type { ConfigOption, UserContent } from '@shared/thread'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
+import { environmentId, isVM, isolationDraft } from '../isolationDraft'
+import { IsolationAccess } from '../components/IsolationAccess'
 import { preparedOptions } from '../startOptions'
 import { useAgentOptions } from '../agentOptions'
 import { useAttachPages } from '../components/AttachMenu'
@@ -85,6 +88,7 @@ export default function NewSession() {
   const headerHeight = useHeaderHeight()
   const menu = usePopover()
   const composer = useRef<ComposerHandle>(null)
+  const envAnchor = useRef<ViewHandle>(null)
   const modeAnchor = useRef<ViewHandle>(null)
   const modelAnchor = useRef<ViewHandle>(null)
   const effortAnchor = useRef<ViewHandle>(null)
@@ -116,7 +120,7 @@ export default function NewSession() {
       ? (projects[0]?.path ?? null)
       : chosenProject
   const project = projects.find((p) => p.path === projectPath)
-  const [picks, setPicks] = useState<Record<string, string | boolean>>({})
+  const [regularPicks, setPicks] = useState<Record<string, string | boolean>>({})
   // Huli: the API profile the session starts with: the agent's default until another is picked;
   // undefined for an agent whose sessions take none.
   const [profilePick, setProfilePick] = useState<{ agentId: string; id: string | null } | null>(
@@ -156,17 +160,43 @@ export default function NewSession() {
   const [live, setLive] = useState<{ context: typeof context; summary: SessionSummary } | null>(
     null,
   )
+  const isolated = agentId === ISOLATION_AGENT_ID
+  const environment = useMemo(
+    () =>
+      isolationDraft(context.link, {
+        projectPath: context.projectPath,
+        ...(context.parentId ? { parentId: context.parentId } : {}),
+        ...(context.profileId !== undefined ? { profileId: context.profileId } : {}),
+      }),
+    [context],
+  )
+  const draft = useSyncExternalStore(environment.subscribe, environment.read)
+  const parentReady = !parentId || !!parent?.id
+  useEffect(() => {
+    if (!isolated || !screenFocused || hostSession === null || !parentReady) return
+    void environment.refresh()
+    return environment.dispose
+  }, [isolated, screenFocused, hostSession, parentReady, environment])
+  const picks = useMemo(() => (isolated ? {} : regularPicks), [isolated, regularPicks])
   const cached = options.options?.find((o) => o.agentId === agentId)
   const entry = preparedOptions(
     cached,
-    live?.context === context ? live.summary : undefined,
+    isolated ? draft.summary : live?.context === context ? live.summary : undefined,
     profileId,
   )
   const config: ConfigOption[] = entry ? startConfig(entry, picks) : []
+  const vm = config.find((o) => o.id === environmentId)
+  const choice = vm?.choices?.find((o) => isVM(o.value) && o.value === vm.value)
+  const problem = isolated
+    ? (draft.error ?? (draft.busy ? '正在读取隔离环境…' : !choice ? '请先选择虚拟机' : null))
+    : null
   const control: ConfigControl = {
-    config,
+    config: isolated ? config.filter((o) => o.id !== environmentId) : config,
     running: false,
-    set: (option, value) => setPicks((was) => ({ ...was, [option.id]: value })),
+    set: (option, value) =>
+      isolated
+        ? void environment.select(option.id, value)
+        : setPicks((was) => ({ ...was, [option.id]: value })),
   }
   const mode = slotOf(config, 'mode', false)
   const model = slotOf(config, 'model', false)
@@ -246,7 +276,14 @@ export default function NewSession() {
 
   const warmup = useRef<ReturnType<typeof newSessionWarmup> | null>(null)
   useEffect(() => {
-    if (!screenFocused || hostSession === null || !agentId || (parentId && !parent?.id)) return
+    if (
+      agentId === ISOLATION_AGENT_ID ||
+      !screenFocused ||
+      hostSession === null ||
+      !agentId ||
+      (parentId && !parent?.id)
+    )
+      return
     const pending = newSessionWarmup(link, (summary) => setLive({ context, summary }))
     warmup.current = pending
     return () => {
@@ -266,7 +303,15 @@ export default function NewSession() {
   ])
 
   const warmAgent = useCallback(() => {
-    if (!agentId || !agent || unsendable || !loaded || link.state.kind !== 'connected') return
+    if (
+      agentId === ISOLATION_AGENT_ID ||
+      !agentId ||
+      !agent ||
+      unsendable ||
+      !loaded ||
+      link.state.kind !== 'connected'
+    )
+      return
     warmup.current?.type(() => ({
       agentId: agent.id,
       projectPath,
@@ -284,9 +329,11 @@ export default function NewSession() {
 
   const create = async (prompt: UserContent[]) => {
     if (!agentId) return
+    if (problem) throw Error(problem)
     warmup.current?.cancelTimer()
     const values = entry ? startValues(entry, picks) : {}
     const summary = await requestOnce<SessionSummary>(link, 'sessions.create', {
+      ...(isolated && draft.summary ? { preparedId: draft.summary.id } : {}),
       agentId,
       projectPath,
       ...(parent ? { parentId: parent.id } : {}),
@@ -302,6 +349,7 @@ export default function NewSession() {
   const computerId = useComputerId()
   const queue = (message: OutboxMessage) => {
     if (!agentId || !computerId) return
+    if (problem) throw Error(problem)
     const values = entry ? startValues(entry, picks) : picks
     queueMessage(
       computerId,
@@ -348,7 +396,7 @@ export default function NewSession() {
     agents: [...agents, ...waiting],
     current: agentId,
     currentModel: (model?.option.value as string | undefined) ?? null,
-    options: options.options,
+    options: options.options?.filter((o) => o.agentId !== ISOLATION_AGENT_ID) ?? null,
     error: options.error,
     onRetry: options.reload,
     onChoose: chooseAgent,
@@ -375,6 +423,21 @@ export default function NewSession() {
 
   const pages = (page: string): MenuPage | null => {
     switch (page) {
+      case 'environment':
+        return {
+          title: '选择虚拟机',
+          entries: (vm?.choices ?? [])
+            .filter((o) => isVM(o.value))
+            .map((o) => ({
+              key: o.value,
+              label: o.name,
+              checked: choice?.value === o.value,
+              onPress: () => {
+                void environment.select(environmentId, o.value)
+              },
+            })),
+          empty: '暂无可用环境，请在电脑上添加或授权。',
+        }
       case 'attach':
         return attachPages.attach
       case 'mention':
@@ -544,7 +607,7 @@ export default function NewSession() {
             failTitle="没能新建会话"
             allowEmpty
             disabled={!agentId}
-            blocked={unsendable}
+            blocked={unsendable ?? problem}
             folder={projectPath}
             takes={
               agent?.capabilities.prompt
@@ -575,6 +638,75 @@ export default function NewSession() {
                   />
                 ) : null}
                 {needNote}
+                {isolated && (
+                  <View style={{ paddingHorizontal: 10, paddingVertical: 4 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <View style={{ flex: 1 }}>
+                        <NativeMenu
+                          source={{ root: 'environment', pages }}
+                          disabled={draft.busy || !vm}
+                        >
+                          <Pressable
+                            ref={envAnchor}
+                            disabled={draft.busy || !vm}
+                            onPress={() =>
+                              menu.open('environment', envAnchor, {
+                                placement: 'above',
+                                align: 'start',
+                              })
+                            }
+                            style={{ backgroundColor: c.fill, borderRadius: 12, padding: 10 }}
+                          >
+                            <Text numberOfLines={1} style={{ color: c.text, fontSize: 15 }}>
+                              {draft.busy
+                                ? '正在读取…'
+                                : (choice?.name ??
+                                  (vm?.choices?.some((o) => isVM(o.value))
+                                    ? '选择虚拟机 ▾'
+                                    : '暂无可用虚拟机'))}
+                            </Text>
+                          </Pressable>
+                        </NativeMenu>
+                      </View>
+                      <IsolationAccess
+                        sessionId={draft.summary?.id}
+                        choice={choice?.value}
+                        disabled={!connected || draft.busy}
+                      />
+                      <Pressable
+                        disabled={draft.busy || !connected}
+                        onPress={() =>
+                          choice
+                            ? Alert.alert(
+                                '重新读取虚拟机？',
+                                '刷新会重建当前草稿的连接，临时权限需要重新设置，永久授权保留。',
+                                [
+                                  { text: '取消', style: 'cancel' },
+                                  { text: '刷新', onPress: () => void environment.refresh() },
+                                ],
+                              )
+                            : void environment.refresh()
+                        }
+                        style={{ padding: 8 }}
+                      >
+                        <Text style={{ color: c.tint }}>刷新</Text>
+                      </Pressable>
+                    </View>
+                    {!!draft.error && <Text style={{ color: c.danger }}>{draft.error}</Text>}
+                    {!draft.error && !draft.busy && !vm?.choices?.some((o) => isVM(o.value)) && (
+                      <Text style={{ color: c.textSecondary, fontSize: 12 }}>
+                        请先在电脑的隔离环境中登录 Claude Code，然后点刷新。
+                      </Text>
+                    )}
+                    {!!choice && !draft.busy && (
+                      <Text style={{ color: c.textSecondary, fontSize: 12, paddingTop: 4 }}>
+                        {model?.option.choices?.some((o) => o.name.includes('预设'))
+                          ? '未读到环境模型，当前显示预设。启动虚拟机后可刷新。'
+                          : '模型和思考档位来自所选虚拟机'}
+                      </Text>
+                    )}
+                  </View>
+                )}
                 {notices.length > 0 ? (
                   <View style={[styles.notice, { backgroundColor: s.warningSoft }]}>
                     {notices.map((text) => (

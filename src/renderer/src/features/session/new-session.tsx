@@ -1188,6 +1188,9 @@ ${parent?.projectPath ?? project?.path ?? ''}`
   )
   const config = useStartConfig(agentId, undefined, hostId, inheritedMode)
   const environment = !inBotMode && !workflowMode ? draftEnvironment(agentId, config) : null
+  const envSession = useAgentOptionsStore((s) =>
+    agentId ? preparedFor(s, hostId, agentId)?.summary?.id : undefined,
+  )
   const missingEnvironment = environment !== null && !environment.selected
   const providerState = useAgentProviderConfig(hostId, agentId)
   const { providers: hostProviders, config: agentProviderConfig } = providerState
@@ -2312,6 +2315,7 @@ ${parent?.projectPath ?? project?.path ?? ''}`
               <>
                 {environment && (
                   <IsolationChoice
+                    sessionId={envSession}
                     hostId={hostId}
                     status={status}
                     environment={environment}

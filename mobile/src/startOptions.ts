@@ -1,3 +1,4 @@
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import type { AgentOptions, SessionSummary } from '@shared/agent-host'
 import { isStartMode } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
@@ -24,11 +25,17 @@ export function preparedOptions(
   profileId: string | null | undefined,
 ): AgentOptions | undefined {
   const prepared = live?.prepared
-  if (!live || !prepared?.config.length) return cached
+  if (!live || !prepared?.config.length)
+    return cached?.agentId === ISOLATION_AGENT_ID ? undefined : cached
   const model = optionOf(prepared.config, 'model')
   const level = optionOf(prepared.config, 'thought_level')
   const key = typeof model?.value === 'string' ? model.value : undefined
-  if (profileId || !cached || !optionOf(cached.config, 'model')) {
+  if (
+    live.agentId === ISOLATION_AGENT_ID ||
+    profileId ||
+    !cached ||
+    !optionOf(cached.config, 'model')
+  ) {
     return {
       agentId: live.agentId,
       config: prepared.config,
@@ -119,7 +126,11 @@ export function startValues(
   entry: AgentOptions,
   picks: Record<string, string | boolean>,
 ): Record<string, string | boolean> {
-  const defaults = new Map(entry.provisional ? [] : entry.config.map((o) => [o.id, o.value]))
+  const defaults = new Map(
+    entry.agentId === ISOLATION_AGENT_ID || entry.provisional
+      ? []
+      : entry.config.map((o) => [o.id, o.value]),
+  )
   const values: Record<string, string | boolean> = {}
   for (const option of startConfig(entry, picks)) {
     // A prepared session may already have received an earlier pick, including

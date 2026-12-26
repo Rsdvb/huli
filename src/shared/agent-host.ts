@@ -4876,6 +4876,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     result: void
   }
   // Lists the models the agent offers now in a session that listed them when it attached.
+  'sessions.isolationAccess': import('./isolation-panel').PanelMethod
   'sessions.refreshModels': { params: { sessionId: string }; result: void }
   /**
    * Use now: the agent lets go of the session between turns, so its next attach has the
@@ -6594,6 +6595,7 @@ export const HOST_METHODS = [
   'sessions.allowDenied',
   'sessions.blob',
   'sessions.setConfigOption',
+  'sessions.isolationAccess',
   'sessions.refreshModels',
   'sessions.applyMcp',
   'sessions.restart',

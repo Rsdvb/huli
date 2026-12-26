@@ -6486,13 +6486,12 @@ export class AcpConnection implements AgentConnection {
     return result
   }
 
-  setConfigOption(
-    sessionId: string,
-    optionId: string,
-    value: string | boolean,
-  ): Promise<ConfigOption[]> {
-    return this.applyConfigOption(sessionId, optionId, value)
+  setConfigOption(...args: Parameters<AgentConnection['setConfigOption']>) {
+    return this.applyConfigOption(...args)
   }
+
+  isolationAccess: NonNullable<AgentConnection['isolationAccess']> = (p) =>
+    this.call(() => this.connection.agent.request('_kite/isolation/access', { ...p }))
 
   private applyConfigOption(
     sessionId: string,

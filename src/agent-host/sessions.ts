@@ -42502,6 +42502,30 @@ export class SessionManager {
     return result
   }
 
+  isolationAccess(p: import('@shared/isolation-panel').PanelRequest, portId: string) {
+    const id = p.sessionId
+    return this.serializeConfig(id, async () => {
+      this.assertUserWritable(id)
+      if (this.deps.portDevice?.(portId)?.guest || this.deps.isGuest?.(id)) {
+        throw new HostError('restricted', '只有设备所有者可管理隔离权限。')
+      }
+      const live = await this.revive(id)
+      if (
+        live.record.agentId !== ISOLATION_AGENT_ID ||
+        live.record.origin === 'subagent' ||
+        (live.prepared && live.prepared.portId !== portId) ||
+        live.closing ||
+        this.hasActiveTransition(live) ||
+        this.isTurnBusyForModelSwitch(live)
+      ) {
+        throw new HostError('restricted', '请在自己的隔离对话空闲时管理权限。')
+      }
+      const conn = live.connection ?? (await this.attachClosed(live))
+      if (!conn.isolationAccess) throw invalidParams('请更新电脑端纸鸢。')
+      return conn.isolationAccess({ ...p, sessionId: live.record.acpSessionId })
+    })
+  }
+
   async setConfigOption(
     sessionId: string,
     optionId: string,

@@ -1,3 +1,4 @@
+import { IsolationAccess } from '../isolation-access'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import { RefreshIcon } from '@renderer/components/refresh-icon'
@@ -13,12 +14,14 @@ import type { draftEnvironment } from './draft-environment'
 
 export function IsolationChoice({
   hostId,
+  sessionId,
   status,
   environment,
   busy,
   onSelect,
 }: {
   hostId: string | null
+  sessionId?: string
   status: AgentStatus | undefined
   environment: NonNullable<ReturnType<typeof draftEnvironment>>
   busy: boolean
@@ -66,6 +69,7 @@ export function IsolationChoice({
           {t(waiting ? 'newSession.readingEnvironments' : 'newSession.noEnvironment')}
         </span>
       )}
+      <IsolationAccess hostId={hostId} sessionId={sessionId} choice={selected} disabled={waiting} />
       {reload && (
         <button
           className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"

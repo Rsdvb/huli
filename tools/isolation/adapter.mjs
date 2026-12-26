@@ -40,6 +40,7 @@ import {
 } from './direct-ssh.mjs'
 import { localEndpoint, surfaces } from './surfaces.mjs'
 import { turnMeter } from './usage.mjs'
+import { accessPanel, accessText } from './access-panel.mjs'
 import {
   configOptions,
   validModel,
@@ -418,46 +419,6 @@ function grantTarget(s) {
   return s.direct && s.access.target === destination(s.direct) ? s.direct : null
 }
 
-function accessText(s) {
-  const grant = s.access
-  const labels = [
-    grant?.vm && '虚拟机内工具',
-    grant?.ssh && grant.ssh === s.direct && '当前 SSH 目标',
-    grant?.windows && hostLabel + ' 本地命令',
-    grant?.browser && '纸鸢本机浏览器',
-    grant?.apps &&
-      (grant.apps === '*'
-        ? '所有可控软件'
-        : '后台控制 ' + grant.apps.split(',').length + ' 个指定软件'),
-  ].filter(Boolean)
-  const savedSSH = grant?.ticket && grant.target !== '-' && (!grant.ssh || grant.ssh !== s.direct)
-  const info = s.local
-    ? '隔离浏览器可在当前对话的浏览器菜单中选择。'
-    : '纸鸢工具未连接，桌面和浏览器工具不可用。'
-  if (!labels.length && !savedSSH)
-    return (
-      (s.direct ? 'SSH 目标已选，每次需确认。' : '严格隔离。') +
-      info +
-      '发送 /access 打开本机授权窗口。'
-    )
-  const mode =
-    grant.windows && grant.browser && grant.apps === '*'
-      ? '完全开放'
-      : !grant.windows && grant.apps && grant.apps !== '*'
-        ? '智能融合'
-        : '自定义权限'
-  return (
-    mode +
-    ' · ' +
-    (grant.ticket ? '此项目已记住授权。' : '仅本次会话授权。') +
-    (labels.length ? '已授权 ' + labels.join('、') + '。' : '') +
-    info +
-    (grant.windows ? hostLabel + ' 命令可访问项目外的文件和凭据。' : '') +
-    (savedSSH ? '已记住的 SSH 权限仅在选回原目标后生效。' : '') +
-    '发送 /access off 撤销。'
-  )
-}
-
 function pin(file, value) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   try {
@@ -517,6 +478,7 @@ function configure(s, roster, { configId, value }) {
     check(!s.used || s.choice === value, '切换账号请新建会话')
     if (s.choice !== value) {
       delete s.discovery
+      delete s.panel
       delete s.catalog
       if (!modelOptions({}).some((m) => m.value === s.model)) s.model = 'default'
       delete s.direct
@@ -920,6 +882,20 @@ export class Bridge {
       if (resume) await this.refreshModels(s)
       const config = options(s, choices(this.profile))
       return resume ? config : { sessionId: id, ...config }
+    }
+    if (method === '_kite/isolation/access') {
+      const s = this.sessions.get(p.sessionId)
+      check(s, '找不到此会话')
+      return accessPanel(this, s, p, {
+        check,
+        selectAccount,
+        projectPath,
+        accessScope,
+        destination,
+        ticketAt,
+        saveTicket,
+        directoryID,
+      })
     }
     if (
       !['session/cancel', 'session/close', 'session/prompt', 'session/set_config_option'].includes(
