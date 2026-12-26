@@ -1,5 +1,6 @@
 import {
   panelBits,
+  panelIssue,
   presetChange,
   targetChange,
   toggleGrant,
@@ -98,6 +99,26 @@ export function controls(s: PanelState, c: PanelChange, zh = true) {
     next: { ...c, remember: !c.remember },
   }
   const guest = s.targets.find((t) => t.id === c.target)?.guest
+  const issue = panelIssue(s, c)
+  const hints = {
+    app: label(
+      '请选择要控制的软件，或关闭“控制本机软件”。',
+      'Select an app or turn off host app control.',
+    ),
+    target: label('请重新选择 SSH 目标。', 'Select the SSH target again.'),
+    login: label(
+      '请填写 SSH 用户名，以小写字母或下划线开头，最多 32 个字符。',
+      'Enter an SSH username starting with a lowercase letter or underscore, up to 32 characters.',
+    ),
+    connection: label(
+      '请重新连接纸鸢工具，或关闭本机浏览器和软件控制。',
+      'Reconnect the host tools or turn off host browser and app control.',
+    ),
+    remember: label(
+      '请关闭永久授权，或选择要记住的权限。',
+      'Turn off persistent access or select a permission to remember.',
+    ),
+  }
   const summary = [
     s.account + ' · ' + s.project,
     ...permissions.filter((p) => p.selected).map((p) => p.title),
@@ -116,6 +137,7 @@ export function controls(s: PanelState, c: PanelChange, zh = true) {
     )
   return {
     permissions,
+    blockedReason: issue ? hints[issue] : '',
     programs,
     modes,
     targets,

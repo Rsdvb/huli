@@ -1037,6 +1037,11 @@ function Session() {
       ? isolationPlanFor(agent.isolationPlans, isolationSelection(session))
       : undefined
   const sessionLimits = agent?.id === ISOLATION_AGENT_ID ? selectedPlan?.limits : agent?.limits
+  const readsVM = agent?.id === ISOLATION_AGENT_ID && agent.capabilities.reports && !agent.disabled
+  useEffect(() => {
+    if (connected && readsVM)
+      void link.request('agents.refreshLimits', { agentId: ISOLATION_AGENT_ID }).catch(() => {})
+  }, [link, connected, readsVM, id])
   const reached = useMemo(
     () =>
       limitsForModel(sessionLimits ?? [], config.model?.option).find(

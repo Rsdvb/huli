@@ -43,13 +43,33 @@ test('review does not grant, and a second device may revoke using the same UI', 
   expect(request).toHaveBeenLastCalledWith(panelDraft(state))
   expect(ui.read().open).toBe(false)
 })
+test('structured host failures explain the cause and allow a clean retry', async () => {
+  const request = vi
+    .fn(async () => state)
+    .mockRejectedValueOnce({ code: 'invalid_params', message: '请先选择虚拟机' })
+    .mockRejectedValueOnce({ code: 'offline' })
+  const ui = editor(request)
+  await ui.open()
+  expect(ui.read().error).toBe('请先选择虚拟机')
+  await ui.open()
+  expect(ui.read().error).toMatch(/重新读取/)
+  await ui.open()
+  expect(ui.read().error).toBeUndefined()
+  expect(ui.read().data?.state).toEqual(state)
+})
 test('scoped app access requires a selection and guest SSH needs a login', () => {
   const apps = controls(state, panelDraft(state)).permissions[2].next
   expect(canApply(state, apps)).toBe(false)
+  expect(controls(state, apps).blockedReason).toContain('软件')
   const selected = controls(state, apps).programs[1].next
   expect(canApply(state, selected)).toBe(true)
   const ssh = controls(state, selected).targets[1].next
   expect(canApply(state, ssh)).toBe(false)
+  expect(controls(state, ssh).blockedReason).toContain('用户名')
+  const configured = { ...ssh, login: 'alice', flags: ssh.flags | 2, remember: true }
+  expect(controls(state, configured).targets[1].next).toEqual(configured)
+  expect(controls(state, configured).blockedReason).toBe('')
+  expect(controls(state, configured).targets[0].next.flags & 2).toBe(0)
   expect(canApply(state, { ...ssh, login: 'alice' })).toBe(true)
   expect(controls(state, { ...ssh, flags: 31 }).modes[0].next).toEqual(panelDraft(state))
 })

@@ -9,6 +9,14 @@ export interface EditorView {
 }
 const closed: EditorView = { open: false, busy: false, confirm: false }
 
+// A HostError travels as a plain object over both desktop IPC and paired links.
+function panelError(error: unknown): string {
+  const message = typeof error === 'object' && error && 'message' in error ? error.message : error
+  return typeof message === 'string' && message.trim() && message !== '[object Object]'
+    ? message
+    : '未能确认隔离权限。请检查电脑连接后重新读取。'
+}
+
 // Both devices confirm the exact draft displayed. A failed save must be read
 // back before retrying: the connection may have dropped after the commit.
 export function editor(request: (change?: PanelChange) => Promise<PanelState>) {
@@ -42,7 +50,7 @@ export function editor(request: (change?: PanelChange) => Promise<PanelState>) {
           open: true,
           busy: false,
           confirm: false,
-          error: e instanceof Error ? e.message : String(e),
+          error: panelError(e),
         })
     }
   }

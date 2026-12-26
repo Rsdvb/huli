@@ -3,6 +3,7 @@
 // `AcpV2Connection` (v2) without restarting the agent process or re-sending `initialize`.
 
 import { harnessOf, type AgentId } from '@shared/agents'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import type { ContextBreakdown, ContextEstimates } from '@shared/context'
 import type { AnyMessage, Stream } from '@agentclientprotocol/sdk/unstable'
 import type { ConfigOption } from '@shared/thread'
@@ -240,6 +241,8 @@ export class DualAcpConnection implements AgentConnection {
   ) => Promise<{ output: string; truncated: boolean }>
   // Huli: Kite's own optional calls of the v1 connection, which reach the agent through this one.
   workflowAgent?: AgentConnection['workflowAgent']
+  isolationAccess?: AgentConnection['isolationAccess']
+  readIsolationPlans?: AgentConnection['readIsolationPlans']
   toBackground?: AgentConnection['toBackground']
   cleanTasks?: AgentConnection['cleanTasks']
   listAllSessions?: AgentConnection['listAllSessions']
@@ -350,6 +353,14 @@ export class DualAcpConnection implements AgentConnection {
   }
 
   private syncOptionalMethods(delegate: AgentConnection): void {
+    this.readIsolationPlans =
+      this.hooks.agentId === ISOLATION_AGENT_ID
+        ? delegate.readIsolationPlans?.bind(delegate)
+        : undefined
+    this.isolationAccess =
+      this.hooks.agentId === ISOLATION_AGENT_ID
+        ? delegate.isolationAccess?.bind(delegate)
+        : undefined
     this.readLiveLimits = delegate.readLiveLimits
       ? (existingLimits) => delegate.readLiveLimits!(existingLimits)
       : undefined

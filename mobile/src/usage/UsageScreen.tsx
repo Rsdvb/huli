@@ -8,8 +8,8 @@ import { ActivityIndicator, Animated, ScrollView, StyleSheet, Text, View } from 
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router, useIsFocused, useLocalSearchParams } from 'expo-router'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
-import { ISOLATION_AGENT_ID, type IsolationPlan } from '@shared/isolation'
-import { limitHolds } from '@shared/plan-limits'
+import { ISOLATION_AGENT_ID, isolationNotice } from '@shared/isolation'
+import { planAccounts, type PlanAccount } from '../isolationPlans'
 import { PlanUsageSheet } from '../components/PlanUsageSheet'
 import type { UsageScope } from '@shared/usage'
 import { TopBar, useScrollTopOnTabPress } from '../components/shell'
@@ -185,6 +185,13 @@ export default function UsageScreen() {
     scroll.current?.scrollTo({ y: 0, animated: false })
   }, [params.agent, params.at])
   const focused = useIsFocused()
+  const reportsIsolation = agents.get(ISOLATION_AGENT_ID)?.capabilities.reports
+  useEffect(() => {
+    if (!focused || !connected || !link || !reportsIsolation) return
+    void link
+      .request('agents.refreshLimits', { agentId: ISOLATION_AGENT_ID, ask: true })
+      .catch(() => {})
+  }, [focused, connected, link, reportsIsolation])
   const usage = useUsage(link, connected, choice, wanted, focused)
   const { read } = usage
   const hostName = host?.name ?? '电脑'
@@ -215,23 +222,13 @@ export default function UsageScreen() {
 
   const [showPlan, setShowPlan] = useState<string | null>(null)
   const readable = (a: AgentStatus) =>
-    a.id !== ISOLATION_AGENT_ID &&
-    a.capabilities.reports &&
-    a.signIn !== 'required' &&
-    a.state !== 'not-installed'
+    !a.disabled && a.capabilities.reports && a.signIn !== 'required' && a.state !== 'not-installed'
 
   // The agents with a plan to show: those reporting limits, or able to, or saying why not.
   const planAgents = useMemo(
     () =>
       [...agents.values()]
-        .flatMap((a): (AgentStatus & { guest?: IsolationPlan })[] => {
-          if (a.id !== ISOLATION_AGENT_ID || !a.isolationPlans?.length) return [a]
-          const now = Date.now()
-          return a.isolationPlans.flatMap((p) => {
-            const limits = p.limits.filter((l) => limitHolds(l, now))
-            return limits.length ? [{ ...a, name: p.name, limits, guest: { ...p, limits } }] : []
-          })
-        })
+        .flatMap((a) => planAccounts(a, Date.now()))
         .filter(
           (a) =>
             a.registered !== false &&
@@ -343,7 +340,9 @@ export default function UsageScreen() {
           <Press
             onPress={() => {
               haptic.tap()
-              planAgents.filter(readable).forEach(refreshLimits)
+              for (const item of agents.values()) {
+                if (readable(item) && planAgents.some((a) => a.id === item.id)) refreshLimits(item)
+              }
             }}
             disabled={anyRefreshing || !connected}
             accessibilityRole="button"
@@ -866,7 +865,9 @@ function Stat(props: { value: string; label: string; note?: string }) {
 }
 
 /** Why a card shows no windows, in the 套餐 page's words. */
-function limitWhy(agent: AgentStatus, readable: boolean): string {
+function limitWhy(agent: PlanAccount, readable: boolean): string {
+  const notice = isolationNotice(agent.guest?.notice)
+  if (notice) return notice
   // Huli reads Antigravity's limits only when asked: running agy by itself breaks Google's terms.
   if (agent.id === 'antigravity' && readable && !agent.limitsReason) {
     return '点开后按「刷新」查询额度，只在你点的时候查。'
@@ -875,7 +876,7 @@ function limitWhy(agent: AgentStatus, readable: boolean): string {
 }
 
 function PlanCard(props: {
-  agent: AgentStatus
+  agent: PlanAccount
   width: number
   refreshing: boolean
   error: string | null

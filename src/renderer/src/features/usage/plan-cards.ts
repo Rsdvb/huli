@@ -1,7 +1,7 @@
 import { accountBalanceRead, accountBalances, walletTotals } from '@shared/account-balances'
 import type { AgentStatus, LimitsErrorAction, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { MergedQuotaProvenance, ReconciledExternalCard } from '@shared/external-quotas'
-import { ISOLATION_AGENT_ID } from '@shared/isolation'
+import { ISOLATION_AGENT_ID, isolationNotice } from '@shared/isolation'
 import { limitHolds, windowParts } from '@shared/plan-limits'
 import type { AgentId, HarnessId } from '@shared/thread'
 import {
@@ -298,20 +298,24 @@ export function usageCards(
       if (agent.id === ISOLATION_AGENT_ID && agent.isolationPlans?.length) {
         for (const plan of agent.isolationPlans) {
           const limits = plan.limits.filter((limit) => limitHolds(limit, now))
-          if (!limits.length) continue
+          if (!limits.length && !plan.notice) continue
           const rings = cardRings(limits, now)
+          const notice = isolationNotice(
+            !rings.length && plan.notice === 'cached' ? 'unavailable' : plan.notice,
+          )
           cards.push({
             key: ownKey(hostId, agent.id + ':' + plan.key),
             agentId: agent.id,
             harnessId: agent.harnessId,
             hostId,
-            name: plan.name,
+            name: '隔离 Claude · ' + plan.name,
             email: null,
             plan: null,
-            tier: null,
+            tier: rings.length ? (notice ?? null) : null,
             rings,
             balances: [],
-            state: rings.length ? 'ready' : 'notYet',
+            state: rings.length ? 'ready' : notice ? 'failed' : 'notYet',
+            ...(!rings.length && notice ? { limitsError: notice } : {}),
             readAt: readAtOf(limits),
             places: [place],
             resets: null,

@@ -189,6 +189,11 @@ export function IsolationAccess({
                 </>
               ))}
           </div>
+          {rows?.blockedReason && (
+            <p role="status" className="text-small text-muted-foreground">
+              {rows.blockedReason}
+            </p>
+          )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={confirm ? edit.back : edit.close}>
               {confirm ? tr('返回修改', 'Back') : tr('取消', 'Cancel')}

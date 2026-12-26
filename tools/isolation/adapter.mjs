@@ -39,7 +39,7 @@ import {
   toolName,
 } from './direct-ssh.mjs'
 import { localEndpoint, surfaces } from './surfaces.mjs'
-import { turnMeter } from './usage.mjs'
+import { readPlans, turnMeter } from './usage.mjs'
 import { accessPanel, accessText } from './access-panel.mjs'
 import {
   configOptions,
@@ -883,6 +883,7 @@ export class Bridge {
       const config = options(s, choices(this.profile))
       return resume ? config : { sessionId: id, ...config }
     }
+    if (method === '_kite/isolation/limits') return { plans: await readPlans(this, choices) }
     if (method === '_kite/isolation/access') {
       const s = this.sessions.get(p.sessionId)
       check(s, '找不到此会话')

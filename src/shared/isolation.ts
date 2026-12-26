@@ -15,7 +15,21 @@ export function supportsDedicatedVM(engine: IsolationRuntime['macEngine']) {
 export interface IsolationPlan {
   key: string
   name: string
+  notice?: 'offline' | 'manual' | 'unavailable' | 'cached'
   limits: import('./agent-host').PlanLimit[]
+}
+
+export function isolationNotice(notice: IsolationPlan['notice']): string | undefined {
+  switch (notice) {
+    case 'offline':
+      return '请打开并解锁虚拟机后刷新'
+    case 'manual':
+      return '请在隔离工作台刷新账号额度'
+    case 'unavailable':
+      return '暂未读到额度，请检查隔离环境网络和 Claude 登录状态'
+    case 'cached':
+      return '上次读取'
+  }
 }
 
 /** A changed picker value takes precedence over a previous agent's cached plan. */

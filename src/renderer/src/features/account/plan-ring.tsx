@@ -5,6 +5,7 @@ import { isSortable } from '@dnd-kit/react/sortable'
 import { ArrowRight01Icon, PieChartIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { accountBalances } from '@shared/account-balances'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import type { ProviderBalance } from '@shared/agent-host'
 import {
   decodeProviderModelChoice,
@@ -80,7 +81,12 @@ import { movePlanCard, usePlanCardOrder } from '@renderer/stores/plan-order'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { planLimitWays, readLimitsThrough, setUsageView } from '@renderer/stores/usage'
+import {
+  planLimitWays,
+  readLimitsThrough,
+  refreshLimits,
+  setUsageView,
+} from '@renderer/stores/usage'
 import { ONLINE_HOSTS, openUsage, useViewStore } from '@renderer/stores/view'
 import {
   activeHostId,
@@ -192,6 +198,7 @@ function useAccountsWithLimits(focusHost?: string | null): AccountAgent[] {
     const withLimits = accountAgents(shown, readings).filter(
       (a) =>
         a.limits.length > 0 ||
+        (a.agent.id === ISOLATION_AGENT_ID && !!a.agent.isolationPlans?.length) ||
         accountBalances(a.agent).length > 0 ||
         (a.agent.providers?.some((p) => (p.usage?.limits.length ?? 0) > 0) ?? false),
     )
@@ -355,15 +362,28 @@ function useShownPlanTarget(): ShownPlanTarget {
 
   const isCustomProvider = target.customProvider || activeProvider !== null
 
+  const vm = (main.kind === 'new' ? newSessionConfig : threadSession?.config)?.find(
+    (o) => o.id === 'cage-environment',
+  )?.value
+  const canReadVM =
+    targetAgentId === ISOLATION_AGENT_ID &&
+    targetStatus?.capabilities.reports &&
+    !targetStatus.disabled
+  useEffect(() => {
+    if (canReadVM && typeof vm === 'string' && vm.startsWith('cage-'))
+      void refreshLimits(ISOLATION_AGENT_ID, targetHostId).catch(() => {})
+  }, [canReadVM, targetHostId, vm])
   const key = useMemo(() => {
     if (!targetAgentId || isCustomProvider) return null
     if (!targetStatus || isAgentOfficialDisabled(providersByHost, targetHostId, targetStatus)) {
       return null
     }
+    if (targetAgentId === ISOLATION_AGENT_ID)
+      return typeof vm === 'string' ? ownKey(targetHostId, targetAgentId + ':' + vm) : null
     const keys = planAccountKeys(shownHosts.flatMap(({ agents }) => agents))
     const account = keys.of(targetStatus)
     return account === null ? ownKey(targetHostId, targetAgentId) : accountCardKey(account)
-  }, [targetAgentId, isCustomProvider, targetStatus, providersByHost, targetHostId, shownHosts])
+  }, [targetAgentId, isCustomProvider, targetStatus, providersByHost, targetHostId, shownHosts, vm])
 
   const model = useMemo<ConfigOption | undefined>(() => {
     if (!targetAgentId) return undefined
@@ -699,7 +719,7 @@ export function PlanRing({
       >
         <Spinner aria-hidden className="size-4" />
       </span>
-    ) : usageHidden && agentsLoaded ? (
+    ) : (usageHidden || shownAgent?.agentId === ISOLATION_AGENT_ID) && agentsLoaded ? (
       <UsageButton placement={placement} tabIndex={tabIndex} />
     ) : null
   }
@@ -828,7 +848,16 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
   const now = useNow()
   const { nativeCards: cards, externalSections } = useReconciledPlanCards(now)
   const current = cards.find((card) => card.key === currentKey) ?? null
-  const order = usePlanCardOrder(useShownHostAgents())
+  const agents = useShownHostAgents()
+  const order = usePlanCardOrder(agents)
+  const vmStatus = agents
+    .flatMap((host) => host.agents)
+    .find(
+      (agent) =>
+        agent.id === ISOLATION_AGENT_ID &&
+        !agent.officialDisabled &&
+        (agent.limitsPending || agent.limitsError),
+    )
   const [draggedCards, setDraggedCards] = useState<PlanCard[] | null>(null)
   const shown = draggedCards ?? popoverCards(cards, current, order)
   const wide = fullWidthCards(shown)
@@ -945,6 +974,15 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
                 ))}
               </div>
             </DragDropProvider>
+          )}
+          {vmStatus && (
+            <div
+              role="status"
+              className="flex items-center gap-1.5 px-2 py-1 text-small text-secondary"
+            >
+              {vmStatus.limitsPending && <Spinner aria-hidden className="size-3" />}
+              {vmStatus.limitsPending ? '正在读取隔离 Claude 额度…' : vmStatus.limitsError}
+            </div>
           )}
           {externalSections.map((section) => {
             const extWide = fullWidthCards(section.cards)

@@ -6486,14 +6486,12 @@ export class AcpConnection implements AgentConnection {
     return result
   }
 
-  setConfigOption(...args: Parameters<AgentConnection['setConfigOption']>) {
-    return this.applyConfigOption(...args)
-  }
-
+  readIsolationPlans: NonNullable<AgentConnection['readIsolationPlans']> = () =>
+    this.call(() => this.connection.agent.request('_kite/isolation/limits', {}))
   isolationAccess: NonNullable<AgentConnection['isolationAccess']> = (p) =>
     this.call(() => this.connection.agent.request('_kite/isolation/access', { ...p }))
 
-  private applyConfigOption(
+  setConfigOption(
     sessionId: string,
     optionId: string,
     value: string | boolean,
@@ -6986,7 +6984,7 @@ export class AcpConnection implements AgentConnection {
       config,
       options,
       gemini: this.gemini,
-      setModel: (optionId, model) => this.applyConfigOption(sessionId, optionId, model, config),
+      setModel: (optionId, model) => this.setConfigOption(sessionId, optionId, model, config),
       log: (level, message) => this.hooks.log(level, message),
     })
   }

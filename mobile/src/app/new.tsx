@@ -13,7 +13,7 @@ import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import { limitsForModel } from '@shared/plan-limits'
 import { fallbackAgent, planQuota } from '@shared/plan-quota'
 import type { ConfigOption, UserContent } from '@shared/thread'
-import { ISOLATION_AGENT_ID } from '@shared/isolation'
+import { ISOLATION_AGENT_ID, isolationPlanFor } from '@shared/isolation'
 import { environmentId, isVM, isolationDraft } from '../isolationDraft'
 import { IsolationAccess } from '../components/IsolationAccess'
 import { preparedOptions } from '../startOptions'
@@ -187,6 +187,11 @@ export default function NewSession() {
   const config: ConfigOption[] = entry ? startConfig(entry, picks) : []
   const vm = config.find((o) => o.id === environmentId)
   const choice = vm?.choices?.find((o) => isVM(o.value) && o.value === vm.value)
+  const selectedPlan =
+    isolated && isVM(choice?.value)
+      ? isolationPlanFor(agent?.isolationPlans, choice.value)
+      : undefined
+  const planLimits = isolated ? (selectedPlan?.limits ?? []) : (agent?.limits ?? [])
   const problem = isolated
     ? (draft.error ?? (draft.busy ? '正在读取隔离环境…' : !choice ? '请先选择虚拟机' : null))
     : null
@@ -204,7 +209,7 @@ export default function NewSession() {
 
   // A used-up plan with another agent to pick in its place; the user may keep this one.
   const quota = agent
-    ? planQuota({ ...agent, limits: limitsForModel(agent.limits, model?.option) }, Date.now())
+    ? planQuota({ ...agent, limits: limitsForModel(planLimits, model?.option) }, Date.now())
     : null
   const fallback =
     agent && quota?.kind === 'out'
@@ -811,7 +816,7 @@ export default function NewSession() {
                         }),
                     })}
                 branch={branch}
-                limits={limitsForModel(agent?.limits ?? [], model?.option)}
+                limits={limitsForModel(planLimits, model?.option)}
                 onLimitPress={() => {
                   haptic.tap()
                   setUsageOpen(true)
@@ -821,7 +826,12 @@ export default function NewSession() {
           />
         </KeyboardAvoidingView>
       </View>
-      <PlanUsageSheet visible={usageOpen} onClose={() => setUsageOpen(false)} agentId={agentId} />
+      <PlanUsageSheet
+        visible={usageOpen}
+        onClose={() => setUsageOpen(false)}
+        agentId={agentId}
+        isolationPlan={selectedPlan}
+      />
       {menu.render(pages)}
     </View>
   )

@@ -2,9 +2,36 @@ import { expect, test, vi } from 'vitest'
 import { ISOLATION_AGENT_ID as agentId } from '@shared/isolation'
 import { environmentId as vm, isolationDraft } from '../src/isolationDraft'
 import { preparedOptions, startConfig, startValues } from '../src/startOptions'
-import type { HostParams } from '@shared/agent-host'
+import type { AgentStatus, HostParams } from '@shared/agent-host'
+import { currentPlan, planAccounts } from '../src/isolationPlans'
 const choiceA = 'cage-' + '1'.repeat(24)
 const choiceB = 'cage-' + '2'.repeat(24)
+
+test('mobile keeps VM accounts separate and never translates an expired reading into zero', () => {
+  const agent = {
+    id: agentId,
+    limits: [],
+    isolationPlans: [choiceA, choiceB].map((key, i) => ({
+      key,
+      name: 'VM ' + i,
+      limits: [
+        { window: 'five_hour', usedPercent: i ? 77 : 0, observedAt: 10, resetsAt: i ? 20 : 40 },
+      ],
+    })),
+  } as unknown as AgentStatus
+  const rows = planAccounts(agent, 30)
+  expect(rows.map((row) => row.guest?.key)).toEqual([choiceA, choiceB])
+  expect(rows[0]?.limits[0]?.usedPercent).toBe(0)
+  expect(rows[1]?.limits).toEqual([])
+  expect(rows[1]?.guest?.notice).toBe('unavailable')
+  const opened = rows[0]!.guest!
+  expect(currentPlan({ ...opened, notice: 'cached' }, 41)).toMatchObject({
+    limits: [],
+    notice: 'unavailable',
+  })
+  expect(opened.limits[0]?.usedPercent).toBe(0)
+  expect(planAccounts({ ...agent, disabled: true }, 30)).toEqual([])
+})
 type Params = HostParams<'sessions.prepare'>
 function response({ options }: Params) {
   const row = (id: string, category: string, values: string[]) => ({

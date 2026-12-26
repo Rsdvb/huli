@@ -1,4 +1,5 @@
 import type { AccountStatus } from '@shared/account'
+import { ISOLATION_AGENT_ID, isolationNotice } from '@shared/isolation'
 import { accountBalances } from '@shared/account-balances'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { ExternalQuotaCardRoute, ReconciledExternalCard } from '@shared/external-quotas'
@@ -72,6 +73,7 @@ export interface CardWindow {
 
 /** One account's card in the account menu, an OpenCode provider's included. */
 export interface PlanCard {
+  isolationNotice?: string
   key: string
   /** The host of `agentId`, null being this computer. */
   hostId: string | null
@@ -292,6 +294,38 @@ function persistedOpenCodeCards(entry: AccountAgent, now: number): PlanCard[] {
 export function planCards(accounts: readonly AccountAgent[], now: number): PlanCard[] {
   return accounts.flatMap((entry): PlanCard[] => {
     const { key, hostId, hostIds, agent, limits, resets, name, hostScoped } = entry
+    if (agent.id === ISOLATION_AGENT_ID) {
+      return (agent.isolationPlans ?? []).flatMap((plan): PlanCard[] => {
+        const holding = plan.limits.filter((l) => limitHolds(l, now))
+        const windows = cardWindows(holding, now)
+        if (!windows.length && !plan.notice) return []
+        const note = isolationNotice(
+          windows.length ? plan.notice : plan.notice === 'cached' ? 'unavailable' : plan.notice,
+        )
+        const title = '隔离 Claude · ' + plan.name
+        return [
+          {
+            key: key + ':' + plan.key,
+            hostId,
+            hostIds,
+            agentId: agent.id,
+            harnessId: agent.harnessId,
+            agentName: title,
+            name: title,
+            tier: windows.length ? (note ?? null) : null,
+            ...(!windows.length && note ? { isolationNotice: note } : {}),
+            windows,
+            ringWindows: windows,
+            exhaustedSecondary: [],
+            limits: holding,
+            balances: [],
+            account: null,
+            resets: null,
+            hostScoped: hostScoped === true,
+          },
+        ]
+      })
+    }
     if (agent.harnessId === 'opencode') {
       const providers = agent.providers ?? []
       if (providers.length === 0) return persistedOpenCodeCards(entry, now)
@@ -476,7 +510,7 @@ export function ringCard(
 
   const keptByKey = currentCard(displayable, kept.key)
   if (keptByKey) return keptByKey
-  if (kept.external) return null
+  if (kept.external || kept.agentId === ISOLATION_AGENT_ID) return null
 
   let enriched: PlanCard | null = null
   for (const card of displayable) {
@@ -548,7 +582,7 @@ export function planCardModelGroups(card: PlanCard): PlanCardModelGroup<CardWind
  * remains.
  */
 export function fullWidthCards(cards: readonly PlanCard[]): boolean[] {
-  const wide = cards.map(hasModelGroups)
+  const wide = cards.map((card) => card.agentId === ISOLATION_AGENT_ID || hasModelGroups(card))
   let pending: number | null = null
   for (let i = 0; i < wide.length; i++) {
     if (wide[i]) {

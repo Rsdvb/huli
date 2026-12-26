@@ -7,6 +7,145 @@ const modelName = (name) =>
   /^[a-z0-9][a-z0-9_.:/[\]-]{0,119}$/i.test(name)
 const fields = ['inputTokens', 'outputTokens', 'cachedReadTokens', 'cachedWriteTokens']
 
+// Same operation as opening the native Cage account panel. It respects
+// manual-only mode and the engine's one-minute cooldown and never sends a prompt.
+// A shared VM's panel would probe *other* accounts too: use its snapshots only.
+function windows(quota, now) {
+  const limits = []
+  for (const window of ['five_hour', 'seven_day']) {
+    const row = quota?.[window]
+    if (!row) continue
+    const used = row.used_percentage
+    const seen = row.observed_at ?? quota.observed_at
+    const reset = row.resets_at
+    const period = (window === 'five_hour' ? 5 : 168) * 3600
+    if (
+      !Number.isFinite(used) ||
+      used < 0 ||
+      used > 100 ||
+      !count(seen) ||
+      !seen ||
+      seen > now + 60 ||
+      !count(reset) ||
+      (reset && (reset <= seen || reset > seen + period + 300)) ||
+      (reset || seen + period) <= now
+    )
+      continue
+    limits.push({
+      window,
+      label: window === 'five_hour' ? '5 小时' : '每周',
+      state: used >= 100 ? 'reached' : 'ok',
+      usedPercent: used,
+      resetsAt: reset ? reset * 1000 : null,
+      observedAt: seen * 1000,
+    })
+  }
+  return limits
+}
+
+export async function readPlans(bridge, choices) {
+  const { cli, profile } = bridge
+  const roster = choices(profile).slice(0, 64)
+  const profiles = [...new Set(roster.map((a) => a.profile))]
+  const results = new Map()
+  const signal = AbortSignal.timeout(15000)
+  async function worker() {
+    while (profiles.length && !signal.aborted) {
+      const config = profiles.shift()
+      const rows = roster.filter((a) => a.profile === config)
+      const call = (method, input) => bridge.call(cli, config, method, input, signal)
+      try {
+        const status = await call('status')
+        if (
+          !status?.ready ||
+          status.vm_running !== true ||
+          status.account_locked ||
+          status.job?.running
+        )
+          continue
+        const gate = status.safety?.gate
+        const online =
+          status.network_open === true &&
+          !status.network_paused &&
+          !status.network_error &&
+          gate?.mode === 'open' &&
+          gate.policy_verified === true &&
+          !gate.fault &&
+          Date.parse(gate.until) > Date.now()
+        let live = online && !rows[0].shared
+        let view
+        if (live) {
+          try {
+            view = await call('claude-accounts.change', { action: 'usage_panel' })
+          } catch {
+            live = false
+          }
+        }
+        if (!live) view = await call('claude-accounts.get')
+        for (const wait of [450, 850, 1500, 2500, 3000]) {
+          if (!live || !view?.usage_panel_running || signal.aborted) break
+          await new Promise((resolve) => setTimeout(resolve, wait))
+          try {
+            view = await call('claude-accounts.get')
+          } catch {
+            // Keep already verified readings, but never present them as live.
+            live = false
+            break
+          }
+        }
+        if (!Array.isArray(view?.accounts)) continue
+        for (const a of rows) {
+          const matches = view.accounts.filter((row) => row?.id === a.selector)
+          const row = matches[0]
+          if (
+            matches.length !== 1 ||
+            row.status !== 'ready' ||
+            row.code_unlinked ||
+            row.usage_status === 'identity_changed'
+          ) {
+            // An authoritative sign-out or rebind invalidates even cached windows.
+            results.set(a.value, null)
+            continue
+          }
+          const limits = windows(row.quota, Date.now() / 1000)
+          const cached =
+            !live ||
+            view.scheduling?.manual_usage_only ||
+            view.usage_panel_running ||
+            limits.some((l) => Date.now() - l.observedAt > 120000)
+          results.set(a.value, {
+            limits,
+            ...(limits.length
+              ? cached
+                ? { notice: 'cached' }
+                : {}
+              : {
+                  notice: view.scheduling?.manual_usage_only || a.shared ? 'manual' : 'unavailable',
+                }),
+          })
+        }
+      } catch {
+        /* Offline or locked. Do not expose engine output. */
+      }
+    }
+  }
+  await Promise.all([worker(), worker()])
+  // A change of authorization while the engine was answering invalidates the read.
+  const current = choices(profile)
+  return roster.flatMap((a) =>
+    results.get(a.value) !== null &&
+    current.some((b) => b.value === a.value && b.profile === a.profile && b.selector === a.selector)
+      ? [
+          {
+            key: a.value,
+            name: a.name,
+            ...(results.get(a.value) ?? { limits: [], notice: 'offline' }),
+          },
+        ]
+      : [],
+  )
+}
+
 function tokens(inputTokens, outputTokens, cachedReadTokens = 0, cachedWriteTokens = 0) {
   if (![inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens].every(count)) return null
   const totalTokens = inputTokens + outputTokens + cachedReadTokens + cachedWriteTokens

@@ -1,4 +1,6 @@
 import { mkdir, readFile } from 'node:fs/promises'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
+import { refreshIsolationPlans } from './isolation-plans'
 import os from 'node:os'
 import type {
   AgentAccount,
@@ -267,6 +269,7 @@ export class UsageLimits {
     if (!this.host.has(agentId) || this.host.isDisabled(agentId)) return
     if (this.host.isOfficialDisabled(agentId)) return
     const slot = this.host.slot(agentId)
+    if (agentId === ISOLATION_AGENT_ID) return refreshIsolationPlans(this.host, slot, options)
     if (slot.def.id === 'opencode') return this.host.refreshProviders(slot, options?.force === true)
     if (slot.def.id === 'deepseek') return this.host.refreshBalance(slot, options?.force === true)
     if (!this.hasLimits(agentId)) return
@@ -503,8 +506,8 @@ export class UsageLimits {
   hasLimits(agentId: AgentId): boolean {
     const slot = this.host.slots.get(agentId)
     if (!slot) return false
-    // Added Codebuddy Code agents sign in only with an API key (in-memory credentials) and never
-    // read the default CLI sign-in file.
+    if (agentId === ISOLATION_AGENT_ID) return true
+    // API-key-only Codebuddy agents never read the default CLI sign-in file.
     if (slot.def.id === 'codebuddy' && signsInWithKeyOnly(slot.id)) return false
     return (
       slot.def.id === 'opencode' ||

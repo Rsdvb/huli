@@ -187,6 +187,14 @@ export function IsolationAccess({
                 </>
               ))}
           </ScrollView>
+          {!!rows?.blockedReason && (
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[desc, { paddingHorizontal: 18, paddingVertical: 6 }]}
+            >
+              {rows.blockedReason}
+            </Text>
+          )}
           {data && (
             <View
               style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, gap: 16 }}

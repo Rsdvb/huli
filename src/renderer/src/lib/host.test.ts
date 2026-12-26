@@ -70,6 +70,7 @@ import {
 } from '@renderer/lib/plan-readings'
 import { planTier } from '@renderer/lib/plan-tier'
 import { ISOLATION_AGENT_ID } from '@shared/isolation'
+import { fullWidthCards, planCards, ringCard } from '../features/account/model'
 import { usageCards } from '@renderer/features/usage/plan-cards'
 import { dueReads, limitsView } from '@renderer/features/tray/model'
 import type {
@@ -3270,7 +3271,7 @@ describe('plan-limit views respect officialDisabled (#6702)', () => {
     })
     const agent = {
       id: ISOLATION_AGENT_ID,
-      harnessId: ISOLATION_AGENT_ID,
+      harnessId: 'plugin',
       harnessName: 'Cage',
       name: 'Cage',
       state: 'available',
@@ -3282,6 +3283,14 @@ describe('plan-limit views respect officialDisabled (#6702)', () => {
     } as unknown as AgentStatus
     const { cards } = usageCards([{ hostId: null, agents: [agent] }], new Map(), {}, {}, now)
     expect(cards.map((c) => c.rings[0]?.percent)).toEqual([31, 78])
+    const hosts = [{ hostId: null, agents: [agent] }]
+    const sidebar = planCards(accountAgents(hosts, new Map()), now)
+    expect(sidebar.map((c) => c.windows[0]?.percent)).toEqual([31, 78])
+    expect(fullWidthCards(sidebar)).toEqual([true, true])
+    const available = { ...agent, capabilities: { ...agent.capabilities, reports: true } }
+    expect(limitWays([{ hostId: null, agents: [available] }], () => true).size).toBe(1)
+    expect(ringCard(sidebar, sidebar[0]!.key)?.windows[0]?.percent).toBe(31)
+    expect(ringCard(sidebar, sidebar[0]!.key + '-deleted')).toBeNull()
     expect(cards[0]?.key).not.toBe(cards[1]?.key)
     expect(agent.limits).toEqual([])
   })

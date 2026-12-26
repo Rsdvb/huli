@@ -103,6 +103,7 @@ export function toggleGrant(c: PanelChange, bit: number): PanelChange {
   }
 }
 export function targetChange(c: PanelChange, target: string): PanelChange {
+  if (target === c.target) return c
   return {
     ...c,
     target,
@@ -115,14 +116,16 @@ export function toggleProgram(c: PanelChange, id: string): PanelChange {
   const apps = c.apps.includes(id) ? c.apps.filter((x) => x !== id) : [...c.apps, id]
   return apps.length > 16 ? c : { ...c, apps }
 }
+export function panelIssue(s: PanelState, c: PanelChange) {
+  if (c.remember && !c.flags) return 'remember'
+  if (c.flags & 24 && !s.connected) return 'connection'
+  if (c.flags & 16 && !c.all && !c.apps.length) return 'app'
+  const target = s.targets.find((t) => t.id === c.target)
+  if ((c.target || c.flags & 2) && !target) return 'target'
+  if (target?.guest && (!c.login || !/^[a-z_][\w.-]{0,31}$/.test(c.login))) return 'login'
+  return null
+}
 export function canApply(s: PanelState, c: PanelChange) {
-  return (
-    (!c.remember || !!c.flags) &&
-    (!(c.flags & 24) || s.connected) &&
-    (!(c.flags & 16) || c.all || !!c.apps.length) &&
-    (!(c.flags & 2) || !!c.target) &&
-    (!s.targets.some((t) => t.id === c.target && t.guest) ||
-      (!!c.login && /^[a-z_][\w.-]{0,31}$/.test(c.login)))
-  )
+  return panelIssue(s, c) === null
 }
 export const panelBits = [1, 8, 16, 4, 2] as const

@@ -1,6 +1,7 @@
 // Pure subscription-account merge helpers and associated-profile summaries for Plan limits.
 
 import { accountBalances, readsOwnBalance } from './account-balances'
+import { ISOLATION_AGENT_ID } from './isolation'
 import type { AgentProvider, AgentStatus, PlanLimit } from './agent-host'
 import type { AgentId } from './thread'
 
@@ -387,7 +388,7 @@ export function selectPlanLimitReads(input: {
     for (const agent of agents) {
       if (agent.officialDisabled === true) continue
       if (
-        agent.harnessId === 'opencode' &&
+        (agent.harnessId === 'opencode' || agent.id === ISOLATION_AGENT_ID) &&
         agent.registered !== false &&
         !agent.disabled &&
         (agent.state === 'ready' || agent.state === 'available')

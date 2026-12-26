@@ -3,6 +3,7 @@
 // comes from a process still on the account before is dropped.
 
 import { createHash } from 'node:crypto'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import type { AgentSessionHooks } from './deps'
 import { busySessionCount } from './hidden-activity'
 import { RenewalDueError } from '../vendor-usage/stored-sign-in'
@@ -135,6 +136,7 @@ export function processMoved(slot: Slot, hooks: AgentSessionHooks): void {
 
 /** Whether to say that the limits of the account just switched to are being read. */
 export function limitsPending(slot: Slot): boolean {
+  if (slot.id === ISOLATION_AGENT_ID) return slot.limitsPending
   return (
     slot.limitsPending &&
     slot.limits.size === 0 &&

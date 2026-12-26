@@ -8,7 +8,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
 import { router } from 'expo-router'
-import { ISOLATION_AGENT_ID, type IsolationPlan } from '@shared/isolation'
+import { ISOLATION_AGENT_ID, isolationNotice, type IsolationPlan } from '@shared/isolation'
+import { currentPlan, planAccounts, type PlanAccount } from '../isolationPlans'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
 import type { SessionUsage } from '@shared/thread'
 import { useAgents, useHostState, useMaybeLink } from '../host'
@@ -103,10 +104,13 @@ export function PlanUsageSheet(props: {
   const connected = hostState.kind === 'connected'
   const link = useMaybeLink()
   const active = props.agentId ? agents.get(props.agentId) : undefined
-  const plan = active?.id === ISOLATION_AGENT_ID ? props.isolationPlan : undefined
-  const agent = active && plan ? { ...active, name: plan.name, limits: plan.limits } : active
-  const readable = !!agent && agent.id !== ISOLATION_AGENT_ID && canReadLimits(agent)
   const now = useTicking(props.visible)
+  const plan =
+    active?.id === ISOLATION_AGENT_ID && props.isolationPlan
+      ? currentPlan(props.isolationPlan, now)
+      : undefined
+  const agent = active && plan ? { ...active, name: plan.name, limits: plan.limits } : active
+  const readable = !!agent && canReadLimits(agent)
   const [reading, setReading] = useState<ReadonlySet<string>>(new Set())
   const [errors, setErrors] = useState<Readonly<Record<string, string>>>({})
   const [othersOpen, setOthersOpen] = useState(false)
@@ -152,6 +156,7 @@ export function PlanUsageSheet(props: {
 
   const others = usableAgents(agents)
     .filter((a) => a.id !== agent?.id)
+    .flatMap((a) => planAccounts(a, now))
     .filter((a) => a.limits.length > 0 || a.capabilities.reports || a.account?.kind === 'account')
     .sort((a, b) => Number(b.limits.length > 0) - Number(a.limits.length > 0))
 
@@ -162,8 +167,9 @@ export function PlanUsageSheet(props: {
     setOthersOpen(next)
     // Only agents already running are asked, so that none starts just for the read.
     if (next && connected) {
-      for (const other of others) {
-        if (other.state === 'ready' && canReadLimits(other)) read(other, false)
+      for (const other of new Map(others.map((a) => [a.id, a])).values()) {
+        if ((other.state === 'ready' || other.id === ISOLATION_AGENT_ID) && canReadLimits(other))
+          read(other, false)
       }
     }
   }
@@ -200,6 +206,7 @@ export function PlanUsageSheet(props: {
         <>
           <PlanBlock
             agent={agent}
+            notice={isolationNotice(plan?.notice)}
             now={now}
             reading={busy}
             error={errors[agent.id] ?? agent.limitsError ?? null}
@@ -296,7 +303,7 @@ export function PlanUsageSheet(props: {
                 })
                 .slice(0, 2)
                 .map(({ a, lead }) => (
-                  <View key={a.id} style={styles.peek}>
+                  <View key={a.guest?.key ?? a.id} style={styles.peek}>
                     <AgentGlyph agentId={a.id} harness={a.harnessId} size={14} />
                     <UsageRing
                       percent={lead.usedPercent ?? 0}
@@ -313,7 +320,7 @@ export function PlanUsageSheet(props: {
           {othersOpen &&
             others.map((other) => (
               <OtherAgent
-                key={other.id}
+                key={other.guest?.key ?? other.id}
                 agent={other}
                 now={now}
                 reading={reading.has(other.id)}
@@ -329,6 +336,7 @@ export function PlanUsageSheet(props: {
 /** The plan's name and mark, then each window, or why there are none. */
 function PlanBlock(props: {
   agent: AgentStatus
+  notice: string | undefined
   now: number
   reading: boolean
   error: string | null
@@ -366,7 +374,9 @@ function PlanBlock(props: {
           ))}
         </View>
       ) : (
-        <Text style={[styles.note, { color: c.textSecondary }]}>{limitsWhy(agent)}</Text>
+        <Text style={[styles.note, { color: c.textSecondary }]}>
+          {props.notice ?? limitsWhy(agent)}
+        </Text>
       )}
 
       {balances.map((balance) => {
@@ -469,7 +479,7 @@ function WindowRow(props: { limit: PlanLimit; now: number; compact?: boolean }) 
 
 /** Another agent's plan in a line, which opens to its windows. */
 function OtherAgent(props: {
-  agent: AgentStatus
+  agent: PlanAccount
   now: number
   reading: boolean
   error: string | null
@@ -518,7 +528,9 @@ function OtherAgent(props: {
               <WindowRow key={limit.window} limit={limit} now={now} compact />
             ))
           ) : (
-            <Text style={[styles.note, { color: c.textSecondary }]}>{limitsWhy(agent)}</Text>
+            <Text style={[styles.note, { color: c.textSecondary }]}>
+              {isolationNotice(agent.guest?.notice) ?? limitsWhy(agent)}
+            </Text>
           )}
           {props.error ? (
             <Text style={[styles.errorText, { color: c.danger }]} numberOfLines={2}>

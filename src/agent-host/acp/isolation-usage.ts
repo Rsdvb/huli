@@ -10,7 +10,7 @@ function count(value: unknown): number | null {
 }
 
 /** Combine separate window announcements without ever joining two accounts. */
-function mergeIsolationPlan(
+export function mergeIsolationPlan(
   previous: IsolationPlan | undefined,
   next: IsolationPlan,
   now: number,
@@ -37,7 +37,9 @@ export function updateIsolationPlans(
     plan,
     now,
   )
-  const other = plans.filter((p) => p.key !== plan.key && p.limits.some((l) => limitHolds(l, now)))
+  const other = plans.filter(
+    (p) => p.key !== plan.key && (p.notice || p.limits.some((l) => limitHolds(l, now))),
+  )
   return (next.limits.length ? [next, ...other] : other).slice(0, 64)
 }
 

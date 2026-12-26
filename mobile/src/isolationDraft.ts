@@ -1,4 +1,5 @@
 import { ISOLATION_AGENT_ID } from '@shared/isolation'
+import { hostErrorText } from './hostErrors'
 import type { HostParams, SessionSummary } from '@shared/agent-host'
 import type { HostLink } from '@shared/remote/link'
 
@@ -54,7 +55,14 @@ export function isolationDraft(
         }
         show({ summary, busy: false })
       } catch (e) {
-        if (n === epoch) show({ busy: false, error: e instanceof Error ? e.message : String(e) })
+        if (n === epoch)
+          show({
+            busy: false,
+            error:
+              e instanceof Error && e.message
+                ? e.message
+                : hostErrorText(e, '未能读取隔离环境，请重新选择。'),
+          })
       }
     })
     return queue

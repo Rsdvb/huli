@@ -285,7 +285,9 @@ function CardFace({ card, fullWidth }: { card: PlanCard; fullWidth: boolean }) {
           <span className="min-w-0 truncate">{scopedHost}</span>
         </span>
       )}
-      {poolGroups ? (
+      {card.isolationNotice ? (
+        <span className="mt-2 text-small text-secondary">{card.isolationNotice}</span>
+      ) : poolGroups ? (
         <span className="kettu-plan-card__pools">
           {poolGroups.map((group) => (
             <span key={group.key} className="kettu-plan-card__pool">
