@@ -2,6 +2,7 @@
 // Chromium desktop browsers across macOS, Windows and Linux.
 
 import { access, readFile } from 'node:fs/promises'
+import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import type { DetectedDesktopBrowser, ExternalDesktopBrowserId } from '@shared/browser'
 
@@ -240,9 +241,43 @@ async function firstExisting(paths: readonly string[]): Promise<string | null> {
   return null
 }
 
-/** Scans installed Chromium browsers and checks whether each exposes `DevToolsActivePort`. */
+type PortProbe = (port: number) => Promise<boolean>
+
+// Chrome can leave a valid port file after debugging is disabled. Check only
+// the advertised loopback listener. A CDP handshake still needs user consent.
+function listening(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host: '127.0.0.1', port })
+    const finish = (open: boolean) => {
+      socket.destroy()
+      resolve(open)
+    }
+    socket.once('error', () => finish(false))
+    socket.once('connect', () => finish(true))
+    socket.setTimeout(400, () => finish(false))
+  })
+}
+
+/** Share the same observation between browser rows and the status banner for one refresh. */
+export function portProbe(): PortProbe {
+  const checks = new Map<number, Promise<boolean>>()
+  return (port) => {
+    const result = checks.get(port) ?? listening(port)
+    checks.set(port, result)
+    return result
+  }
+}
+
+async function readPort(portPath: string, probe: PortProbe): Promise<ParsedActivePort | null> {
+  const raw = await readFile(portPath, 'utf8').catch(() => null)
+  const parsed = raw && parseDevToolsActivePort(raw)
+  return parsed && (await probe(parsed.port)) ? parsed : null
+}
+
+/** Scans installed Chromium browsers and checks their declared loopback ports. */
 export async function detectDesktopBrowsers(
   env: AutoConnectEnv,
+  probe: PortProbe = listening,
 ): Promise<DetectedDesktopBrowser[]> {
   const specs = chromiumBrowserSpecs(env)
   const results = await Promise.all(
@@ -251,16 +286,15 @@ export async function detectDesktopBrowsers(
         firstExisting(spec.apps),
         firstExisting(spec.userDataDirs),
       ])
-      const portFound = userDataDir
-        ? await pathExists(join(userDataDir, 'DevToolsActivePort'))
-        : false
+      const portPath = userDataDir && join(userDataDir, 'DevToolsActivePort')
+      const portFound = !!portPath && (await pathExists(portPath))
       return {
         id: spec.id,
         name: spec.name,
         installed:
           appPath !== null || portFound || (spec.apps.length === 0 && userDataDir !== null),
         userDataDir,
-        devToolsActivePortFound: portFound,
+        devToolsActivePortFound: !!portPath && portFound && !!(await readPort(portPath, probe)),
         supportsAutoConnect: spec.supportsAutoConnect,
       }
     }),
@@ -275,6 +309,7 @@ export async function detectDesktopBrowsers(
 export async function findActivePort(
   env: AutoConnectEnv,
   preferredBrowser?: ExternalDesktopBrowserId,
+  probe: PortProbe = listening,
 ): Promise<DiscoveredActivePort | null> {
   const specs = chromiumBrowserSpecs(env)
   const ordered = preferredBrowser
@@ -288,13 +323,7 @@ export async function findActivePort(
     if (!spec.supportsAutoConnect) continue
     for (const dir of spec.userDataDirs) {
       const portPath = join(dir, 'DevToolsActivePort')
-      let raw: string
-      try {
-        raw = await readFile(portPath, 'utf8')
-      } catch {
-        continue
-      }
-      const parsed = parseDevToolsActivePort(raw)
+      const parsed = await readPort(portPath, probe)
       if (!parsed) continue
       return {
         ...parsed,

@@ -30,6 +30,7 @@ import type { SettingsFile } from '@shared/settings'
 import {
   detectDesktopBrowsers,
   findActivePort,
+  portProbe,
   type AutoConnectEnv,
   type DiscoveredActivePort,
 } from './autoconnect-port'
@@ -1086,11 +1087,11 @@ export class ExternalBrowserManager {
     }).state
   }
 
-  /** Probes installed Chromium browsers, Chrome 144+ port readiness, and connected extensions. */
   async status(): Promise<ExternalBrowserStatus> {
+    const probe = portProbe()
     const [detectedBrowsers, discovered] = await Promise.all([
-      detectDesktopBrowsers(this.deps.env),
-      this.discoverPort(),
+      detectDesktopBrowsers(this.deps.env, probe),
+      this.deps.discoverPort?.() ?? findActivePort(this.deps.env, undefined, probe),
     ])
     const autoConnected = this.client?.isConnected() ?? false
     // Clear stale direct-connection errors when a fresh port probe contradicts them.

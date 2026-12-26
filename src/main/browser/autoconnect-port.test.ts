@@ -28,11 +28,46 @@ describe('parseDevToolsActivePort', () => {
 
 describe('findActivePort and detectDesktopBrowsers', () => {
   const dirs: string[] = []
+  const open = async () => true
 
   afterEach(async () => {
     while (dirs.length > 0) {
       await rm(dirs.pop()!, { recursive: true, force: true })
     }
+  })
+
+  it('skips a closed port left by Chrome and never probes a malformed endpoint', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'kettu-autoconnect-'))
+    dirs.push(home)
+    const env = {
+      platform: 'linux' as const,
+      home,
+      localAppData: null,
+      configHome: null,
+      programFiles: [],
+    }
+    for (const [browser, port, target] of [
+      ['google-chrome', '9222', 'browser/old'],
+      ['google-chrome-beta', '9223', 'page/bad'],
+      ['microsoft-edge', '9224', 'browser/current'],
+    ] as const) {
+      const dir = join(home, '.config', browser)
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, 'DevToolsActivePort'), port + '\n/devtools/' + target)
+    }
+    const seen = new Set<number>()
+    const probe = async (port: number) => {
+      seen.add(port)
+      return port === 9224
+    }
+    expect(await findActivePort(env, 'chrome', probe)).toMatchObject({
+      browserId: 'edge',
+      port: 9224,
+    })
+    const rows = await detectDesktopBrowsers(env, probe)
+    expect(rows.filter((row) => row.devToolsActivePortFound).map((row) => row.id)).toEqual(['edge'])
+    expect(seen).toEqual(new Set([9222, 9224]))
+    expect(await findActivePort(env, undefined, async () => false)).toBeNull()
   })
 
   it('discovers Chrome DevToolsActivePort asynchronously on macOS user data paths', async () => {
@@ -49,7 +84,7 @@ describe('findActivePort and detectDesktopBrowsers', () => {
       configHome: null,
       programFiles: [],
     }
-    const found = await findActivePort(env)
+    const found = await findActivePort(env, undefined, open)
     expect(found).toMatchObject({
       browserId: 'chrome',
       browserName: 'Google Chrome',
@@ -57,7 +92,7 @@ describe('findActivePort and detectDesktopBrowsers', () => {
       wsUrl: 'ws://127.0.0.1:49812/devtools/browser/uuid-42',
     })
 
-    const detected = await detectDesktopBrowsers(env)
+    const detected = await detectDesktopBrowsers(env, open)
     const chrome = detected.find((entry) => entry.id === 'chrome')
     expect(chrome).toBeDefined()
     expect(chrome?.installed).toBe(true)
@@ -84,24 +119,24 @@ describe('findActivePort and detectDesktopBrowsers', () => {
       configHome: null,
       programFiles: [],
     }
-    expect(await findActivePort(env, 'vivaldi')).toMatchObject({
+    expect(await findActivePort(env, 'vivaldi', open)).toMatchObject({
       browserId: 'vivaldi',
       browserName: 'Vivaldi',
       port: 51234,
       wsUrl: 'ws://127.0.0.1:51234/devtools/browser/vivaldi-1',
     })
-    expect(await findActivePort(env, 'chrome-beta')).toMatchObject({
+    expect(await findActivePort(env, 'chrome-beta', open)).toMatchObject({
       browserId: 'chrome-beta',
       browserName: 'Google Chrome Beta',
       port: 51235,
     })
-    expect(await findActivePort(env, 'chrome-canary')).toMatchObject({
+    expect(await findActivePort(env, 'chrome-canary', open)).toMatchObject({
       browserId: 'chrome-canary',
       browserName: 'Google Chrome Canary',
       port: 51236,
     })
 
-    const detected = await detectDesktopBrowsers(env)
+    const detected = await detectDesktopBrowsers(env, open)
     expect(detected.map((entry) => entry.id)).toEqual(
       expect.arrayContaining(['vivaldi', 'chrome-beta', 'chrome-canary']),
     )
@@ -122,7 +157,7 @@ describe('findActivePort and detectDesktopBrowsers', () => {
       configHome: null,
       programFiles: [],
     }
-    const detected = await detectDesktopBrowsers(env)
+    const detected = await detectDesktopBrowsers(env, open)
     const dia = detected.find((entry) => entry.id === 'dia')
     expect(dia).toMatchObject({
       id: 'dia',
@@ -131,7 +166,7 @@ describe('findActivePort and detectDesktopBrowsers', () => {
       userDataDir: diaDir,
       supportsAutoConnect: false,
     })
-    expect(await findActivePort(env, 'dia')).toBeNull()
+    expect(await findActivePort(env, 'dia', open)).toBeNull()
   })
 
   it('discovers Vivaldi DevToolsActivePort on Windows and Linux', async () => {
@@ -148,13 +183,17 @@ describe('findActivePort and detectDesktopBrowsers', () => {
     await writeFile(join(linuxVivaldi, 'DevToolsActivePort'), '53333\n/devtools/browser/lin-v\n')
 
     expect(
-      await findActivePort({
-        platform: 'win32',
-        home: winHome,
-        localAppData: null,
-        configHome: null,
-        programFiles: [],
-      }),
+      await findActivePort(
+        {
+          platform: 'win32',
+          home: winHome,
+          localAppData: null,
+          configHome: null,
+          programFiles: [],
+        },
+        undefined,
+        open,
+      ),
     ).toMatchObject({
       browserId: 'vivaldi',
       browserName: 'Vivaldi',
@@ -162,13 +201,17 @@ describe('findActivePort and detectDesktopBrowsers', () => {
     })
 
     expect(
-      await findActivePort({
-        platform: 'linux',
-        home: linuxHome,
-        localAppData: null,
-        configHome: null,
-        programFiles: [],
-      }),
+      await findActivePort(
+        {
+          platform: 'linux',
+          home: linuxHome,
+          localAppData: null,
+          configHome: null,
+          programFiles: [],
+        },
+        undefined,
+        open,
+      ),
     ).toMatchObject({
       browserId: 'vivaldi',
       browserName: 'Vivaldi',

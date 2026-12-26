@@ -421,6 +421,12 @@ export function BrowserExternalConnectionRow() {
   }
 
   const testing = testRefresh.phase === 'turning'
+  useEffect(() => {
+    if (mode !== 'autoconnect' || testing) return
+    const recheck = () => void refresh()
+    window.addEventListener('focus', recheck)
+    return () => window.removeEventListener('focus', recheck)
+  }, [mode, testing, refresh])
   const registering = registerRefresh.phase === 'turning'
   const rechecking = recheckRefresh.phase === 'turning'
   const connected = status?.connected === true
@@ -588,12 +594,15 @@ export function BrowserExternalConnectionRow() {
 
       {remainingInstalledBrowsers.map((browser) => {
         const hostRegistered = status?.nativeHostBrowsers.includes(browser.name) ?? false
-        const isLive = mode === 'autoconnect' && browser.devToolsActivePortFound
+        const isLive = mode === 'autoconnect' && connected && status?.browserName === browser.name
+        const directStatus = isLive
+          ? t('browser.engine.portConnected')
+          : browser.devToolsActivePortFound
+            ? t('browser.engine.portReady')
+            : t('browser.engine.installed')
         const subText =
           mode === 'autoconnect'
-            ? browser.devToolsActivePortFound
-              ? t('browser.engine.portReady')
-              : t('browser.engine.installed')
+            ? directStatus
             : hostRegistered
               ? t('browser.engine.registeredWaiting')
               : t('browser.engine.notRegisteredWaiting')
@@ -611,11 +620,7 @@ export function BrowserExternalConnectionRow() {
               </ItemLine>
             </Thing>
             <span className="k-ext-muted-pill" data-live={isLive || undefined}>
-              {mode === 'autoconnect'
-                ? browser.devToolsActivePortFound
-                  ? t('browser.engine.portReady')
-                  : t('browser.engine.installed')
-                : t('browser.engine.notOpen')}
+              {mode === 'autoconnect' ? directStatus : t('browser.engine.notOpen')}
             </span>
           </div>
         )
