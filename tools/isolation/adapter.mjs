@@ -495,7 +495,10 @@ function options(session, roster) {
     ...roster.map(({ value, name }) => ({ value, name })),
   ]
   if (!choices.some((c) => c.value === session.choice)) {
-    choices.push({ value: session.choice, name: '原账号需重新授权' })
+    // Keep an existing chat pinned. A draft must explicitly choose again
+    // when a VM is removed or the account behind its name changes.
+    if (session.used) choices.push({ value: session.choice, name: '原账号需重新授权' })
+    else configure(session, roster, { configId: 'cage-environment', value: DEFAULT })
   }
   return {
     configOptions: [

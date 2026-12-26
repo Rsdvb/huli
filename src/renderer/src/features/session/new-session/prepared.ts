@@ -8,6 +8,7 @@ import { CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
 import { peerSpeedOptionIds } from '@shared/speed-option'
 import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
+import { draftEnvironment } from './draft-environment'
 import {
   agentKey,
   clearModePick,
@@ -277,6 +278,16 @@ export function prepareFor(next: PrepareTarget | null): void {
   if (parentChanged) {
     clearModePick(next.hostId, next.agentId)
     clearTouchedModeOptions(next.hostId, next.agentId)
+  }
+  // A VM can finish sign-in while this draft is parked behind the workbench.
+  // Reopen an empty roster on return, preserving the user's model and effort.
+  if (current?.key === keyOf(next) && current.summary?.prepared && !current.opening) {
+    const vm = draftEnvironment(next.agentId, current.summary.prepared.config)
+    if (vm && !vm.choices.length) {
+      keepDraftOptions(current)
+      void prepare(next, true)
+      return
+    }
   }
   void prepare(next)
 }

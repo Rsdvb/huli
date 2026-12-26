@@ -3,11 +3,18 @@ import { useTranslation } from 'react-i18next'
 import { Bar } from '@renderer/components/ui/bar'
 import { isMac } from '@renderer/lib/platform'
 import { openInKite } from '@renderer/features/isolation/dock-state'
+import { refreshPreparedForAgent } from '@renderer/features/session/new-session/prepared'
+import { refreshAgentOptions } from '@renderer/stores/agent-options'
 import type { Installation, IsolationAction, IsolationResult } from '@shared/isolation'
 import { ISOLATION_AGENT_ID, supportsDedicatedVM } from '@shared/isolation'
 import { Segmented, SetButton, SetInput, SettingSwitch, LoadingDots } from './controls'
 import { VMTransfer } from './vm-transfer'
 import { GroupNote } from './rows'
+
+async function refreshAccounts() {
+  if ((await refreshAgentOptions(null, ISOLATION_AGENT_ID)) === 'read')
+    refreshPreparedForAgent(null, ISOLATION_AGENT_ID)
+}
 
 function SetupMeter({ job }: { job: Installation }) {
   const { t } = useTranslation('settings')
@@ -104,9 +111,7 @@ export function IsolationPanel() {
           result.vmTransfer === 'imported') &&
         !result.error
       ) {
-        void window.kettu.agents
-          .request('agents.refreshOptions', { agentId: ISOLATION_AGENT_ID })
-          .catch(() => {})
+        void refreshAccounts().catch(() => {})
       }
       if (request.action === 'create' && !result.error) {
         setName('')
@@ -275,9 +280,7 @@ export function IsolationPanel() {
           loading={busy}
           onClick={() => {
             void run({ action: 'list' })
-            void window.kettu.agents
-              .request('agents.refreshOptions', { agentId: ISOLATION_AGENT_ID })
-              .catch(() => {})
+            void refreshAccounts().catch(() => {})
           }}
         >
           {t('isolation.refresh')}

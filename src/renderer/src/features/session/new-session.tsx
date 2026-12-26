@@ -12,8 +12,6 @@ import {
   Alert02Icon,
   Archive02Icon,
   ArrowTurnBackwardIcon,
-  GitBranchIcon,
-  GitCommitIcon,
   PlayIcon,
   SparklesIcon,
 } from '@hugeicons/core-free-icons'
@@ -314,6 +312,9 @@ import {
   useRoleChoice,
 } from './new-session/role-choice'
 import { useStartConfig } from './new-session/use-start-config'
+import { BranchLabel } from './new-session/branch-label'
+import { IsolationChoice } from './new-session/isolation-choice'
+import { draftEnvironment } from './new-session/draft-environment'
 import { openTask } from './new-session/open-task'
 import {
   chooseWorkflowPermissionMode,
@@ -1148,6 +1149,7 @@ ${parent?.projectPath ?? project?.path ?? ''}`
     (inBotMode
       ? !selectedBotAway && !selectedBot.paused && holdsMessage(text) && !held
       : !holdsForSignIn &&
+        !missingEnvironment &&
         !(workflowMode && aiPlanning && (aiGenerateMode || selection?.kind === 'ai')) &&
         (workflowMode
           ? aiGenerateMode
@@ -1185,6 +1187,8 @@ ${parent?.projectPath ?? project?.path ?? ''}`
     [parent, agentId, parentConfig, cachedEntry?.config],
   )
   const config = useStartConfig(agentId, undefined, hostId, inheritedMode)
+  const environment = !inBotMode && !workflowMode ? draftEnvironment(agentId, config) : null
+  const missingEnvironment = environment !== null && !environment.selected
   const providerState = useAgentProviderConfig(hostId, agentId)
   const { providers: hostProviders, config: agentProviderConfig } = providerState
   // 记录用户在当前 (hostId, agentId) 下显式选中的服务商或官方登录；未选时为 undefined。
@@ -1596,8 +1600,10 @@ ${parent?.projectPath ?? project?.path ?? ''}`
             })
           : null
       const providerEffortPick = providerEffortId ? picks?.[providerEffortId] : undefined
-      const options =
-        providerEffortId && typeof providerEffortPick === 'string'
+      // Carry the visible VM even when the host cannot adopt this prepared session.
+      const options = environment?.selected
+        ? { ...baseOptions, 'cage-environment': environment.selected }
+        : providerEffortId && typeof providerEffortPick === 'string'
           ? { ...(baseOptions ?? {}), [providerEffortId]: providerEffortPick }
           : baseOptions
       // In-place Stage 1 AI planning: generate a format: 2 workflow right inside the planning canvas
@@ -1922,29 +1928,31 @@ ${parent?.projectPath ?? project?.path ?? ''}`
         : (held?.message ?? null)
     : !agentId
       ? t('newSession.chooseAgentFirst')
-      : holdsForSignIn
-        ? t('newSession.signInFirst', { agent: name })
-        : !inScratch && !project
-          ? t('newSession.chooseProjectFirst')
-          : folderMissing
-            ? t('newSession.missingLine')
-            : workflowUnreadable
-              ? (selectedLibraryEntry?.problems[0]?.message ??
-                t('newSession.workflow.unreadableHint'))
-              : firstOff
-                ? t('newSession.workflow.stepAgents')
-                : workflowMode && attachments.length > 0
-                  ? t('newSession.workflow.textOnly')
-                  : (!workflowMode && noWorktreeRepos) || taskNoWorktreeRepos
-                    ? t('worktree.selectAtLeastOneRepo')
-                    : (!workflowMode && branchHeld === 'invalid') || taskBranchHeld === 'invalid'
-                      ? t('worktree.branchInvalid')
-                      : (!workflowMode && branchHeld === 'failed') || taskBranchHeld === 'failed'
-                        ? t('worktree.templateFailed', { message: templateError })
-                        : (!workflowMode && branchHeld === 'reading') ||
-                            taskBranchHeld === 'reading'
-                          ? t('worktree.templateReading')
-                          : (held?.message ?? null)
+      : missingEnvironment
+        ? t('newSession.chooseEnvironment')
+        : holdsForSignIn
+          ? t('newSession.signInFirst', { agent: name })
+          : !inScratch && !project
+            ? t('newSession.chooseProjectFirst')
+            : folderMissing
+              ? t('newSession.missingLine')
+              : workflowUnreadable
+                ? (selectedLibraryEntry?.problems[0]?.message ??
+                  t('newSession.workflow.unreadableHint'))
+                : firstOff
+                  ? t('newSession.workflow.stepAgents')
+                  : workflowMode && attachments.length > 0
+                    ? t('newSession.workflow.textOnly')
+                    : (!workflowMode && noWorktreeRepos) || taskNoWorktreeRepos
+                      ? t('worktree.selectAtLeastOneRepo')
+                      : (!workflowMode && branchHeld === 'invalid') || taskBranchHeld === 'invalid'
+                        ? t('worktree.branchInvalid')
+                        : (!workflowMode && branchHeld === 'failed') || taskBranchHeld === 'failed'
+                          ? t('worktree.templateFailed', { message: templateError })
+                          : (!workflowMode && branchHeld === 'reading') ||
+                              taskBranchHeld === 'reading'
+                            ? t('worktree.templateReading')
+                            : (held?.message ?? null)
   const blockedEnter = useBlockedEnter({
     // A missing folder is said under the box already.
     reason: folderMissing ? null : blocked,
@@ -2297,10 +2305,20 @@ ${parent?.projectPath ?? project?.path ?? ''}`
         </AnimatePresence>
         <ChatComposer
           top={
+            environment ||
             (workflowMode && taskPath && selection) ||
             stash.items.length > 0 ||
             existingRunningCount > 0 ? (
               <>
+                {environment && (
+                  <IsolationChoice
+                    hostId={hostId}
+                    status={status}
+                    environment={environment}
+                    busy={submitting || readingOptions}
+                    onSelect={stablePick}
+                  />
+                )}
                 {existingRunningCount > 0 && (
                   <Notice
                     kind="folder-in-use"
@@ -2979,34 +2997,6 @@ function ParentProject({ project, scratch }: { project: Project | null; scratch:
         )}
       </TooltipTrigger>
       <TooltipContent>{t('newSession.subSessionProject')}</TooltipContent>
-    </Tooltip>
-  )
-}
-
-/**
- * The branch the session starts on, shown and not chosen: the session's tray owns it once the
- * session runs. It gives way first when the tray runs short.
- */
-function BranchLabel({ projectPath }: { projectPath: string }) {
-  const { t } = useTranslation('session')
-  const head = useGitStore((s) => {
-    const status = s.status[projectPath]
-    return status?.repo ? status.head : null
-  })
-  if (!head) return null
-  const name = head.branch ?? head.oid?.slice(0, 7)
-  if (!name) return null
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={<span className="ui-as-tray-link kettu-tray-link--branch" data-static="" />}
-      >
-        <Glyph icon={head.branch ? GitBranchIcon : GitCommitIcon} size={13} />
-        <span className={cn('kettu-tray-link__text', !head.branch && 'font-mono')}>{name}</span>
-      </TooltipTrigger>
-      <TooltipContent>
-        {name} · {head.branch ? t('newSession.branchHint') : t('newSession.commitHint')}
-      </TooltipContent>
     </Tooltip>
   )
 }

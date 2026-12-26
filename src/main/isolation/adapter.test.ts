@@ -4,7 +4,61 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, lstatSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { choices, selectAccount, validateStatus } from '../../../tools/isolation/adapter.mjs'
+import {
+  Bridge,
+  choices,
+  selectAccount,
+  validateStatus,
+} from '../../../tools/isolation/adapter.mjs'
+
+test('a draft sees newly linked accounts and drops revoked choices without switching VMs', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'kite-draft-'))
+  t.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const id = 'd86acf3dc6'
+  const dir = join(root, 'clones', id)
+  const profile = join(root, 'config.json')
+  mkdirSync(dir, { recursive: true })
+  const save = (name: string, value: unknown) =>
+    writeFileSync(join(dir, name + '.json'), JSON.stringify(value))
+  save('clone', { id, name: 'WorkA', single_account: true })
+  save('config', {})
+  save('account-space', { version: 1, subject: '1'.repeat(64) })
+  const bridge = new Bridge({
+    cli: join(root, 'unused'),
+    profile,
+    collection: root,
+    send: () => {},
+  })
+  const opened = await bridge.request('session/new', { cwd: root })
+  assert.ok('sessionId' in opened)
+  const set = async (configId: string, value: string) => {
+    const result = await bridge.request('session/set_config_option', {
+      sessionId: opened.sessionId,
+      configId,
+      value,
+    })
+    assert.ok('configOptions' in result)
+    const option = result.configOptions.find((o: { id: string }) => o.id === 'cage-environment')
+    assert.ok(option)
+    return option
+  }
+  const link = (char: string) =>
+    save('claude-accounts', { accounts: [{ id: char.repeat(24), number: 1, status: 'ready' }] })
+  assert.equal((await set('effort', 'auto')).options.length, 1)
+  link('a')
+  const original = choices(profile)[0].value
+  assert.equal((await set('cage-environment', original)).currentValue, original)
+  assert.equal((await set('effort', 'high')).currentValue, original)
+  link('b')
+  const fresh = await set('model', 'default')
+  assert.equal(fresh.currentValue, 'cage-default')
+  assert.deepEqual(
+    fresh.options.map((o: { value: string }) => o.value),
+    ['cage-default', choices(profile)[0].value],
+  )
+  await assert.rejects(set('cage-environment', original))
+  await bridge.request('session/close', { sessionId: opened.sessionId })
+})
 
 test('no fallback to the old main profile, unbound spaces, or a replacement account', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'kite-adapter-'))
