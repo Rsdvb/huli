@@ -108,7 +108,7 @@ import { getReenterableRemoteDesktopSession } from '@renderer/stores/remote-desk
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
 import type { BotAvatar, BotCreatedBy, BotExampleId, BotGrant, BotLimits } from '@shared/bots'
-import { isNarrowWindow, isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
+import { isNarrowWindow, isPhoneWindow } from '@renderer/features/shell/narrow'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, writeRaw } from '@renderer/lib/storage'
@@ -1765,7 +1765,7 @@ export function resolveSplitSidePanel(
 ): ResolvedSplitSidePanel {
   const focused = focusedPane(state.layout)
   const phone = options?.phone ?? isPhoneViewport()
-  const compact = options?.compact ?? (phone || isNarrowViewport())
+  const compact = options?.compact ?? (phone || isNarrowWindow())
   const focusedInfo = paneSidePanelInfo(state, focused, {
     projects: options?.projects,
     terminalAllowed: options?.terminalAllowed,
@@ -1814,7 +1814,7 @@ function nextRetainedSidePanel(
   nextSidePane: Record<string, SidePane> = prev.sidePane,
 ): RetainedSidePanel | null {
   if (!isSplit(nextLayout)) return null
-  if (isNarrowViewport() || isPhoneViewport()) return null
+  if (isNarrowWindow() || isPhoneViewport()) return null
   if (prev.main.kind === 'launch') return null
 
   const prevDisplayed = resolveSplitSidePanel(prev)
@@ -4078,14 +4078,13 @@ export function setFamilyFinishedExpanded(parentId: string, expanded: boolean): 
 
 export function toggleSidebar(): void {
   // A narrow window's sidebar is a drawer, which leaves the wide window's collapsed state alone.
-  if (window.matchMedia(NARROW_WINDOW).matches)
-    useViewStore.setState((s) => ({ sidebarDrawer: !s.sidebarDrawer }))
+  if (isNarrowWindow()) useViewStore.setState((s) => ({ sidebarDrawer: !s.sidebarDrawer }))
   else useViewStore.setState((s) => ({ sidebarCollapsed: !s.sidebarCollapsed }))
 }
 
 /** Explicitly opens or collapses the sidebar panel (or narrow drawer) to a target state. */
 export function setSidebarPanelOpen(open: boolean): void {
-  if (window.matchMedia(NARROW_WINDOW).matches) {
+  if (isNarrowWindow()) {
     useViewStore.setState((s) => (s.sidebarDrawer === open ? s : { sidebarDrawer: open }))
     return
   }
@@ -4881,12 +4880,6 @@ export function openSessionWithArtifact(sessionId: string, projectPath: string, 
 
 function isPhoneViewport(): boolean {
   return isPhoneWindow()
-}
-
-function isNarrowViewport(): boolean {
-  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-    ? window.matchMedia(NARROW_WINDOW).matches
-    : false
 }
 
 /** Whether the bottom terminal dock is open for `panel`. */

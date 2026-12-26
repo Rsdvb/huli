@@ -20,11 +20,11 @@ import {
   resolveMobileLayerStack,
   type MobileLayer,
 } from './mobile-history'
-import { isPhoneWindow, NARROW_WINDOW, PHONE_WINDOW } from './narrow'
+import { isNarrowWindow, isPhoneWindow, PHONE_WINDOW, subscribeNarrowWindow } from './narrow'
 import { resolveActiveSidePanel } from './use-mobile-swipe'
 
 function readMobileLayers(): MobileLayer[] {
-  const narrow = window.matchMedia(NARROW_WINDOW).matches
+  const narrow = isNarrowWindow()
   const phone = isPhoneWindow()
   const view = useViewStore.getState()
   const side = narrow
@@ -79,12 +79,11 @@ export function useMobileHistory(): void {
     })
 
     const onChange = (): void => controller.notify()
-    const narrowMedia = window.matchMedia(NARROW_WINDOW)
     const phoneMedia = window.matchMedia(PHONE_WINDOW)
-    narrowMedia.addEventListener('change', onChange)
     phoneMedia.addEventListener('change', onChange)
 
     const unsubs = [
+      subscribeNarrowWindow(onChange),
       useViewStore.subscribe(onChange),
       useProjectsStore.subscribe(onChange),
       useSessionsStore.subscribe(onChange),
@@ -98,7 +97,6 @@ export function useMobileHistory(): void {
 
     return () => {
       controller.stop()
-      narrowMedia.removeEventListener('change', onChange)
       phoneMedia.removeEventListener('change', onChange)
       for (const unsub of unsubs) unsub()
     }

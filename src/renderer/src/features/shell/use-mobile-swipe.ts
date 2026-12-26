@@ -29,7 +29,7 @@ import {
   hasBlockingOverlay,
   type SwipeElementLike,
 } from './mobile-swipe'
-import { NARROW_WINDOW, useNarrowWindow } from './narrow'
+import { isNarrowWindow, useNarrowWindow } from './narrow'
 import { reopenSidePanel } from './open-surfaces'
 
 export interface ActiveSidePanelInput {
@@ -134,7 +134,7 @@ export function createWorkbenchSwipeTracker(
   } = {},
 ) {
   return createMobileSwipeTracker({
-    isEnabled: () => isWeb && window.matchMedia(NARROW_WINDOW).matches,
+    isEnabled: () => isWeb && isNarrowWindow(),
     getViewportWidth: () => window.innerWidth,
     stopAt,
     hasBlockingOverlay: hasWorkbenchBlocker,

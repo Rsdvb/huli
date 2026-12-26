@@ -1,5 +1,6 @@
 import { isWeb } from '@renderer/lib/platform'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
+import { isNarrowWindow } from './narrow'
 import { createShellResizeDeferrer, type ShellResizeDeferrer } from './shell-resize'
 
 /** TopBar 非 `compactBar`、非 `cornered` 态下的基准左内边距（`pl-5` = 20px）。 */
@@ -61,7 +62,7 @@ function cornerInsetEnvKey(bar: Element): string {
   if (typeof document === 'undefined') return ''
   const root = document.documentElement
   const phone = typeof window !== 'undefined' && window.innerWidth <= 719 ? '1' : '0'
-  const narrow = typeof window !== 'undefined' && window.innerWidth <= 759 ? '1' : '0'
+  const narrow = isNarrowWindow() ? '1' : '0'
   const sidebarStyle = bar.closest('.ui-as-app')?.getAttribute('data-sidebar-style') ?? ''
   return [
     root.style.getPropertyValue('--zoom'),

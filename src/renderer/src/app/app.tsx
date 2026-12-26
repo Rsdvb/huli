@@ -44,7 +44,7 @@ import {
   DrawerDragHole,
   PeekDragHole,
 } from '@renderer/features/shell/top-bar'
-import { NARROW_WINDOW_MAX_WIDTH, usePhoneWindow } from '@renderer/features/shell/narrow'
+import { isNarrowWindow, setShellNarrow, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { rideTitleRow } from '@renderer/features/shell/title-row-ride'
 import { SIDEBAR_WIDTH_STORAGE_KEY, useToolbarStore } from '@renderer/features/shell/toolbar-model'
 import { useToolbarLayout } from '@renderer/features/shell/use-toolbar-layout'
@@ -860,6 +860,7 @@ function WorkbenchFrame({
           onCollapsedChange={(next) => useViewStore.setState({ sidebarCollapsed: next })}
           drawer={drawer}
           onDrawerChange={(open) => useViewStore.setState({ sidebarDrawer: open })}
+          onNarrowChange={setShellNarrow}
           peek={peek !== null}
           peekClosing={peek === 'closing'}
           sidebarWidth={sidebarWidthConfig}
@@ -996,8 +997,8 @@ function MainFrame() {
     const main = box?.parentElement
     // A narrow window's sidebar is a drawer over the page, which does not move.
     if (!box || !inner || !wing.current || !app || !main || prefersReducedMotion()) return
+    if (isNarrowWindow()) return
     const appW = appWidth.current || app.clientWidth
-    if (appW <= NARROW_FRAME) return
     const cached = slideMetrics.current
     // The first column's width it glides to: the sidebar's, or the desk's gap once collapsed.
     const isActivityStyle = app.dataset.sidebarStyle === 'activity'
@@ -1060,9 +1061,6 @@ function MainFrame() {
     </div>
   )
 }
-
-// App Shell's own width for a narrow window (< 760px), where the sidebar becomes a drawer.
-const NARROW_FRAME = NARROW_WINDOW_MAX_WIDTH
 
 // Made once, so a toggle that renders the frame passes over the main area, which follows its stores.
 const MAIN_AREA = <MainArea />

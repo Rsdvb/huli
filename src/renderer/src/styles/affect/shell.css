@@ -265,11 +265,11 @@
 .ui-as-app > :is(.ui-as-corner, .ui-as-side) {
   --side-open: inherit;
 }
-/* Keep the persistent sidebar capped on medium-width windows (>= 760 px) so a previously wide
+/* Keep the persistent sidebar capped on medium-width windows (> 759 px) so a previously wide
    dragged sidebar never squeezes the main thread column below a comfortable reading width. The
    frame is the container itself, which no container query of its own matches, so its properties
    are set by the window's width. */
-@media (min-width: 760px) {
+@media (width > 759px) {
   .kettu-frame.ui-as-app {
     --side-open: min(var(--side-w, 272px), max(220px, calc(100vw - 440px)));
   }
@@ -277,7 +277,7 @@
     --side-col: var(--side-open);
   }
 }
-@container ui-as (min-width: 760px) {
+@container ui-as (width > 759px) {
   .kettu-frame.ui-as-app:not([data-collapsed]):not([data-peek]) > .ui-as-side {
     width: var(--side-col);
   }
@@ -457,7 +457,7 @@
 }
 /* The row ends at the sidebar's right edge, with the sidebar's own padding there. A narrow window
    has the right group in its drawer. */
-@container ui-as (min-width: 760px) {
+@container ui-as (width > 759px) {
   .kettu-frame.ui-as-app > .ui-as-corner {
     width: var(--side-open);
     padding-right: 8px;

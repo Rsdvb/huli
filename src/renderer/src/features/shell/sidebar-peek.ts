@@ -8,7 +8,7 @@ import { useCompletedSelection } from '@renderer/stores/completed-selection'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
-import { NARROW_WINDOW } from './narrow'
+import { isNarrowWindow, subscribeNarrowWindow } from './narrow'
 
 // Pointing at a collapsed sidebar's toggle shows the sidebar over the page, so a New session or
 // another session is one click away without opening it and collapsing it again.
@@ -33,7 +33,7 @@ function canPeek(): boolean {
   return (
     useSettingsStore.getState().settings.appearance.sidebarHover &&
     useViewStore.getState().sidebarCollapsed &&
-    !window.matchMedia(NARROW_WINDOW).matches
+    !isNarrowWindow()
   )
 }
 
@@ -201,10 +201,8 @@ export function useSidebarPeek(frame: RefObject<HTMLElement | null>): void {
     }
     window.addEventListener('pointerdown', pointerDownOutside, true)
 
-    const narrow = window.matchMedia(NARROW_WINDOW)
-    narrow.addEventListener('change', drop)
-
     const stops = [
+      subscribeNarrowWindow(drop),
       useViewStore.subscribe((state, previous) => {
         syncPeekPointerTracking(state.sidebarPeek !== null)
         // Shown for good, which puts the floating one away too.
@@ -234,7 +232,6 @@ export function useSidebarPeek(frame: RefObject<HTMLElement | null>): void {
       }
       window.removeEventListener('keydown', escape, true)
       window.removeEventListener('pointerdown', pointerDownOutside, true)
-      narrow.removeEventListener('change', drop)
       for (const stop of stops) stop()
       drop()
     }

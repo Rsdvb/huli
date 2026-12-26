@@ -284,6 +284,8 @@ export type AppShellProps = {
   /** The narrow screen's drawer, controlled; the shell still opens and closes it through onDrawerChange */
   drawer?: boolean;
   onDrawerChange?: (open: boolean) => void;
+  /** Share the drawer breakpoint with controls outside the shell. Undefined on detach. */
+  onNarrowChange?: (narrow: boolean | undefined) => void;
   /** Collapsed on a wide screen: the sidebar floats over the page for now, and the columns stay as they are */
   peek?: boolean;
   /** True while the peeking sidebar is fading out so elevated surfaces inside it suppress cleanly */
@@ -362,6 +364,7 @@ export function AppShell({
   onCollapsedChange,
   drawer: drawerProp,
   onDrawerChange,
+  onNarrowChange,
   peek,
   peekClosing,
   onSidebarWidthChange,
@@ -458,9 +461,11 @@ export function AppShell({
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
-    // Same width as the @container ui-as (max-width: 759px) rules below - measured in layout pixels, so a scaled preview stays wide
-    const measure = () => {
-      const next = el.offsetWidth <= NARROW;
+    // Match the container query even at fractional zoom. offsetWidth rounds to an integer.
+    const measure = (width: number) => {
+      if (!(width > 0)) return;
+      const next = width <= NARROW;
+      onNarrowChange?.(next);
       if (next === narrowNow.current) return;
       narrowNow.current = next;
       // All in one update, so the drawers never show (or take the focus) for a render in between
@@ -469,11 +474,16 @@ export function AppShell({
       // Narrow: the right work area waits closed and slides in over the page when asked for
       setPaneOpen(!next && defaultPanelOpen);
     };
-    measure();
-    const ro = new ResizeObserver(measure);
+    measure(parseFloat(getComputedStyle(el).width) || el.offsetWidth);
+    const ro = new ResizeObserver(([entry]) => {
+      if (entry) measure(entry.contentRect.width);
+    });
     ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+    return () => {
+      ro.disconnect();
+      onNarrowChange?.(undefined);
+    };
+  }, [onNarrowChange]);
   // Controlled: on a narrow screen, where the sidebar is a drawer, a change of the collapsed state toggles the drawer
   const lastCollapsed = useRef(collapsedProp);
   useEffect(() => {

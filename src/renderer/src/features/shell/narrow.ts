@@ -9,23 +9,46 @@ export const NARROW_WINDOW_MAX_WIDTH = NARROW_WINDOW_BREAKPOINT - 1
 /** App Shell turns the sidebar into a drawer below 760 px (`<= 759 px`). */
 export const NARROW_WINDOW = `(max-width: ${NARROW_WINDOW_MAX_WIDTH}px)`
 
-/** Whether the window is narrow enough that the sidebar is a drawer now, for code outside rendering. */
+// The shell can be narrower than the viewport. Its container query moves the
+// sidebar over the sheet, so the title and the buttons must switch together.
+let shellNarrow: boolean | undefined
+const listeners = new Set<() => void>()
+
+/** AppShell already observes its own content box. Publish only changes of mode. */
+export function setShellNarrow(next: boolean | undefined): void {
+  if (next === shellNarrow) return
+  const previous = isNarrowWindow()
+  shellNarrow = next
+  if (previous !== isNarrowWindow()) {
+    for (const notify of listeners) notify()
+  }
+}
+
+/** Fall back to the viewport before the workbench mounts and in standalone windows. */
 export function isNarrowWindow(): boolean {
+  if (shellNarrow !== undefined) return shellNarrow
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
     ? window.matchMedia(NARROW_WINDOW).matches
     : false
 }
 
-function subscribe(onChange: () => void): () => void {
+export function subscribeNarrowWindow(onChange: () => void): () => void {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {}
   const list = window.matchMedia(NARROW_WINDOW)
-  list.addEventListener('change', onChange)
-  return () => list.removeEventListener('change', onChange)
+  const onViewportChange = () => {
+    if (shellNarrow === undefined) onChange()
+  }
+  listeners.add(onChange)
+  list.addEventListener('change', onViewportChange)
+  return () => {
+    listeners.delete(onChange)
+    list.removeEventListener('change', onViewportChange)
+  }
 }
 
 /** Whether the window is narrow enough that the sidebar is a drawer over the main area. */
 export function useNarrowWindow(): boolean {
-  return useSyncExternalStore(subscribe, isNarrowWindow, () => false)
+  return useSyncExternalStore(subscribeNarrowWindow, isNarrowWindow, () => false)
 }
 
 /**
