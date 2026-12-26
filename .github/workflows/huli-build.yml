@@ -28,6 +28,10 @@ on:
         description: Rebuild only macOS for a failed full release, using its Actions run ID
         type: string
         default: ''
+      retry_signed_mac_run:
+        description: With retry_mac_run, reuse the signed Mac output if only publication failed
+        type: string
+        default: ''
       require_mac_cage:
         description: Fail if the pinned Mac isolation app cannot be bundled
         type: boolean
@@ -114,6 +118,9 @@ jobs:
       extras: ${{ steps.platforms.outputs.extras }}
     steps:
       # Every job seals its files with this key; a run without it stops here, before building.
+      - name: Validate publication mode
+        if: inputs.retry_signed_mac_run && !inputs.retry_mac_run
+        run: exit 1
       - name: Check the artifact key
         env:
           HULI_ARTIFACT_KEY: ${{ secrets.HULI_ARTIFACT_KEY }}
@@ -133,12 +140,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ inputs.retry_mac_run }}
+          MAC_RUN: ${{ inputs.retry_signed_mac_run }}
           FULL: ${{ inputs.all_platforms && inputs.require_mac_cage && !inputs.ios_dry_run }}
         run: |
           test "$FULL" = true
           python3 tools/huli/retry-mac.py
       - id: version
-        if: ${{ !inputs.retry_mac_run }}
+        if: ${{ !inputs.retry_mac_run && !inputs.retry_signed_mac_run }}
         run: echo "version=0.$(date -u +%Y%m%d).${{ github.run_number }}" >> "$GITHUB_OUTPUT"
       # Run numbers also count empty nights, dry runs and failures. Only published
       # Kite notes carry the sums for the files actually shipped by each release.
@@ -275,7 +283,7 @@ jobs:
   mac:
     name: macOS arm64
     needs: version
-    if: ${{ !inputs.ios_dry_run }}
+    if: ${{ !inputs.ios_dry_run && !inputs.retry_signed_mac_run }}
     # GitHub's own macOS runner, or the owner's Mac while HULI_MAC_RUNNER is `true`. The owner's
     # Mac must never serve a public repository: a pull request could run code on it.
     runs-on: ${{ vars.HULI_MAC_RUNNER == 'true' && fromJSON('["self-hosted","macOS","huli"]') || 'macos-26' }}
@@ -645,7 +653,7 @@ jobs:
     needs: [version, desktop, mac, cloud, ios, android]
     if: >-
       always() && !cancelled() && !inputs.ios_dry_run && needs.version.result == 'success' &&
-      needs.mac.result == 'success' &&
+      (needs.mac.result == 'success' || (inputs.retry_mac_run && inputs.retry_signed_mac_run && needs.mac.result == 'skipped')) &&
       (inputs.retry_mac_run || (needs.desktop.result == 'success' && needs.cloud.result == 'success' &&
       (!inputs.all_platforms || (needs.ios.result == 'success' && needs.android.result == 'success'))))
     runs-on: ubuntu-24.04
@@ -669,6 +677,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ inputs.retry_mac_run }}
+          MAC_RUN: ${{ inputs.retry_signed_mac_run }}
           VERSION: ${{ needs.version.outputs.version }}
         run: python3 tools/huli/retry-mac.py --release
       - uses: actions/download-artifact@v8
@@ -678,7 +687,17 @@ jobs:
           run-id: ${{ inputs.retry_mac_run }}
           path: artifacts
           pattern: huli-*
+      # A single matched artifact can be extracted directly into the destination.
+      # Use an explicit subdirectory to keep the sealed package layout consistent.
       - uses: actions/download-artifact@v8
+        if: inputs.retry_mac_run
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.retry_signed_mac_run || github.run_id }}
+          path: artifacts/huli-macos
+          name: huli-macos
+      - uses: actions/download-artifact@v8
+        if: ${{ !inputs.retry_mac_run }}
         with:
           path: artifacts
           pattern: huli-*
@@ -693,6 +712,7 @@ jobs:
             echo '::error::No sealed artifact was downloaded.'
             exit 1
           fi
+          test -s artifacts/huli-macos/huli-macos.sealed || { echo 'Missing sealed Mac package'; exit 1; }
           for bundle in "${bundles[@]}"; do
             node tools/huli/seal-artifacts.mjs open "$bundle" "$(dirname "$bundle")/files"
             rm "$bundle"
@@ -712,9 +732,11 @@ jobs:
           if [[ "$FULL" = true ]]; then
             for file in "Kite-$VERSION-x64-setup.exe" "Kite-$VERSION-arm64.dmg" "Huli-$VERSION.apk" \
                         Kite-x86_64.AppImage huli-cloud.mjs regions.signed.json; do
-              test -s "release/$file"
+              test -s "release/$file" || { echo "Missing $file"; exit 1; }
             done
-            for feed in release/latest*.yml; do grep -Fq "version: $VERSION" "$feed"; done
+            for feed in release/latest{,-mac,-linux}.yml; do
+              grep -Fq "version: $VERSION" "$feed" || { echo "Unexpected version in $feed"; exit 1; }
+            done
           fi
           node tools/workflow/sign-update-files.mjs release/latest*.yml
           # Beside release/, not in it: the sums go into the release's notes, never as a file.

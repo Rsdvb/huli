@@ -29,7 +29,7 @@ def validate(releasing):
             'Expected an earlier manual release from main')
     diff = api('compare/' + source['head_sha'] + '...' + os.environ['GITHUB_SHA'])
     allowed = {'.github/workflows/huli-build.yml', 'tools/isolation/platform-mac.sh',
-               'tools/huli/retry-mac.py'}
+               'tools/huli/retry-mac.py', 'src/renderer/src/smoke/settings.render.test.tsx'}
     require(diff['status'] in ('ahead', 'identical')
             and all(f['filename'] in allowed and f['status'] in ('added', 'modified')
                     for f in diff['files']), 'Changes outside the Mac packaging fix')
@@ -38,6 +38,25 @@ def validate(releasing):
     number = source['run_number']
     when = datetime.datetime.fromisoformat(source['created_at'])
     version = f'0.{when:%Y%m%d}.{number}'
+    mac = os.environ.get('MAC_RUN')
+    if mac:
+        require(re.fullmatch(r'[1-9][0-9]{0,15}', mac), 'Invalid Mac run')
+        prefix = 'actions/runs/' + mac
+        retry = api(prefix)
+        require(retry['path'] == source['path'] and retry['head_branch'] == 'main'
+                and retry['event'] == 'workflow_dispatch' and retry['conclusion'] == 'failure'
+                and number < retry['run_number'] < int(os.environ['GITHUB_RUN_NUMBER']),
+                'Expected a failed Mac release on main')
+        fix = api('compare/' + retry['head_sha'] + '...' + os.environ['GITHUB_SHA'])
+        require(fix['status'] in ('ahead', 'identical')
+                and all(f['filename'] in allowed - {'tools/isolation/platform-mac.sh'}
+                        and f['status'] == 'modified' for f in fix['files']),
+                'Packaged code changed after signing')
+        result = {j['name']: j['conclusion'] for j in api(prefix + '/jobs')['jobs']}
+        require(result.get('macOS arm64') == 'success' and result.get('release') == 'failure',
+                'The signed build did not complete')
+        require([i['name'] for i in api(prefix + '/artifacts')['artifacts']
+                 if not i['expired']] == ['huli-macos'], 'Missing signed Mac bundle')
     releases = api('releases?per_page=20')
     for release in releases:
         tag = re.fullmatch(r'v0\.\d{8}\.(\d+)', release['tag_name'])
