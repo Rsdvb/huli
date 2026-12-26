@@ -93,18 +93,6 @@ export async function directRequest(rpc, approve, execute) {
   }
 }
 
-// Read only Windows' active physical routes. Never insert guest text into the script.
-const routes = String.raw`$ErrorActionPreference = 'Stop'
-$indices = @(NetAdapter\Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' } | ForEach-Object { $_.ifIndex })
-$addresses = @(NetTCPIP\Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred | Where-Object { !$_.SkipAsSource -and $_.InterfaceIndex -in $indices })
-foreach ($r in NetTCPIP\Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStore) {
- if ($r.InterfaceIndex -notin $indices -or ($r.NextHop -ne '0.0.0.0' -and $r.DestinationPrefix -ne '0.0.0.0/0')) { continue }
- foreach ($a in $addresses) {
-  if ($a.InterfaceIndex -eq $r.InterfaceIndex) {
-   [Console]::WriteLine(('{0} {1} {2} {3}' -f $r.InterfaceIndex,$a.IPAddress,$r.DestinationPrefix,([int]$r.RouteMetric + [int]$r.InterfaceMetric)))
-  }
- }
-}`
 const numberIP = (ip) => ip.split('.').reduce((n, b) => n * 256 + Number(b), 0)
 export function physicalRoute(host, lines, local) {
   if (!isIPv4(host) || isTailAddress(host) || local.has(host)) return null
@@ -220,21 +208,18 @@ export function openSocket(helper, opts, route, target, signal) {
 function systemEnvironment() {
   const root = process.env.SystemRoot
   const system = join(root, 'System32')
-  const shell = join(system, 'WindowsPowerShell', 'v1.0')
-  const env = {
+  return {
     ProgramData: process.env.ProgramData,
     SystemRoot: root,
     WINDIR: root,
     PATH: system + ';' + root,
     ComSpec: join(system, 'cmd.exe'),
-    PSModulePath: join(shell, 'Modules'),
   }
-  return { shell, env }
 }
 
 export async function pickDirect({ helper, pin, signal }) {
   await verifyHelper(helper, pin)
-  const { env } = systemEnvironment()
+  const env = systemEnvironment()
   const opts = { env, cwd: dirname(helper), signal, windowsHide: true, encoding: 'utf8' }
   const state = await tailCLI(['status', '--json'], opts, 2500)
     .then(JSON.parse)
@@ -267,7 +252,7 @@ export async function executeDirect({
   )
     throw Error()
   await verifyHelper(helper, pin)
-  const { shell, env } = systemEnvironment()
+  const env = systemEnvironment()
   const task = new AbortController()
   const stop = AbortSignal.any([signal, task.signal])
   const opts = {
@@ -294,11 +279,8 @@ export async function executeDirect({
         task.abort()
       })
     } else {
-      const { stdout } = await run(
-        join(shell, 'powershell.exe'),
-        ['-NoProfile', '-NonInteractive', '-Command', routes],
-        { ...opts, timeout: 8000 },
-      )
+      await verifyHelper(helper, pin)
+      const { stdout } = await run(helper, ['--ssh-routes'], { ...opts, timeout: 8000 })
       route = physicalRoute(target.host, stdout, local)
       if (!route) return failed('未确认物理直连线路。未连接。')
     }

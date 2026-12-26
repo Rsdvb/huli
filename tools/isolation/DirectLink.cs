@@ -1,6 +1,8 @@
 // Fixed SSH stdio transport. No listener, shell, file transfer or route fallback.
 using System;
 using System.IO;
+using System.Collections.Generic;
+using System.Management;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.NetworkInformation;
@@ -181,6 +183,46 @@ static class DirectLink {
         var field = new TextBox { Left = left, Top = 24, Width = width, MaxLength = limit };
         owner.Controls.Add(field);
         return field;
+    }
+
+    // Query the same live StandardCimv2 providers as Get-NetAdapter,
+    // Get-NetIPAddress and Get-NetRoute without starting a PowerShell host.
+    // Do not cache an interface match across approvals or include virtual NICs.
+    static void Query(string query, Action<ManagementBaseObject> visit) {
+        using (var search = new ManagementObjectSearcher(@"root\StandardCimv2", query))
+        using (var records = search.Get())
+            foreach (ManagementBaseObject item in records)
+                using (item) visit(item);
+    }
+
+    public static int Routes() {
+        var indices = new HashSet<uint>();
+        var sources = new Dictionary<uint, List<string>>();
+        Query("SELECT * FROM MSFT_NetAdapter", delegate(ManagementBaseObject row) {
+            if (true.Equals(row["HardwareInterface"]) && false.Equals(row["Hidden"]) &&
+                false.Equals(row["Virtual"]) && Convert.ToUInt32(row["InterfaceOperationalStatus"]) == 1)
+                indices.Add(Convert.ToUInt32(row["InterfaceIndex"]));
+        });
+        Query("SELECT * FROM MSFT_NetIPAddress WHERE AddressFamily=2", delegate(ManagementBaseObject row) {
+            uint id = Convert.ToUInt32(row["InterfaceIndex"]);
+            // Store 1 is ActiveStore. AddressState 4 is Preferred.
+            if (!indices.Contains(id) || Convert.ToUInt32(row["Store"]) != 1 ||
+                Convert.ToUInt32(row["AddressState"]) != 4 || !false.Equals(row["SkipAsSource"])) return;
+            if (!sources.ContainsKey(id)) sources.Add(id, new List<string>());
+            sources[id].Add((string)row["IPAddress"]);
+        });
+        using (var output = new StreamWriter(Console.OpenStandardOutput(), Encoding.ASCII)) {
+            Query("SELECT * FROM MSFT_NetRoute WHERE AddressFamily=2", delegate(ManagementBaseObject row) {
+                uint id = Convert.ToUInt32(row["InterfaceIndex"]);
+                if (!sources.ContainsKey(id) || Convert.ToUInt32(row["Store"]) != 1) return;
+                string prefix = (string)row["DestinationPrefix"];
+                if ((string)row["NextHop"] != "0.0.0.0" && prefix != "0.0.0.0/0") return;
+                ulong metric = Convert.ToUInt64(row["RouteMetric"]) + Convert.ToUInt64(row["InterfaceMetric"]);
+                foreach (var source in sources[id])
+                    output.WriteLine("{0} {1} {2} {3}", id, source, prefix, metric);
+            });
+        }
+        return 0;
     }
 
     public static int Run(string[] args) {
