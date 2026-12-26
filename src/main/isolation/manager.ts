@@ -4,6 +4,7 @@ import { access } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { IsolationRequest, IsolationResult, IsolationSpace } from '@shared/isolation'
 import { t } from '../i18n'
+import { mapWithConcurrency } from '../map-with-concurrency'
 import { ensureTransfers } from './transfers'
 import { transferVM } from './vm-dialog'
 import { removeProfile } from './remove'
@@ -66,44 +67,38 @@ async function status(profile: Profile) {
 }
 
 async function list(root: string): Promise<IsolationSpace[]> {
-  const result: IsolationSpace[] = []
   const ids = await profileIds(root)
   const linked = await legacyAccess(root)
     .ids()
     .catch(() => ['legacy'])
   ids.push(...linked)
-  // Limit concurrent native processes even with a long list of environments.
-  for (let n = 0; n < ids.length; n += 3) {
-    result.push(
-      ...(await Promise.all(
-        ids.slice(n, n + 3).map(async (id): Promise<IsolationSpace> => {
-          const opened = windows.has(id)
-          try {
-            const profile = await load(root, id)
-            return {
-              id,
-              name: profile.name,
-              opened,
-              ...(!opened && (await external(profile))
-                ? { state: 'external' as const }
-                : await inspectState(profile)),
-              ...(profile.shared && !id.startsWith('legacy')
-                ? { accounts: await chatAccounts(profile.config, id).catch(() => []) }
-                : {}),
-              ...(profile.shared ? { shared: true } : {}),
-            }
-          } catch (e) {
-            return {
-              id,
-              name: id,
-              opened,
-              state: e instanceof Error && e.message === 'diskMissing' ? 'diskMissing' : 'invalid',
-            }
-          }
-        }),
-      )),
-    )
-  }
+  // Let the next profile start as soon as a slot is free, even while a
+  // stopped controller in the same batch is waiting for its timeout.
+  const result = await mapWithConcurrency(ids, 3, async (id): Promise<IsolationSpace> => {
+    const opened = windows.has(id)
+    try {
+      const profile = await load(root, id)
+      return {
+        id,
+        name: profile.name,
+        opened,
+        ...(!opened && (await external(profile))
+          ? { state: 'external' as const }
+          : await inspectState(profile)),
+        ...(profile.shared && !id.startsWith('legacy')
+          ? { accounts: await chatAccounts(profile.config, id).catch(() => []) }
+          : {}),
+        ...(profile.shared ? { shared: true } : {}),
+      }
+    } catch (e) {
+      return {
+        id,
+        name: id,
+        opened,
+        state: e instanceof Error && e.message === 'diskMissing' ? 'diskMissing' : 'invalid',
+      }
+    }
+  })
   return result.sort((a, b) => a.name.localeCompare(b.name))
 }
 

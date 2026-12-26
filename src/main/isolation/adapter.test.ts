@@ -27,7 +27,11 @@ test('no fallback to the old main profile, unbound spaces, or a replacement acco
   assert.equal(options.length, 1)
   assert.equal(selectAccount(config, options[0].value).selector, 'b'.repeat(24))
   assert.throws(() => selectAccount(config, 'cage-default'))
+  const hint = options[0].profile
+  assert.equal(selectAccount(config, options[0].value, hint).selector, 'b'.repeat(24))
+  assert.throws(() => selectAccount(config, options[0].value, config))
   save(dir, 'claude-accounts', roster('c'))
+  assert.throws(() => selectAccount(config, options[0].value, hint))
   assert.throws(() => selectAccount(config, options[0].value))
   save(dir, 'clone', { name: 'WorkA', id, single_account: false })
   assert.deepEqual(choices(config), [])

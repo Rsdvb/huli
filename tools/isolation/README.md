@@ -101,12 +101,29 @@ internal SSH to the local VM and serves the folder over reverse SSHFS. Do not
 open an SSH server on Windows to work in the project. A shell in the chat
 runs in the VM. The feature below does not provide a Windows shell or desktop.
 
-For remote commands, choose a dedicated environment. In that chat send
-`/direct-ssh user@192.168.1.42:22 my_vm_key` on its own, replacing the example
-destination. Then ask Claude to run the command. Use `/direct-ssh` for status
-and `/direct-ssh off` to stop. The selection is in memory only, bound to one
-chat, account and project. It expires on adapter restart or session resume.
-Shared VMs do not qualify.
+For remote commands, choose a dedicated environment. Send `/host-ssh` on its
+own to open the local Windows picker. Selecting a target never runs a command.
+Choose the **Windows** row to use that Windows SSH identity, or the **VM**
+row of an online Tailscale peer to supply a guest username and key filename.
+To specify a guest target manually, send
+`/direct-ssh user@192.168.1.42:22 my_vm_key` with the desired address.
+Use `/direct-ssh` for status and either `/host-ssh off` or `/direct-ssh off`
+to disconnect. Opening the picker clears any previous target. Only one
+selection is held in memory for a chat, account and project. It expires
+on adapter restart or session resume. Shared VMs do not qualify.
+
+Windows mode uses the system OpenSSH client in batch mode. It requires
+an explicit, standalone Host alias in the user's `~/.ssh/config`, a literal
+IPv4 HostName, User, optional Port and one IdentityFile in that same
+`~/.ssh` directory. The key must work without prompts or an agent. Verify
+the IP and port in the Windows `known_hosts` before use. Jump hosts,
+proxies, includes, Match and complex patterns are unsupported. The client
+runs with config loading disabled and uses the verified local socket helper.
+No private key or agent socket goes to the VM. Windows process inspection
+can reveal the command line, so keep secrets out of commands. If the chosen
+profile, key or known hosts file changes, select the target again.
+
+Guest mode keeps credentials in the VM.
 
 - Use a least-privilege remote account. The optional final argument names
   one file in the **guest** user's `~/.ssh` folder, defaulting to `id_ed25519`.
@@ -117,12 +134,12 @@ Shared VMs do not qualify.
   private key into chat. Windows identities and agent sockets are never a
   fallback. If the server knows only a Windows identity, enroll the guest's
   public key on that server separately.
-- The host asks for one native confirmation per command, even in Full access
-  mode. A fresh guest agent loads the selected key for one authentication.
+- Both modes require native confirmation per command, even in Full access
+  mode. In guest mode a fresh agent loads the key for one authentication.
   The host SSH client receives host fingerprints, a public identity and a
   signature. It owns the SSH socket and runs only the confirmed command.
-  No private key, agent forwarding, general-purpose guest tunnel, interactive
-  shell on the host or additional project share is required. The destination
+  No private key transfer, agent forwarding, general-purpose guest tunnel,
+  interactive host shell or additional project share is required. The destination
   sees the source address of the selected connection. Standard output goes
   back to Claude. Local diagnostics stay out of chat.
 - Public and same-subnet LAN IPv4 use a physical Windows interface and

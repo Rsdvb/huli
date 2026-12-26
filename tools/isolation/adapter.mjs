@@ -21,6 +21,7 @@ import {
   directHelp,
   isTailAddress,
   confirmDirect,
+  pickDirect,
   directRequest,
   executeDirect,
   localInstruction,
@@ -122,7 +123,9 @@ function directoryID(dir) {
 }
 
 // Only native, local Cage clone metadata. Do not accept profile paths from messages.
-export function choices(profile) {
+// A selection hint is only an index into a fresh directory listing. Re-read
+// every binding, account and consent file of that clone on each check.
+export function choices(profile, hint = '') {
   const all = []
   const root = path.dirname(profile)
   if (
@@ -135,6 +138,7 @@ export function choices(profile) {
   if (!existsSync(base) || lstatSync(base).isSymbolicLink()) return all
   for (const child of readdirSync(base, { withFileTypes: true })) {
     if (!child.isDirectory() || !/^[0-9a-f]{10}$/.test(child.name)) continue
+    if (hint && path.join(base, child.name, 'config.json') !== hint) continue
     const dir = path.join(base, child.name),
       config = path.join(dir, 'config.json')
     try {
@@ -211,8 +215,8 @@ export function choices(profile) {
   return all
 }
 
-export function selectAccount(profile, choice) {
-  const roster = choices(profile)
+export function selectAccount(profile, choice, hint = '') {
+  const roster = choices(profile, hint)
   check(choice !== DEFAULT, '请先在纸鸢设置的「隔离环境」登录 Claude，然后在新对话选择已授权的环境')
   const chosen = roster.find((a) => a.value === choice)
   check(chosen, '原账号不可用，请在纸鸢的隔离工作台中重新授权')
@@ -415,11 +419,17 @@ function configure(s, roster, { configId, value }) {
     )
     check(!s.used || s.choice === value, '切换账号请新建会话')
     if (s.choice !== value) delete s.direct
+    s.hint = roster.find((a) => a.value === value)?.profile
     s.choice = value
   }
 }
 
 const localCommands = [
+  {
+    name: 'host-ssh',
+    description: '打开 Windows 宿主机 SSH 配置和 Tailscale 设备选择器',
+    input: { hint: '直接发送以选择目标 | off' },
+  },
   {
     name: 'direct-ssh',
     description: '选择本次对话的 SSH 直连目标或关闭直连',
@@ -443,7 +453,11 @@ function localChoice(s, text) {
     const input = remote[1]?.trim()
     if (!input)
       return (
-        (s.direct ? '当前目标为 ' + s.direct.address + '。' : '当前未启用 SSH 直连。') +
+        (s.direct
+          ? '当前目标为 ' +
+            s.direct.address +
+            (s.direct.target.alias ? ' · Windows 宿主机密钥。' : ' · 虚拟机密钥。')
+          : '当前未启用 SSH 直连。') +
         '\n\n' +
         directHelp
       )
@@ -526,12 +540,24 @@ export class Bridge {
     runtime = import.meta.dirname,
     start = spawn,
     call = callCage,
+    pick = pickDirect,
     confirm = confirmDirect,
     connect = executeDirect,
     collection,
   }) {
     check(path.isAbsolute(cli) && path.isAbsolute(profile), '请重新检查纸鸢隔离引擎')
-    Object.assign(this, { cli, profile, send, runtime, start, call, collection, confirm, connect })
+    Object.assign(this, {
+      cli,
+      profile,
+      send,
+      runtime,
+      start,
+      call,
+      collection,
+      pick,
+      confirm,
+      connect,
+    })
   }
 
   emit(message) {
@@ -696,6 +722,54 @@ export class Bridge {
     for (const s of this.sessions.values()) this.cancel(s)
   }
 
+  async chooseHost(s) {
+    delete s.direct
+    const account = selectAccount(this.profile, s.choice, s.hint)
+    check(!account.shared, '宿主机连接只适用于已授权的独立隔离环境。')
+    const identity = directoryID(folder(s.dir))
+    const turn = (s.turn = { cancelled: false, abort: new AbortController() })
+    try {
+      const choice = await this.pick({
+        helper: process.env.KITE_ISOLATION_HELPER,
+        pin: process.env.KITE_ISOLATION_HELPER_PIN,
+        signal: turn.abort.signal,
+      })
+      if (turn.cancelled) return { stopReason: 'cancelled' }
+      if (!choice || choice.error)
+        this.text(s, choice?.error || '已取消选择，本次会话未启用 SSH 直连。')
+      else {
+        const current = selectAccount(this.profile, s.choice, account.profile)
+        check(
+          !current.shared &&
+            current.profile === account.profile &&
+            current.value === account.value &&
+            directoryID(folder(s.dir)) === identity,
+          '环境或项目已更改，请重新选择。',
+        )
+        const { target, route, stamp } = choice
+        const address = target.user + '@' + target.host + ':' + target.port
+        s.direct = { target, selectedRoute: route, stamp, address, choice: s.choice, identity }
+        this.text(
+          s,
+          '已选择 ' +
+            address +
+            ' · ' +
+            (target.alias ? 'Windows 宿主机密钥' : '虚拟机密钥') +
+            '。' +
+            (route ? '仅在 Tailscale 检测为点对点时连接。' : '使用物理网卡。') +
+            '每条命令需本机确认，标准输出会发送给 Claude。发送 /host-ssh off 关闭。',
+        )
+      }
+      return { stopReason: 'end_turn' }
+    } catch (error) {
+      if (turn.cancelled) return { stopReason: 'cancelled' }
+      if (error instanceof UserError) throw error
+      throw new UserError('未能完成宿主机选择，请在 Windows 本机检查窗口及 SSH 配置。已关闭直连。')
+    } finally {
+      s.turn = null
+    }
+  }
+
   async prompt(s, blocks) {
     check(
       Array.isArray(blocks) &&
@@ -708,7 +782,12 @@ export class Bridge {
       content.some((b) => b.text.trim()),
       '请输入消息',
     )
-    const local = content.length === 1 ? localChoice(s, content[0].text) : null
+    const text = content.length === 1 ? content[0].text.trim() : ''
+    if (/^\/host-ssh$/i.test(text)) return this.chooseHost(s)
+    const local =
+      content.length === 1
+        ? localChoice(s, /^\/host-ssh\s+off$/i.test(text) ? '/direct-ssh off' : text)
+        : null
     if (local !== null) {
       this.update(s, {
         sessionUpdate: 'config_option_update',
@@ -718,11 +797,11 @@ export class Bridge {
       return { stopReason: 'end_turn' }
     }
     check(
-      !content.some((b) => /^\/(model|effort|direct-ssh)(?:\s|$)/i.test(b.text.trim())),
+      !content.some((b) => /^\/(model|effort|direct-ssh|host-ssh)(?:\s|$)/i.test(b.text.trim())),
       '请单独发送本地命令',
     )
     check(existsSync(this.cli), '纸鸢隔离引擎不可用')
-    const { value, selector, profile, name, shared } = selectAccount(this.profile, s.choice)
+    const { value, selector, profile, name, shared } = selectAccount(this.profile, s.choice, s.hint)
     const original = s.dir
     const canonical = () => projectPath(original, profile, this.runtime, this.collection)
     const dir = canonical()
@@ -742,7 +821,10 @@ export class Bridge {
     }
     const verify = () => {
       check(canonical() === dir && directoryID(dir) === identity, '项目位置已改变，请重新确认')
-      check(selectAccount(this.profile, s.choice).value === value, '账号已变化，请重新选择')
+      check(
+        selectAccount(this.profile, s.choice, profile).value === value,
+        '账号已变化，请重新选择',
+      )
       check(
         !existsSync(owner) || (!shared && readFileSync(owner, 'utf8') === value),
         '该环境已绑定另一个账号，请使用独立环境',
@@ -800,6 +882,7 @@ export class Bridge {
       if (!shared) pin(owner, value)
       s.dir = dir
       s.choice = value
+      s.hint = profile
       const args = [
         'account',
         'run',
@@ -925,6 +1008,8 @@ export class Bridge {
         const cancel = { finish: () => abort.abort() }
         const context = {
           target: direct.target,
+          stamp: direct.stamp,
+          selectedRoute: direct.selectedRoute,
           cli: this.cli,
           guestEnv: childEnvironment(profile),
           signal: abort.signal,
@@ -982,7 +1067,12 @@ export class Bridge {
               })
           }
           const route = isTailAddress(direct.target.host) ? 'Tailscale 点对点' : '物理网卡'
-          update('SSH 直连 · 核对虚拟机身份与' + route)
+          update(
+            'SSH 直连 · 核对' +
+              (direct.target.alias ? 'Windows 宿主机' : '虚拟机') +
+              '身份与' +
+              route,
+          )
           const start = Date.now()
           const output = await this.connect({
             ...context,

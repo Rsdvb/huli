@@ -76,6 +76,7 @@ static class Platform {
     static int Main(string[] args) {
         try {
             if (args.Length == 0) return OpenClone();
+            if (args.Length == 1 && args[0] == "--pick-ssh") return DirectLink.Pick();
             if (args.Length == 1 && args[0] == "--confirm-ssh") return DirectLink.Confirm();
             if (args.Length == 5 && args[0] == "--ssh-link") return DirectLink.Run(args);
             if (args.Length == 4 && args[0] == "--ssh-tail") return DirectLink.Run(args);

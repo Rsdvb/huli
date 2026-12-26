@@ -2,6 +2,7 @@
 // before anything is written, installing from a file, zip, folder or the Marketplace, replacing and
 // removing them, per-theme sources, plugin themes, and sync reads/writes.
 
+import { mapWithConcurrency } from './map-with-concurrency'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants as fsConstants, type BigIntStats } from 'node:fs'
 import { lstat, mkdir, open, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
@@ -324,24 +325,6 @@ export async function readCapped(path: string, max: number): Promise<Buffer | nu
   } finally {
     await handle.close()
   }
-}
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  worker: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  if (items.length === 0) return []
-  const results = new Array<R>(items.length)
-  let next = 0
-  const run = async (): Promise<void> => {
-    while (next < items.length) {
-      const index = next++
-      results[index] = await worker(items[index]!, index)
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
-  return results
 }
 
 function isInsideRoot(realRoot: string, realTarget: string): boolean {

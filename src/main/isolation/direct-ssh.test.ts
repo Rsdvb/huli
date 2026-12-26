@@ -9,6 +9,12 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync, realpathSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { guestCommand, signerArgs } from '../../../tools/isolation/guest-ssh.mjs'
+import {
+  configTargets,
+  hostArgs,
+  pickerRows,
+  pickedTarget,
+} from '../../../tools/isolation/host-ssh.mjs'
 import { Bridge, choices } from '../../../tools/isolation/adapter.mjs'
 import {
   parseTarget,
@@ -125,6 +131,7 @@ test('an isolated turn revalidates the share after confirmation, rejects replay 
   save('clone', { id, name: 'WorkA', single_account: true })
   save('account-space', { version: 1, subject: '1'.repeat(64) })
   save('claude-accounts', { accounts: [{ id: 'a'.repeat(24), number: 1, status: 'ready' }] })
+  let picks = 0
   let paused = false,
     mode = 'deny',
     started = 0,
@@ -158,6 +165,10 @@ test('an isolated turn revalidates the share after confirmation, rejects replay 
         },
       },
     }),
+    pick: async () => {
+      picks++
+      return { target: { ...target, alias: 'build' }, stamp: 'test', route: undefined }
+    },
     confirm: async (input: unknown) => {
       const { guestEnv } = input as { guestEnv: Record<string, string> }
       assert.equal(guestEnv.CLAUDE_CAGE_CONFIG, join(dir, 'config.json'))
@@ -247,6 +258,10 @@ test('an isolated turn revalidates the share after confirmation, rejects replay 
   })
   const prompt = (text: string) =>
     bridge.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] })
+  await prompt('/host-ssh')
+  assert.equal(picks, 1)
+  assert.equal(started, 0)
+  await prompt('/host-ssh off')
   await prompt('/direct-ssh ' + address)
   assert.equal(started, 0)
   for (mode of ['deny', 'pause', 'allow']) {
@@ -352,6 +367,11 @@ test('Tailscale requires an active peer endpoint, keeps the same device, and nev
     assert.equal(result, after === route ? route : null)
   }
   assert.equal(probes, 3)
+  assert.equal(
+    await selectTailRoute(host, opts, async () => route, probe, { ...route, peer: 'changed' }),
+    null,
+  )
+  assert.equal(await selectTailRoute(host, opts, async () => route, probe, route), route)
   for (const after of [
     null,
     idle,
@@ -467,4 +487,94 @@ test('only the pinned server can obtain a guest signature and execute the approv
     assert.equal(executions, 1, testCase)
     assert.equal(signatures, testCase === 'route lost' ? 2 : 1, testCase)
   }
+})
+
+test('host aliases do not run config directives or silently drop a jump host', () => {
+  const block =
+    'Host build\n HostName 192.168.33.20\n User ops\n Port 2222\n IdentityFile ~/.ssh/id_ed25519\n'
+  const [item] = configTargets(block)
+  assert.deepEqual(item, { ...target, alias: 'build' })
+  for (const extra of [
+    'ProxyJump jump',
+    'ProxyCommand cmd',
+    'Match all',
+    'Include secrets',
+    'LocalCommand id',
+    'ForwardAgent yes',
+    'HostName 8.8.8.8',
+    'IdentityFile ~/.ssh/second',
+    'Host *\n ProxyJump jump',
+  ]) {
+    assert.deepEqual(configTargets(block + extra), [])
+  }
+  for (const key of ['../file', '/tmp/id', '~/.ssh/../id', '~/.ssh/start -oProxyCommand=x']) {
+    assert.deepEqual(configTargets(block.replace('~/.ssh/id_ed25519', key)), [])
+  }
+  assert.deepEqual(configTargets(block + block), [])
+  assert.deepEqual(configTargets(block.replace('192.168.33.20', '127.0.0.1')), [])
+  const args = hostArgs(
+    item,
+    { index: 3, source: '192.168.33.10' },
+    'whoami',
+    'C:/Users/Test User/.ssh',
+  )
+  for (const flag of [
+    'StrictHostKeyChecking=yes',
+    'IdentityAgent=none',
+    'IdentitiesOnly=yes',
+    'BatchMode=yes',
+    'ForwardAgent=no',
+    'ClearAllForwardings=yes',
+  ])
+    assert.ok(args.includes(flag))
+  assert.ok(args.includes('none') && args.includes('-F'))
+  assert.deepEqual(args.slice(-3), ['--', 'ops@192.168.33.20', 'whoami'])
+  assert.ok(!args.join(' ').includes('build'))
+  assert.throws(() =>
+    hostArgs(
+      { ...item, host: '1.1.1.1 & calc' },
+      { index: 3, source: '192.168.33.10' },
+      'whoami',
+      'C:/test',
+    ),
+  )
+})
+test('host picker output references only a displayed row and pins both Tailscale identities', () => {
+  const alias = { ...target, alias: 'build' }
+  const source = '100.64.0.2',
+    host = '100.64.0.8',
+    local = new Set([source, '192.168.33.100'])
+  const peer = {
+    ID: 'peer',
+    Online: true,
+    InNetworkMap: true,
+    TailscaleIPs: [host],
+    HostName: 'pc',
+  }
+  const state = {
+    BackendState: 'Running',
+    Self: { ID: 'self', TailscaleIPs: [source] },
+    Peer: { one: peer },
+  }
+  const rows = pickerRows([alias, { ...alias, host: source }], state, local)
+  assert.equal(rows.length, 2)
+  assert.deepEqual(pickedTarget(rows, '0').target, alias)
+  const guest = pickedTarget(rows, '1\tops\t22\tid_ed25519')
+  assert.deepEqual(guest.target, { ...target, host, port: 22 })
+  assert.equal(guest.route.peer, 'peer')
+  assert.equal(guest.route.self, 'self')
+  for (const bad of [
+    '-1',
+    '2',
+    '1',
+    '0\tuser\t22\tid',
+    '1\tx@1.2.3.4\t22\tid',
+    '1\tuser\t22\t../key',
+  ])
+    assert.throws(() => pickedTarget(rows, bad))
+  assert.equal(pickerRows([], { ...state, Peer: { one: peer, two: peer } }, local).length, 0)
+  assert.equal(
+    pickerRows([], { ...state, Peer: { one: { ...peer, Online: false } } }, local).length,
+    0,
+  )
 })

@@ -165,6 +165,8 @@ win:
       to: kite-isolation/adapter.mjs
     - from: tools/isolation/direct-ssh.mjs
       to: kite-isolation/direct-ssh.mjs
+    - from: tools/isolation/host-ssh.mjs
+      to: kite-isolation/host-ssh.mjs
     - from: tools/isolation/LICENSE
       to: kite-isolation/adapter-LICENSE.txt
   files:

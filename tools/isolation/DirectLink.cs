@@ -42,7 +42,7 @@ static class DirectLink {
             var label = input.ReadLine();
             var command = input.ReadLine();
             if (String.IsNullOrEmpty(label) || String.IsNullOrEmpty(command) ||
-                label.Length > 256 || command.Length > 2048) return 2;
+                label.Length > 320 || command.Length > 2048) return 2;
             form.Text = "纸鸢隔离 · SSH 直连";
             form.Font = System.Drawing.SystemFonts.MessageBoxFont;
             form.StartPosition = FormStartPosition.CenterScreen;
@@ -50,7 +50,7 @@ static class DirectLink {
             form.ClientSize = new System.Drawing.Size(680, 394);
             form.MinimumSize = form.Size;
             var header = new Label { Dock = DockStyle.Top, Height = 112, Padding = new Padding(12),
-                Text = "允许这条命令在远程主机上执行一次吗？标准输出会发给 Claude。\r\n\r\n" + label.Replace("    虚拟机", "\r\n虚拟机"),
+                Text = "允许这条命令在远程主机上执行一次吗？标准输出会发给 Claude。\r\n\r\n" + label.Replace("    ", "\r\n"),
                 UseMnemonic = false };
             var body = new TextBox { Multiline = true, Dock = DockStyle.Fill, ReadOnly = true,
                 WordWrap = true, ScrollBars = ScrollBars.Vertical, Text = command, TabStop = false };
@@ -68,6 +68,119 @@ static class DirectLink {
             form.Shown += delegate { no.Focus(); };
             return form.ShowDialog() == DialogResult.Yes ? 0 : 1;
         }
+    }
+
+    // The picker has no access to key contents. Only the row ordinal and
+    // (for a VM identity) editable SSH fields can leave this window.
+    public static int Pick() {
+        var rows = new System.Collections.Generic.List<string[]>();
+        using (var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8)) {
+            string line;
+            while ((line = input.ReadLine()) != null) {
+                var fields = line.Split('\t');
+                if (rows.Count >= 4096 || fields.Length != 6 || line.Length > 350) return 2;
+                rows.Add(fields);
+            }
+        }
+        if (rows.Count == 0) return 2;
+        using (var form = new Form()) {
+            form.Text = "纸鸢隔离 · 宿主机连接";
+            form.Font = System.Drawing.SystemFonts.MessageBoxFont;
+            form.StartPosition = FormStartPosition.CenterScreen;
+            form.AutoScaleMode = AutoScaleMode.Dpi;
+            form.ClientSize = new System.Drawing.Size(736, 502);
+            form.MinimumSize = form.Size;
+            var wide = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            var bottom = AnchorStyles.Bottom | AnchorStyles.Left;
+            var title = new Label { Left = 18, Top = 16, Width = 700, Height = 24, Anchor = wide,
+                Text = "从本机 SSH 配置或在线 Tailscale 设备中选择一台。仅对当前会话生效。" };
+            var caption = new Label { Left = 18, Top = 52, Width = 54, Text = "搜索" };
+            var query = new TextBox { Left = 76, Top = 48, Width = 642, Anchor = wide, TabIndex = 0 };
+            var list = new ListView { Left = 18, Top = 84, Width = 700, Height = 216, TabIndex = 1,
+                Anchor = wide | AnchorStyles.Bottom, View = View.Details, FullRowSelect = true,
+                HeaderStyle = ColumnHeaderStyle.Nonclickable, HideSelection = false, MultiSelect = false };
+            list.Columns.Add("设备或配置", 218);
+            list.Columns.Add("目标地址", 192);
+            list.Columns.Add("线路", 126);
+            list.Columns.Add("密钥来源", 128);
+            var info = new Label { Left = 18, Top = 312, Width = 700, Height = 24, Anchor = bottom | AnchorStyles.Right };
+            var fieldsPanel = new Panel { Left = 18, Top = 340, Width = 700, Height = 57, Anchor = bottom | AnchorStyles.Right, TabIndex = 2 };
+            var user = Field(fieldsPanel, "远程用户名", 0, 215, 64);
+            var port = Field(fieldsPanel, "端口", 230, 90, 5);
+            var key = Field(fieldsPanel, "密钥文件名（仅限所选身份的 .ssh 目录）", 335, 365, 80);
+            key.Anchor = wide;
+            var note = new Label { Left = 18, Top = 399, Width = 700, Height = 42, Anchor = bottom | AnchorStyles.Right,
+                Text = "每条命令均需在本机确认，标准输出会发给 Claude。只列出支持的直连配置。"+Environment.NewLine+
+                    "Tailscale 在执行时核对点对点连接，检测到中继会断开。" };
+            var no = new Button { Text = "取消", DialogResult = DialogResult.Cancel, Left = 508, Top = 450,
+                Width = 96, Height = 34, Anchor = AnchorStyles.Bottom | AnchorStyles.Right, TabIndex = 4 };
+            var yes = new Button { Text = "选用目标", Left = 614, Top = 450, Width = 104, Height = 34,
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Right, TabIndex = 3, Enabled = false };
+            form.CancelButton = no;
+            form.Controls.AddRange(new Control[]{title, caption, query, list, info, fieldsPanel, note, no, yes});
+            int choice = -1;
+            Action validate = delegate {
+                int n;
+                yes.Enabled = choice >= 0 && int.TryParse(port.Text, out n) && n > 0 && n <= 65535 &&
+                    System.Text.RegularExpressions.Regex.IsMatch(port.Text, @"^[1-9][0-9]{0,4}$") &&
+                    System.Text.RegularExpressions.Regex.IsMatch(user.Text, @"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$") &&
+                    System.Text.RegularExpressions.Regex.IsMatch(key.Text, @"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$");
+            };
+            foreach (var field in new[]{user, port, key}) field.TextChanged += delegate { validate(); };
+            Action reset = delegate {
+                choice = -1;
+                fieldsPanel.Enabled = false;
+                user.Clear(); port.Clear(); key.Clear();
+                yes.Enabled = false;
+                info.Text = list.Items.Count == 0 ? "没有匹配的设备，请更换搜索词。" : "请选择目标以查看身份信息。";
+            };
+            list.SelectedIndexChanged += delegate {
+                if (list.SelectedItems.Count != 1) { reset(); return; }
+                choice = (int)list.SelectedItems[0].Tag;
+                var row = rows[choice];
+                bool host = row[0] == "Windows";
+                fieldsPanel.Enabled = true;
+                user.ReadOnly = key.ReadOnly = port.ReadOnly = host;
+                user.Text = row[3]; port.Text = row[4]; key.Text = row[5];
+                info.Text = host ? "使用 Windows 自带的 SSH 客户端和本机密钥。虚拟机无法获取该密钥。" :
+                    "仅借用宿主机 Tailscale 网络。请填写远程用户名，使用虚拟机密钥。";
+                validate();
+            };
+            Action filter = delegate {
+                list.BeginUpdate();
+                list.Items.Clear();
+                string term = query.Text.Trim();
+                for (int i = 0; i < rows.Count; i++) {
+                    var row = rows[i];
+                    var address = IPAddress.Parse(row[2]);
+                    var item = new[]{ row[1], row[2] + (row[0] == "Windows" ? ":"+row[4] : ""),
+                        TailAddress(address) ? "Tailscale" : "物理网卡", row[0] == "Windows" ? "Windows" : "虚拟机" };
+                    if ((String.Join(" ",item)+" "+row[3]).IndexOf(term,StringComparison.OrdinalIgnoreCase) >= 0)
+                        list.Items.Add(new ListViewItem(item) { Tag = i });
+                }
+                list.EndUpdate();
+                reset();
+            };
+            query.TextChanged += delegate { filter(); };
+            filter();
+            string reply = "cancel";
+            yes.Click += delegate {
+                if (choice < 0 || !yes.Enabled) return;
+                reply = choice.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (rows[choice][0] == "VM") reply += "\t"+user.Text+"\t"+port.Text+"\t"+key.Text;
+                form.DialogResult = DialogResult.OK;
+            };
+            if (form.ShowDialog() != DialogResult.OK) reply = "cancel";
+            using (var output = new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false))) output.WriteLine(reply);
+            return 0;
+        }
+    }
+
+    static TextBox Field(Panel owner, string title, int left, int width, int limit) {
+        owner.Controls.Add(new Label { Text = title, Left = left, Width = width, Height = 22 });
+        var field = new TextBox { Left = left, Top = 24, Width = width, MaxLength = limit };
+        owner.Controls.Add(field);
+        return field;
     }
 
     public static int Run(string[] args) {

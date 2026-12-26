@@ -19,7 +19,7 @@ export const remoteInstruction =
   toolName +
   ' with the single destination selected by the user. Never retry via Bash, SSH, another transport or a relay. A failure or cancellation may happen after execution. Do not repeat a command without user confirmation.'
 export const directHelp =
-  '发送 /direct-ssh 用户名@IPv4[:端口] [密钥文件名]，仅为本次会话选择一台远程主机。默认使用虚拟机内 ~/.ssh/id_ed25519。请先在虚拟机内核对主机指纹并保存到 ~/.ssh/known_hosts。不会尝试 Windows 密钥。不要填写密码或密钥内容。每条命令单独确认，输出会发给模型。发送 /direct-ssh off 关闭。'
+  '发送 /host-ssh 在 Windows 窗口选择本机 SSH 配置或 Tailscale 设备。手动指定虚拟机身份可发送 /direct-ssh 用户名@IPv4[:端口] [密钥文件名]，仅为本次会话选择一台远程主机。默认使用虚拟机内 ~/.ssh/id_ed25519。请先在虚拟机内核对主机指纹并保存到 ~/.ssh/known_hosts。手动模式不会尝试 Windows 密钥。不要填写密码或密钥内容。每条命令单独确认，输出会发给模型。发送 /direct-ssh off 关闭。'
 
 export function parseTarget(text) {
   const match =
@@ -160,7 +160,7 @@ export async function confirmDirect({ target, command, signal, helper, pin }) {
     ':' +
     target.port +
     (isTailAddress(target.host) ? '  ·  Tailscale 点对点检测，线路可变化' : '  ·  物理网卡') +
-    '    虚拟机 ~/.ssh/' +
+    (target.alias ? '    Windows 宿主机密钥 ~/.ssh/' : '    虚拟机 ~/.ssh/') +
     target.key
   const task = run(helper, ['--confirm-ssh'], {
     cwd: dirname(helper),
@@ -217,27 +217,7 @@ export function openSocket(helper, opts, route, target, signal) {
   return link
 }
 
-export async function executeDirect({
-  target,
-  command,
-  signal,
-  helper,
-  pin,
-  validate,
-  revalidate,
-  cli,
-  guestEnv,
-}) {
-  const failed = (text) => ({ text, failed: true })
-  if (
-    process.platform !== 'win32' ||
-    !cli ||
-    !guestEnv?.CLAUDE_CAGE_CONFIG ||
-    !directCommand({ command }) ||
-    !parseTarget(target.user + '@' + target.host + ':' + target.port + ' ' + target.key)
-  )
-    throw Error()
-  await verifyHelper(helper, pin)
+function systemEnvironment() {
   const root = process.env.SystemRoot
   const system = join(root, 'System32')
   const shell = join(system, 'WindowsPowerShell', 'v1.0')
@@ -249,6 +229,45 @@ export async function executeDirect({
     ComSpec: join(system, 'cmd.exe'),
     PSModulePath: join(shell, 'Modules'),
   }
+  return { shell, env }
+}
+
+export async function pickDirect({ helper, pin, signal }) {
+  await verifyHelper(helper, pin)
+  const { env } = systemEnvironment()
+  const opts = { env, cwd: dirname(helper), signal, windowsHide: true, encoding: 'utf8' }
+  const state = await tailCLI(['status', '--json'], opts, 2500)
+    .then(JSON.parse)
+    .catch(() => null)
+  const { pickHost } = await import('./host-ssh.mjs')
+  await verifyHelper(helper, pin)
+  signal.throwIfAborted()
+  return pickHost(helper, opts, state, localAddresses())
+}
+export async function executeDirect({
+  target,
+  command,
+  signal,
+  helper,
+  pin,
+  validate,
+  revalidate,
+  cli,
+  guestEnv,
+  stamp,
+  selectedRoute,
+}) {
+  const failed = (text) => ({ text, failed: true })
+  if (
+    process.platform !== 'win32' ||
+    !cli ||
+    !guestEnv?.CLAUDE_CAGE_CONFIG ||
+    !directCommand({ command }) ||
+    !parseTarget(target.user + '@' + target.host + ':' + target.port + ' ' + target.key)
+  )
+    throw Error()
+  await verifyHelper(helper, pin)
+  const { shell, env } = systemEnvironment()
   const task = new AbortController()
   const stop = AbortSignal.any([signal, task.signal])
   const opts = {
@@ -268,7 +287,7 @@ export async function executeDirect({
   try {
     await validate()
     if (tail) {
-      route = await selectTailRoute(target.host, opts)
+      route = await selectTailRoute(target.host, opts, readPeer, tailCLI, selectedRoute)
       if (!route) return failed('未确认 Tailscale 点对点线路。未发送 SSH 命令，不会改用中继。')
       watch = watchTailRoute(route, opts, () => {
         changed = true
@@ -283,22 +302,41 @@ export async function executeDirect({
       route = physicalRoute(target.host, stdout, local)
       if (!route) return failed('未确认物理直连线路。未连接。')
     }
-    const { guestCommand, launchSigner } = await import('./guest-ssh.mjs')
-    await verifyHelper(helper, pin)
-    stop.throwIfAborted()
-    const output = await guestCommand({
-      target,
-      command,
-      signal: stop,
-      signerProcess: (signal) => launchSigner({ cli, env: guestEnv, target, signal }),
-      openLink: (signal) => openSocket(helper, opts, route, target, signal),
-      checkRoute: async () => {
-        stop.throwIfAborted()
-        await revalidate()
-        if (watch) await watch.check()
-        stop.throwIfAborted()
-      },
-    })
+    const checkRoute = async () => {
+      stop.throwIfAborted()
+      await revalidate()
+      if (watch) await watch.check()
+      stop.throwIfAborted()
+    }
+    let output
+    if (target.alias) {
+      if (tail && !selectedRoute) throw Error()
+      const { hostCommand } = await import('./host-ssh.mjs')
+      output = await hostCommand({
+        target,
+        stamp,
+        command,
+        route,
+        opts,
+        helper,
+        checkRoute: async () => {
+          await checkRoute()
+          await verifyHelper(helper, pin)
+        },
+      })
+    } else {
+      const { guestCommand, launchSigner } = await import('./guest-ssh.mjs')
+      await verifyHelper(helper, pin)
+      stop.throwIfAborted()
+      output = await guestCommand({
+        target,
+        command,
+        signal: stop,
+        signerProcess: (signal) => launchSigner({ cli, env: guestEnv, target, signal }),
+        openLink: (signal) => openSocket(helper, opts, route, target, signal),
+        checkRoute,
+      })
+    }
     if (watch && !changed && !stop.aborted) await watch.check()
     return changed
       ? failed('Tailscale 点对点状态改变，已断开。请检查远程任务，不要自动重试。')
@@ -358,16 +396,21 @@ async function readPeer(host, opts) {
   return tailPeer(JSON.parse(json), host, localAddresses())
 }
 
-const samePeer = (a, b) =>
-  b?.direct === true &&
-  a.host === b.host &&
-  a.source === b.source &&
-  a.self === b.self &&
-  a.peer === b.peer
+const samePeer = (a, b) => b?.direct === true && sameDevice(a, b)
+const sameDevice = (a, b) =>
+  !!b && a.host === b.host && a.source === b.source && a.self === b.self && a.peer === b.peer
 
-export async function selectTailRoute(host, opts, read = readPeer, probe = tailCLI) {
+/** @param {{host:string,source:string,peer:string,self:string}} [selected] */
+export async function selectTailRoute(
+  host,
+  opts,
+  read = readPeer,
+  probe = tailCLI,
+  selected = undefined,
+) {
   try {
     const initial = await read(host, opts)
+    if (selected && !sameDevice(selected, initial)) return null
     if (!initial || initial.direct) return initial
     // Discovery can involve DERP. No SSH socket is opened before a direct
     // connection has actually been reported by the local client.
