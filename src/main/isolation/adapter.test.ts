@@ -60,6 +60,96 @@ test('a draft sees newly linked accounts and drops revoked choices without switc
   await bridge.request('session/close', { sessionId: opened.sessionId })
 })
 
+test('a selected VM supplies its own models and per-model effort without sending a prompt', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'kite-models-'))
+  t.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const id = 'd86acf3dc6'
+  const dir = join(root, 'clones', id)
+  const profile = join(root, 'config.json')
+  mkdirSync(dir, { recursive: true })
+  const save = (name: string, value: unknown) =>
+    writeFileSync(join(dir, name + '.json'), JSON.stringify(value))
+  save('clone', { id, name: 'WorkA', single_account: true })
+  save('config', {})
+  save('account-space', { version: 1, subject: '1'.repeat(64) })
+  save('claude-accounts', { accounts: [{ id: 'a'.repeat(24), number: 1, status: 'ready' }] })
+  const vm = choices(profile)[0].value
+  let calls = 0
+  const bridge = new Bridge({
+    cli: join(root, 'unused'),
+    profile,
+    collection: root,
+    send: () => {},
+    discover: async ({ selector }: { selector: string }) => {
+      calls++
+      assert.equal(selector, 'a'.repeat(24))
+      if (calls === 2) throw Error('not available')
+      if (calls === 3) {
+        save('claude-accounts', { accounts: [{ id: 'b'.repeat(24), number: 1, status: 'ready' }] })
+      }
+      return [
+        {
+          value: 'default',
+          displayName: 'Default',
+          supportsEffort: true,
+          supportedEffortLevels: ['high', 'xhigh'],
+        },
+        {
+          value: 'claude-opus-4-6',
+          displayName: 'Opus 4.6',
+          supportsEffort: true,
+          supportedEffortLevels: ['high', 'max', 'invalid'],
+        },
+        { value: 'haiku', displayName: 'Haiku 4.5' },
+        { value: '--debug' },
+        { value: 'claude-a --test' },
+        { value: 'haiku', displayName: 'duplicate' },
+      ]
+    },
+  })
+  const opened = await bridge.request('session/new', { cwd: root })
+  assert.ok('sessionId' in opened && 'configOptions' in opened)
+  assert.equal(calls, 0)
+  assert.match(opened.configOptions[0].options[0].name, /预设/)
+  const set = async (configId: string, value: string) => {
+    const result = await bridge.request('session/set_config_option', {
+      sessionId: opened.sessionId,
+      configId,
+      value,
+    })
+    assert.ok('configOptions' in result)
+    return result.configOptions
+  }
+  const list = await set('cage-environment', vm)
+  assert.deepEqual(
+    list[0].options.map((o: { value: string }) => o.value),
+    ['default', 'claude-opus-4-6', 'haiku'],
+  )
+  assert.equal(list[0].options[1].name, 'Opus 4.6')
+  await set('effort', 'xhigh')
+  const opus = await set('model', 'claude-opus-4-6')
+  assert.deepEqual(
+    opus[1].options.map((o: { value: string }) => o.value),
+    ['auto', 'high', 'max'],
+  )
+  assert.equal(opus[1].currentValue, 'auto')
+  await assert.rejects(set('effort', 'xhigh'))
+  await assert.rejects(set('model', 'claude-unlisted'))
+  await assert.rejects(set('model', '--debug'))
+  assert.equal((await set('model', 'haiku'))[1].options.length, 1)
+  assert.equal(calls, 1)
+  await set('cage-environment', 'cage-default')
+  const fallback = await set('cage-environment', vm)
+  assert.match(fallback[0].options[0].name, /预设/)
+  assert.match(fallback[1].options[0].name, /预设/)
+  assert.equal(calls, 2)
+  const revoked = await set('cage-environment', vm)
+  assert.equal(revoked[2].currentValue, 'cage-default')
+  assert.match(revoked[0].options[0].name, /预设/)
+  assert.equal(bridge.busy.size, 0)
+  assert.equal(calls, 3)
+})
+
 test('no fallback to the old main profile, unbound spaces, or a replacement account', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'kite-adapter-'))
   t.onTestFinished(() => rmSync(root, { recursive: true, force: true }))

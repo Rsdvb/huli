@@ -125,6 +125,7 @@ mac:
         - host-ssh.mjs
         - surfaces.mjs
         - usage.mjs
+        - models.mjs
         - LICENSE
     - from: node_modules/electron/dist/LICENSES.chromium.html
       to: LICENSES.chromium.html
@@ -181,6 +182,8 @@ win:
       to: kite-isolation/direct-ssh.mjs
     - from: tools/isolation/usage.mjs
       to: kite-isolation/usage.mjs
+    - from: tools/isolation/models.mjs
+      to: kite-isolation/models.mjs
     - from: tools/isolation/surfaces.mjs
       to: kite-isolation/surfaces.mjs
     - from: tools/isolation/host-ssh.mjs

@@ -9,6 +9,20 @@ and [Claude-Cage](https://github.com/Lee-xeo/Claude-Cage). The bundled ACP bridg
 derives from [the integration at 4e77977b](https://github.com/Rsdvb/Cage-Direct/tree/4e77977b/integrations/kite).
 See LICENSE and the runtime notices in resources/kite-isolation.
 
+## Models in an isolated chat
+
+Selecting an eligible VM or resuming a bound conversation asks its Claude Code
+for the model list and the effort levels of each model. The bridge sends only
+the initialization control request. It leaves session persistence off and
+does not pass the host's API keys. A catalog describes the CLI's options.
+Availability for a specific request still depends on the account.
+
+The CLI shares its working directory. Discovery reuses a share only when the
+current project was already confirmed for this account. With no active share
+it uses a fresh empty directory and requests its removal after the check.
+If the guest is unavailable or another project is active, the menu labels
+the fallback choices as presets. An automatic effort omits the CLI override.
+
 ## macOS 14 or later
 
 On a Mac package with Direct included, open Settings → Isolation → Enable

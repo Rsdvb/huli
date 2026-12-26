@@ -40,6 +40,16 @@ import {
 } from './direct-ssh.mjs'
 import { localEndpoint, surfaces } from './surfaces.mjs'
 import { turnMeter } from './usage.mjs'
+import {
+  configOptions,
+  validModel,
+  validEffort,
+  modelOptions,
+  effortOptions,
+  readModels,
+  refreshCatalog,
+  applyCatalog,
+} from './models.mjs'
 
 const ignore = () => {}
 const nativeGrants =
@@ -461,32 +471,9 @@ function pin(file, value) {
   }
 }
 
-// These are Claude Code aliases, not a claim about an account's entitlements.
-// Omit both CLI flags by default so existing Cage settings continue to apply.
-const models = [
-  { value: 'default', name: '跟随环境', description: '使用当前环境的 Claude Code 配置' },
-  { value: 'opus', name: 'Claude Opus' },
-  { value: 'sonnet', name: 'Claude Sonnet' },
-  { value: 'haiku', name: 'Claude Haiku' },
-  { value: 'fable', name: 'Claude Fable', description: '需要当前账号及 Claude Code 版本支持' },
-]
-const efforts = [
-  { value: 'auto', name: '自动' },
-  { value: 'low', name: '低' },
-  { value: 'medium', name: '中' },
-  { value: 'high', name: '高' },
-  { value: 'xhigh', name: '特高' },
-  { value: 'max', name: '最高' },
-]
 function validateSelection(model, effort) {
-  check(
-    models.some((m) => m.value === model),
-    '不支持这个模型，请从模型列表中选择',
-  )
-  check(
-    efforts.some((e) => e.value === effort),
-    '请从思考强度列表中选择',
-  )
+  check(validModel(model), '不支持这个模型，请从模型列表中选择')
+  check(validEffort(effort), '请从思考强度列表中选择')
 }
 
 function options(session, roster) {
@@ -500,35 +487,7 @@ function options(session, roster) {
     if (session.used) choices.push({ value: session.choice, name: '原账号需重新授权' })
     else configure(session, roster, { configId: 'cage-environment', value: DEFAULT })
   }
-  return {
-    configOptions: [
-      {
-        id: 'model',
-        category: 'model',
-        name: '模型',
-        type: 'select',
-        currentValue: session.model,
-        options: models,
-      },
-      {
-        id: 'effort',
-        category: 'thought_level',
-        name: '思考强度',
-        type: 'select',
-        currentValue: session.effort,
-        options: efforts,
-        description: '可用强度由当前模型、账号和 Claude Code 版本决定',
-      },
-      {
-        id: 'cage-environment',
-        category: 'model_config',
-        name: '纸鸢隔离环境',
-        type: 'select',
-        currentValue: session.choice,
-        options: session.used ? choices.filter((c) => c.value === session.choice) : choices,
-      },
-    ],
-  }
+  return configOptions(session, choices)
 }
 
 function configure(s, roster, { configId, value }) {
@@ -536,9 +495,18 @@ function configure(s, roster, { configId, value }) {
     // A pre-0.3 client may still have the old default environment cached as a model.
     if (value === DEFAULT) return
     validateSelection(value, s.effort)
+    check(
+      modelOptions(s).some((m) => m.value === value),
+      '请从当前环境的模型列表中选择',
+    )
     s.model = value
+    if (!effortOptions(s).some((e) => e.value === s.effort)) s.effort = 'auto'
   } else if (configId === 'effort') {
     validateSelection(s.model, value)
+    check(
+      effortOptions(s).some((e) => e.value === value),
+      '当前模型不支持此思考强度',
+    )
     s.effort = value
   } else {
     check(configId === 'cage-environment', '未知会话选项')
@@ -548,6 +516,9 @@ function configure(s, roster, { configId, value }) {
     )
     check(!s.used || s.choice === value, '切换账号请新建会话')
     if (s.choice !== value) {
+      delete s.discovery
+      delete s.catalog
+      if (!modelOptions({}).some((m) => m.value === s.model)) s.model = 'default'
       delete s.direct
       delete s.access
     }
@@ -598,12 +569,12 @@ const localCommands = [
   {
     name: 'model',
     description: '查看或切换 Claude 模型（本地）',
-    input: { hint: models.map((m) => m.value).join(' | ') },
+    input: { hint: '查看当前环境的模型' },
   },
   {
     name: 'effort',
     description: '查看或切换思考强度（本地）',
-    input: { hint: efforts.map((e) => e.value).join(' | ') },
+    input: { hint: '查看当前模型的思考强度' },
   },
 ]
 
@@ -646,7 +617,7 @@ function localChoice(s, text) {
   if (!command) return null
   const id = command[1].toLowerCase()
   const value = command[2]?.trim().toLowerCase()
-  const list = id === 'model' ? models : efforts
+  const list = id === 'model' ? modelOptions(s) : effortOptions(s)
   const label = id === 'model' ? '模型' : '思考强度'
   const known = list.find((item) => item.value === value)
   if (known) configure(s, [], { configId: id, value })
@@ -836,6 +807,7 @@ export class Bridge {
     runtime = import.meta.dirname,
     start = spawn,
     call = callCage,
+    discover = readModels,
     pick = pickDirect,
     hostAvailable = nativeGrants,
     authorize = authorizeSession,
@@ -853,6 +825,7 @@ export class Bridge {
       runtime,
       start,
       call,
+      discover,
       collection,
       hostAvailable,
       authorize,
@@ -942,9 +915,10 @@ export class Bridge {
         restoreRecord(s, file)
       }
       s.local = localEndpoint(p.mcpServers)
-      const config = options(s, choices(this.profile))
       if (resume) this.dropIdle(this.sessions.get(id))
       this.sessions.set(id, s)
+      if (resume) await this.refreshModels(s)
+      const config = options(s, choices(this.profile))
       return resume ? config : { sessionId: id, ...config }
     }
     if (
@@ -966,7 +940,8 @@ export class Bridge {
       const roster = choices(this.profile)
       if (s.model !== p.value && s.effort !== p.value && s.choice !== p.value) this.dropIdle(s)
       configure(s, roster, p)
-      return options(s, roster)
+      if (p.configId === 'cage-environment' && !s.catalog) await this.refreshModels(s)
+      return options(s, choices(this.profile))
     }
     check(!s.turn, '请等待本轮结束再发送新消息')
     try {
@@ -975,6 +950,20 @@ export class Bridge {
       this.dropIdle(s)
       throw error
     }
+  }
+
+  refreshModels(s) {
+    return refreshCatalog(this, s, {
+      selectAccount,
+      env: childEnvironment,
+      status: validateStatus,
+      approved: ({ value }, dir) =>
+        dir === folder(s.dir) &&
+        readFileSync(
+          path.join(this.runtime, 'approved', digest(value + '\0' + directoryID(dir))),
+          'utf8',
+        ) === 'confirmed',
+    })
   }
 
   // No projects, transcripts or account identifiers are written to this index.
@@ -1797,6 +1786,13 @@ export class Bridge {
         ) {
           if (msg.response.subtype !== 'success')
             return fail('当前 Claude 版本无法启用隔离工具，请检查虚拟机里的 Claude 版本。')
+          if (!s.catalog && Array.isArray(msg.response.response?.models)) {
+            applyCatalog(s, msg.response.response.models)
+            this.update(s, {
+              sessionUpdate: 'config_option_update',
+              ...options(s, choices(this.profile)),
+            })
+          }
           ready = true
           reset()
           sendPrompt()

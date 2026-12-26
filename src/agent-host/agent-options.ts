@@ -18,6 +18,7 @@ import {
   moveProviderRefs,
 } from '@shared/agent-providers'
 import { harnessOf, isStartMode } from '@shared/agents'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import { modeOptionIdFor } from '@shared/permission-modes'
 import { piPermissionModesEnabled, type HostSettings } from '@shared/settings'
@@ -194,18 +195,13 @@ export interface ReplacedValue {
   rememberedId?: string
 }
 
-/** The order in which start values are set: a level is checked against its model's levels. */
-const START_ORDER: readonly ConfigOption['category'][] = [
-  'model',
-  'model_config',
-  'thought_level',
-  'mode',
-  'other',
-]
+const START_ORDER: readonly string[] = ['model', 'model_config', 'thought_level', 'mode', 'other']
 
 /** The ids of `wanted` in the order they should be set, by their option's category. */
 export function startOrder(config: readonly ConfigOption[], wanted: readonly string[]): string[] {
   const rank = (id: string) => {
+    // The chosen VM supplies its own model list, including version-specific IDs.
+    if (id === 'cage-environment' && config.some((o) => o.id === id)) return -1
     const category =
       config.find((o) => o.id === id)?.category ??
       (id === 'model' || id === 'thought_level' ? id : undefined)
@@ -460,7 +456,8 @@ export function preValidateStartValues(
   startValues: Readonly<Record<string, string | boolean>>,
   cached: AgentOptions | null,
 ): string | null {
-  if (!cached || cached.config.length === 0) return null
+  // Another VM's cached options cannot pre-validate this VM's catalog.
+  if (!cached || cached.config.length === 0 || agentId === ISOLATION_AGENT_ID) return null
   const knownOptions: ConfigOption[] = [...cached.config, ...Object.values(cached.levels)]
   const modelOpt = cached.config.find(
     (option) => option.category === 'model' && option.type === 'select',

@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import type { ConfigOption } from '@shared/thread'
 import {
   agentOptionsFile,
@@ -12,6 +13,7 @@ import {
   stripKettuToolSkills,
   preValidateStartValues,
   sanitizeAgentOptionsEntry,
+  startOrder,
   wantedStartOptions,
 } from './agent-options'
 import { lostValues } from './config-notice'
@@ -392,6 +394,19 @@ describe('start option normalization, wanted deduplication, and pre-start valida
     expect(lostValues(wanted, finalConfig)).toEqual([])
   })
 
+  it('loads an isolated VM before resolving its versioned model and effort', () => {
+    const config: ConfigOption[] = [
+      AGY_MODEL_OPTION,
+      { ...MODE_OPTION, id: 'cage-environment', category: 'model_config' },
+      { ...MODE_OPTION, id: 'effort', category: 'thought_level' },
+    ]
+    expect(startOrder(config, ['effort', 'model', 'cage-environment'])).toEqual([
+      'cage-environment',
+      'model',
+      'effort',
+    ])
+  })
+
   it('rejects guaranteed-invalid model and uncarriable effort before launching an agent in preValidateStartValues', async () => {
     const root = await tempFolder('kettu-prevalidate-')
     const store = new AgentOptionsStore({
@@ -403,6 +418,9 @@ describe('start option normalization, wanted deduplication, and pre-start valida
       haiku: null,
     })
     const cached = store.get('claude-code')
+    expect(
+      preValidateStartValues(ISOLATION_AGENT_ID, 'VM', { model: 'claude-opus-4-6' }, cached),
+    ).toBeNull()
 
     // Invalid model fails fast with offered choices.
     expect(
