@@ -82,9 +82,11 @@ jobs:
           fi
           # Changing this workflow alone should not trigger a nightly app build.
           if [ -n "$tag" ]; then
-            changes="$(gh api "repos/$GH_REPO/compare/$tag...$GITHUB_SHA" --jq '.files[].filename')"
-            if [ -n "$changes" ] && ! grep -qvxF -e .github/workflows/huli-build.yml -e tools/huli/README.md <<< "$changes"; then
-              echo "Only the release workflow or its documentation changed."
+            changes="$(gh api "repos/$GH_REPO/compare/$tag...$GITHUB_SHA" --jq '.files[] | (.filename, (.previous_filename // empty))')"
+            # GitHub lists at most 300 files. Never suppress a build on a truncated diff.
+            nonshipping='^(\.github/workflows/huli-build\.yml|tools/huli/README\.md|src/.*\.test\.tsx?)$'
+            if [[ -n "$changes" && $(wc -l <<< "$changes") -lt 300 ]] && ! grep -qvE "$nonshipping" <<< "$changes"; then
+              echo "Only tests, release automation or release documentation changed."
               exit 0
             fi
           fi

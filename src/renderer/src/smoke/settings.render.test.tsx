@@ -31,7 +31,7 @@ function SectionIds({ onIds }: { onIds: (ids: SettingsPart[]) => void }) {
 }
 
 describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (locale) => {
-  it('opens all 27 Mac sections and legacy aliases without mounting the Windows workbench', async () => {
+  it('opens every Mac section including isolation and resolves legacy aliases', async () => {
     applyLanguage(locale)
     seedStores()
 
@@ -39,8 +39,8 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
     const probe = render(<SectionIds onIds={(found) => (ids = found)} />)
     probe.unmount()
     expect(window.kettu.platform).toBe('darwin')
-    expect(ids).toEqual(SETTINGS_SECTIONS.filter((id) => id !== 'isolation'))
-    expect(ids).toHaveLength(27)
+    expect(ids).toEqual(SETTINGS_SECTIONS)
+    expect(ids).toContain('isolation')
 
     // Opened as the section list opens one, starting from the first so no earlier run's choice
     // carries over.
