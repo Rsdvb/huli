@@ -24,6 +24,10 @@ on:
         description: Include Android and Linux this time, even if the last two releases include them
         type: boolean
         default: false
+      retry_mac_run:
+        description: Rebuild only macOS for a failed full release, using its Actions run ID
+        type: string
+        default: ''
       require_mac_cage:
         description: Fail if the pinned Mac isolation app cannot be bundled
         type: boolean
@@ -41,7 +45,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: huli-build
+  group: ${{ inputs.retry_mac_run && 'huli-mac-retry' || 'huli-build' }}
   cancel-in-progress: false
 
 jobs:
@@ -95,11 +99,15 @@ jobs:
           echo 'build=true' >> "$GITHUB_OUTPUT"
 
   version:
+    permissions:
+      contents: read
+      actions: read
     needs: changes
     if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-24.04
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ steps.retry.outputs.version || steps.version.outputs.version }}
+      number: ${{ steps.retry.outputs.number || github.run_number }}
       desktop: ${{ steps.platforms.outputs.desktop }}
       extras: ${{ steps.platforms.outputs.extras }}
     steps:
@@ -112,7 +120,23 @@ jobs:
             echo '::error::The HULI_ARTIFACT_KEY secret is not set; see tools/huli/README.md.'
             exit 1
           fi
+      - uses: actions/checkout@v7
+        if: inputs.retry_mac_run
+        with:
+          sparse-checkout: tools/huli/retry-mac.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - id: retry
+        if: inputs.retry_mac_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.retry_mac_run }}
+          FULL: ${{ inputs.all_platforms && inputs.require_mac_cage && !inputs.ios_dry_run }}
+        run: |
+          test "$FULL" = true
+          python3 tools/huli/retry-mac.py
       - id: version
+        if: ${{ !inputs.retry_mac_run }}
         run: echo "version=0.$(date -u +%Y%m%d).${{ github.run_number }}" >> "$GITHUB_OUTPUT"
       # Run numbers also count empty nights, dry runs and failures. Only published
       # Kite notes carry the sums for the files actually shipped by each release.
@@ -162,7 +186,7 @@ jobs:
   desktop:
     name: ${{ matrix.name }}
     needs: version
-    if: ${{ !inputs.ios_dry_run }}
+    if: ${{ !inputs.ios_dry_run && !inputs.retry_mac_run }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.version.outputs.desktop) }}
@@ -320,9 +344,15 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
         with:
           enable-cache: false
+      # The Direct guest's separate tailnet module needs Go 1.27.3.
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.3'
+          cache: false
       - name: Stage the Mac isolation runtime
         run: bash tools/isolation/platform-mac.sh
         env:
+          KITE_SIGN_MAC_RUNTIME: '1'
           KITE_CAGE_TOKEN: ${{ secrets.KITE_CAGE_READ_TOKEN }}
           KITE_CAGE_REQUIRED: ${{ inputs.require_mac_cage && '1' || vars.KITE_CAGE_REQUIRED }}
       # With the Developer ID certificate kept on the Mac, the app is signed and notarized and
@@ -353,7 +383,8 @@ jobs:
             echo "HULI_MAC_CONFIG=electron-builder.yml" >> "$GITHUB_ENV"
             echo 'No Developer ID here: an unsigned build'
           fi
-      - run: pnpm build
+      # A retry reuses the same sources already typechecked on both desktop runners.
+      - run: ${{ inputs.retry_mac_run && 'pnpm build:only' || 'pnpm build' }}
         env:
           # The Mac runner has 7 GB; the renderer's type check outgrew Node's default 2 GB heap.
           NODE_OPTIONS: --max-old-space-size=5120
@@ -396,7 +427,7 @@ jobs:
   cloud:
     name: Huli Cloud
     needs: version
-    if: ${{ !inputs.ios_dry_run }}
+    if: ${{ !inputs.ios_dry_run && !inputs.retry_mac_run }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -436,6 +467,7 @@ jobs:
   ios:
     name: iOS
     needs: version
+    if: ${{ !inputs.retry_mac_run }}
     # As the macOS build: GitHub's runner, or the owner's Mac while HULI_MAC_RUNNER is `true`.
     runs-on: ${{ vars.HULI_MAC_RUNNER == 'true' && fromJSON('["self-hosted","macOS","huli"]') || 'macos-26' }}
     defaults:
@@ -520,7 +552,7 @@ jobs:
   android:
     name: Android
     needs: version
-    if: ${{ !inputs.ios_dry_run && needs.version.outputs.extras == 'true' }}
+    if: ${{ !inputs.retry_mac_run && !inputs.ios_dry_run && needs.version.outputs.extras == 'true' }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -610,24 +642,40 @@ jobs:
   release:
     needs: [version, desktop, mac, cloud, ios, android]
     if: >-
-      always() && !inputs.ios_dry_run && needs.desktop.result == 'success' &&
-      needs.cloud.result == 'success' &&
-      (needs.mac.result == 'success' || needs.mac.result == 'skipped') &&
-      (!inputs.all_platforms || (needs.mac.result == 'success' && needs.ios.result == 'success' && needs.android.result == 'success'))
+      always() && !cancelled() && !inputs.ios_dry_run && needs.version.result == 'success' &&
+      needs.mac.result == 'success' &&
+      (inputs.retry_mac_run || (needs.desktop.result == 'success' && needs.cloud.result == 'success' &&
+      (!inputs.all_platforms || (needs.ios.result == 'success' && needs.android.result == 'success'))))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             tools/workflow
             tools/huli/seal-artifacts.mjs
+            tools/huli/retry-mac.py
             src/main/update-keys.json
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+      - name: Check original release jobs and version
+        if: inputs.retry_mac_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.retry_mac_run }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: python3 tools/huli/retry-mac.py --release
+      - uses: actions/download-artifact@v8
+        if: inputs.retry_mac_run
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.retry_mac_run }}
+          path: artifacts
+          pattern: huli-*
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
@@ -648,6 +696,10 @@ jobs:
             rm "$bundle"
           done
       - name: Gather and sign
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          VERSION: ${{ needs.version.outputs.version }}
+          FULL: ${{ inputs.all_platforms }}
         run: |
           mkdir release
           find artifacts -type f \( -name '*-setup.exe' -o -name '*-setup.exe.blockmap' \
@@ -655,12 +707,17 @@ jobs:
             -o -name 'huli-cloud.mjs' -o -name 'install.sh' -o -name 'regions.signed.json' \
             -o -name '*.apk' -o -name '*.ipa' \) \
             -exec cp {} release/ \;
+          if [[ "$FULL" = true ]]; then
+            for file in "Kite-$VERSION-x64-setup.exe" "Kite-$VERSION-arm64.dmg" "Huli-$VERSION.apk" \
+                        Kite-x86_64.AppImage huli-cloud.mjs regions.signed.json; do
+              test -s "release/$file"
+            done
+            for feed in release/latest*.yml; do grep -Fq "version: $VERSION" "$feed"; done
+          fi
           node tools/workflow/sign-update-files.mjs release/latest*.yml
           # Beside release/, not in it: the sums go into the release's notes, never as a file.
           (cd release && sha256sum *) > SHA256SUMS.txt
           ls -l release
-        env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
       # The version's files first, then the update files that name it, so a check never finds a
       # version whose files are not there yet. huli-upload may only write under its folder.
       - name: Upload to Huli's update channel
@@ -668,7 +725,7 @@ jobs:
           KEY: ${{ secrets.HULI_UPLOAD_KEY }}
           KNOWN_HOSTS: ${{ secrets.HULI_UPLOAD_KNOWN_HOSTS }}
           VERSION: ${{ needs.version.outputs.version }}
-          RUN: ${{ github.run_number }}
+          RUN: ${{ needs.version.outputs.number }}
           # A secret, which the log masks: it holds the channel's path.
           CHANNEL: ${{ secrets.HULI_CHANNEL_URL }}
         run: |

@@ -60,6 +60,35 @@ if [[ -d "$stage/direct" ]]; then
 else
   echo '::warning::Mac package will require choosing a local Cage.app. Direct source unavailable.'
 fi
+# Sign the extracted executables too. The outer Electron signing pass only sees
+# the ZIP. Import the same Developer ID into a short-lived, isolated keychain.
+keys="$HOME/.huli-keys"
+if [[ "${KITE_SIGN_MAC_RUNTIME:-}" == 1 && -f "$keys/mac-developer-id.p12" && -f "$keys/mac-developer-id.pass" ]]; then
+  (
+    kc="$stage/signing.keychain-db"
+    pass=$(openssl rand -hex 24)
+    security create-keychain -p "$pass" "$kc"
+    trap 'security delete-keychain "$kc" >/dev/null' EXIT
+    security unlock-keychain -p "$pass" "$kc"
+    security import "$keys/mac-developer-id.p12" -P "$(cat "$keys/mac-developer-id.pass")" \
+      -k "$kc" -T /usr/bin/codesign >/dev/null
+    security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$kc" >/dev/null
+    identity=$(security find-identity -v -p codesigning "$kc" | awk '/Developer ID Application:/ {print $2}')
+    [[ "$identity" =~ ^[[:xdigit:]]{40}$ ]] || exit 1
+    sign=(codesign --force --options runtime --timestamp --keychain "$kc" --sign "$identity")
+    "${sign[@]}" "$platform"
+    codesign --verify --strict "$platform"
+    app="$stage/runtime/Cage.app"
+    if [[ -d "$app" ]]; then
+      resources="$app/Contents/Resources"
+      "${sign[@]}" --entitlements "$stage/direct/third_party/lima/vz.entitlements" "$resources/cage"
+      "${sign[@]}" "$resources/mihomo"
+      "${sign[@]}" "$resources/CageUpdateInstaller"
+      "${sign[@]}" --entitlements "$stage/direct/packaging/macos/cage-app.entitlements" "$app"
+      codesign --verify --strict --deep "$app"
+    fi
+  )
+fi
 # Pin the signed native bundle, helper, and archive in the main process.
 ditto -c -k --norsrc "$stage/runtime" "$stage/runtime.zip"
 node --input-type=module - "$stage" <<'JS'
