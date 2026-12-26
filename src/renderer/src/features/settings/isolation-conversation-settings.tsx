@@ -62,7 +62,7 @@ export function IsolationConversationSettings() {
         ) : (
           <p className="text-xs text-muted-foreground">
             {zh
-              ? '暂无已选虚拟机的对话。新建对话，选择纸鸢虚拟机 和虚拟机，即可在输入框旁设置权限，无需先发消息。'
+              ? '暂无关联对话。新建对话时选择「纸鸢虚拟机」，再选目标环境，即可在输入框旁设置权限，无需先发消息。'
               : 'Select 纸鸢虚拟机 and the target environment in a new chat to set permissions before sending.'}
           </p>
         )}
