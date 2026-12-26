@@ -79,6 +79,39 @@ test('a failed model read keeps the draft and two taps only submit one request',
   expect(draft.read().notice).toBeTruthy()
   expect(draft.read().error).toBeUndefined()
 })
+test('closing during a VM start discards immediately and ignores the late reply', async () => {
+  let release = () => {}
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const request = vi.fn(async (method: string, p: unknown) => {
+    if (method === 'sessions.isolationConnect') return pending
+    return response(p as Params)
+  })
+  const draft = isolationDraft({ request }, { projectPath: null })
+  await draft.select(vm, choiceA)
+  const running = draft.connect()
+  await Promise.resolve()
+  expect(request).toHaveBeenCalledTimes(2)
+  draft.dispose()
+  expect(request).toHaveBeenLastCalledWith('sessions.discard', { sessionId: 'draft' })
+  release()
+  await running
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
+test('a draft disposed before prepare replies still releases the returned session once', async () => {
+  const request = vi.fn(async (_method: string, p: unknown) => response(p as Params))
+  const draft = isolationDraft({ request }, { projectPath: null })
+  const preparing = draft.refresh()
+  await Promise.resolve()
+  draft.dispose()
+  await preparing
+  await Promise.resolve()
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(request).toHaveBeenLastCalledWith('sessions.discard', { sessionId: 'draft' })
+})
+
 function response({ options }: Params) {
   const row = (id: string, category: string, values: string[]) => ({
     id,

@@ -26,6 +26,13 @@ export function isolationDraft(
 ) {
   let epoch = 0
   let held: string | undefined
+  let disposed = false
+  let discarded: string | undefined
+  function discard(sessionId: string | undefined) {
+    if (!sessionId || discarded === sessionId) return
+    discarded = sessionId
+    void link.request('sessions.discard', { sessionId }).catch(() => {})
+  }
   let queue = Promise.resolve()
   let values: Values = { [environmentId]: 'cage-default', model: 'default', effort: 'auto' }
   let view: Snapshot = { busy: true }
@@ -63,6 +70,7 @@ export function isolationDraft(
     }
   }
   function prepare(replace = false, auto = false) {
+    if (disposed) return queue
     const n = ++epoch
     const options = { ...values }
     show({ busy: true, summary: view.summary })
@@ -73,6 +81,7 @@ export function isolationDraft(
         const summary = (await link.request('sessions.prepare', params)) as SessionSummary
         if (!summary?.prepared || summary.agentId !== ISOLATION_AGENT_ID)
           throw Error('电脑端未返回隔离环境，请更新纸鸢后重试。')
+        if (disposed) return discard(summary.id)
         held = summary.id
         if (n !== epoch) return
         const config = summary.prepared.config
@@ -107,6 +116,7 @@ export function isolationDraft(
   function connect() {
     const { summary, busy } = view
     if (
+      !disposed &&
       summary &&
       !busy &&
       isVM(summary.prepared?.config.find((o) => o.id === environmentId)?.value)
@@ -125,7 +135,10 @@ export function isolationDraft(
         listeners.delete(fn)
       }
     },
-    refresh: () => prepare(true),
+    refresh: () => {
+      disposed = false
+      return prepare(true)
+    },
     connect,
     select: (id: string, value: string | boolean, auto = false) => {
       if (!view.busy && view.summary?.prepared?.config.find((o) => o.id === id)?.value === value) {
@@ -142,9 +155,10 @@ export function isolationDraft(
     },
     dispose: () => {
       ++epoch
-      void queue.then(() => {
-        if (held) void link.request('sessions.discard', { sessionId: held }).catch(() => {})
-      })
+      disposed = true
+      // Closing the host session stops its VM polling. Don't queue this behind the poll.
+      discard(held)
+      held = undefined
     },
   }
 }

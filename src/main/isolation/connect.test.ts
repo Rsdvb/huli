@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest'
-import { ensureEnvironment } from '../../../tools/isolation/models.mjs'
+import { ensureEnvironment, refreshCatalog } from '../../../tools/isolation/models.mjs'
 import { guestWorkspace } from '../../../tools/isolation/workspaces.mjs'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -33,6 +33,32 @@ const setup = { prepared: true, required: false }
 const wait = async () => {}
 const current = () => true
 
+test('overlapping reads for one VM keep the original result and release the reservation', async () => {
+  const choice = 'cage-' + 'c'.repeat(24)
+  const session = { id: 'draft', choice, readState: '' }
+  const bridge = {
+    busy: new Set<string>(),
+    sessions: new Map([[session.id, session]]),
+    discover: vi.fn(async () => [{ value: 'default' }]),
+    call: vi.fn(async () => on),
+  }
+  const services = {
+    selectAccount: () => ({ profile: 'work', selector: 'account', value: choice }),
+  }
+  await Promise.all([
+    refreshCatalog(bridge, session, services, true),
+    refreshCatalog(bridge, session, services, true),
+  ])
+  expect(session.readState).toBe('ready')
+  expect(bridge.call).toHaveBeenCalledTimes(1)
+  expect(bridge.discover).toHaveBeenCalledTimes(1)
+  expect(bridge.busy.size).toBe(0)
+  bridge.busy.add('work')
+  await refreshCatalog(bridge, session, services, true)
+  expect(session.readState).toBe('busy')
+  expect(bridge.busy.has('work')).toBe(true)
+})
+
 test('only an owner start may wake a stopped, initialized VM and only once', async () => {
   const call = vi
     .fn()
@@ -53,6 +79,34 @@ test('only an owner start may wake a stopped, initialized VM and only once', asy
     'status',
     'status',
   ])
+})
+
+test('a manual start joins a passive read without waking a discarded draft', async () => {
+  for (const keep of [true, false]) {
+    const choice = 'cage-' + 'e'.repeat(24)
+    const session = { id: 'draft', choice, readState: '' }
+    const bridge = {
+      busy: new Set<string>(),
+      sessions: new Map([[session.id, session]]),
+      discover: vi
+        .fn()
+        .mockImplementationOnce(async (_, { report }) => report('offline'))
+        .mockResolvedValue([{ value: 'default' }]),
+      call: vi.fn(async () => on),
+    }
+    const services = {
+      selectAccount: () => ({ profile: 'work', selector: 'account', value: choice }),
+    }
+    const probe = refreshCatalog(bridge, session, services)
+    const start = refreshCatalog(bridge, session, services, true)
+    const second = refreshCatalog(bridge, session, services, true)
+    if (!keep) bridge.sessions.clear()
+    await second
+    expect(session.readState).toBe(keep ? 'ready' : 'offline')
+    await Promise.all([probe, start])
+    expect(bridge.call).toHaveBeenCalledTimes(keep ? 1 : 0)
+    expect(bridge.busy.size).toBe(0)
+  }
 })
 
 test('never installs, unlocks, overrides paused networking, or starts after a selection change', async () => {

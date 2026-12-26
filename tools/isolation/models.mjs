@@ -257,7 +257,34 @@ export async function readModels(
 }
 export async function refreshCatalog(bridge, s, services, wake = false) {
   if (!bridge.discover || s.choice === 'cage-default') return
-  const token = (s.discovery = Symbol())
+  const active = s.discovery
+  if (active) {
+    if (wake) active.wake = true
+    return active.done
+  }
+  const token = { wake, choice: s.choice }
+  s.discovery = token
+  token.done = loadCatalog(bridge, s, services, wake, token)
+    .then(() => {
+      // Honor an owner start that joined a passive read. Never retry an attempted start.
+      if (
+        !wake &&
+        token.wake &&
+        s.discovery === token &&
+        s.choice === token.choice &&
+        !s.turn &&
+        bridge.sessions.get(s.id) === s &&
+        ['offline', 'stopped'].includes(s.readState)
+      )
+        return loadCatalog(bridge, s, services, true, token)
+    })
+    .finally(() => {
+      if (s.discovery === token) delete s.discovery
+    })
+  return token.done
+}
+
+async function loadCatalog(bridge, s, services, wake, token) {
   const { selectAccount, env, status, approved } = services
   let reserved
   try {
