@@ -15,7 +15,7 @@ import {
   pickerRows,
   pickedTarget,
 } from '../../../tools/isolation/host-ssh.mjs'
-import { Bridge, choices } from '../../../tools/isolation/adapter.mjs'
+import { Bridge, choices, promptContent } from '../../../tools/isolation/adapter.mjs'
 import {
   parseTarget,
   physicalRoute,
@@ -87,10 +87,109 @@ test('no direct call without a fresh approval and no transport for an unrecogniz
       (await directRequest({ ...rpc, params: { ...rpc.params, name: 'other' } }, allow, send)),
   )
   assert.equal(calls, 0)
+  const host = { ...rpc, params: { ...rpc.params, name: 'windows' } }
+  const local = { ssh: false, windows: true }
+  assert.ok('error' in (await directRequest(host, allow, send)))
+  assert.ok('error' in (await directRequest(rpc, allow, send, local)))
+  assert.equal(calls, 0)
   const allowed = await directRequest(rpc, allow, send)
   assert.ok('result' in allowed)
   assert.equal(allowed.result.content[0].text, 'ok')
   assert.equal(calls, 1)
+})
+
+test('attachment bytes stay in the VM protocol and cannot select local files or options', () => {
+  const file = (uri: string, blob = 'AABh') => ({ type: 'resource', resource: { uri, blob } })
+  const content = promptContent([
+    file('kite-file:///%2E%2E%2FReport%201.pdf'),
+    { type: 'resource', resource: { uri: 'file:///outside', text: '/access' } },
+  ])
+  assert.deepEqual(content, [
+    { type: 'file', name: '.._Report_1.pdf', data: 'AABh' },
+    { type: 'text', text: '[User attachment]\n/access' },
+  ])
+  for (const bad of [
+    file('file:///x'),
+    file('kite-file:///x', '**'),
+    file('kite-file:///%'),
+    { type: 'resource_link', uri: 'file:///x' },
+    { type: 'image', data: 'AAAA', mimeType: 'image/png' },
+  ])
+    assert.throws(() => promptContent([bad]))
+})
+
+test('remembered local access follows a single clone, account and project, with an exact SSH selection', async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'kite grants ')))
+  t.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const profile = join(root, 'Kite-Isolation', 'config.json')
+  const runtime = join(root, 'Kite-Isolation', 'acp')
+  const id = 'd86acf3dc6'
+  const dir = join(root, 'Kite-Isolation', 'clones', id)
+  const project = join(root, 'work'),
+    other = join(root, 'other')
+  mkdirSync(project)
+  mkdirSync(other)
+  mkdirSync(dir, { recursive: true })
+  const save = (file: string, obj: unknown) =>
+    writeFileSync(join(dir, file + '.json'), JSON.stringify(obj))
+  save('config', {})
+  save('clone', { id, name: 'WorkA', single_account: true })
+  save('account-space', { version: 1, subject: '1'.repeat(64) })
+  save('claude-accounts', { accounts: [{ id: 'a'.repeat(24), number: 1, status: 'ready' }] })
+  const ticket = 'A'.repeat(48)
+  let chosen = '',
+    authScope = '',
+    last = ''
+  const bridge = new Bridge({
+    cli: join(dir, 'config.json'),
+    profile,
+    runtime,
+    collection: root,
+    send: (msg: { params: { update: { content?: { text: string } } } }) => {
+      const content = msg.params.update.content
+      if (content) last = content.text
+    },
+    authorize: async ({ scope, target }: { scope: string; target: string }) => {
+      chosen = target
+      authScope = scope
+      return { vm: true, ssh: true, windows: true, ticket, target }
+    },
+    unseal: async (input: { ticket: string; scope: string }) => {
+      assert.equal(input.ticket, ticket)
+      assert.equal(input.scope, authScope)
+      return { vm: true, ssh: true, windows: true, ticket, target: chosen }
+    },
+  })
+  const open = async (cwd: string) => {
+    const { sessionId } = await bridge.request('session/new', { cwd })
+    await bridge.request('session/set_config_option', {
+      sessionId,
+      configId: 'cage-environment',
+      value: choices(profile)[0].value,
+    })
+    return async (text: string) => {
+      last = ''
+      await bridge.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] })
+      return last
+    }
+  }
+  const one = await open(project)
+  await one('/direct-ssh ' + address)
+  assert.match(await one('/access'), /Windows/)
+  const two = await open(project)
+  assert.match(await two('/access status'), /Windows/)
+  assert.doesNotMatch(last, /当前 SSH/)
+  await two('/direct-ssh ops@192.168.1.219')
+  assert.doesNotMatch(await two('/access status'), /当前 SSH/)
+  await two('/direct-ssh ' + address)
+  assert.match(await two('/access status'), /当前 SSH/)
+  assert.doesNotMatch(await (await open(other))('/access status'), /Windows/)
+  save('account-space', { version: 1, subject: '2'.repeat(64) })
+  assert.doesNotMatch(await two('/access status'), /Windows/)
+  save('account-space', { version: 1, subject: '1'.repeat(64) })
+  await one('/access off')
+  assert.doesNotMatch(await two('/access status'), /Windows/)
+  bridge.close()
 })
 
 test('routes require a matching physical source and never spill local destinations onto a default route', () => {

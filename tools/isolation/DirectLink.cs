@@ -3,6 +3,7 @@ using System;
 using System.IO;
 using System.Collections.Generic;
 using System.Management;
+using System.Security.Cryptography;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.NetworkInformation;
@@ -69,6 +70,86 @@ static class DirectLink {
             form.Controls.Add(actions);
             form.Shown += delegate { no.Focus(); };
             return form.ShowDialog() == DialogResult.Yes ? 0 : 1;
+        }
+    }
+
+    // Bind the local receipt to the interactive Windows user and this machine.
+    static byte[] Entropy(string scope) {
+        if (scope == null || !System.Text.RegularExpressions.Regex.IsMatch(scope, "^[a-f0-9]{64}$"))
+            throw new InvalidDataException();
+        return Encoding.UTF8.GetBytes("Kite.Access.v1/" + Environment.MachineName + "/" + scope);
+    }
+
+    public static int ReadAccess() {
+        using (var input = new StreamReader(Console.OpenStandardInput(), Encoding.ASCII))
+        using (var output = new StreamWriter(Console.OpenStandardOutput(), Encoding.ASCII)) {
+            byte[] entropy = Entropy(input.ReadLine());
+            var token = Convert.FromBase64String(input.ReadLine());
+            output.WriteLine(Encoding.ASCII.GetString(ProtectedData.Unprotect(token, entropy, DataProtectionScope.CurrentUser)));
+            return 0;
+        }
+    }
+
+    // Kept out of the ACP permission path. A session's normal permission
+    // mode, model output or a project setting cannot accept this dialog.
+    public static int Access() {
+        using (var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8))
+        using (var form = new Form()) {
+            string account = input.ReadLine(), project = input.ReadLine(), remote = input.ReadLine();
+            if (String.IsNullOrEmpty(account) || String.IsNullOrEmpty(project) || remote == null) return 2;
+            byte[] entropy = Entropy(input.ReadLine());
+            string target = input.ReadLine(), previous = input.ReadLine();
+            if (target == null || !System.Text.RegularExpressions.Regex.IsMatch(target, "^[a-f0-9]{64}$")) return 2;
+            form.Text = "纸鸢隔离 · 项目权限";
+            form.Font = System.Drawing.SystemFonts.MessageBoxFont;
+            form.StartPosition = FormStartPosition.CenterScreen;
+            form.AutoScaleMode = AutoScaleMode.Dpi;
+            form.FormBorderStyle = FormBorderStyle.FixedDialog;
+            form.MaximizeBox = false;
+            form.MinimizeBox = false;
+            form.ClientSize = new System.Drawing.Size(660, 530);
+            var heading = new Label { Left = 20, Top = 16, Width = 620, Height = 24, UseMnemonic = false,
+                Text = "隔离环境与会话  ·  " + account };
+            var path = new TextBox { Left = 20, Top = 46, Width = 620, Height = 46, Multiline = true, ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical, Text = project, TabStop = false };
+            var vm = new CheckBox { Text = "虚拟机工具免逐次确认，可改写已共享项目中的文件", Left = 20, Top = 106, Width = 620, Height = 26 };
+            var ssh = new CheckBox { Text = remote == "" ? "指定电脑 SSH 免逐次确认（请先发送 /host-ssh 选目标）" : "此目标 SSH 免逐次确认  ·  "+remote,
+                Left = 20, Top = 144, Width = 620, Height = 48, Enabled = remote != "", UseMnemonic = false };
+            var host = new CheckBox { Text = "允许在这台 Windows 上运行 PowerShell 命令，无需逐条确认", Left = 20, Top = 203, Width = 620, Height = 27 };
+            var warning = new Label { Left = 20, Top = 242, Width = 620, Height = 74,
+                Text = "Windows 命令以纸鸢当前用户权限运行，能读写项目以外的文件、访问网络和本机凭据。"+Environment.NewLine+
+                    "开启后，虚拟机隔离无法保护这些资源。命令输出会发送给 Claude。"+Environment.NewLine+
+                    "只在信任当前会话和项目内容时授权。" };
+            var remember = new CheckBox { Text = "永久开启所选权限  ·  仅此电脑、隔离环境、账号和项目", Left = 20, Top = 322, Width = 620, Height = 30 };
+            var note = new Label { Left = 20, Top = 362, Width = 620, Height = 92,
+                Text = "勾选后新会话也会生效，SSH 仍需选回同一目标。"+Environment.NewLine+
+                    "不勾选则只授权本次会话，并清除本项目原先记住的权限。取消将保留原设置。"+Environment.NewLine+
+                    "发送 /access off 可撤销后续授权，不会撤回已执行的操作或停止后台任务。" };
+            var all = new Button { Left = 20, Top = 474, Width = 128, Height = 36, Text = "选中全部可用项" };
+            all.Click += delegate { vm.Checked = true; ssh.Checked = ssh.Enabled; host.Checked = true; };
+            var cancel = new Button { Left = 394, Top = 474, Width = 104, Height = 36, Text = "取消", DialogResult = DialogResult.Cancel };
+            var yes = new Button { Left = 510, Top = 474, Width = 130, Height = 36, Text = "授权本次会话", DialogResult = DialogResult.Yes, Enabled = false };
+            foreach (var box in new[]{vm,ssh,host}) box.CheckedChanged += delegate { yes.Enabled = vm.Checked || ssh.Checked || host.Checked; };
+            remember.CheckedChanged += delegate { yes.Text = remember.Checked ? "永久授权" : "授权本次会话"; };
+            form.Controls.AddRange(new Control[]{heading,path,vm,ssh,host,warning,remember,note,all,cancel,yes});
+            int old;
+            if (Int32.TryParse(previous, out old)) {
+                vm.Checked = (old & 1) != 0;
+                ssh.Checked = ssh.Enabled && (old & 2) != 0;
+                host.Checked = (old & 4) != 0;
+                remember.Checked = (old & 8) != 0;
+            }
+            form.AcceptButton = cancel;
+            form.CancelButton = cancel;
+            form.Shown += delegate { cancel.Focus(); };
+            int result = form.ShowDialog() == DialogResult.Yes ? (vm.Checked ? 1 : 0) | (ssh.Checked && ssh.Enabled ? 2 : 0) | (host.Checked ? 4 : 0) : 0;
+            string reply = result.ToString();
+            if (result != 0 && remember.Checked) {
+                byte[] data = Encoding.ASCII.GetBytes(reply + " " + ((result & 2) != 0 ? target : "-"));
+                reply += " " + Convert.ToBase64String(ProtectedData.Protect(data, entropy, DataProtectionScope.CurrentUser));
+            }
+            using(var output = new StreamWriter(Console.OpenStandardOutput(),Encoding.ASCII)) output.WriteLine(reply);
+            return 0;
         }
     }
 

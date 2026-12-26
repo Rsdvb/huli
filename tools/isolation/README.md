@@ -99,7 +99,7 @@ IME composition. The upstream desktop installer cannot replace Kite resources.
 Local work uses the existing authorized project mount. Cage starts Claude over
 internal SSH to the local VM and serves the folder over reverse SSHFS. Do not
 open an SSH server on Windows to work in the project. A shell in the chat
-runs in the VM. The feature below does not provide a Windows shell or desktop.
+runs in the VM. Windows commands require a separate local grant.
 
 For remote commands, choose a dedicated environment. Send `/host-ssh` on its
 own to open the local Windows picker. Selecting a target never runs a command.
@@ -134,8 +134,9 @@ Guest mode keeps credentials in the VM.
   private key into chat. Windows identities and agent sockets are never a
   fallback. If the server knows only a Windows identity, enroll the guest's
   public key on that server separately.
-- Both modes require native confirmation per command, even in Full access
-  mode. In guest mode a fresh agent loads the key for one authentication.
+- By default both modes ask for native confirmation per command, even in
+  Full access mode. The optional project grant below applies to one selected
+  destination. In guest mode a fresh agent loads the key for one authentication.
   The host SSH client receives host fingerprints, a public identity and a
   signature. It owns the SSH socket and runs only the confirmed command.
   No private key transfer, agent forwarding, general-purpose guest tunnel,
@@ -153,6 +154,43 @@ Guest mode keeps credentials in the VM.
 - Commands are noninteractive with a 60 second SSH timeout and a 64 KiB
   output limit. A disconnected command may have already run. Check its
   remote status before trying again. There is no automatic command retry.
+
+## Local permissions and attachments
+
+Send `/access` in a dedicated VM chat to review permissions in a native
+Windows dialog. Select the SSH destination first if you want to include it.
+The three choices cover common built-in VM tools, the selected SSH destination
+and noninteractive Windows PowerShell commands, respectively. The last one
+runs with the desktop user's privileges, can read credentials and files
+outside the shared folder, and sends command output to Claude. Only grant
+this to fully trusted projects and sessions. This permission crosses the VM
+boundary and can also be used to make other network connections. Leave it
+off to keep host access limited to the project and approved SSH operations.
+
+Select all does not switch on persistence. Check the separate remember option
+to reuse approved permissions for this Windows user, machine, VM, account
+and project. The receipt is protected by Windows DPAPI in the local isolation
+runtime, outside the project and export packages. It does not protect against
+other processes running as the same Windows user. A fresh chat must still
+select the same SSH destination to use the remembered SSH grant. To switch
+back to one session, clear remember and save the selected permissions again.
+Use `/access status` to inspect them and `/access off` to clear the receipt,
+reset this session and disconnect its SSH tool. Revocation blocks future uses
+of the receipt. It cannot undo actions, end background tasks or revoke
+separate one-session grants. Project mounts have their own consent.
+
+Paste, drop or attach individual files in the ordinary Kite composer.
+Send folders as archives. Only submitted attachments cross the boundary.
+Small text and supported still images are passed inline. Other files go to
+a private, randomly named folder under `/tmp` in the dedicated VM, with
+only the guest path sent to Claude. Copies may remain until removed or
+guest cleanup. This never mounts a parent folder or enables clipboard sync.
+The chat payload budget applies after base64 encoding. Send at most 20 file
+copies, 10 inline images and 15 MiB of attachments per message. Each inline
+image can be up to 5 MiB. Short follow-ups may reuse a quiet Claude process
+for up to 45 seconds after a successful turn. Reuse is disabled for shared
+VMs, active SSH targets and Windows command grants. Project identity,
+account and the network gate are checked on every turn.
 
 ## Existing environments
 

@@ -183,6 +183,14 @@ describe('Attachments.addFolder', () => {
     expect(sentAudio.changes.sent).toBe('embedded')
     expect(blockBytes(sentAudio.block)).toBe(Buffer.from(audioBytes).toString('base64').length)
 
+    const guest = await sendAttachment(store, store.get(pdf.id), null, { guestFiles: true })
+    expect(guest.block).toMatchObject({
+      type: 'resource',
+      resource: { uri: 'kite-file:///spec.pdf', blob: Buffer.from(pdfBytes).toString('base64') },
+    })
+    await expect(
+      sendAttachment(store, store.get(pdf.id), null, { guestFiles: true, remainingPromptBytes: 1 }),
+    ).rejects.toThrow()
     const sentPdf = await sendAttachment(store, store.get(pdf.id), agyPrompt)
     expect(sentPdf.block).toMatchObject({
       type: 'resource',

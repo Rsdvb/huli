@@ -1,5 +1,5 @@
-// Host side only. The guest can propose a remote command. It cannot select a
-// route, an identity, a host, or a local program, or receive a socket.
+// The host chooses SSH destinations and identities. A separate Windows
+// authorization enables noninteractive local PowerShell commands.
 import { execFile, spawn } from 'node:child_process'
 import { Duplex } from 'node:stream'
 import { promisify } from 'node:util'
@@ -12,6 +12,11 @@ import { createHash } from 'node:crypto'
 const run = promisify(execFile)
 export const serverName = 'kite_direct'
 export const toolName = 'mcp__' + serverName + '__exec'
+export const windowsTool = 'mcp__' + serverName + '__windows'
+export const windowsInstruction =
+  'Only for work the user requests on their Windows host, use ' +
+  windowsTool +
+  ' for one noninteractive PowerShell command at a time. Never use this tool for remote commands or to read credentials. Bash still runs in the VM.'
 export const localInstruction =
   'You run inside a Cage VM. Work in the mounted project at the current directory. Do not SSH back to the Windows host for local work. The VM shell runs inside the guest.'
 export const remoteInstruction =
@@ -19,7 +24,7 @@ export const remoteInstruction =
   toolName +
   ' with the single destination selected by the user. Never retry via Bash, SSH, another transport or a relay. A failure or cancellation may happen after execution. Do not repeat a command without user confirmation.'
 export const directHelp =
-  '发送 /host-ssh 在 Windows 窗口选择本机 SSH 配置或 Tailscale 设备。手动指定虚拟机身份可发送 /direct-ssh 用户名@IPv4[:端口] [密钥文件名]，仅为本次会话选择一台远程主机。默认使用虚拟机内 ~/.ssh/id_ed25519。请先在虚拟机内核对主机指纹并保存到 ~/.ssh/known_hosts。手动模式不会尝试 Windows 密钥。不要填写密码或密钥内容。每条命令单独确认，输出会发给模型。发送 /direct-ssh off 关闭。'
+  '发送 /host-ssh 在 Windows 窗口选择本机 SSH 配置或 Tailscale 设备。手动指定虚拟机身份可发送 /direct-ssh 用户名@IPv4[:端口] [密钥文件名]，仅为本次会话选择一台远程主机。默认使用虚拟机内 ~/.ssh/id_ed25519。请先在虚拟机内核对主机指纹并保存到 ~/.ssh/known_hosts。手动模式不会尝试 Windows 密钥。不要填写密码或密钥内容。默认每条命令单独确认，输出会发给模型。发送 /direct-ssh off 关闭。'
 
 export function parseTarget(text) {
   const match =
@@ -58,7 +63,7 @@ export function directCommand(args) {
 const schema = {
   name: 'exec',
   description:
-    'Run one visible single-line command on the user-selected remote SSH server. Each command requires approval. No file or port forwarding. Never retry automatically.',
+    'Run one visible single-line command on the user-selected remote SSH server. Requires the user approval. No file or port forwarding. Never retry automatically.',
   inputSchema: {
     type: 'object',
     properties: { command: { type: 'string', minLength: 1, maxLength: 2048 } },
@@ -66,7 +71,13 @@ const schema = {
     additionalProperties: false,
   },
 }
-export async function directRequest(rpc, approve, execute) {
+const windowsSchema = {
+  ...schema,
+  name: 'windows',
+  description:
+    'Run a single PowerShell command on the user-authorized Windows computer, starting in the shared project. No interactive input. Outputs are returned to the model. Never retry automatically.',
+}
+export async function directRequest(rpc, approve, execute, { ssh = true, windows = false } = {}) {
   const id = typeof rpc?.id === 'string' || Number.isSafeInteger(rpc?.id) ? rpc.id : null
   const ok = (result) => ({ jsonrpc: '2.0', ...(id === null ? {} : { id }), result })
   const error = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } })
@@ -78,8 +89,9 @@ export async function directRequest(rpc, approve, execute) {
       serverInfo: { name: serverName, version: '1.0.0' },
     })
   if (rpc.method === 'notifications/initialized' || rpc.method === 'ping') return ok({})
-  if (rpc.method === 'tools/list') return ok({ tools: [schema] })
-  if (id === null || rpc.method !== 'tools/call' || rpc.params?.name !== schema.name)
+  const tools = [...(ssh ? [schema] : []), ...(windows ? [windowsSchema] : [])]
+  if (rpc.method === 'tools/list') return ok({ tools })
+  if (id === null || rpc.method !== 'tools/call' || !tools.some((t) => rpc.params?.name === t.name))
     return error(-32601, 'Unknown request')
   const command = directCommand(rpc.params.arguments)
   if (!command) return error(-32602, 'Expected one short, single-line command')
@@ -214,6 +226,108 @@ function systemEnvironment() {
     WINDIR: root,
     PATH: system + ';' + root,
     ComSpec: join(system, 'cmd.exe'),
+  }
+}
+
+function permissions(mode) {
+  return { vm: !!(mode & 1), ssh: !!(mode & 2), windows: !!(mode & 4) }
+}
+
+export async function readAccess({ helper, pin, signal, scope, ticket }) {
+  await verifyHelper(helper, pin)
+  signal.throwIfAborted()
+  const child = run(helper, ['--read-access'], {
+    cwd: dirname(helper),
+    env: systemEnvironment(),
+    signal,
+    timeout: 8000,
+    maxBuffer: 256,
+  })
+  child.child.stdin.on('error', () => {})
+  child.child.stdin.end(scope + '\n' + ticket + '\n')
+  const { stdout } = await child
+  const match = /^([1-7]) (-|[0-9a-f]{64})$/.exec(stdout.trim())
+  if (!match || !!(Number(match[1]) & 2) !== (match[2] !== '-')) throw Error()
+  return { ...permissions(Number(match[1])), target: match[2], ticket }
+}
+
+export async function authorizeSession({
+  helper,
+  pin,
+  signal,
+  account,
+  project,
+  remote,
+  scope,
+  target,
+  previous,
+}) {
+  await verifyHelper(helper, pin)
+  signal.throwIfAborted()
+  if (
+    [account, project, remote].some((v) => typeof v !== 'string' || /[\p{C}\p{Zl}\p{Zp}]/u.test(v))
+  )
+    throw Error()
+  const child = run(helper, ['--session-access'], {
+    cwd: dirname(helper),
+    env: systemEnvironment(),
+    signal,
+    timeout: 180000,
+    maxBuffer: 8192,
+  })
+  child.child.stdin.on('error', () => {})
+  child.child.stdin.end([account, project, remote, scope, target, previous, ''].join('\n'))
+  const { stdout } = await child
+  const reply = /^([0-7])(?: ([a-zA-Z0-9+/]{20,8000}={0,2}))?$/.exec(stdout.trim())
+  if (!reply) throw Error()
+  const mode = Number(reply[1])
+  if (!remote && mode & 2) throw Error()
+  return { ...permissions(mode), ticket: reply[2], target }
+}
+
+// One noninteractive call in the host user's context. No listener, shared
+// shell state, inherited API tokens, profile scripts or elevation request.
+export async function runWindows({ command, dir, signal, validate }) {
+  if (!directCommand({ command })) throw Error()
+  const env = systemEnvironment()
+  const exe = join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  for (const name of [
+    'USERPROFILE',
+    'TEMP',
+    'TMP',
+    'APPDATA',
+    'LOCALAPPDATA',
+    'ProgramFiles',
+    'ProgramFiles(x86)',
+    'USERNAME',
+    'Path',
+  ]) {
+    if (process.env[name]) env[name.toUpperCase()] = process.env[name]
+  }
+  await validate()
+  signal.throwIfAborted()
+  const prefix =
+    "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$ErrorActionPreference='Stop'; "
+  try {
+    const { stdout } = await run(
+      exe,
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', prefix + command],
+      {
+        signal,
+        cwd: dir,
+        env,
+        windowsHide: true,
+        shell: false,
+        timeout: 60000,
+        maxBuffer: 65536,
+        encoding: 'utf8',
+      },
+    )
+    return { text: stdout || 'Windows 命令完成，无标准输出。' }
+  } catch (e) {
+    if (!Number.isInteger(e.code) || e.killed || signal.aborted)
+      return { failed: true, text: '本机命令中断或输出超限。可能已经执行，不要自动重试。' }
+    return { failed: true, text: 'Windows 退出码 ' + e.code + '\n' + e.stdout }
   }
 }
 

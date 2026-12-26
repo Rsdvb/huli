@@ -1197,6 +1197,8 @@ export async function sendAttachment(
   options?: {
     /** The session it is sent in. */
     sessionId?: string
+    /** Only the bundled isolated Claude adapter can materialize arbitrary file bytes. */
+    guestFiles?: boolean
     /**
      * On macOS without Full Disk Access, copies a protected path-only file into attachment storage
      * before sending so the agent can read the copy without hitting EPERM.
@@ -1213,6 +1215,12 @@ export async function sendAttachment(
     // 兜底保护历史遗留的超大 text 草稿：超过内联阈值时落盘并以文件链接发送，避免撑爆上下文或触发消息体积上限。
     if (data.byteLength > EMBED_BYTES) {
       const uri = await store.sentLink(record, data, options?.sessionId)
+      if (options?.guestFiles)
+        return {
+          block: guestFile(record.name, record.mimeType, data, remainingPromptBytes),
+          changes: { uri, sent: 'embedded', size: data.length, blob: blob.hash },
+          blob,
+        }
       return {
         block: linkBlock(uri, record.name, record.mimeType, record.size),
         changes: { uri, sent: 'linked', size: record.size, blob: blob.hash },
@@ -1240,6 +1248,20 @@ export async function sendAttachment(
     const original = grantedUri(record)
     const animated =
       record.animated === true || (record.mimeType === 'image/gif' && isAnimatedGif(data))
+    if (options?.guestFiles && (animated || data.byteLength > 5 * 1024 * 1024 || !prompt?.image)) {
+      const uri = await store.sentLink(record, data, options?.sessionId)
+      return {
+        block: guestFile(record.name, record.mimeType, data, remainingPromptBytes),
+        changes: {
+          uri,
+          sent: 'embedded',
+          size: data.length,
+          blob: blob.hash,
+          ...(animated ? { animated: true as const } : {}),
+        },
+        blob,
+      }
+    }
     if (prompt?.image && !animated) {
       const block: PromptBlock = {
         type: 'image',
@@ -1289,6 +1311,16 @@ export async function sendAttachment(
     // Handed over as bytes, it has no file of its own, so the link goes to a copy, made without
     // reading it: only a small media file is read, to embed it.
     const uri = await store.sentFile(record, options?.sessionId)
+    if (options?.guestFiles) {
+      if (record.size == null || sentBytes(record.size) > remainingPromptBytes)
+        throw invalidParams(t('session.promptTooLarge'))
+      const data = await store.bytes(record)
+      return {
+        block: guestFile(record.name, record.mimeType, data, remainingPromptBytes),
+        changes: { uri, sent: 'embedded', size: data.length, blob: null },
+        blob: null,
+      }
+    }
     if (
       record.size !== null &&
       record.size !== undefined &&
@@ -1328,6 +1360,7 @@ export async function sendAttachment(
     prompt,
     resolved.size,
     remainingPromptBytes,
+    options?.guestFiles,
   )
   if (sent.sent === 'linked' && options?.copyProtectedPath) {
     const copiedPath = await options
@@ -1361,6 +1394,7 @@ export async function embedFile(
   prompt: PromptCapabilities | null,
   size: number,
   remainingPromptBytes = PROMPT_BYTES,
+  guestFiles = false,
 ): Promise<{ block: PromptBlock; sent: 'embedded' | 'linked'; size: number }> {
   const canEmbedMedia =
     prompt !== null &&
@@ -1384,7 +1418,50 @@ export async function embedFile(
       return { block, sent: 'embedded', size: data.byteLength }
     }
   }
+  if (guestFiles) {
+    if (sentBytes(size) > remainingPromptBytes) throw invalidParams(t('session.promptTooLarge'))
+    const handle = await open(real, 'r')
+    try {
+      const stat = await handle.stat()
+      if (!stat.isFile() || stat.size !== size)
+        throw notFound(t('session.attachmentGone', { name }))
+      const data = Buffer.alloc(size + 1)
+      let pos = 0
+      while (pos < data.length) {
+        const { bytesRead } = await handle.read(data, pos, data.length - pos, pos)
+        if (!bytesRead) break
+        pos += bytesRead
+      }
+      if (pos !== size) throw notFound(t('session.attachmentGone', { name }))
+      return {
+        block: guestFile(name, mimeType, data.subarray(0, pos), remainingPromptBytes),
+        sent: 'embedded',
+        size,
+      }
+    } finally {
+      await handle.close()
+    }
+  }
   return { block: linkBlock(uri, name, mimeType, size), sent: 'linked', size }
+}
+
+// A display name only. No host path or directory grant crosses into the VM.
+function guestFile(
+  name: string,
+  mimeType: string | null,
+  data: Buffer,
+  remaining: number,
+): PromptBlock {
+  if (sentBytes(data.length) > remaining) throw invalidParams(t('session.promptTooLarge'))
+  const blob = data.toString('base64')
+  return {
+    type: 'resource',
+    resource: {
+      uri: 'kite-file:///' + encodeURIComponent(path.basename(name)),
+      mimeType: mimeType || 'application/octet-stream',
+      blob,
+    },
+  }
 }
 
 /** A pasted text as a `resource` under `uri`, or, with no URI, as text after the message's. */
@@ -1515,4 +1592,52 @@ export async function readMaterializedAttachmentText(
   } catch {
     return null
   }
+}
+
+/** Preserve how the original attachment was sent when replaying a held message. */
+export async function resendAttachment(
+  attachment: Attachment,
+  storedBlob: (hash: string) => Promise<StoredBlob | null>,
+  capabilities: () => PromptCapabilities | null,
+  guestFiles: boolean,
+): Promise<PromptBlock> {
+  const { uri, name, mimeType, size } = attachment
+  // 此前以文件链接发送的附件（含超大文本）重发时保持链接形式，避免重新内联导致超限。
+  if (attachment.sent === 'linked' && uri) return linkBlock(uri, name, mimeType, size)
+  if (attachment.type === 'text') {
+    const stored = attachment.blob ? await storedBlob(attachment.blob).catch(() => null) : null
+    if (!stored) throw notFound(t('session.attachmentGone', { name }))
+    if (guestFiles && stored.data.length > EMBED_BYTES)
+      return guestFile(name, stored.mime, Buffer.from(stored.data), PROMPT_BYTES)
+    const text = Buffer.from(stored.data).toString('utf8')
+    return pastedTextBlock(text, attachment.sent === 'embedded' ? uri : null, stored.mime)
+  }
+  if (attachment.sent === 'embedded' && uri) {
+    if (guestFiles && attachment.type === 'image' && attachment.blob) {
+      const stored = await storedBlob(attachment.blob).catch(() => null)
+      if (!stored) throw notFound(t('session.attachmentGone', { name }))
+      return guestFile(name, stored.mime, Buffer.from(stored.data), PROMPT_BYTES)
+    }
+    const prompt = capabilities()
+    const resolved = await resolvePath(fileURLToPath(uri), 'file', name)
+    return (
+      await embedFile(
+        resolved.real,
+        uri,
+        name,
+        mimeType,
+        prompt,
+        resolved.size,
+        PROMPT_BYTES,
+        guestFiles,
+      )
+    ).block
+  }
+  const hash = attachment.blob
+  const stored = hash ? await storedBlob(hash).catch(() => null) : null
+  if (attachment.sent === 'image' && stored) {
+    const data = Buffer.from(stored.data).toString('base64')
+    return { type: 'image', mimeType: stored.mime, data, ...(uri ? { uri } : {}) }
+  }
+  throw notFound(t('session.attachmentGone', { name }))
 }

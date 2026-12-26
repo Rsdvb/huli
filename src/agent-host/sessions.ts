@@ -148,6 +148,7 @@ import { botDeliveryOver } from '@shared/bot-delivery'
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import { readStartValues } from '@shared/bot-read-agents'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
 import {
   classifyProtectedPath,
@@ -521,10 +522,7 @@ import {
 } from './agent-options'
 import {
   blockBytes,
-  embedFile,
-  linkBlock,
-  pastedTextBlock,
-  resolvePath,
+  resendAttachment,
   sendAttachment,
   toArrayBuffer,
   type AttachmentRecord,
@@ -29583,6 +29581,7 @@ export class SessionManager {
       const fileAccess = this.deps.fileAccess
       const usedPromptBytes = wire.reduce((sum, block) => sum + blockBytes(block), 0)
       const sent = await sendAttachment(store, record, prompt, {
+        guestFiles: live.record.agentId === ISOLATION_AGENT_ID,
         sessionId: live.id,
         remainingPromptBytes: Math.max(0, PROMPT_BYTES - usedPromptBytes),
         ...(this.deps.platform === 'darwin' && fileAccess?.isDesktopApp
@@ -29626,29 +29625,12 @@ export class SessionManager {
   }
 
   private async resend(live: Live, attachment: Attachment): Promise<PromptBlock> {
-    const { uri, name, mimeType, size } = attachment
-    // 此前以文件链接发送的附件（含超大文本）重发时保持链接形式，避免重新内联导致超限。
-    if (attachment.sent === 'linked' && uri) return linkBlock(uri, name, mimeType, size)
-    if (attachment.type === 'text') {
-      const stored = attachment.blob
-        ? await this.storedBlob(live.id, attachment.blob).catch(() => null)
-        : null
-      if (!stored) throw notFound(t('session.attachmentGone', { name }))
-      const text = Buffer.from(stored.data).toString('utf8')
-      return pastedTextBlock(text, attachment.sent === 'embedded' ? uri : null, stored.mime)
-    }
-    if (attachment.sent === 'embedded' && uri) {
-      const prompt = this.deps.agents.status(live.record.agentId).capabilities.prompt
-      const resolved = await resolvePath(fileURLToPath(uri), 'file', name)
-      return (await embedFile(resolved.real, uri, name, mimeType, prompt, resolved.size)).block
-    }
-    const hash = attachment.blob
-    const stored = hash ? await this.storedBlob(live.id, hash).catch(() => null) : null
-    if (attachment.sent === 'image' && stored) {
-      const data = Buffer.from(stored.data).toString('base64')
-      return { type: 'image', mimeType: stored.mime, data, ...(uri ? { uri } : {}) }
-    }
-    throw notFound(t('session.attachmentGone', { name }))
+    return resendAttachment(
+      attachment,
+      (hash) => this.storedBlob(live.id, hash),
+      () => this.deps.agents.status(live.record.agentId).capabilities.prompt,
+      live.record.agentId === ISOLATION_AGENT_ID,
+    )
   }
 
   /** Keeps the sent bytes for the thread store. */

@@ -11,6 +11,7 @@ import {
   realpathSync,
   renameSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
@@ -21,6 +22,11 @@ import {
   directHelp,
   isTailAddress,
   confirmDirect,
+  authorizeSession,
+  readAccess,
+  runWindows,
+  windowsTool,
+  windowsInstruction,
   pickDirect,
   directRequest,
   executeDirect,
@@ -31,6 +37,7 @@ import {
   toolName,
 } from './direct-ssh.mjs'
 
+const ignore = () => {}
 const digest = (text) => createHash('sha256').update(text).digest('hex')
 const DEFAULT = 'cage-default'
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
@@ -322,6 +329,85 @@ export function validateStatus(data, dir) {
 }
 
 // Profile bindings and remembered directory approvals contain only opaque identifiers.
+// A project can supply input, never its own authorization. Keep receipts
+// outside the mount, scoped to the clone, account binding and directory ID.
+function accessScope(account, dir) {
+  const clone = path.dirname(account.profile)
+  return digest(
+    JSON.stringify([
+      account.value,
+      directoryID(clone),
+      digest(readFileSync(path.join(clone, 'account-space.json'))),
+      directoryID(dir),
+    ]),
+  )
+}
+
+function destination(direct) {
+  return direct
+    ? digest(JSON.stringify([direct.target, direct.selectedRoute, direct.stamp]))
+    : '0'.repeat(64)
+}
+
+function receiptFile(runtime, scope) {
+  const root = path.join(runtime, 'access')
+  if (existsSync(root))
+    check(
+      !lstatSync(root).isSymbolicLink() && realpathSync(root).toLowerCase() === root.toLowerCase(),
+      '授权目录无效',
+    )
+  return path.join(root, scope)
+}
+
+function ticketAt(runtime, scope) {
+  const file = receiptFile(runtime, scope)
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (!stat) return
+  check(stat.isFile() && stat.size <= 8192, '本机授权无效，请发送 /access off 清除。')
+  const token = readFileSync(file, 'ascii')
+  check(/^[a-zA-Z0-9+/]{20,8000}={0,2}$/.test(token), '本机授权无效，请发送 /access off 清除。')
+  return token
+}
+
+function saveTicket(runtime, scope, ticket) {
+  const file = receiptFile(runtime, scope)
+  if (!ticket) {
+    if (lstatSync(file, { throwIfNoEntry: false })) unlinkSync(file)
+    return
+  }
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const tmp = file + '.' + randomUUID()
+  writeFileSync(tmp, ticket, { flag: 'wx', mode: 0o600 })
+  try {
+    renameSync(tmp, file)
+  } catch (e) {
+    unlinkSync(tmp)
+    throw e
+  }
+}
+
+function grantTarget(s) {
+  return s.direct && s.access.target === destination(s.direct) ? s.direct : null
+}
+
+function accessText(s) {
+  const grant = s.access
+  const labels = [
+    grant?.vm && '虚拟机内工具',
+    grant?.ssh && grant.ssh === s.direct && '当前 SSH 目标',
+    grant?.windows && 'Windows 本地命令',
+  ].filter(Boolean)
+  const savedSSH = grant?.ticket && grant.target !== '-' && (!grant.ssh || grant.ssh !== s.direct)
+  if (!labels.length && !savedSSH) return '默认权限。发送 /access 打开本机授权窗口。'
+  return (
+    (grant.ticket ? '此项目已记住授权。' : '仅本次会话授权。') +
+    (labels.length ? '免逐次确认的范围为 ' + labels.join('、') + '。' : '') +
+    (grant.windows ? 'Windows 命令可访问项目外的文件和凭据。' : '') +
+    (savedSSH ? '已记住的 SSH 权限仅在选回原目标后生效。' : '') +
+    '发送 /access off 撤销。'
+  )
+}
+
 function pin(file, value) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   try {
@@ -418,13 +504,44 @@ function configure(s, roster, { configId, value }) {
       '账号不可用，请在纸鸢的隔离工作台中重新授权',
     )
     check(!s.used || s.choice === value, '切换账号请新建会话')
-    if (s.choice !== value) delete s.direct
+    if (s.choice !== value) {
+      delete s.direct
+      delete s.access
+    }
     s.hint = roster.find((a) => a.value === value)?.profile
     s.choice = value
   }
 }
 
+// Only built-in guest tools. New tool types, questions, plan transitions
+// and all host capabilities have separate authorization paths.
+const guestTools = new Set([
+  'Bash',
+  'Read',
+  'Write',
+  'Edit',
+  'MultiEdit',
+  'Glob',
+  'Grep',
+  'NotebookEdit',
+  'WebSearch',
+  'WebFetch',
+  'Task',
+  'Agent',
+  'TaskOutput',
+  'TaskStop',
+  'TodoWrite',
+  'Skill',
+  'ToolSearch',
+  'NotebookRead',
+  'LSP',
+])
 const localCommands = [
+  {
+    name: 'access',
+    description: '设置或记住虚拟机、SSH 和 Windows 权限',
+    input: { hint: '直接发送以授权 | status | off' },
+  },
   {
     name: 'host-ssh',
     description: '打开 Windows 宿主机 SSH 配置和 Tailscale 设备选择器',
@@ -479,7 +596,7 @@ function localChoice(s, text) {
         : '。使用物理网卡。') +
       '密钥来自虚拟机 ~/.ssh/' +
       target.key +
-      '，每条命令在 Windows 窗口单独确认。标准输出会发送给 Claude。会话恢复后需重新选择。发送 /direct-ssh off 关闭。'
+      '，默认逐条确认，已授权目标可免确认。标准输出会发送给 Claude。会话恢复后需重新选择。发送 /direct-ssh off 关闭。'
     )
   }
   const command = /^\/(model|effort)(?:\s+([\s\S]*))?$/i.exec(text.trim())
@@ -529,6 +646,141 @@ function childEnvironment(profile) {
   return { ...env, CLAUDE_CAGE_CONFIG: profile }
 }
 
+// Materialize only bytes already granted by the attachment store. The
+// adapter never opens a URI or mounts an attachment's containing directory.
+const receiveFiles = String.raw`
+import base64, json, os, pathlib, sys
+folder=pathlib.Path('/tmp')/sys.argv[1]
+folder.mkdir(mode=0o700)
+for part in json.load(sys.stdin):
+    name=part['name']
+    if not name or pathlib.Path(name).name!=name or name in ('.','..'):
+        raise ValueError()
+    with (folder/name).open('xb') as stream:
+        stream.write(base64.b64decode(part['data'],validate=True))
+print("saved",flush=True)
+`
+
+export async function guestFiles(content, cli, env, signal) {
+  const parts = []
+  const folder = 'kite-' + randomUUID()
+  const prepared = content.map((b) => {
+    if (b.type !== 'file') return b
+    const name = String(parts.length + 1) + '-' + b.name
+    parts.push({ name, data: b.data })
+    return { type: 'text', text: '[User attachment in this VM: /tmp/' + folder + '/' + name + ']' }
+  })
+  if (!parts.length) return content
+  signal.throwIfAborted()
+  await new Promise((resolve, reject) => {
+    const child = execFile(
+      cli,
+      [
+        'run',
+        '--workdir',
+        '/',
+        '/usr/bin/env',
+        '-i',
+        'PATH=/usr/bin:/bin',
+        '/usr/bin/python3',
+        '-I',
+        '-c',
+        receiveFiles,
+        folder,
+      ],
+      {
+        cwd: path.dirname(cli),
+        env,
+        signal,
+        windowsHide: true,
+        timeout: 60000,
+        maxBuffer: 16384,
+        shell: false,
+      },
+      (error, output) => {
+        if (error || output.trim() !== 'saved')
+          reject(new UserError('未能将所选附件复制到虚拟机，请检查虚拟机和剩余空间。'))
+        else resolve()
+      },
+    )
+    child.stdin.on('error', ignore)
+    child.stdin.end(JSON.stringify(parts))
+  })
+  return prepared
+}
+
+export function promptContent(blocks) {
+  check(Array.isArray(blocks) && blocks.length, '请输入消息')
+  let bytes = 0,
+    count = 0
+  let files = 0
+  const result = blocks.map((b) => {
+    if (b?.type === 'resource_link')
+      throw new UserError('无法把宿主机路径交给虚拟机。请粘贴文件本身，文件夹请压缩后再发。')
+    if (b?.type === 'resource') {
+      const r = b.resource
+      if (typeof r?.text === 'string') {
+        bytes += Buffer.byteLength(r.text)
+        check(bytes <= 15728640, '附件过大，请分批发送。')
+        return { type: 'text', text: '[User attachment]\n' + r.text }
+      }
+      check(
+        typeof r?.blob === 'string' &&
+          typeof r.uri === 'string' &&
+          r.uri.startsWith('kite-file:///') &&
+          r.blob.length <= 20971520 &&
+          ++files <= 20,
+        '请重新选择文件，每次最多 20 个。',
+      )
+      const data = Buffer.from(r.blob, 'base64')
+      bytes += data.length
+      check(
+        data.toString('base64') === r.blob && bytes <= 15728640,
+        '文件内容无效或超过 15 MiB，请分批发送。',
+      )
+      let label
+      try {
+        label = decodeURIComponent(r.uri.slice('kite-file:///'.length))
+      } catch {
+        throw new UserError('附件名称无效，请重新选择。')
+      }
+      const name =
+        Array.from(label.replace(/[^\p{L}\p{N}_.-]/gu, '_'))
+          .slice(-55)
+          .join('') || 'file'
+      return { type: 'file', name, data: r.blob }
+    }
+    if (b?.type === 'text' && typeof b.text === 'string') return { type: 'text', text: b.text }
+    check(
+      b?.type === 'image' &&
+        typeof b.data === 'string' &&
+        b.data.length > 0 &&
+        ['image/jpeg', 'image/png', 'image/gif', 'image/webp'].includes(b.mimeType),
+      '仅支持文字和 PNG、JPEG、GIF、WebP 图片。',
+    )
+    check(++count <= 10 && b.data.length <= 6990508, '每条消息最多 10 张图片，每张不超过 5 MiB。')
+    const image = Buffer.from(b.data, 'base64')
+    bytes += image.length
+    check(
+      image.length <= 5242880 && bytes <= 15728640,
+      '每张图片不能超过 5 MiB，每条消息图片合计不超过 15 MiB。',
+    )
+    const header = image.subarray(0, 12).toString('hex')
+    const valid =
+      b.mimeType === 'image/png'
+        ? header.startsWith('89504e470d0a1a0a')
+        : b.mimeType === 'image/jpeg'
+          ? header.startsWith('ffd8ff')
+          : b.mimeType === 'image/gif'
+            ? /^47494638(37|39)61/.test(header)
+            : /^52494646[0-9a-f]{8}57454250$/.test(header)
+    check(valid && image.toString('base64') === b.data, '图片数据无效或格式不符，请重新选择。')
+    return { type: 'image', source: { type: 'base64', media_type: b.mimeType, data: b.data } }
+  })
+  check(count || files || result.some((b) => b.text?.trim()), '请输入消息')
+  return result
+}
+
 export class Bridge {
   sessions = new Map()
   pending = new Map()
@@ -541,6 +793,9 @@ export class Bridge {
     start = spawn,
     call = callCage,
     pick = pickDirect,
+    authorize = authorizeSession,
+    unseal = readAccess,
+    windowsRun = runWindows,
     confirm = confirmDirect,
     connect = executeDirect,
     collection,
@@ -554,6 +809,9 @@ export class Bridge {
       start,
       call,
       collection,
+      authorize,
+      unseal,
+      windowsRun,
       pick,
       confirm,
       connect,
@@ -615,7 +873,7 @@ export class Bridge {
         protocolVersion: 1,
         agentInfo: { name: 'cage-direct', title: 'Claude · 纸鸢隔离', version: '0.3.1' },
         agentCapabilities: {
-          promptCapabilities: {},
+          promptCapabilities: { image: true, embeddedContext: true },
           sessionCapabilities: { resume: {}, close: {} },
         },
         authMethods: [],
@@ -636,6 +894,7 @@ export class Bridge {
         restoreRecord(s, file)
       }
       const config = options(s, choices(this.profile))
+      if (resume) this.dropIdle(this.sessions.get(id))
       this.sessions.set(id, s)
       return resume ? config : { sessionId: id, ...config }
     }
@@ -656,11 +915,17 @@ export class Bridge {
     check(!s.turn, '正在处理上一条消息')
     if (method === 'session/set_config_option') {
       const roster = choices(this.profile)
+      if (s.model !== p.value && s.effort !== p.value && s.choice !== p.value) this.dropIdle(s)
       configure(s, roster, p)
       return options(s, roster)
     }
     check(!s.turn, '请等待本轮结束再发送新消息')
-    return this.prompt(s, p.prompt)
+    try {
+      return await this.prompt(s, p.prompt)
+    } catch (error) {
+      this.dropIdle(s)
+      throw error
+    }
   }
 
   // No projects, transcripts or account identifiers are written to this index.
@@ -711,6 +976,7 @@ export class Bridge {
     for (const p of this.pending.values()) if (p.s === s) p.finish(false)
   }
   cancel(s) {
+    this.dropIdle(s)
     if (s.turn) {
       s.turn.cancelled = true
       s.turn.abort.abort()
@@ -757,7 +1023,7 @@ export class Bridge {
             (target.alias ? 'Windows 宿主机密钥' : '虚拟机密钥') +
             '。' +
             (route ? '仅在 Tailscale 检测为点对点时连接。' : '使用物理网卡。') +
-            '每条命令需本机确认，标准输出会发送给 Claude。发送 /host-ssh off 关闭。',
+            '默认逐条确认，已授权目标可免确认。标准输出会发送给 Claude。发送 /host-ssh off 关闭。',
         )
       }
       return { stopReason: 'end_turn' }
@@ -770,19 +1036,122 @@ export class Bridge {
     }
   }
 
+  async refreshAccess(s, account, dir, signal) {
+    if (account.shared) {
+      check(!s.access, '共用环境不支持额外授权。')
+      return
+    }
+    const scope = accessScope(account, dir)
+    const ticket = ticketAt(this.runtime, scope)
+    if (s.access?.scope !== scope || s.access?.ticket !== ticket) delete s.access
+    if (!ticket) return
+    if (!s.access) {
+      try {
+        const grant = await this.unseal({
+          helper: process.env.KITE_ISOLATION_HELPER,
+          pin: process.env.KITE_ISOLATION_HELPER_PIN,
+          scope,
+          ticket,
+          signal,
+        })
+        signal.throwIfAborted()
+        check(
+          scope === accessScope(account, dir) && ticket === ticketAt(this.runtime, scope),
+          '授权已更改，请重试。',
+        )
+        s.access = { ...grant, scope, ssh: null }
+      } catch {
+        throw new UserError('无法验证本机保存的授权，请发送 /access off 清除后重新授权。')
+      }
+      s.access.ssh = grantTarget(s)
+      return true
+    }
+    s.access.ssh = grantTarget(s)
+  }
+
+  async chooseAccess(s, option) {
+    const account = selectAccount(this.profile, s.choice, s.hint)
+    check(!account.shared, '仅能在独立账号的虚拟机中授权。')
+    const project = projectPath(s.dir, account.profile, this.runtime, this.collection)
+    const scope = accessScope(account, project)
+    if (option === 'off') {
+      delete s.access
+      delete s.direct
+      saveTicket(this.runtime, scope)
+      this.text(
+        s,
+        '已清除此项目和账号的永久授权，撤销本次会话额外权限并关闭直连。已执行的操作和后台任务不会撤回。',
+      )
+      return { stopReason: 'end_turn' }
+    }
+    const identity = directoryID(project)
+    const direct = s.direct
+    if (direct)
+      check(direct.choice === s.choice && direct.identity === identity, '请重新选择 SSH 目标。')
+    const turn = (s.turn = { cancelled: false, abort: new AbortController() })
+    try {
+      await this.refreshAccess(s, account, project, turn.abort.signal)
+      if (turn.cancelled) return { stopReason: 'cancelled' }
+      if (option === 'status') {
+        this.text(s, accessText(s))
+        return { stopReason: 'end_turn' }
+      }
+      const prev = s.access
+      const grant = await this.authorize({
+        helper: process.env.KITE_ISOLATION_HELPER,
+        pin: process.env.KITE_ISOLATION_HELPER_PIN,
+        signal: turn.abort.signal,
+        account: account.name + ' · ' + s.id.slice(0, 8),
+        project,
+        scope,
+        target: destination(direct),
+        previous:
+          (prev?.vm ? 1 : 0) |
+          (prev?.ssh && prev.ssh === direct ? 2 : 0) |
+          (prev?.windows ? 4 : 0) |
+          (prev?.ticket ? 8 : 0),
+        remote: direct
+          ? direct.address + (direct.target.alias ? ' · Windows 密钥' : ' · 虚拟机密钥')
+          : '',
+      })
+      if (turn.cancelled) return { stopReason: 'cancelled' }
+      const current = selectAccount(this.profile, s.choice, account.profile)
+      check(
+        !current.shared &&
+          current.value === account.value &&
+          accessScope(current, folder(s.dir)) === scope &&
+          ticketAt(this.runtime, scope) === prev?.ticket &&
+          s.direct === direct,
+        '环境、目标或项目授权已更改，请重新确认。',
+      )
+      if (grant.vm || grant.windows || (direct && grant.ssh)) {
+        saveTicket(this.runtime, scope, grant.ticket)
+        s.access = {
+          scope,
+          ticket: grant.ticket,
+          target: grant.ssh ? destination(direct) : '-',
+          vm: grant.vm === true,
+          windows: grant.windows === true,
+          ssh: grant.ssh === true ? direct : null,
+        }
+        this.text(s, accessText(s))
+      } else this.text(s, '已取消，原设置未变。' + accessText(s))
+      return { stopReason: 'end_turn' }
+    } catch (error) {
+      if (turn.cancelled) return { stopReason: 'cancelled' }
+      if (error instanceof UserError) throw error
+      throw new UserError('未能完成本机授权，请发送 /access status 检查权限。')
+    } finally {
+      s.turn = null
+    }
+  }
+
   async prompt(s, blocks) {
-    check(
-      Array.isArray(blocks) &&
-        blocks.length &&
-        blocks.every((b) => b?.type === 'text' && typeof b.text === 'string'),
-      '当前仅支持文字消息，请移除附件后重试',
-    )
-    const content = blocks.map(({ text }) => ({ type: 'text', text }))
-    check(
-      content.some((b) => b.text.trim()),
-      '请输入消息',
-    )
-    const text = content.length === 1 ? content[0].text.trim() : ''
+    const content = promptContent(blocks)
+    const text = content.length === 1 && blocks[0].type === 'text' ? content[0].text.trim() : ''
+    const access = /^\/access(?:\s+(status|off))?$/i.exec(text)
+    if (/^\/(access|host-ssh|direct-ssh|model|effort)(?:\s|$)/i.test(text)) this.dropIdle(s)
+    if (access) return this.chooseAccess(s, access[1]?.toLowerCase())
     if (/^\/host-ssh$/i.test(text)) return this.chooseHost(s)
     const local =
       content.length === 1
@@ -797,16 +1166,22 @@ export class Bridge {
       return { stopReason: 'end_turn' }
     }
     check(
-      !content.some((b) => /^\/(model|effort|direct-ssh|host-ssh)(?:\s|$)/i.test(b.text.trim())),
+      !content.some(
+        (b) =>
+          b.type === 'text' &&
+          /^\/(model|effort|direct-ssh|host-ssh|access)(?:\s|$)/i.test(b.text.trim()),
+      ),
       '请单独发送本地命令',
     )
     check(existsSync(this.cli), '纸鸢隔离引擎不可用')
-    const { value, selector, profile, name, shared } = selectAccount(this.profile, s.choice, s.hint)
+    const account = selectAccount(this.profile, s.choice, s.hint)
+    const { value, selector, profile, name, shared } = account
     const original = s.dir
     const canonical = () => projectPath(original, profile, this.runtime, this.collection)
     const dir = canonical()
     const identity = directoryID(dir)
     const direct = s.direct
+    let extra
     if (direct)
       check(
         !shared && direct.choice === value && direct.identity === identity,
@@ -821,6 +1196,13 @@ export class Bridge {
     }
     const verify = () => {
       check(canonical() === dir && directoryID(dir) === identity, '项目位置已改变，请重新确认')
+      if (extra)
+        check(
+          !shared &&
+            extra.scope === accessScope(account, dir) &&
+            extra.ticket === ticketAt(this.runtime, extra.scope),
+          '授权已更改，请检查 /access status。',
+        )
       check(
         selectAccount(this.profile, s.choice, profile).value === value,
         '账号已变化，请重新选择',
@@ -835,10 +1217,22 @@ export class Bridge {
     this.busy.add(profile)
     const turn = (s.turn = { cancelled: false, abort: new AbortController() })
     const call = (action, data) => this.call(this.cli, profile, action, data, turn.abort.signal)
-    const status = async () => validateStatus(await call('status'), dir)
+    if (this.idle?.session !== s) this.dropIdle()
+    const status = async () => {
+      const data = await call('status')
+      const current = validateStatus(data, dir)
+      turn.until = Date.parse(data.safety.gate.until)
+      return current
+    }
     try {
+      const restored = await this.refreshAccess(s, account, dir, turn.abort.signal)
+      if (turn.cancelled) return { stopReason: 'cancelled' }
+      extra = s.access
+      verify()
+      if (restored) this.text(s, accessText(s) + '\n\n')
       const current = await status()
       if (turn.cancelled) return { stopReason: 'cancelled' }
+      if (current !== dir || !trusted(dir)) this.dropIdle(s)
       const switching = current && current !== dir
       if (switching) {
         check(
@@ -909,20 +1303,40 @@ export class Bridge {
       args.push(s.used ? '--resume' : '--session-id', s.id)
       args.push(
         '--append-system-prompt',
-        localInstruction + (direct ? ' ' + remoteInstruction : ''),
+        localInstruction +
+          (direct ? ' ' + remoteInstruction : '') +
+          (extra?.windows ? ' ' + windowsInstruction : ''),
       )
-      if (direct) {
-        args.push('--disallowedTools', 'Bash(ssh:*)', 'Bash(scp:*)', 'Bash(sftp:*)')
+      if (!shared && !direct && !extra?.windows)
+        turn.signature = JSON.stringify([identity, value, s.model, s.effort, !!extra?.vm])
+      turn.extra = extra
+      if (direct || extra) {
+        if (direct) args.push('--disallowedTools', 'Bash(ssh:*)', 'Bash(scp:*)', 'Bash(sftp:*)')
         turn.direct = direct
         turn.validate = async () => {
           const data = await call('status')
           check(validateStatus(data, dir) === dir, '共享目录已变化')
           verify()
-          check(!turn.cancelled && s.turn === turn && s.direct === direct, '授权已过期')
+          check(
+            !turn.cancelled && s.turn === turn && s.direct === direct && s.access === extra,
+            '授权已过期',
+          )
           return Date.parse(data.safety.gate.until)
         }
       }
-      const result = await this.run(s, turn, args, content, profile)
+      if (content.some((b) => b.type === 'file')) {
+        check(!shared, '文件副本仅支持独立环境，避免其他共用账号访问。')
+        this.dropIdle(s)
+      }
+      const prepared = await guestFiles(
+        content,
+        this.cli,
+        childEnvironment(profile),
+        turn.abort.signal,
+      )
+      if (turn.cancelled) return { stopReason: 'cancelled' }
+      verify()
+      const result = await this.run(s, turn, args, prepared, profile)
       if (result.stopReason === 'end_turn' && directoryID(dir) === identity)
         pin(receipt(dir), 'confirmed')
       return result
@@ -936,15 +1350,72 @@ export class Bridge {
     }
   }
 
+  // Retain at most one quiet chat. There are no permission callbacks while
+  // idle. A background request, output, error, elapsed grant or close takes
+  // the process out of service without resending any user message.
+  dropIdle(s) {
+    if (!s || this.idle?.session === s) this.idle?.stop()
+  }
+  park(s, turn, proc, lines) {
+    this.dropIdle()
+    const idle = {
+      session: s,
+      signature: turn.signature,
+      proc,
+      lines,
+      until: Math.min(Date.now() + 45000, turn.until),
+    }
+    const timer = setTimeout(() => idle.stop(), Math.max(0, idle.until - Date.now()))
+    timer.unref()
+    const closed = () => idle.detach()
+    idle.detach = () => {
+      clearTimeout(timer)
+      if (this.idle === idle) delete this.idle
+      proc.off('close', closed)
+      proc.off('error', idle.stop)
+      proc.stdin.off('error', idle.stop)
+      lines.off('error', idle.stop)
+      lines.off('line', idle.stop)
+    }
+    idle.stop = () => {
+      if (this.idle !== idle) return
+      idle.detach()
+      proc.on('error', ignore)
+      proc.stdin.on('error', ignore)
+      lines.on('error', ignore)
+      proc.stdin.destroy()
+      if (proc.exitCode == null && !proc.killed) proc.kill()
+    }
+    this.idle = idle
+    proc.once('close', closed)
+    proc.on('error', idle.stop)
+    proc.stdin.on('error', idle.stop)
+    lines.on('error', idle.stop)
+    lines.on('line', idle.stop)
+  }
+
   run(s, turn, args, content, profile) {
     return new Promise((resolve, reject) => {
-      const proc = this.start(this.cli, args, {
-        cwd: s.dir,
-        windowsHide: true,
-        shell: false,
-        env: childEnvironment(profile),
-        stdio: ['pipe', 'pipe', 'pipe'],
-      })
+      const idle = this.idle
+      const reuse =
+        idle?.session === s &&
+        !!turn.signature &&
+        idle.signature === turn.signature &&
+        idle.until > Date.now() &&
+        idle.proc.stdin.writable &&
+        idle.proc.exitCode === null &&
+        !idle.proc.killed
+      if (reuse) idle.detach()
+      else this.dropIdle()
+      const proc = reuse
+        ? idle.proc
+        : this.start(this.cli, args, {
+            cwd: s.dir,
+            windowsHide: true,
+            shell: false,
+            env: childEnvironment(profile),
+            stdio: ['pipe', 'pipe', 'pipe'],
+          })
       let failure,
         result,
         partial = '',
@@ -952,8 +1423,10 @@ export class Bridge {
         ended = false,
         timer
       const direct = turn.direct
-      const init = direct ? randomUUID() : null
-      let ready = !direct
+      const windows = turn.extra?.windows === true
+      const services = !!direct || windows
+      const init = services ? randomUUID() : null
+      let ready = !services
       let active
       const directCalls = new Set()
       const calls = new Set()
@@ -982,12 +1455,19 @@ export class Bridge {
       const tool = (id, title) => {
         if (calls.has(id)) return
         calls.add(id)
-        if (direct && title === toolName) remoteCalls.add(id)
+        const localWindows = windows && title === windowsTool
+        if ((direct && title === toolName) || localWindows) remoteCalls.add(id)
         this.update(s, {
           sessionUpdate: 'tool_call',
           toolCallId: id,
           kind: 'other',
-          title: remoteCalls.has(id) ? 'SSH 直连 · 等待 Windows 确认' : title,
+          title: localWindows
+            ? 'Windows 本机命令'
+            : remoteCalls.has(id)
+              ? turn.extra?.ssh === direct
+                ? 'SSH 直连 · 会话授权'
+                : 'SSH 直连 · 等待 Windows 确认'
+              : title,
           status: 'in_progress',
         })
       }
@@ -1001,15 +1481,16 @@ export class Bridge {
           })
       }
       const handleDirect = async (key, rpc) => {
+        const localWindows = windows && rpc?.params?.name === 'windows'
         const abort = new AbortController()
         let poll,
           expiry,
           revoked = false
         const cancel = { finish: () => abort.abort() }
         const context = {
-          target: direct.target,
-          stamp: direct.stamp,
-          selectedRoute: direct.selectedRoute,
+          target: direct?.target,
+          stamp: direct?.stamp,
+          selectedRoute: direct?.selectedRoute,
           cli: this.cli,
           guestEnv: childEnvironment(profile),
           signal: abort.signal,
@@ -1031,6 +1512,7 @@ export class Bridge {
           active = abort
           await turn.validate()
           if (!available()) return false
+          if (localWindows || (direct && turn.extra?.ssh === direct)) return true
           const approved = await this.confirm({ ...context, command })
           if (!approved && available() && remoteCalls.size === 1)
             this.update(s, {
@@ -1066,6 +1548,18 @@ export class Bridge {
                 status: 'in_progress',
               })
           }
+          if (localWindows) {
+            update('Windows 本机执行 · ' + command)
+            const output = await this.windowsRun({
+              command,
+              dir: s.dir,
+              signal: abort.signal,
+              validate: monitor,
+            })
+            if (!available()) throw Error()
+            await turn.validate()
+            return output
+          }
           const route = isTailAddress(direct.target.host) ? 'Tailscale 点对点' : '物理网卡'
           update(
             'SSH 直连 · 核对' +
@@ -1091,7 +1585,7 @@ export class Bridge {
           return output
         }
         try {
-          const response = await directRequest(rpc, approve, execute)
+          const response = await directRequest(rpc, approve, execute, { ssh: !!direct, windows })
           if (revoked && control.has(key))
             return fail('隔离授权或网络状态已变化，已中止直连。请核对远程任务状态')
           if (available())
@@ -1115,7 +1609,7 @@ export class Bridge {
         const r = msg.request,
           key = msg.request_id
         if (typeof key !== 'string' || control.has(key)) return fail('隔离引擎权限请求格式错误')
-        if (direct && r?.subtype === 'mcp_message' && r.server_name === serverName)
+        if (services && r?.subtype === 'mcp_message' && r.server_name === serverName)
           return handleDirect(key, r.message)
         if (
           r?.subtype !== 'can_use_tool' ||
@@ -1132,7 +1626,7 @@ export class Bridge {
         }
         // This only dispatches to our SDK server. Authorization always happens
         // inside tools/call, even if Claude skips can_use_tool entirely.
-        if (direct && r.tool_name === toolName) {
+        if ((direct && r.tool_name === toolName) || (windows && r.tool_name === windowsTool)) {
           write({
             type: 'control_response',
             response: {
@@ -1145,6 +1639,19 @@ export class Bridge {
         }
         const id = typeof r.tool_use_id === 'string' ? r.tool_use_id : key
         tool(id, r.tool_name)
+        if (turn.extra?.vm && guestTools.has(r.tool_name)) {
+          await turn.validate()
+          if (ended || turn.cancelled || result) return
+          write({
+            type: 'control_response',
+            response: {
+              request_id: key,
+              subtype: 'success',
+              response: { behavior: 'allow', updatedInput: r.input },
+            },
+          })
+          return
+        }
         const approval = randomUUID()
         const permission = this.ask(
           s,
@@ -1183,7 +1690,7 @@ export class Bridge {
       }
       const handle = (msg) => {
         if (
-          direct &&
+          services &&
           !ready &&
           msg.type === 'control_response' &&
           msg.response?.request_id === init
@@ -1231,35 +1738,62 @@ export class Bridge {
         if (msg.type === 'result') {
           active?.abort()
           result = msg
+          if (
+            turn.signature &&
+            !failure &&
+            !turn.cancelled &&
+            !control.size &&
+            !calls.size &&
+            msg.session_id === s.id &&
+            msg.subtype === 'success' &&
+            !msg.is_error &&
+            turn.until > Date.now() &&
+            proc.exitCode === null &&
+            proc.stdin.writable &&
+            !proc.killed
+          ) {
+            settle(0, true)
+            return
+          }
           proc.stdin.end()
           clearTimeout(timer)
           timer = setTimeout(stop, 5000)
         }
       }
       reset()
-      proc.once('error', () => fail('无法启动隔离引擎，请检查安装包和执行权限'))
-      proc.stdin.on('error', () => {
+      const lines = reuse
+        ? idle.lines
+        : createInterface({ input: proc.stdout, crlfDelay: Infinity })
+      const startup = () => fail('无法启动隔离引擎，请检查安装包和执行权限')
+      const inputError = () => {
         if (!result && !turn.cancelled) fail('隔离引擎输入管道已断开')
-      })
-      // CLI diagnostics may include local account details. Do not echo them to the chat.
-      proc.stderr.resume()
-      const lines = createInterface({ input: proc.stdout, crlfDelay: Infinity })
-      lines.on('error', () => fail('隔离引擎输出管道已断开'))
-      lines.on('line', (line) => {
-        if (turn.cancelled || result || failure || !line.trim()) return
+      }
+      const outputError = () => fail('隔离引擎输出管道已断开')
+      const lineHandler = (line) => {
+        if (turn.cancelled || result || failure || ended || !line.trim()) return
         reset()
         try {
           handle(JSON.parse(line))
         } catch {
           fail('隔离引擎返回了无法解析的数据，请检查 CLI 版本')
         }
-      })
-      proc.once('close', (code) => {
+      }
+      const closed = (code) => settle(code, false)
+      const settle = (code, keep) => {
+        if (ended) return
         active?.abort()
         ended = true
         clearTimeout(timer)
         this.clear(s)
         for (const id of calls) finishTool(id, true)
+        if (keep) {
+          proc.off('close', closed)
+          proc.off('error', startup)
+          proc.stdin.off('error', inputError)
+          lines.off('error', outputError)
+          lines.off('line', lineHandler)
+          this.park(s, turn, proc, lines)
+        }
         if (turn.cancelled) return resolve({ stopReason: 'cancelled' })
         if (failure) return reject(failure)
         if (!result || result.is_error || result.subtype !== 'success' || (code && code !== 0)) {
@@ -1274,7 +1808,13 @@ export class Bridge {
         }
         if (!emitted) this.text(s, result.result)
         resolve({ stopReason: 'end_turn' })
-      })
+      }
+      proc.once('error', startup)
+      proc.stdin.on('error', inputError)
+      proc.stderr.resume()
+      lines.on('error', outputError)
+      lines.on('line', lineHandler)
+      proc.once('close', closed)
       const sendPrompt = () =>
         write({
           type: 'user',
@@ -1282,7 +1822,7 @@ export class Bridge {
           parent_tool_use_id: null,
           message: { role: 'user', content },
         })
-      if (direct) {
+      if (services) {
         clearTimeout(timer)
         timer = setTimeout(() => fail('直连工具启动超时，请检查 Claude 版本'), 15000)
         write({
