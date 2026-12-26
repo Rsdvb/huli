@@ -55,7 +55,7 @@ it('coalesces phone and desktop reads and never replaces a newer turn or publish
   expect(slot).toMatchObject({
     limitsPending: false,
     limitsRun: null,
-    limitsError: expect.stringContaining('隔离 Claude'),
+    limitsError: expect.stringContaining('纸鸢虚拟机'),
   })
   readIsolationPlans.mockImplementationOnce(async () => {
     slots.clear()

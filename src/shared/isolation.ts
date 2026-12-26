@@ -39,7 +39,7 @@ export function isolationNotice(notice: IsolationPlan['notice']): string | undef
     case 'manual':
       return '请在隔离工作台刷新账号额度'
     case 'unavailable':
-      return '暂未读到额度，请检查隔离环境网络和 Claude 登录状态'
+      return '暂未读到额度，请检查虚拟机网络和账号登录状态'
     case 'cached':
       return '上次读取'
   }

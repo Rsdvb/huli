@@ -167,7 +167,7 @@ static class DirectLink {
         }
     }
 
-    // This local dialog is independent of Claude's guest permission mode.
+    // This local dialog is independent of guest tool permissions.
     public static int Access() {
         using (var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8))
         using (var form = new Form()) {

@@ -722,7 +722,7 @@ export default function NewSession() {
                     {!!draft.error && <Text style={{ color: c.danger }}>{draft.error}</Text>}
                     {!draft.error && !draft.busy && !vm?.choices?.some((o) => isVM(o.value)) && (
                       <Text style={{ color: c.textSecondary, fontSize: 12 }}>
-                        请先在电脑的隔离环境中登录 Claude Code，然后点刷新。
+                        请先在电脑上打开目标虚拟机，登录账号后点刷新。
                       </Text>
                     )}
                   </View>

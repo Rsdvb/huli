@@ -981,7 +981,7 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
               className="flex items-center gap-1.5 px-2 py-1 text-small text-secondary"
             >
               {vmStatus.limitsPending && <Spinner aria-hidden className="size-3" />}
-              {vmStatus.limitsPending ? '正在读取隔离 Claude 额度…' : vmStatus.limitsError}
+              {vmStatus.limitsPending ? '正在读取纸鸢虚拟机 额度…' : vmStatus.limitsError}
             </div>
           )}
           {externalSections.map((section) => {

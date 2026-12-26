@@ -95,7 +95,7 @@ function accounts(profile) {
       selector: a.id,
       number: a.number,
       value: 'cage-' + digest(profile + '\0' + a.id).slice(0, 24),
-      name: 'Claude · 纸鸢隔离 #' + a.number,
+      name: '纸鸢虚拟机 #' + a.number,
     }))
 }
 
@@ -199,10 +199,10 @@ export function selectAccount(profile, choice, hint = '') {
     choice !== DEFAULT,
     roster.length
       ? '请先在新对话选择已授权的纸鸢隔离环境'
-      : '请在设置的「隔离环境」中打开纸鸢虚拟机，登录 Claude Code。共用虚拟机还需点击「允许对话使用」。旧 Cage 账号请在原工作台使用。',
+      : '请在设置的「隔离环境」中打开目标虚拟机并登录账号。共用虚拟机还需点击「允许对话使用」。旧账号请在原工作台使用。',
   )
   const chosen = roster.find((a) => a.value === choice)
-  check(chosen, '原账号不可用，请在原纸鸢隔离环境中检查 Claude Code 登录和对话授权')
+  check(chosen, '原账号不可用，请在原虚拟机中检查账号登录和对话授权')
   check(
     roster.filter((a) => a.value === chosen.value).length === 1 &&
       (chosen.shared || roster.filter((a) => a.profile === chosen.profile).length === 1),
@@ -380,7 +380,7 @@ function validateSelection(model, effort) {
 
 function options(session, roster) {
   const choices = [
-    { value: DEFAULT, name: roster.length ? '请选择隔离环境' : '暂无可用的 Claude Code 账号' },
+    { value: DEFAULT, name: roster.length ? '请选择隔离环境' : '暂无可用账号' },
     ...roster.map(({ value, name }) => ({ value, name })),
   ]
   if (!choices.some((c) => c.value === session.choice)) {
@@ -478,7 +478,7 @@ const localCommands = [
   },
   {
     name: 'model',
-    description: '查看或切换 Claude 模型（本地）',
+    description: '查看或切换工作台模型',
     input: { hint: '查看当前环境的模型' },
   },
   {
@@ -520,7 +520,7 @@ function localChoice(s, text) {
         : '。使用物理网卡。') +
       '密钥来自虚拟机 ~/.ssh/' +
       target.key +
-      '，默认逐条确认，已授权目标可免确认。标准输出会发送给 Claude。会话恢复后需重新选择。发送 /direct-ssh off 关闭。'
+      '，默认逐条确认，已授权目标可免确认。标准输出会发送给当前模型。会话恢复后需重新选择。发送 /direct-ssh off 关闭。'
     )
   }
   const command = /^\/(model|effort)(?:\s+([\s\S]*))?$/i.exec(text.trim())
@@ -802,7 +802,7 @@ export class Bridge {
     if (method === 'initialize')
       return {
         protocolVersion: 1,
-        agentInfo: { name: 'cage-direct', title: 'Claude · 纸鸢隔离', version: '0.3.1' },
+        agentInfo: { name: 'cage-direct', title: '纸鸢虚拟机', version: '0.3.1' },
         agentCapabilities: {
           promptCapabilities: { image: true, embeddedContext: true },
           sessionCapabilities: { resume: {}, close: {} },
@@ -1020,7 +1020,7 @@ export class Bridge {
             (target.alias ? '本机密钥' : '虚拟机密钥') +
             '。' +
             (route ? '仅在 Tailscale 检测为点对点时连接。' : '使用物理网卡。') +
-            '默认逐条确认，已授权目标可免确认。标准输出会发送给 Claude。发送 /host-ssh off 关闭。',
+            '默认逐条确认，已授权目标可免确认。标准输出会发送给当前模型。发送 /host-ssh off 关闭。',
         )
       }
       return { stopReason: 'end_turn' }
@@ -1771,7 +1771,7 @@ export class Bridge {
           msg.response?.request_id === init
         ) {
           if (msg.response.subtype !== 'success')
-            return fail('当前 Claude 版本无法启用隔离工具，请检查虚拟机里的 Claude 版本。')
+            return fail('当前客户端无法启用工作台工具，请检查虚拟机中的客户端版本。')
           if (!s.catalog && Array.isArray(msg.response.response?.models)) {
             applyCatalog(s, msg.response.response.models)
             this.update(s, {
@@ -1908,7 +1908,7 @@ export class Bridge {
         })
       if (services && !reuse) {
         clearTimeout(timer)
-        timer = setTimeout(() => fail('隔离工具启动超时，请检查 Claude 版本'), 15000)
+        timer = setTimeout(() => fail('工作台工具启动超时，请检查客户端版本'), 15000)
         write({
           type: 'control_request',
           request_id: init,

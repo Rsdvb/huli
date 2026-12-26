@@ -2,16 +2,16 @@
 
 Kite hosts a local Cage Direct engine and a sandboxed WebContentsView per
 profile. Each VM has its own guest disk and proxy settings. Dedicated
-profiles bind to one Claude identity. Multi-account workbenches keep the
+profiles bind to one account. Multi-account workbenches keep the
 upstream model of separate browser profiles inside the same VM.
 The resources come from [Direct.3](https://github.com/Rsdvb/Cage-Direct/releases/tag/v0.2.9-rc-direct.3)
-and [Claude-Cage](https://github.com/Lee-xeo/Claude-Cage). The bundled ACP bridge
+and [the upstream project](https://github.com/Lee-xeo/Claude-Cage). The bundled ACP bridge
 derives from [the integration at 4e77977b](https://github.com/Rsdvb/Cage-Direct/tree/4e77977b/integrations/kite).
 See LICENSE and the runtime notices in resources/kite-isolation.
 
 ## Models in an isolated chat
 
-Selecting an eligible VM or resuming a bound conversation asks its Claude Code
+Selecting an eligible VM or resuming a bound conversation asks its CLI
 for the model list and the effort levels of each model. The bridge sends only
 the initialization control request. It leaves session persistence off and
 does not pass the host's API keys. A catalog describes the CLI's options.
@@ -120,9 +120,9 @@ SHA-256. First-time guest installation is a separate step. Turning isolation
 off after stopping all environments keeps the disks, accounts and grants.
 
 Name your VM, register its local account, set up
-storage and a proxy, install the guest and sign into Claude inside it. In a new
-chat select Claude · 纸鸢隔离, choose the environment and review project access.
-For dedicated VMs the first verified Claude identity binds the profile.
+storage and a proxy, install the guest and sign in. In a new
+chat select 纸鸢虚拟机, choose the environment and review project access.
+For dedicated VMs the first verified identity binds the profile.
 Exit the standalone 0.4.0 app before enabling isolation. The installed app
 uses its existing `%APPDATA%\Kite Isolation-Isolation` VM directory in place.
 The previous desktop's chat history stays in its original profile. Main Kite
@@ -168,10 +168,10 @@ also needs explicit approval. Hiding the view stops microphone tracks. Moving
 it invalidates pending selections and clipboard consent. Chromium handles
 IME composition. The upstream desktop installer cannot replace Kite resources.
 
-## Direct SSH in a dedicated Claude chat
+## Direct SSH in a dedicated VM
 
-Local work uses the existing authorized project mount. Cage starts Claude over
-internal SSH to the local VM and serves the folder over reverse SSHFS. Do not
+The workbench starts a session over internal SSH to the local VM and shares
+its approved working directory over reverse SSHFS. Do not
 open an SSH server on Windows to work in the project. A shell in the chat
 runs in the VM. Windows commands require a separate local grant.
 
@@ -216,7 +216,7 @@ Guest mode keeps credentials in the VM.
   No private key transfer, agent forwarding, general-purpose guest tunnel,
   interactive host shell or additional project share is required. The destination
   sees the source address of the selected connection. Standard output goes
-  back to Claude. Local diagnostics stay out of chat.
+  back to the model. Local diagnostics stay out of chat.
 - Public and same-subnet LAN IPv4 use a physical Windows interface and
   bound source address. Tailscale IPv4 uses the local Windows Tailscale
   client. Discovery may involve DERP. SSH waits for a known, online peer
@@ -236,7 +236,7 @@ or choose the conversation under **Settings → Isolation**. The desktop and
 paired owner devices use the same confirmation flow. It loads running apps
 and SSH destinations on demand. Check the account and project before saving.
 
-The VM review selector controls guest tools. Auto review requires Claude Code
+The VM review selector controls guest tools. Auto review requires CLI
 support and lasts for this session only. The host presets keep that choice
 and the separate SSH approval. Full host access enables local commands and,
 when connected, the host browser and all supported apps. Commands run as the
@@ -292,11 +292,11 @@ Paste, drop or attach individual files in the ordinary Kite composer.
 Send folders as archives. Only submitted attachments cross the boundary.
 Small text and supported still images are passed inline. Other files go to
 a private, randomly named folder under `/tmp` in the dedicated VM, with
-only the guest path sent to Claude. Copies may remain until removed or
+only the guest path sent to the model. Copies may remain until removed or
 guest cleanup. This never mounts a parent folder or enables clipboard sync.
 The chat payload budget applies after base64 encoding. Send at most 20 file
 copies, 10 inline images and 15 MiB of attachments per message. Each inline
-image can be up to 5 MiB. Short follow-ups may reuse a quiet Claude process
+image can be up to 5 MiB. Short follow-ups may reuse a quiet CLI process
 for up to 45 seconds after a successful turn. Reuse is disabled for shared
 VMs, active SSH targets, host browser, desktop and Windows command grants. Project identity,
 account and the network gate are checked on every turn.

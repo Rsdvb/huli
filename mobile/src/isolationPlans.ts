@@ -15,6 +15,6 @@ export function planAccounts(agent: AgentStatus, now: number): PlanAccount[] {
   if (agent.disabled || agent.officialDisabled) return []
   return agent.isolationPlans.map((plan) => {
     const guest = currentPlan(plan, now)
-    return { ...agent, name: '隔离 Claude · ' + plan.name, limits: guest.limits, guest }
+    return { ...agent, name: '纸鸢虚拟机 · ' + plan.name, limits: guest.limits, guest }
   })
 }

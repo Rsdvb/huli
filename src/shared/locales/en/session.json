@@ -1590,7 +1590,7 @@
     "chooseEnvironment": "Choose a VM or account",
     "refreshEnvironments": "Refresh isolated VMs",
     "readingEnvironments": "Reading VMs and accounts…",
-    "noEnvironment": "Sign in to Claude Code inside the VM, then refresh. Shared VMs also need account approval in isolation settings.",
+    "noEnvironment": "Sign in and refresh. For shared VMs, also authorize the account in settings.",
     "noAgent": "No agent to start with. Add one, or turn one on, to begin.",
     "noAgentOnHost": "No agent can start on {{host}} yet.",
     "noAgentBecause": "No agent can start yet. {{agents, list}}: {{reason}}",

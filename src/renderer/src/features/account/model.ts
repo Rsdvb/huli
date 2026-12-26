@@ -302,7 +302,7 @@ export function planCards(accounts: readonly AccountAgent[], now: number): PlanC
         const note = isolationNotice(
           windows.length ? plan.notice : plan.notice === 'cached' ? 'unavailable' : plan.notice,
         )
-        const title = '隔离 Claude · ' + plan.name
+        const title = '纸鸢虚拟机 · ' + plan.name
         return [
           {
             key: key + ':' + plan.key,

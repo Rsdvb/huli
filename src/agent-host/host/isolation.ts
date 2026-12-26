@@ -10,7 +10,7 @@ export async function setIsolationRuntime(agents: AgentManager, runtime: Isolati
   if (macEngine && !/^[a-f0-9]{64}$/.test(engineDigest ?? '')) throw Error('Invalid Cage engine')
   await agents.addPluginAgent(ISOLATION_AGENT_ID, {
     id: 'plugin',
-    name: 'Claude · 纸鸢隔离',
+    name: '纸鸢虚拟机',
     registryId: '',
     plugin: { id: ISOLATION_OWNER, name: 'Kite', icon: null },
     launch: { kind: 'node-script', script: adapter },

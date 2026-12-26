@@ -6,7 +6,7 @@
     "openOptions": "Choose {{label}}"
   },
   "isolation": {
-    "optional": "Use Claude Code in a separate VM",
+    "optional": "Enable the VM workbench",
     "macHint": "Select a trusted full installation of Cage.app on macOS 14 or later. Kite checks the signature and pins the engine. Select the app again after updating Cage. New VM profiles are kept in ~/.kite-vm.",
     "macChoose": "Choose Cage.app and enable",
     "macIncluded": "Cage Direct is included. Kite verifies and unpacks it on first use. New VMs use ~/.kite-vm. Requires macOS 14 or later.",
@@ -17,7 +17,7 @@
     "macStandard": "Standard Cage separates data by VM. Accounts in one VM share files and networking. Allow each account for chat after signing in.",
     "macDirect": "Using local Cage Direct. Dedicated mode requires account binding support in the engine.",
     "macNotice": "Share individual projects only. Write access changes local files. Copy and paste manually in the active window. Use the picker for files. Browsing and terminals stay in the VM. Host commands and SSH permissions are unavailable.",
-    "optionalHint": "Local Claude and other agents stay available. Choose Claude · 纸鸢隔离 in a new chat after enabling it. Linux downloads during setup. Dedicated accounts have separate disks.",
+    "optionalHint": "Local agents stay available. Choose 纸鸢虚拟机 in a new chat after enabling it. Linux downloads during setup. Dedicated accounts have separate disks.",
     "included": "The components are ready. Quit Kite Isolation first. Enabling this feature reuses its existing environments and grants.",
     "obtain": "Download Direct.3 with the GitHub CLI (about 425 MiB) or import Cage-Direct-0.2.9-rc-direct.3-win64.zip. Kite checks the full archive. Quit Kite Isolation first.",
     "enable": "Enable isolation",
@@ -43,7 +43,7 @@
     "changeTools": "Confirm switch",
     "manualBrowser": "Manual workbench only. Guest tools require a dedicated Kite VM.",
     "group": "Local virtual machines",
-    "keywords": "Cage isolation VM accounts proxy disk shared folders browser terminal clipboard Claude SSH Tailscale",
+    "keywords": "Cage isolation VM accounts proxy disk shared folders browser terminal clipboard SSH Tailscale",
     "mode": "Account mode for new environment",
     "single": "Dedicated VM",
     "shared": "Multi-account VM",
@@ -60,7 +60,7 @@
     },
     "browserLabel": "Open inside a virtual machine",
     "manage": "Manage isolation",
-    "hint": "Each environment binds to the first Claude account you sign in to. Set up storage and a proxy separately. In a chat, select Claude · 纸鸢隔离 and choose the environment.",
+    "hint": "Each dedicated environment binds to the first account you sign in to. Set up storage and a proxy separately. In a chat, select 纸鸢虚拟机 and choose the environment.",
     "label": "Environment name",
     "placeholder": "e.g. Work",
     "rule": "Start with a Chinese character, English letter or digit. Up to 32 characters.",
@@ -148,7 +148,7 @@
       "paused": "Paused",
       "failed": "Open setup to retry"
     },
-    "account": "Claude account #{{number}}",
+    "account": "Account #{{number}}",
     "enabled": "Available to Kite chats",
     "disabled": "Workbench only",
     "grant": "Allow chats",
@@ -173,7 +173,7 @@
     "restoreNote": "Only import trusted .kitevm files you created. Existing names are protected. Check networking and reauthorize projects after import.",
     "exported": "Encrypted VM exported. Keep the password separate from the file.",
     "imported": "VM imported. Check networking and project access before starting.",
-    "networkHint": "Isolated Claude uses the verified guest network. Local Claude uses the host network settings."
+    "networkHint": "VM sessions use the verified guest network. Local sessions use the host network."
   },
   "sections": {
     "isolation": "Isolation",

@@ -43,7 +43,7 @@ export function refreshIsolationPlans(
     })
     .catch((error: unknown) => {
       if (!current() || slot.limitsRun !== run) return
-      slot.limitsError = '无法读取隔离 Claude 额度，请检查隔离引擎后重试。'
+      slot.limitsError = '无法读取纸鸢虚拟机 额度，请检查隔离引擎后重试。'
       throw error
     })
     .finally(() => {

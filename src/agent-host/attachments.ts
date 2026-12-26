@@ -1197,7 +1197,7 @@ export async function sendAttachment(
   options?: {
     /** The session it is sent in. */
     sessionId?: string
-    /** Only the bundled isolated Claude adapter can materialize arbitrary file bytes. */
+    /** Only the bundled VM adapter can materialize arbitrary file bytes. */
     guestFiles?: boolean
     /**
      * On macOS without Full Disk Access, copies a protected path-only file into attachment storage

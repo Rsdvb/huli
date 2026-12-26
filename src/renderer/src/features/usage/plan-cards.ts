@@ -308,7 +308,7 @@ export function usageCards(
             agentId: agent.id,
             harnessId: agent.harnessId,
             hostId,
-            name: '隔离 Claude · ' + plan.name,
+            name: '纸鸢虚拟机 · ' + plan.name,
             email: null,
             plan: null,
             tier: rings.length ? (notice ?? null) : null,

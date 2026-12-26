@@ -80,7 +80,7 @@ describe('SessionImportDiscoveryService', () => {
       'utf8',
     )
 
-    // 2. Unregistered isolated Claude Code config dir `~/.claude-work`.
+    // 2. Unregistered standalone Claude Code config dir `~/.claude-work`.
     const isolatedClaude = path.join(home, '.claude-work')
     const isolatedProj = path.join(isolatedClaude, 'projects', 'main-slug')
     await mkdir(isolatedProj, { recursive: true })
@@ -159,7 +159,8 @@ describe('SessionImportDiscoveryService', () => {
     ]
 
     const service = new SessionImportDiscoveryService({
-      platform: 'darwin',
+      // The fixture uses real paths and a native .git worktree pointer.
+      platform: process.platform as Platform,
       home,
       env: async () => ({}),
       settings: () => ({ agents: {}, addedAgents: [] }),

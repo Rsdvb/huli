@@ -27,7 +27,7 @@ export function vmReading(
     stopped: tr('虚拟机已关机', 'VM stopped'),
     offline: tr('隔离服务未连接', 'Cage disconnected'),
     changed: tr('环境有变，请重新选择', 'Select the VM again'),
-    models: tr('请检查虚拟机里的 Claude 登录状态', 'Check Claude sign-in in the VM'),
+    models: tr('请检查所选虚拟机的账号登录状态', 'Check the account sign-in in the selected VM'),
   }
   const preset = config
     ?.find((o) => o.category === 'model')

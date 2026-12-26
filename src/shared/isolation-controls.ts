@@ -58,8 +58,8 @@ export function controls(s: PanelState, c: PanelChange, zh = true) {
   })
   const reviewHint = c.autoReview
     ? label(
-        '仅本次会话。自动审查需要虚拟机里的 Claude Code、模型和账号支持。',
-        'Session only. Requires support from Claude Code, the model and account.',
+        '仅本次会话。自动审查需要当前客户端、模型和账号支持。',
+        'Session only. Requires support from the client, model and account.',
       )
     : c.flags & 1
       ? label(

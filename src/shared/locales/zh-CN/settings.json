@@ -6,7 +6,7 @@
     "openOptions": "选择{{label}}"
   },
   "isolation": {
-    "optional": "在独立虚拟机中使用 Claude Code",
+    "optional": "启用虚拟机工作台",
     "macHint": "选择你信任的完整版 Cage.app。纸鸢将校验签名完整性并记录引擎指纹。更新 Cage 后需要重新选择。仅支持 macOS 14 或更高版本。新环境默认保存在 ~/.kite-vm。",
     "macChoose": "选择 Cage.app 并启用",
     "macIncluded": "已内置 Cage Direct，无需另装应用。首次启用会校验并解压组件。新环境默认保存在 ~/.kite-vm。需要 macOS 14 或更高版本。",
@@ -17,7 +17,7 @@
     "macStandard": "标准版按虚拟机分开数据。同一虚拟机内的账号共用文件和网络。登录后，请单独授权要用于对话的账号。",
     "macDirect": "正在使用本机 Cage Direct。单账号模式需要引擎支持账号绑定。",
     "macNotice": "仅共享具体项目。读写共享会改动本机文件。工作台仅支持前台手动复制粘贴，文件请用选择器。虚拟机内的浏览器和终端独立运行，宿主机命令和 SSH 授权暂不开放。",
-    "optionalHint": "本机 Claude 和其他智能体照常使用。启用后，在新对话中选择「Claude · 纸鸢隔离」。首次创建环境时再下载 Linux 系统，单账号模式下每个账号使用独立磁盘。",
+    "optionalHint": "本机智能体照常使用。启用后，在新对话中选择「纸鸢虚拟机」。首次创建环境时再下载 Linux 系统，单账号模式下每个账号使用独立磁盘。",
     "included": "隔离组件已就绪。启用后可继续使用隔离版 0.4.0 的环境和原有授权。请先退出旧隔离版。",
     "obtain": "使用 GitHub CLI 下载已锁定的 Direct.3 组件（约 425 MiB），或导入 Cage-Direct-0.2.9-rc-direct.3-win64.zip。会校验完整安装包。请先退出旧隔离版。",
     "enable": "启用隔离环境",
@@ -43,7 +43,7 @@
     "changeTools": "确认切换",
     "manualBrowser": "此环境仅支持手动操作。浏览器工具接入需选纸鸢单账号虚拟机。",
     "group": "本机虚拟机",
-    "keywords": "Cage 隔离 虚拟机 独立环境 账号 代理 磁盘 共享目录 浏览器 终端 剪贴板 Claude SSH Tailscale",
+    "keywords": "Cage 隔离 虚拟机 独立环境 账号 代理 磁盘 共享目录 浏览器 终端 剪贴板 SSH Tailscale",
     "mode": "新环境的账号模式",
     "single": "单账号独立虚拟机",
     "shared": "多账号共用虚拟机",
@@ -60,7 +60,7 @@
     },
     "browserLabel": "在虚拟机中打开",
     "manage": "管理隔离环境",
-    "hint": "每个环境绑定首次登录的 Claude 账号。按向导分别配置存储和代理。要在对话中使用，请选「Claude · 纸鸢隔离」，再选环境。",
+    "hint": "每个独立环境绑定首次登录的账号。按向导分别配置存储和代理。要在对话中使用，请选「纸鸢虚拟机」，再选环境。",
     "label": "环境名称",
     "placeholder": "例如 工作账号",
     "rule": "用中文、英文字母或数字开头，最多 32 个字符。",
@@ -148,7 +148,7 @@
       "paused": "已暂停",
       "failed": "安装中断，可重试"
     },
-    "account": "Claude 账号 #{{number}}",
+    "account": "账号 #{{number}}",
     "enabled": "已允许纸鸢对话使用",
     "disabled": "仅工作台可用",
     "grant": "允许对话使用",
@@ -173,7 +173,7 @@
     "restoreNote": "仅导入你自己的可信 .kitevm 文件。不会覆盖同名环境，导入后请检查网络并重新授权共享项目。",
     "exported": "整机包已加密导出。请将文件和密码分开保存。",
     "imported": "整机已导入。请检查网络与项目授权，再启动环境。",
-    "networkHint": "隔离版 Claude 通过虚拟机出口联网，检查未通过时暂停。普通 Claude 使用本机网络设置。"
+    "networkHint": "虚拟机使用已验证的网络出口，检查未通过时暂停连接。本机对话沿用本机网络设置。"
   },
   "sections": {
     "isolation": "隔离环境",

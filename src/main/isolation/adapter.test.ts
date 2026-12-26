@@ -168,7 +168,7 @@ test('no fallback to the old main profile, unbound spaces, or a replacement acco
   save(dir, 'config', {})
   save(dir, 'account-space', { version: 1 })
   assert.deepEqual(choices(config), [])
-  assert.throws(() => selectAccount(config, 'cage-default'), /Claude Code.*旧 Cage/)
+  assert.throws(() => selectAccount(config, 'cage-default'), /登录账号.*原工作台/)
   save(dir, 'account-space', { version: 1, subject: '1'.repeat(64) })
   const options = choices(config)
   assert.equal(options.length, 1)
@@ -178,7 +178,7 @@ test('no fallback to the old main profile, unbound spaces, or a replacement acco
     accounts: [{ ...roster('b').accounts[0], desktop_status: 'ready', code_unlinked: true }],
   })
   assert.deepEqual(choices(config), [])
-  assert.throws(() => selectAccount(config, options[0].value), /Claude Code/)
+  assert.throws(() => selectAccount(config, options[0].value), /登录/)
   save(dir, 'claude-accounts', roster('b'))
   const hint = options[0].profile
   assert.equal(selectAccount(config, options[0].value, hint).selector, 'b'.repeat(24))
