@@ -23911,7 +23911,10 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
       putOrigin: async () => undefined,
     }
 
-    const { sessions } = manager({}, { agents, options: optionsStore, threads })
+    const { sessions } = manager(
+      {},
+      { platform: process.platform, agents, options: optionsStore, threads },
+    )
     await sessions.load()
 
     const expectBlocked = async (
@@ -24074,7 +24077,10 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     await sessions.flush()
     targets.clear()
 
-    const { sessions: reloaded } = manager({}, { agents, options: optionsStore, threads })
+    const { sessions: reloaded } = manager(
+      {},
+      { platform: process.platform, agents, options: optionsStore, threads },
+    )
     await reloaded.load()
 
     const remoteAutoAcpId = (await reloaded.open(remoteAuto.id)).session.acpSessionId!
@@ -24184,7 +24190,7 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     })
     await optionsStore.load()
 
-    const { sessions } = manager({}, { agents, options: optionsStore })
+    const { sessions } = manager({}, { platform: process.platform, agents, options: optionsStore })
     await sessions.load()
 
     const fullStep = await sessions.createStep({
@@ -25128,6 +25134,7 @@ describe('registerProject: false for Bot extra folders (#3472)', () => {
     const { sessions, added } = manager(
       {},
       {
+        platform: process.platform,
         userDataPath: dir,
         agents: {
           name: () => 'Claude Code',
@@ -32006,6 +32013,7 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
       const { sessions } = manager(
         {},
         {
+          platform: process.platform,
           agents: {
             has: (id: string) => id in conns,
             isDisabled: () => false,
