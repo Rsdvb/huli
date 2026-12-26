@@ -10,12 +10,20 @@ import type { IsolationRuntime } from '@shared/isolation'
 import { baseDigest } from './release'
 
 let selected: { bundle: string; digest: string } | undefined
+let mac: import('./mac-engine').MacEngine | undefined
+export function selectMacEngine(value: typeof mac) {
+  mac = value
+}
 let installed: string | undefined
 let enabled = false
 let notify: (() => void) | undefined
 
 export function onIsolationChanged(callback: () => void) {
   notify = callback
+  // Verify the optional app off the startup path once the agent host exists.
+  if (process.platform === 'darwin') {
+    void import('./activation').then((m) => m.restoreIsolation()).catch(() => {})
+  }
 }
 
 export function publishRuntime(on: boolean) {
@@ -35,12 +43,20 @@ export function shippingRuntime(): IsolationRuntime {
     ? join(bundle, 'adapter.mjs')
     : join(app.getAppPath(), 'tools', 'isolation', 'adapter.mjs')
   const data = app.getPath('userData')
-  // Keep the standalone edition's VM path stable across the switch to Kite.
-  // An explicit test profile must never point at the installed profile.
-  const root =
-    app.isPackaged && !app.commandLine.getSwitchValue('user-data-dir').trim()
-      ? join(app.getPath('appData'), 'Kite Isolation-Isolation')
-      : data + '-Isolation'
+  // Test profiles never share the installed VMs. On macOS the normal
+  // Application Support prefix can exceed Lima's Unix socket path limit.
+  const installedProfile = app.isPackaged && !app.commandLine.getSwitchValue('user-data-dir').trim()
+  if (process.platform === 'darwin') {
+    return {
+      adapter,
+      bundle,
+      data,
+      root: installedProfile ? join(app.getPath('home'), '.kite-vm') : data + '-Isolation',
+    }
+  }
+  const root = installedProfile
+    ? join(app.getPath('appData'), 'Kite Isolation-Isolation')
+    : data + '-Isolation'
   return {
     adapter,
     bundle,
@@ -57,6 +73,7 @@ export function bundledRuntime(): IsolationRuntime {
 
 export function isolationRuntime(): IsolationRuntime {
   const base = bundledRuntime()
+  if (process.platform === 'darwin') return { ...base, ...mac }
   return selected ? { ...base, bundle: selected.bundle, engineDigest: selected.digest } : base
 }
 
@@ -100,13 +117,14 @@ async function refreshHelper(bundle: string) {
 }
 
 declare const __KITE_ISOLATION_PLATFORM__: string
-const checked = new Map<string, { changed: number; size: number; ino: number }>()
+const checked = new Map<string, { digest: string; changed: number; size: number; ino: number }>()
 async function verify(file: string, expected: string): Promise<string> {
   const meta = await lstat(file)
   if (!expected || !meta.isFile() || meta.isSymbolicLink()) throw Error('unavailable')
   const verified = checked.get(file)
   if (
-    verified?.ino === meta.ino &&
+    verified?.digest === expected &&
+    verified.ino === meta.ino &&
     verified.changed === meta.ctimeMs &&
     verified.size === meta.size
   )
@@ -114,15 +132,23 @@ async function verify(file: string, expected: string): Promise<string> {
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(file)) hash.update(chunk)
   if (hash.digest('hex') !== expected) throw Error('unavailable')
-  checked.set(file, { changed: meta.ctimeMs, size: meta.size, ino: meta.ino })
+  checked.set(file, { digest: expected, changed: meta.ctimeMs, size: meta.size, ino: meta.ino })
   return file
 }
 
 export function platformHelper(): Promise<string> {
+  if (process.platform === 'darwin') {
+    if (!mac?.helper || !mac.helperDigest) return Promise.reject(Error('unavailable'))
+    return verify(mac.helper, mac.helperDigest)
+  }
   return verify(join(isolationRuntime().bundle, '..', 'Cage.exe'), __KITE_ISOLATION_PLATFORM__)
 }
 
 export async function engine(): Promise<string> {
+  if (process.platform === 'darwin') {
+    if (!mac) throw Error('unavailable')
+    return verify(join(mac.bundle, 'cage'), mac.engineDigest)
+  }
   await platformHelper()
   return verify(join(isolationRuntime().bundle, 'cage.exe'), selected?.digest ?? baseDigest)
 }
@@ -198,9 +224,10 @@ export async function callEngine(config: string, action: 'open' | 'status' | 'st
   if (action === 'open') {
     env.CAGE_DESKTOP_OWNER_PID = String(process.pid)
     const dir = dirname(config)
-    env.KITE_ISOLATION_PIPE = pipeName(
-      basename(dirname(dir)) === 'clones' ? dirname(dirname(dir)) : dir,
-    )
+    if (process.platform === 'win32')
+      env.KITE_ISOLATION_PIPE = pipeName(
+        basename(dirname(dir)) === 'clones' ? dirname(dirname(dir)) : dir,
+      )
   }
   const args =
     action === 'open'

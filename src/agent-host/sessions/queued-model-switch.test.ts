@@ -746,7 +746,26 @@ describe('SessionManager 运行中预约模型与同协议服务商切换 (#4809
     expect(h.promptCalls).toHaveLength(1)
   })
 
-  it('支持 steering 的会话存在运行中模型预约时，立即发送（sendNow）中断旧回合切模型后再发送，不插话旧模型', async () => {
+  it('puts an unsupported insertion first without stopping the task or losing the queue', async () => {
+    const h = await createHarness({ steering: false })
+    const id = await h.startSession()
+    await h.sessions.queue(id, [{ type: 'text', text: 'active' }], 'win-1')
+    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(1))
+    await h.sessions.queue(id, [{ type: 'text', text: 'ordinary' }], 'win-1')
+    const priority = await h.sessions.queue(id, [{ type: 'text', text: 'priority' }], 'win-1')
+    await h.sessions.sendNow(id, priority.itemId!)
+    await h.sessions.sendNow(id, priority.itemId!)
+    expect(h.cancelCalls).toHaveLength(0)
+    expect(h.steerCalls).toHaveLength(0)
+    expect(h.promptCalls).toHaveLength(1)
+    h.finishPrompt(0)
+    await vi.waitFor(() => expect(h.promptCalls[1]?.text).toBe('priority'))
+    h.finishPrompt(1)
+    await vi.waitFor(() => expect(h.promptCalls[2]?.text).toBe('ordinary'))
+    h.finishPrompt(2)
+  })
+
+  it('keeps the active model running and sends the priority message after the pending switch', async () => {
     const h = await createHarness({ steering: true })
     const sessionId = await h.startSession()
 
@@ -761,10 +780,11 @@ describe('SessionManager 运行中预约模型与同协议服务商切换 (#4809
     )
 
     await h.sessions.sendNow(sessionId, queued.itemId!)
-    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(2))
-
+    expect(h.promptCalls).toHaveLength(1)
     expect(h.steerCalls).toHaveLength(0)
-    expect(h.cancelCalls).toHaveLength(1)
+    expect(h.cancelCalls).toHaveLength(0)
+    h.finishPrompt(0)
+    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(2))
     expect(h.promptCalls[1]!.text).toBe('urgent-new')
     expect(h.promptCalls[1]!.modelAtCall).toBe('deepseek-v4.1-flash-1017')
   })

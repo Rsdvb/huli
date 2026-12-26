@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RELAY_URL, type HostRelay } from '@shared/remote/relay'
-import { verifyRegionList } from '@shared/remote/relay-regions'
+import { hostRegions, verifyRegionList } from '@shared/remote/relay-regions'
 import { RelayRegions, regionUrls, officialRegions } from '../src/relayRegions'
 import { configureRegions, dialRelayTo, relayTokens, relayUrls } from '../src/relay'
-import { relayRuleHosts, relayNodeLabel } from '../src/routeDiag'
+import { relayRuleHosts, relayNodeLabel, relayChoices } from '../src/routeDiag'
 import type { PinnedSockets } from '../src/pinnedSocket'
 import signed from './regions-hk.json'
+import deployment from '../../cloud/deploy/regions.signed.json'
+import { planRelay } from '../src/relayPlan'
 
 // Public /v1/regions responses. These must verify under the actual built-in keys.
 const older = {
@@ -35,6 +37,78 @@ afterEach(() => {
   vi.unstubAllGlobals()
   relayTokens(null)
   configureRegions(undefined, null)
+})
+
+describe('Kite Cloud region interoperability', () => {
+  const common: HostRelay = {
+    ...relay,
+    groups: ['community'],
+    policy: { mode: 'priority', order: ['community'] },
+  }
+  const message = (list: unknown) => ({
+    type: 'relay.regions',
+    list,
+    regions: [{ id: 'hk', rtt: 42 }],
+  })
+
+  it('joins the same pinned Hong Kong edge as a desktop on the default community pool', async () => {
+    const list = await verifyRegionList(deployment, RELAY_URL)
+    expect(list?.serial).toBeGreaterThan(2)
+    const desktop = hostRegions({ main: RELAY_URL, own: list!, group: 'community', preferred: [] })
+    const { catalog } = setup('', deployment)
+    const regions = await catalog.ready()
+    const endpoints = planRelay(common, regions, new Map(), 'hk').endpoints
+    expect(desktop.map((r) => r.url)).toEqual([RELAY_URL, hk])
+    expect(endpoints.map((r) => r.url)).toEqual([hk, RELAY_URL])
+    expect(endpoints[0]?.pin).toBe(desktop[1]?.pin)
+    expect(endpoints[0]?.pin).toBeTruthy()
+    expect(relayChoices(common, regions).map((r) => r.id)).toContain('hk')
+    expect(planRelay({ ...common, groups: [] }, regions, new Map(), 'hk').endpoints).toEqual([])
+    expect(
+      planRelay({ ...common, groups: ['official'] }, regions, new Map(), 'hk').endpoints,
+    ).toEqual([])
+    const unmarked = regions.map((r) => {
+      const copy = { ...r }
+      delete copy.operator
+      return copy
+    })
+    expect(planRelay(common, unmarked, new Map(), 'hk').endpoints.map((e) => e.url)).toEqual([
+      RELAY_URL,
+    ])
+  })
+
+  it('accepts only verified, newer lists from a paired host and rejects a stale web response', async () => {
+    const { catalog, write } = setup(JSON.stringify({ signed, checked: Date.now() }), signed)
+    await catalog.forwarded(message({ ...deployment, signature: 'not-a-signature' }))
+    expect(write).not.toHaveBeenCalled()
+    expect(relayChoices(common, catalog.current()).map((r) => r.id)).not.toContain('hk')
+    await catalog.forwarded(message(deployment))
+    await catalog.forwarded(message(deployment))
+    await catalog.refresh()
+    await catalog.forwarded(message(signed))
+    expect(write).toHaveBeenCalledOnce()
+    expect(relayChoices(common, catalog.current()).map((r) => r.id)).toContain('hk')
+  })
+
+  it('does not let a host refresh an expired list by replaying it', async () => {
+    const { catalog, write } = setup(
+      JSON.stringify({ signed: deployment, checked: Date.now() - 25 * 3600_000 }),
+    )
+    await catalog.forwarded(message(deployment))
+    expect(catalog.current()).toEqual([])
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('checks the main IP with system TLS and no credentials when DNS fails', async () => {
+    const { catalog, fetch } = setup('', deployment)
+    fetch.mockRejectedValueOnce(new Error('DNS'))
+    await catalog.refresh()
+    expect(fetch).toHaveBeenLastCalledWith(
+      'https://132.145.200.0/v1/regions',
+      expect.objectContaining({ credentials: 'omit' }),
+    )
+    expect(catalog.current().map((r) => r.id)).toContain('hk')
+  })
 })
 
 describe('mobile official relay catalog', () => {

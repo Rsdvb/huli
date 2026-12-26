@@ -1,3 +1,4 @@
+import { REMOVAL_WAIT_MS, settledWithin } from './agent-manager/timings'
 // Side questions: asked beside a session and answered from its conversation, never part of it.
 // Which way each agent answers, the words every way gives it, the hidden session that answers
 // for an agent without a side question of its own, and the side chat as the thread stores it.
@@ -584,6 +585,7 @@ export async function answerHidden(
   const timeout = AbortSignal.timeout(timeoutMs)
   const signal = AbortSignal.any([request.signal, timeout])
   if (connection.answerQuestion) {
+    const releaseHidden = runtime.beginHiddenSession?.()
     try {
       let answer = ''
       const grow = (delta: string): void => {
@@ -611,6 +613,8 @@ export async function answerHidden(
         )
       }
       throw error
+    } finally {
+      releaseHidden?.()
     }
   }
   if (!asksSide(connection)) {
@@ -620,6 +624,7 @@ export async function answerHidden(
     connection.removeHidden(sessionId, (message) =>
       request.log(`Could not remove the session of a side question: ${message}`),
     )
+  const releaseHidden = runtime.beginHiddenSession?.()
   const opening = connection.newSession(request.dir, {
     hidden: 'side',
     ...(request.providerLaunch ? { providerLaunch: request.providerLaunch } : {}),
@@ -680,13 +685,21 @@ export async function answerHidden(
     return answer
   } finally {
     signal.removeEventListener('abort', stop)
-    if (sessionId) await remove(sessionId)
-    // One that opens after it was given up goes the same way.
-    else
-      void opening.then(
-        (setup) => remove(setup.sessionId),
-        () => {},
-      )
+    try {
+      if (sessionId) {
+        const removing = remove(sessionId).catch(() => {})
+        if (signal.aborted) await settledWithin(removing, REMOVAL_WAIT_MS)
+        else await removing
+      }
+      // One that opens after it was given up goes the same way.
+      else
+        void opening.then(
+          (setup) => remove(setup.sessionId),
+          () => {},
+        )
+    } finally {
+      releaseHidden?.()
+    }
   }
 }
 
@@ -778,6 +791,7 @@ export async function answerForkWithUsage(
     connection.removeHidden(sessionId, (message) =>
       request.log(`Could not remove the fork of a side question: ${message}`),
     )
+  const releaseHidden = runtime.beginHiddenSession?.()
   let sessionId: string | null = null
   const stop = (): void => {
     if (sessionId) void connection.cancel(sessionId).catch(() => {})
@@ -891,13 +905,21 @@ export async function answerForkWithUsage(
     }
   } finally {
     signal.removeEventListener('abort', stop)
-    if (sessionId) await remove(sessionId)
-    // One that opens after it was given up goes the same way.
-    else
-      void opening.then(
-        (opened) => remove(opened.sessionId),
-        () => {},
-      )
+    try {
+      if (sessionId) {
+        const removing = remove(sessionId).catch(() => {})
+        if (signal.aborted) await settledWithin(removing, REMOVAL_WAIT_MS)
+        else await removing
+      }
+      // One that opens after it was given up goes the same way.
+      else
+        void opening.then(
+          (opened) => remove(opened.sessionId),
+          () => {},
+        )
+    } finally {
+      releaseHidden?.()
+    }
   }
 }
 

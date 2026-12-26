@@ -26314,7 +26314,7 @@ describe('subagent unread attention', () => {
 })
 
 describe('sendNow fallback on promptRequired and released cache TTL persistence', () => {
-  it('支持 steering 的 Agent 返回 promptRequired 且回合仍在运行时，sendNow 回退到 cancel 并立即续发 (#4158)', async () => {
+  it('keeps an unaccepted steer queued until normal completion without cancelling (#4158)', async () => {
     const repo = path.join(dir, 'repo-send-now-prompt-required')
     await mkdir(repo, { recursive: true })
     let resolvePrompt:
@@ -26399,7 +26399,13 @@ describe('sendNow fallback on promptRequired and released cache TTL persistence'
       await sessions.sendNow(created.id, queued.itemId!)
 
       expect(steerCalls).toBe(1)
-      expect(cancelCalls).toBe(1)
+      expect(cancelCalls).toBe(0)
+      expect(prompts).toEqual(['first turn'])
+      expect((await sessions.open(created.id)).session.queue.map((i) => i.id)).toEqual([
+        queued.itemId,
+      ])
+      const complete = () => resolvePrompt?.({ stopReason: 'end_turn', tokens: null, models: [] })
+      complete()
       await vi.waitFor(() => expect(prompts).toEqual(['first turn', 'urgent follow-up']))
     } finally {
       sessions.shutdown()

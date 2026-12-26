@@ -118,3 +118,20 @@ export function listenForWakeups(wake: (reason: WakeReason) => void, sources: Wa
     push.remove()
   }
 }
+
+/** The active computer and the overview share one set of native listeners and IP lookups. */
+export function shareWakeups(start: (wake: (reason: WakeReason) => void) => () => void) {
+  const listeners = new Set<(reason: WakeReason) => void>()
+  let stop: (() => void) | undefined
+  return (listener: (reason: WakeReason) => void) => {
+    listeners.add(listener)
+    stop ??= start((reason) => {
+      for (const current of listeners) current(reason)
+    })
+    return () => {
+      if (!listeners.delete(listener) || listeners.size) return
+      stop?.()
+      stop = undefined
+    }
+  }
+}

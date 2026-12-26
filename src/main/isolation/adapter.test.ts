@@ -22,11 +22,18 @@ test('no fallback to the old main profile, unbound spaces, or a replacement acco
   save(dir, 'config', {})
   save(dir, 'account-space', { version: 1 })
   assert.deepEqual(choices(config), [])
+  assert.throws(() => selectAccount(config, 'cage-default'), /Claude Code.*旧 Cage/)
   save(dir, 'account-space', { version: 1, subject: '1'.repeat(64) })
   const options = choices(config)
   assert.equal(options.length, 1)
   assert.equal(selectAccount(config, options[0].value).selector, 'b'.repeat(24))
-  assert.throws(() => selectAccount(config, 'cage-default'))
+  assert.throws(() => selectAccount(config, 'cage-default'), /选择已授权/)
+  save(dir, 'claude-accounts', {
+    accounts: [{ ...roster('b').accounts[0], desktop_status: 'ready', code_unlinked: true }],
+  })
+  assert.deepEqual(choices(config), [])
+  assert.throws(() => selectAccount(config, options[0].value), /Claude Code/)
+  save(dir, 'claude-accounts', roster('b'))
   const hint = options[0].profile
   assert.equal(selectAccount(config, options[0].value, hint).selector, 'b'.repeat(24))
   assert.throws(() => selectAccount(config, options[0].value, config))

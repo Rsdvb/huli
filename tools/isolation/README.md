@@ -1,4 +1,4 @@
-# Optional isolation in Kite for Windows x64
+# Optional isolation in Kite for Windows x64 and macOS
 
 Kite hosts a local Cage Direct engine and a sandboxed WebContentsView per
 profile. Each VM has its own guest disk and proxy settings. Dedicated
@@ -9,7 +9,60 @@ and [Claude-Cage](https://github.com/Lee-xeo/Claude-Cage). The bundled ACP bridg
 derives from [the integration at 4e77977b](https://github.com/Rsdvb/Cage-Direct/tree/4e77977b/integrations/kite).
 See LICENSE and the runtime notices in resources/kite-isolation.
 
-## Build
+## macOS 14 or later
+
+On a Mac package with Direct included, open Settings → Isolation → Enable
+isolation. The first activation verifies the local archive and stages its
+signed Cage.app and native helper together. The receipt records the choice
+of the bundled channel. Kite updates can replace this pinned runtime. A
+build without the Direct source offers the external app picker only.
+Disabling isolation keeps the VM disks and account data.
+
+The external option accepts a full, trusted Cage.app. Kite verifies the
+bundle identifier, signature integrity and CLI digest. A self-signed app
+requires a trusted source. Select the app again after updating it. Choose
+standard mode for upstream Cage. Accounts in a shared VM use the same disk
+and network and each needs separate chat consent. Choose Direct only for
+engines that enforce account-space.json. Dedicated chat requires the bound
+identity and adds the host permission panel. Keep the guest architecture in
+mind when importing disks. New profiles use ~/.kite-vm. Standalone profiles
+under ~/.claude-cage are linked only on request.
+
+### Building the Mac package
+
+On the native Mac runner, stage the helper and engine **before** building
+the main process with `bash tools/isolation/platform-mac.sh`. The release
+workflow targets Apple Silicon. For local Intel builds Cage also needs its
+Intel runtime prerequisites. The script uses the reviewed commit of
+Rsdvb/Cage-Direct from `$KITE_CAGE_SOURCE` (default
+`~/.kite-build/Cage-Direct`) or a private checkout with read-only access.
+The workflow can supply `KITE_CAGE_READ_TOKEN` as a secret for this step.
+Set `KITE_CAGE_REQUIRED=1` to stop a package that lacks Direct source.
+Never include a working copy, user config or build credentials in runtime.zip.
+An unconfigured build includes the helper for use with a locally selected
+Cage.app. Without staging, development uses manual clipboard actions only.
+
+### Host access on Mac
+
+The native panel opens with /access in a dedicated Direct chat. It confirms
+the exact account, folder and permissions. The local shell runs as the Mac
+user with zsh and can read files and credentials outside the VM. A local
+Keychain key protects remembered grants. /access status checks them and
+/access off clears the grant in Kite. Selecting an SSH target remains a
+session action. /host-ssh lists literal IPv4 SSH aliases and eligible peers
+from /Applications/Tailscale.app. /direct-ssh uses a guest identity.
+The helper pins the source address and interface. Failed route checks
+stop the operation. Peer checks are samples and do not guarantee every
+packet followed the same path. Neither command changes the model proxy.
+
+The guest browser stays separate. Desktop tools need the normal macOS
+permissions. File transfers require confirmation in the foreground and
+clipboard sync stops in the background. For native acceptance, use temporary
+profiles to check signing, first activation, launch, two independent browser
+sessions, permissions, revocation, clipboard, SSH, storage, login, usage,
+restart, and updates of both the built-in engine and an external one.
+
+## Windows build
 
 Follow tools/huli/README.md for Kite dependencies and Windows helpers. A regular
 release runs `tools/isolation/platform.ps1` before the desktop build. It ships
@@ -159,15 +212,33 @@ Guest mode keeps credentials in the VM.
 
 Send `/access` in a dedicated VM chat to review permissions in a native
 Windows dialog. Select the SSH destination first if you want to include it.
-The three choices cover common built-in VM tools, the selected SSH destination
-and noninteractive Windows PowerShell commands, respectively. The last one
-runs with the desktop user's privileges, can read credentials and files
-outside the shared folder, and sends command output to Claude. Only grant
-this to fully trusted projects and sessions. This permission crosses the VM
-boundary and can also be used to make other network connections. Leave it
-off to keep host access limited to the project and approved SSH operations.
+The dialog offers three presets. Review the individual checkboxes before saving.
 
-Select all does not switch on persistence. Check the separate remember option
+- Strict isolation clears the extra grants and disconnects the selected SSH
+  destination. The previously authorized project mount remains writable.
+- Smart integration selects up to 16 running Windows applications and allows
+  common VM tools. The selection covers all windows of each executable path,
+  including future launches. The local adapter asks the desktop driver for
+  background actions only. A selected app can still open files outside the
+  project. The selection is a path check, not a guarantee about the binary
+  or a sandbox for what the application itself can do.
+- Full access selects all eligible apps, the local Kite browser, common VM
+  tools, the current SSH destination if any, and Windows PowerShell. Commands
+  run as the desktop user and can access files, credentials, and the network
+  independently of the application selection. Only enable this for trusted
+  sessions. The desktop driver still blocks protected apps, requires separate
+  approval for administrator control and honors the user's Stop action.
+
+For browser tasks the adapter exposes separate guest and host tool names.
+Guest tools require an explicitly attached, matching VM and retain the
+confirmation and visibility rules above. Host tools require the browser
+checkbox and the local built-in browser. Restore host tools in the panel
+before using them. An expired or mismatched guest route never falls back to
+the host. Granting desktop access alone does not enable the browser tools.
+The host adapter keeps its session token on the host. Screenshots, text and
+command results requested via these tools can be sent to the model.
+
+Selecting a preset does not turn on persistence. Check the separate remember option
 to reuse approved permissions for this Windows user, machine, VM, account
 and project. The receipt is protected by Windows DPAPI in the local isolation
 runtime, outside the project and export packages. It does not protect against
@@ -189,7 +260,7 @@ The chat payload budget applies after base64 encoding. Send at most 20 file
 copies, 10 inline images and 15 MiB of attachments per message. Each inline
 image can be up to 5 MiB. Short follow-ups may reuse a quiet Claude process
 for up to 45 seconds after a successful turn. Reuse is disabled for shared
-VMs, active SSH targets and Windows command grants. Project identity,
+VMs, active SSH targets, host browser, desktop and Windows command grants. Project identity,
 account and the network gate are checked on every turn.
 
 ## Existing environments

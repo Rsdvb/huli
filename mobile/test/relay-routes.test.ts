@@ -233,6 +233,26 @@ describe('dialing the relay', () => {
     vi.useRealTimers()
   })
 
+  it('does not blame the relay for a token arriving after a route was cancelled', async () => {
+    const controller = new AbortController()
+    const note = vi.fn()
+    let finish!: (token: string | null) => void
+    const pending = new Promise<string | null>((resolve) => {
+      finish = resolve
+    })
+    const tokens = vi.fn(() => pending)
+    relayTokens(tokens, () => true)
+    const dialing = dialRelayTo(RELAY, controller.signal, note)
+    controller.abort()
+    finish(null)
+    await expect(dialing).rejects.toMatchObject({ reason: 'aborted' })
+    await expect(dialRelayTo(RELAY, controller.signal, note)).rejects.toMatchObject({
+      reason: 'aborted',
+    })
+    expect(tokens).toHaveBeenCalledOnce()
+    expect(note).not.toHaveBeenCalled()
+  })
+
   it('tells no sign-in from a token that did not come, and opens no socket', async () => {
     const sockets: string[] = []
     vi.stubGlobal(

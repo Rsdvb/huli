@@ -1,3 +1,5 @@
+import { withHiddenSession } from './agent-manager/hidden-activity'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import { randomUUID as mcpId } from 'node:crypto'
 import { githubReferenceOf } from '@shared/git'
 import type { ProjectFolderLink, ProjectLinkTarget } from '@shared/files'
@@ -3066,6 +3068,7 @@ export class AgentHost {
       },
       wrote: (sessionId, write) => this.sessions.artifactWritten(sessionId, write),
       browserCall: (request, caller) => this.browserCall(request, caller),
+      stopCageBrowser: (id) => this.browserTurnEnded(id),
       browserAccess: {
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId)
@@ -3154,7 +3157,7 @@ export class AgentHost {
       },
       sessionProject: (sessionId) => this.sessions.sessionProject(sessionId),
       sessionFolder: (sessionId) => this.sessions.sessionFolder(sessionId),
-      ...(this.computer ? { computer: this.computerRouter } : {}),
+      ...(this.computer ? { computer: this.computerRouter, cageComputer: this.computer } : {}),
       market: this.marketTools,
       extensions: this.extensionTools,
       settings: this.settingsTools,
@@ -3538,7 +3541,7 @@ export class AgentHost {
     })
     // A local ACP slot, owned by the desktop binary. Remote hosts have no runtime.
     // Reuse the restricted program environment and tree cleanup of added agents.
-    if (options.isolationRuntime && platform === 'win32')
+    if (options.isolationRuntime && (platform === 'win32' || platform === 'darwin'))
       void setIsolationRuntime(this.agents, options.isolationRuntime)
     const routineHooks: RoutineSessionHooksRef = { current: null }
     const taskHooks: TaskSessionHooksRef = { current: null }
@@ -3954,26 +3957,17 @@ export class AgentHost {
               : this.agents.toolListing(record.agentId)
           const skills = this.marketSkills.loadsSkills(record.agentId)
           const geminiSchema = harness === 'antigravity' || harness === 'gemini'
+          const options = [listing, suggests, plan, skills, geminiSchema] as const
+          if (record.agentId === ISOLATION_AGENT_ID)
+            return this.artifactService.servers(sessionId, record.projectPath, ...options, true)
           return this.agents.mcpServersByName(record.agentId)
             ? this.artifactService.folderServers(
                 connection,
                 record.projectPath,
                 sessionId,
-                listing,
-                suggests,
-                plan,
-                skills,
-                geminiSchema,
+                ...options,
               )
-            : this.artifactService.servers(
-                sessionId,
-                record.projectPath,
-                listing,
-                suggests,
-                plan,
-                skills,
-                geminiSchema,
-              )
+            : this.artifactService.servers(sessionId, record.projectPath, ...options)
         },
         directTools: (sessionId) => this.artifactService.directToolsForSession(sessionId),
         library: async (sessionId, record, connection, transports, taken, project, aside) => {
@@ -10378,7 +10372,9 @@ export class AgentHost {
     }
     const dir = path.join(this.options.userDataPath, 'agent-reports')
     await mkdir(dir, { recursive: true })
-    return connection.answerQuestion(dir, question.prompt, question.onText, question.signal)
+    return withHiddenSession(runtime, () =>
+      connection.answerQuestion!(dir, question.prompt, question.onText, question.signal),
+    )
   }
 
   /** `host:artifact-list-request`: every artifact, for main to publish them and unpublish the gone. */
@@ -10572,6 +10568,8 @@ export class AgentHost {
     if (target.kind === 'gone') {
       return { error: { code: 'unavailable', message: BROWSER_GONE } }
     }
+    if (request.cage && target.kind !== 'main')
+      return { error: { code: 'not_allowed', message: '请先将浏览器切回本机。' } }
     const routeForCall = routeOfTarget(target, this.hub, this.options.hasMainBrowser === true)
     const left = this.browserTurns.used(caller, page, target)
     if (left) this.tellTurnEnded(page, left)
@@ -10596,7 +10594,10 @@ export class AgentHost {
         : this.settings.strictPermissions === true ||
           isExternalStarter(page) ||
           this.sessions.requiresStrictBrowserOrigins(page)
-    const enrichedRequest: BrowserCallRequest = { ...request, strictOrigins }
+    const enrichedRequest: BrowserCallRequest = {
+      ...request,
+      strictOrigins: request.cage ? true : strictOrigins,
+    }
     if (asking) {
       this.browserAsksInFlight.set(page, (this.browserAsksInFlight.get(page) ?? 0) + 1)
     }
@@ -10657,6 +10658,7 @@ export class AgentHost {
         tool: request.tool,
         args: request.args,
         projectPath: request.projectPath,
+        ...(request.cage ? { cage: request.cage } : {}),
         ...(request.allowTab ? { allowTab: request.allowTab } : {}),
         ...(request.folder ? { folder: request.folder, worktree: request.worktree === true } : {}),
         ...(request.allowTarget ? { allowTarget: request.allowTarget } : {}),

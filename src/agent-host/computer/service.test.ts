@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ErrorCode, McpError, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
@@ -2409,4 +2410,68 @@ describe('delivery_mode escalation & schema/allowlist parity (#8303)', () => {
       },
     })
   })
+})
+
+it('requires an exact Mac application path in a Cage grant, even on case-sensitive volumes', async () => {
+  const h = harness({ platform: 'darwin', allowAppsDirectly: () => true })
+  const list = async (path: string) =>
+    h.service.call(
+      'cage',
+      'computer_list_apps',
+      {},
+      {
+        apps: createHash('sha256').update(path).digest('hex'),
+        signal: undefined,
+      },
+    )
+  expect((await list('/system/applications/textedit.app')).structuredContent).toMatchObject({
+    apps: [],
+  })
+  expect((await list('/System/Applications/TextEdit.app')).structuredContent).toMatchObject({
+    apps: [{ pid: 10 }],
+  })
+  h.service.stop('cage')
+})
+
+it('restricts Cage desktop reads, foreground delivery and stop to the selected local app', async () => {
+  const h = harness({ platform: 'win32', allowAppsDirectly: () => true })
+  const grant = {
+    apps: createHash('sha256').update('/system/applications/textedit.app').digest('hex'),
+    signal: undefined,
+  }
+  const call = (name: string, args: Record<string, unknown>) =>
+    h.service.call('cage', name, args, grant)
+  const list = await call('computer_list_apps', {})
+  expect(list.structuredContent).toMatchObject({ apps: [{ pid: 10 }] })
+  expect(JSON.stringify(list)).not.toContain('Explorer')
+  expect((await call('computer_list_windows', { pid: 14 })).isError).toBe(true)
+  expect(
+    (await call('computer_type_text', { ...READ, text: 'hello', delivery_mode: 'foreground' }))
+      .isError,
+  ).toBe(true)
+  expect(h.driver.acted()).toEqual([])
+  expect((await call('computer_list_windows', { pid: 10 })).isError).not.toBe(true)
+  expect(h.asked).toEqual([])
+  h.service.stop('cage')
+  expect((await call('computer_list_apps', {})).isError).toBe(true)
+})
+it('rejects a reused process ID before delivering a Cage window action', async () => {
+  const h = harness({ platform: 'win32' })
+  let reads = 0
+  h.driver.override = (tool) =>
+    tool === 'list_apps' && ++reads > 1
+      ? Promise.resolve({
+          content: [],
+          structuredContent: { apps: [{ ...APPS[0], launch_path: 'C:/Other/TextEdit.exe' }] },
+        })
+      : null
+  const result = await h.service.call(
+    'cage',
+    'computer_type_text',
+    { ...READ, text: 'hello' },
+    { apps: '*', signal: undefined },
+  )
+  expect(result.isError).toBe(true)
+  expect(h.driver.acted()).toEqual([])
+  h.service.stop('cage')
 })

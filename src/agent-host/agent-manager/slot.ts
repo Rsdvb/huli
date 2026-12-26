@@ -202,6 +202,8 @@ export class Slot {
   launched: AgentRun | null = null
   starting: Promise<AgentRuntime> | null = null
   stopping: Promise<void> | null = null
+  /** Shared cleanup when several callers discover the same disconnected agent. */
+  clearing: Promise<void> | null = null
   /** What the running launch ran, which is the command shown while it runs. */
   launchSpec: LaunchSpec | null = null
   /** The harness's preferred interface, while the launch runs on it instead of its protocol. */
@@ -236,6 +238,7 @@ export class Slot {
   balanceRun: Promise<void> | null = null
   balanceReadAt = 0
   limits = new Map<string, PlanLimit>()
+  isolationPlans?: import('@shared/isolation').IsolationPlan[]
   balances: ProviderBalance[] = []
   /** Huli: when `balances` were read, and whether an earlier run did and none since. */
   balancesAt = 0

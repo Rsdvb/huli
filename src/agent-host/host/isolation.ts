@@ -6,7 +6,8 @@ import type { AgentManager } from '../agents'
 // request gets to choose the executable or its environment.
 export async function setIsolationRuntime(agents: AgentManager, runtime: IsolationRuntime | null) {
   if (!runtime) return agents.removePluginAgent(ISOLATION_AGENT_ID)
-  const { adapter, bundle, root, engineDigest } = runtime
+  const { adapter, bundle, root, engineDigest, macEngine } = runtime
+  if (macEngine && !/^[a-f0-9]{64}$/.test(engineDigest ?? '')) throw Error('Invalid Cage engine')
   await agents.addPluginAgent(ISOLATION_AGENT_ID, {
     id: 'plugin',
     name: 'Claude · 纸鸢隔离',
@@ -14,8 +15,10 @@ export async function setIsolationRuntime(agents: AgentManager, runtime: Isolati
     plugin: { id: ISOLATION_OWNER, name: 'Kite', icon: null },
     launch: { kind: 'node-script', script: adapter },
     launchEnv: {
-      KITE_ISOLATION_ENGINE: path.join(bundle, 'cage.exe'),
+      KITE_ISOLATION_ENGINE: path.join(bundle, macEngine ? 'cage' : 'cage.exe'),
       KITE_ISOLATION_PIN: engineDigest ?? '',
+      KITE_ISOLATION_MAC: macEngine ?? '',
+      KITE_ISOLATION_DATA: runtime.data ?? '',
       KITE_ISOLATION_ROOT: root,
       KITE_ISOLATION_HELPER: runtime.helper ?? '',
       KITE_ISOLATION_HELPER_PIN: runtime.helperDigest ?? '',

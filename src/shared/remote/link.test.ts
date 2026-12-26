@@ -493,6 +493,45 @@ describe('background resume and route stability', () => {
     }
   })
 
+  it('cancels losing dials immediately when the first route authenticates', async () => {
+    const hostKey = await generateKeyPair()
+    const deviceKey = await generateKeyPair()
+    const primary = await pairServer(hostKey, { resumeToken: 'winner' })
+    const lost = vi.fn()
+    const link = new HostLink({
+      routes: () => [
+        {
+          key: 'lan',
+          relay: false,
+          dial: (signal?: AbortSignal) =>
+            new Promise<Transport>((_, reject) => {
+              signal?.addEventListener(
+                'abort',
+                () => {
+                  lost()
+                  reject(new Error('closed'))
+                },
+                { once: true },
+              )
+            }),
+        },
+        { key: 'relay', relay: true, dial: primary.dial },
+      ],
+      dial: primary.dial,
+      hostKey: hostKey.publicKey,
+      key: deviceKey,
+      hello: hello({ kind: 'ios', version: '1.0.0-test', platform: 'ios' }),
+    })
+    try {
+      link.start()
+      await expect.poll(() => link.state.kind).toBe('connected')
+      expect(lost).toHaveBeenCalledOnce()
+      expect(link.currentRoute?.key).toBe('relay')
+    } finally {
+      link.stop()
+    }
+  })
+
   it('aborts route.dial(signal) when stop() cancels an in-flight comparison probe and skips compare when disabled', async () => {
     const hostKey = await generateKeyPair()
     const deviceKey = await generateKeyPair()

@@ -4,6 +4,7 @@ import {
   MAX_REGIONS,
   RELAY_URL,
   regionsPath,
+  relayIpAlias,
   trustedRelay,
   type HostRelay,
 } from '@shared/remote/relay'
@@ -13,6 +14,7 @@ import {
   REGION_KEYS,
   REGION_LIST_CONTEXT,
   parseRegionPayload,
+  parseRelayRegions,
   parseSignedRegionList,
   type ListedRegion,
   type RegionList,
@@ -36,12 +38,18 @@ export class RelayRegions {
   private next = 0
   private loading?: Promise<void>
   private refreshing?: Promise<void>
+  private writing: Promise<void> = Promise.resolve()
+  private signature?: string
 
   constructor(private readonly storage: RegionStorage) {}
 
-  private async accept(raw: unknown, checked: number, save: boolean): Promise<void> {
+  private async accept(
+    raw: unknown,
+    checked: number,
+    source: 'disk' | 'web' | 'host',
+  ): Promise<void> {
     const signed = parseSignedRegionList(raw)
-    if (!signed) return
+    if (!signed || (source === 'host' && this.signature === signed.signature)) return
     // Same envelope and domain separator as verifyRegionList. Hermes has no
     // crypto.subtle; use the strict Ed25519 verifier already shipped for Noise.
     if (!Object.hasOwn(REGION_KEYS, signed.key)) return
@@ -57,12 +65,21 @@ export class RelayRegions {
       RELAY_URL,
     )
     if (!list || (this.list && list.serial < this.list.serial)) return
+    // A forwarded snapshot must never refresh a stale serial indefinitely.
+    if (source === 'host' && this.list && list.serial <= this.list.serial) return
+    this.signature = signed.signature
     this.list = list
     this.checked = checked
     for (const listener of this.listeners) listener()
-    if (save) {
-      this.next = checked + REGIONS_CHECK_MS
-      await this.storage.write(JSON.stringify({ signed, checked }))
+    if (source !== 'disk') {
+      if (source === 'web') this.next = checked + REGIONS_CHECK_MS
+      // A slow disk write from the website cannot overwrite a newer host snapshot.
+      this.writing = this.writing
+        .then(async () => {
+          if (this.list === list) await this.storage.write(JSON.stringify({ signed, checked }))
+        })
+        .catch(() => {})
+      await this.writing
     }
   }
 
@@ -74,21 +91,40 @@ export class RelayRegions {
     await this.accept(
       signed,
       Number.isSafeInteger(checked) && checked <= Date.now() ? checked : 0,
-      false,
+      'disk',
     )
   }
 
+  /** Only the signed envelope can contribute origins. Disregard host-supplied URLs and pins. */
+  async forwarded(value: unknown): Promise<void> {
+    const snapshot = parseRelayRegions(value)
+    if (!snapshot) return
+    this.loading ??= this.restore().catch(() => {})
+    await this.loading
+    await this.accept(snapshot.list, Date.now(), 'host').catch(() => {})
+  }
+
   private async fetchList(): Promise<void> {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 5000)
+    const alias = relayIpAlias(RELAY_URL)
     try {
-      const response = await fetch(RELAY_URL + regionsPath(), {
+      await this.fetchAt(RELAY_URL, alias ? 3000 : 5000)
+    } catch {
+      if (alias) await this.fetchAt(alias, 2000)
+    }
+  }
+
+  private async fetchAt(origin: string, timeout: number): Promise<void> {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeout)
+    try {
+      const response = await fetch(origin + regionsPath(), {
         signal: controller.signal,
         credentials: 'omit',
       })
-      if (!response.ok || Number(response.headers.get('content-length')) > MAX_BYTES) return
+      if (!response.ok) throw new Error('Relay catalog unavailable')
+      if (Number(response.headers.get('content-length')) > MAX_BYTES) return
       const text = await response.text()
-      if (text.length <= MAX_BYTES) await this.accept(JSON.parse(text), Date.now(), true)
+      if (text.length <= MAX_BYTES) await this.accept(JSON.parse(text), Date.now(), 'web')
     } finally {
       clearTimeout(timer)
     }
@@ -106,7 +142,7 @@ export class RelayRegions {
     if (!this.checked || age < 0 || age >= KEEP_MS) return []
     return (
       this.list?.regions.filter(
-        (r) => r.state === 'active' && (r.url === RELAY_URL || r.group === 'official'),
+        (r) => r.state === 'active' && (r.url === RELAY_URL || mobileRegion(r)),
       ) ?? []
     )
   }
@@ -145,12 +181,25 @@ export class RelayRegions {
   }
 }
 
+// A Kite-operated edge follows the host's community switch. Third-party
+// community relays never receive a mobile cloud token.
+function mobileRegion(region: ListedRegion): boolean {
+  return (
+    region.group === 'official' ||
+    (region.group === 'community' && region.operator === 'kite' && !!region.pin)
+  )
+}
+
 export function officialRegions(
   regions: readonly ListedRegion[],
   relay?: HostRelay,
 ): ListedRegion[] {
-  if (relay?.groups && !relay.groups.includes('official')) return []
-  return regions.filter((r) => r.state === 'active' && r.group === 'official')
+  return regions.filter(
+    (r) =>
+      r.state === 'active' &&
+      mobileRegion(r) &&
+      (!relay?.groups || relay.groups.includes(r.url === RELAY_URL ? 'community' : r.group!)),
+  )
 }
 
 // The desktop omits pinned IPs from HostRelay.urls. Only the signed list can

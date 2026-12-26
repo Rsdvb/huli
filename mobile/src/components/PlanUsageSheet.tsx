@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
 import { router } from 'expo-router'
+import { ISOLATION_AGENT_ID, type IsolationPlan } from '@shared/isolation'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
 import type { SessionUsage } from '@shared/thread'
 import { useAgents, useHostState, useMaybeLink } from '../host'
@@ -91,6 +92,7 @@ export function PlanUsageSheet(props: {
   agentId: string | null
   /** The session's usage, for its tokens; absent outside a session. */
   usage?: SessionUsage | null
+  isolationPlan?: IsolationPlan | undefined
   /** The sheet leads away, to the Usage tab: a sheet it opened from closes too. */
   onLeave?(): void
 }) {
@@ -100,7 +102,10 @@ export function PlanUsageSheet(props: {
   const computer = useComputer()
   const connected = hostState.kind === 'connected'
   const link = useMaybeLink()
-  const agent = props.agentId ? agents.get(props.agentId) : undefined
+  const active = props.agentId ? agents.get(props.agentId) : undefined
+  const plan = active?.id === ISOLATION_AGENT_ID ? props.isolationPlan : undefined
+  const agent = active && plan ? { ...active, name: plan.name, limits: plan.limits } : active
+  const readable = !!agent && agent.id !== ISOLATION_AGENT_ID && canReadLimits(agent)
   const now = useTicking(props.visible)
   const [reading, setReading] = useState<ReadonlySet<string>>(new Set())
   const [errors, setErrors] = useState<Readonly<Record<string, string>>>({})
@@ -139,7 +144,7 @@ export function PlanUsageSheet(props: {
 
   // Read afresh each time the sheet opens; the host asks an agent at most once a minute.
   useEffect(() => {
-    if (!props.visible || !connected || !agent || !canReadLimits(agent)) return
+    if (!props.visible || !connected || !agent || !readable) return
     read(agent, false)
     // Once per opening, not on every push of the agent's status.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -198,7 +203,7 @@ export function PlanUsageSheet(props: {
             now={now}
             reading={busy}
             error={errors[agent.id] ?? agent.limitsError ?? null}
-            onRetry={connected && canReadLimits(agent) ? () => read(agent, true) : undefined}
+            onRetry={connected && readable ? () => read(agent, true) : undefined}
           />
 
           {tokens !== null || cost ? (
@@ -215,7 +220,7 @@ export function PlanUsageSheet(props: {
             </View>
           ) : null}
 
-          {canReadLimits(agent) && (
+          {readable && (
             <View style={styles.line}>
               <Text style={[styles.lineName, { color: c.textSecondary }]} numberOfLines={1}>
                 {busy ? '正在读取…' : readAt > 0 ? readText(readAt, now) : '还没有读过'}
@@ -257,7 +262,9 @@ export function PlanUsageSheet(props: {
             ]}
           >
             <View style={{ flex: 1, gap: 2 }}>
-              <Text style={[styles.actionTitle, { color: c.text }]}>查看用量</Text>
+              <Text style={[styles.actionTitle, { color: c.text }]}>
+                {plan ? '查看全部隔离对话用量' : '查看用量'}
+              </Text>
               <Text style={[styles.actionNote, { color: c.textSecondary }]} numberOfLines={1}>
                 {agent.name} 每天用的 token、请求和费用
               </Text>

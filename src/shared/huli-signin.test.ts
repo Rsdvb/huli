@@ -163,6 +163,70 @@ describe("the phone's Huli Cloud sign-in", () => {
     expect(t.vault()).toBeNull()
   })
 
+  it('waits for the initial Keychain read and shares a single relay issuance across computers', async () => {
+    const t = setup()
+    t.approve()
+    await t.session.signIn()
+    const reopened = new CloudSession(t.env)
+    const loading = reopened.load()
+    const requests = Array.from({ length: 6 }, () => reopened.relayToken())
+    await loading
+    expect(await Promise.all(requests)).toEqual(Array(6).fill('relay-for-access-2'))
+    expect(t.api.refresh).toHaveBeenCalledOnce()
+    expect(t.api.relayToken).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a valid relay grant on network loss during early renewal, never past expiry', async () => {
+    const t = setup()
+    t.approve()
+    await t.session.signIn()
+    const first = await t.session.relayToken()
+    expect(first).toBeTruthy()
+    t.now.t += 56 * 60000
+    t.api.relayToken.mockRejectedValueOnce(new AccountNetworkError('offline'))
+    expect(await t.session.relayToken()).toBe(first)
+    t.now.t += 4 * 60000
+    t.api.refresh.mockRejectedValueOnce(new AccountNetworkError('offline'))
+    expect(await t.session.relayToken()).toBeNull()
+  })
+
+  it.each(['refresh', 'relayToken'] as const)(
+    'does not reuse a grant after %s refuses renewal',
+    async (method) => {
+      const t = setup()
+      t.approve()
+      await t.session.signIn()
+      expect(await t.session.relayToken()).toBeTruthy()
+      t.now.t += 56 * 60000
+      t.api[method].mockRejectedValueOnce(new AccountServiceError('denied', 'no', 403))
+      expect(await t.session.relayToken()).toBeNull()
+      t.api[method].mockRejectedValueOnce(new AccountNetworkError('offline'))
+      expect(await t.session.relayToken()).toBeNull()
+    },
+  )
+
+  it('does not share a late issuance across sign-out and another sign-in', async () => {
+    const t = setup()
+    t.approve()
+    await t.session.signIn()
+    let resolve!: (result: { token: string; expiresAt: number }) => void
+    t.api.relayToken.mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          resolve = r
+        }),
+    )
+    const stale = t.session.relayToken()
+    await Promise.resolve()
+    await t.session.signOut()
+    await t.session.signIn()
+    const fresh = await t.session.relayToken()
+    expect(fresh).toBe('relay-for-access-2')
+    resolve({ token: 'stale', expiresAt: t.now.t + 1000000 })
+    expect(await stale).toBeNull()
+    expect(await t.session.relayToken()).toBe(fresh)
+  })
+
   it('refreshes once for callers at the same time, and keeps the new token first', async () => {
     const t = setup()
     t.approve()

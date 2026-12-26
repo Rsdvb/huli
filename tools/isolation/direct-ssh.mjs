@@ -1,30 +1,37 @@
-// The host chooses SSH destinations and identities. A separate Windows
-// authorization enables noninteractive local PowerShell commands.
+// The host chooses SSH destinations and identities. Host shell access is a separate grant.
 import { execFile, spawn } from 'node:child_process'
 import { Duplex } from 'node:stream'
 import { promisify } from 'node:util'
 import { isIPv4 } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { join, dirname } from 'node:path'
-import { readFile, realpath } from 'node:fs/promises'
+import { lstat, readFile, realpath } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 
 const run = promisify(execFile)
 export const serverName = 'kite_direct'
 export const toolName = 'mcp__' + serverName + '__exec'
-export const windowsTool = 'mcp__' + serverName + '__windows'
+const mac = process.platform === 'darwin'
+export const hostLabel = mac ? 'Mac' : 'Windows'
+export const shellTool = mac ? 'mac' : 'windows'
+// Keep the original grant bit so a v2 ticket cannot expand to another capability.
+export const windowsTool = 'mcp__' + serverName + '__' + shellTool
 export const windowsInstruction =
-  'Only for work the user requests on their Windows host, use ' +
+  'Only for work the user requests on their ' +
+  hostLabel +
+  ' host, use ' +
   windowsTool +
-  ' for one noninteractive PowerShell command at a time. Never use this tool for remote commands or to read credentials. Bash still runs in the VM.'
+  ' for one noninteractive ' +
+  (mac ? 'zsh' : 'PowerShell') +
+  ' command at a time. Never use this tool for remote commands or to read credentials. Bash still runs in the VM.'
 export const localInstruction =
-  'You run inside a Cage VM. Work in the mounted project at the current directory. Do not SSH back to the Windows host for local work. The VM shell runs inside the guest.'
+  'You run inside a Cage VM. Work in the mounted project at the current directory. Do not SSH back to the host computer for local work. The VM shell runs inside the guest.'
 export const remoteInstruction =
   'For remote commands use only ' +
   toolName +
   ' with the single destination selected by the user. Never retry via Bash, SSH, another transport or a relay. A failure or cancellation may happen after execution. Do not repeat a command without user confirmation.'
 export const directHelp =
-  '发送 /host-ssh 在 Windows 窗口选择本机 SSH 配置或 Tailscale 设备。手动指定虚拟机身份可发送 /direct-ssh 用户名@IPv4[:端口] [密钥文件名]，仅为本次会话选择一台远程主机。默认使用虚拟机内 ~/.ssh/id_ed25519。请先在虚拟机内核对主机指纹并保存到 ~/.ssh/known_hosts。手动模式不会尝试 Windows 密钥。不要填写密码或密钥内容。默认每条命令单独确认，输出会发给模型。发送 /direct-ssh off 关闭。'
+  '发送 /host-ssh 在本机窗口选择本机 SSH 配置或 Tailscale 设备。手动指定虚拟机身份可发送 /direct-ssh 用户名@IPv4[:端口] [密钥文件名]，仅为本次会话选择一台远程主机。默认使用虚拟机内 ~/.ssh/id_ed25519。请先在虚拟机内核对主机指纹并保存到 ~/.ssh/known_hosts。手动模式不会尝试宿主机密钥。不要填写密码或密钥内容。默认每条命令单独确认，输出会发给模型。发送 /direct-ssh off 关闭。'
 
 export function parseTarget(text) {
   const match =
@@ -73,9 +80,13 @@ const schema = {
 }
 const windowsSchema = {
   ...schema,
-  name: 'windows',
+  name: shellTool,
   description:
-    'Run a single PowerShell command on the user-authorized Windows computer, starting in the shared project. No interactive input. Outputs are returned to the model. Never retry automatically.',
+    'Run a single ' +
+    (mac ? 'zsh' : 'PowerShell') +
+    ' command on the user-authorized ' +
+    hostLabel +
+    ' computer, starting in the shared project. No interactive input. Outputs are returned to the model. Never retry automatically.',
 }
 export async function directRequest(rpc, approve, execute, { ssh = true, windows = false } = {}) {
   const id = typeof rpc?.id === 'string' || Number.isSafeInteger(rpc?.id) ? rpc.id : null
@@ -140,7 +151,7 @@ export function physicalRoute(host, lines, local) {
 
 async function verifyHelper(helper, pin) {
   if (
-    process.platform !== 'win32' ||
+    (!mac && process.platform !== 'win32') ||
     !helper ||
     !pin ||
     (await realpath(helper)) !== helper ||
@@ -160,17 +171,19 @@ export async function confirmDirect({ target, command, signal, helper, pin }) {
     ':' +
     target.port +
     (isTailAddress(target.host) ? '  ·  Tailscale 点对点检测，线路可变化' : '  ·  物理网卡') +
-    (target.alias ? '    Windows 宿主机密钥 ~/.ssh/' : '    虚拟机 ~/.ssh/') +
+    (target.alias ? '    ' + hostLabel + ' 宿主机密钥 ~/.ssh/' : '    虚拟机 ~/.ssh/') +
     target.key
   const task = run(helper, ['--confirm-ssh'], {
     cwd: dirname(helper),
     signal,
     timeout: 120000,
-    env: {
-      SystemRoot: process.env.SystemRoot,
-      WINDIR: process.env.WINDIR,
-      ProgramData: process.env.ProgramData,
-    },
+    env: mac
+      ? systemEnvironment()
+      : {
+          SystemRoot: process.env.SystemRoot,
+          WINDIR: process.env.WINDIR,
+          ProgramData: process.env.ProgramData,
+        },
   })
   task.child.stdin.on('error', () => {})
   task.child.stdin.end(label + '\n' + command + '\n')
@@ -218,6 +231,16 @@ export function openSocket(helper, opts, route, target, signal) {
 }
 
 function systemEnvironment() {
+  if (mac)
+    return {
+      HOME: process.env.HOME,
+      USER: process.env.USER,
+      LOGNAME: process.env.LOGNAME,
+      TMPDIR: process.env.TMPDIR,
+      PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
+      LANG: 'en_US.UTF-8',
+      SHELL: '/bin/sh',
+    }
   const root = process.env.SystemRoot
   const system = join(root, 'System32')
   return {
@@ -229,8 +252,31 @@ function systemEnvironment() {
   }
 }
 
-function permissions(mode) {
-  return { vm: !!(mode & 1), ssh: !!(mode & 2), windows: !!(mode & 4) }
+function permissions(mode, apps) {
+  if (
+    !Number.isInteger(mode) ||
+    mode < 0 ||
+    mode > 31 ||
+    !!(mode & 16) !== (apps !== '-') ||
+    !/^(-|[*]|[a-f0-9]{64}(,[a-f0-9]{64}){0,15})$/.test(apps)
+  )
+    throw Error()
+  return {
+    vm: !!(mode & 1),
+    ssh: !!(mode & 2),
+    windows: !!(mode & 4),
+    browser: !!(mode & 8),
+    apps: mode & 16 ? apps : undefined,
+  }
+}
+
+export function parseAccess(text) {
+  // The old helper could only grant three capabilities. Never interpret a
+  // legacy selection/remember bit as consent to a new tool.
+  const legacy = /^([1-7]) (-|[0-9a-f]{64})$/.exec(text)
+  const match = legacy ?? /^v2 ([1-9]\d?) (-|[0-9a-f]{64}) (\S+)$/.exec(text)
+  if (!match || !!(Number(match[1]) & 2) !== (match[2] !== '-')) throw Error()
+  return { ...permissions(Number(match[1]), match[3] ?? '-'), target: match[2] }
 }
 
 export async function readAccess({ helper, pin, signal, scope, ticket }) {
@@ -241,14 +287,12 @@ export async function readAccess({ helper, pin, signal, scope, ticket }) {
     env: systemEnvironment(),
     signal,
     timeout: 8000,
-    maxBuffer: 256,
+    maxBuffer: 2048,
   })
   child.child.stdin.on('error', () => {})
   child.child.stdin.end(scope + '\n' + ticket + '\n')
   const { stdout } = await child
-  const match = /^([1-7]) (-|[0-9a-f]{64})$/.exec(stdout.trim())
-  if (!match || !!(Number(match[1]) & 2) !== (match[2] !== '-')) throw Error()
-  return { ...permissions(Number(match[1])), target: match[2], ticket }
+  return { ...parseAccess(stdout.trim()), ticket }
 }
 
 export async function authorizeSession({
@@ -261,6 +305,8 @@ export async function authorizeSession({
   scope,
   target,
   previous,
+  apps = '-',
+  connected = false,
 }) {
   await verifyHelper(helper, pin)
   signal.throwIfAborted()
@@ -276,13 +322,16 @@ export async function authorizeSession({
     maxBuffer: 8192,
   })
   child.child.stdin.on('error', () => {})
-  child.child.stdin.end([account, project, remote, scope, target, previous, ''].join('\n'))
+  child.child.stdin.end(
+    [account, project, remote, scope, target, previous, apps, connected ? '1' : '0', ''].join('\n'),
+  )
   const { stdout } = await child
-  const reply = /^([0-7])(?: ([a-zA-Z0-9+/]{20,8000}={0,2}))?$/.exec(stdout.trim())
+  if (stdout.trim() === 'cancel') return { cancelled: true }
+  const reply = /^(\d{1,2}) (\S+)(?: ([a-zA-Z0-9+/]{20,8000}={0,2}))?$/.exec(stdout.trim())
   if (!reply) throw Error()
   const mode = Number(reply[1])
   if (!remote && mode & 2) throw Error()
-  return { ...permissions(mode), ticket: reply[2], target }
+  return { ...permissions(mode, reply[2]), strict: mode === 0, ticket: reply[3], target }
 }
 
 // One noninteractive call in the host user's context. No listener, shared
@@ -290,6 +339,28 @@ export async function authorizeSession({
 export async function runWindows({ command, dir, signal, validate }) {
   if (!directCommand({ command })) throw Error()
   const env = systemEnvironment()
+  if (mac) {
+    await validate()
+    signal.throwIfAborted()
+    try {
+      const task = run('/bin/zsh', ['-f', '-c', command], {
+        cwd: dir,
+        env,
+        signal,
+        timeout: 60000,
+        maxBuffer: 65536,
+        encoding: 'utf8',
+        shell: false,
+      })
+      task.child.stdin?.end()
+      const { stdout } = await task
+      return { text: stdout || 'Mac 命令完成，无标准输出。' }
+    } catch (e) {
+      if (!Number.isInteger(e.code) || e.killed || signal.aborted)
+        return { failed: true, text: '本机命令中断或输出超限。可能已经执行，不要自动重试。' }
+      return { failed: true, text: 'Mac 退出码 ' + e.code + '\n' + e.stdout }
+    }
+  }
   const exe = join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   for (const name of [
     'USERPROFILE',
@@ -358,7 +429,7 @@ export async function executeDirect({
 }) {
   const failed = (text) => ({ text, failed: true })
   if (
-    process.platform !== 'win32' ||
+    (!mac && process.platform !== 'win32') ||
     !cli ||
     !guestEnv?.CLAUDE_CAGE_CONFIG ||
     !directCommand({ command }) ||
@@ -476,10 +547,48 @@ export function tailPeer(state, host, local) {
   }
 }
 
+// Re-check the selected installation on a change, without scanning the entire
+// signed bundle at every 750 ms peer status sample.
+let verifiedTail
+async function macTailIdentity(executable) {
+  const files = [
+    executable,
+    join(dirname(executable), '../Info.plist'),
+    join(dirname(executable), '../_CodeSignature/CodeResources'),
+  ]
+  const identity = await Promise.all(
+    files.map(async (file) => {
+      const info = await lstat(file, { bigint: true })
+      if (!info.isFile() || info.isSymbolicLink() || (await realpath(file)) !== file) throw Error()
+      return [info.dev, info.ino, info.ctimeNs, info.size].join(':')
+    }),
+  )
+  return identity.join('|')
+}
 async function tailCLI(args, opts, timeout) {
   const base = process.env.ProgramW6432 || process.env.ProgramFiles
-  if (!base) throw Error()
-  const { stdout } = await run(join(base, 'Tailscale', 'tailscale.exe'), args, {
+  if (!mac && !base) throw Error()
+  const executable = mac
+    ? '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
+    : join(base, 'Tailscale', 'tailscale.exe')
+  if (mac) {
+    const fingerprint = await macTailIdentity(executable)
+    if (verifiedTail !== fingerprint) {
+      await run(
+        '/usr/bin/codesign',
+        [
+          '--verify',
+          '--strict',
+          '-R=anchor apple generic and (identifier "io.tailscale.ipn.macsys" or identifier "io.tailscale.ipn.macos")',
+          '/Applications/Tailscale.app',
+        ],
+        { ...opts, timeout },
+      )
+      if ((await macTailIdentity(executable)) !== fingerprint) throw Error()
+      verifiedTail = fingerprint
+    }
+  }
+  const { stdout } = await run(executable, args, {
     ...opts,
     timeout,
     maxBuffer: 4 * 1024 * 1024,

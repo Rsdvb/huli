@@ -14,8 +14,8 @@
       "denied": "说说改用什么做法",
       "runningQueue": "排队一条消息 · Esc 停止",
       "runningTouch": "排队一条消息",
-      "runningSteer": "立即发送一条消息 · Esc 停止",
-      "runningSteerTouch": "立即发送一条消息",
+      "runningSteer": "在当前步骤后插入消息 · Esc 停止",
+      "runningSteerTouch": "在当前步骤后插入消息",
       "waitingBackground": "回复… · Esc 停止",
       "waitingBackgroundTouch": "回复…",
       "pickAgent": "选一个智能体接着做…"
@@ -27,12 +27,12 @@
     "waitForStart": "等 {{agent}} 启动后再发送",
     "stopTooltip": "停止 <shortcut>{{shortcut}}</shortcut>",
     "queueTooltip": "排队 <shortcut>{{shortcut}}</shortcut>",
-    "queueHoldTooltip": "排队 <shortcut>{{shortcut}}</shortcut> · 按住可立即发送",
-    "steerHoldTooltip": "立即发送 <shortcut>{{shortcut}}</shortcut> · 按住可加入队列",
+    "queueHoldTooltip": "排队 <shortcut>{{shortcut}}</shortcut> · 按住可优先发送",
+    "steerHoldTooltip": "优先发送 <shortcut>{{shortcut}}</shortcut> · 按住可加入队列",
     "queueIt": "加入队列",
     "queueItHint": "本轮结束后发送",
-    "sendNow": "立即发送",
-    "sendNowHint": "立即插入当前这一轮",
+    "sendNow": "优先发送",
+    "sendNowHint": "当前步骤后插入，无法插入时优先排队",
     "suggestion": {
       "key": "Tab",
       "label": "建议：{{text}}。按 Tab 填入。"

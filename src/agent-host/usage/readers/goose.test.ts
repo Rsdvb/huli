@@ -121,7 +121,7 @@ describe('Goose usage reader', () => {
   it('maps ledger rows, splits cache out of input and carries pre-ledger totals once', async () => {
     const root = tempDir()
     const file = path.join(root, 'data', 'sessions', 'sessions.db')
-    expect(gooseDatabasePath({ GOOSE_PATH_ROOT: root }, '/home/u', 'linux')).toBe(file)
+    expect(gooseDatabasePath({ GOOSE_PATH_ROOT: root }, root, process.platform)).toBe(file)
     withDb(file, (db) => {
       db.exec(SCHEMA)
       addSession(db, '20261220_1', '/repo/goose', '2026-12-20 10:00:00', [0, 0, 0, 0])

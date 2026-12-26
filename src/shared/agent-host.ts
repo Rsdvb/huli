@@ -1299,10 +1299,8 @@ export interface AgentStatus {
   limitsError?: string // why the last limits read failed, until one succeeds; `limits` stay
   /** The agent was switched to another account, whose limits are still being read. */
   limitsPending?: true
-  /**
-   * The harness's short-lived token ran out, which only its next run renews: no failure, and
-   * `limits` stay as last read until then.
-   */
+  isolationPlans?: import('./isolation').IsolationPlan[] // Separate from the agent's own limits.
+  /** A turn renews the token. Keep the last reading until then. */
   limitsAwaitRun?: true
   /** Structured recovery action paired with `limitsError`, such as vendor account verification. */
   limitsErrorAction?: LimitsErrorAction
@@ -4851,7 +4849,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: { sessionId: string; entryId: string; language?: string; requestId?: string }
     result: void
   }
-  // Steers where the agent can; otherwise stops the turn and sends the prompt as the next one.
+  // Steers where supported and otherwise keeps the prompt first without stopping the turn.
   'sessions.sendNow': { params: { sessionId: string; itemId: string }; result: void }
   'sessions.resumeQueue': { params: { sessionId: string }; result: void }
   /** Huli: drops a session's limit pause, or goes on now without waiting for the reset. */

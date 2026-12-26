@@ -1,6 +1,47 @@
 export const ISOLATION_OWNER = 'pca9e00000001'
 export const ISOLATION_AGENT_ID = `plugin~${ISOLATION_OWNER}-isolated` as const
 
+export function isolationDesktop(platform: string, arch: string) {
+  return (
+    (platform === 'win32' && arch === 'x64') ||
+    (platform === 'darwin' && (arch === 'arm64' || arch === 'x64'))
+  )
+}
+
+export function supportsDedicatedVM(engine: IsolationRuntime['macEngine']) {
+  return engine !== 'standard'
+}
+
+export interface IsolationPlan {
+  key: string
+  name: string
+  limits: import('./agent-host').PlanLimit[]
+}
+
+/** A changed picker value takes precedence over a previous agent's cached plan. */
+export function isolationSelection(
+  session:
+    Pick<import('./thread').SessionView, 'agentId' | 'config' | 'isolationPlan'> | null | undefined,
+): IsolationPlan | string | undefined {
+  if (session?.agentId !== ISOLATION_AGENT_ID) return undefined
+  const key = session.config.find((c) => c.id === 'cage-environment')?.value
+  if (typeof key !== 'string' || !/^cage-[a-f0-9]{24}$/.test(key)) return undefined
+  return session.isolationPlan?.key === key ? session.isolationPlan : key
+}
+
+/** Look up only the selected VM. A plan from another VM is never a fallback. */
+export function isolationPlanFor(
+  plans: readonly IsolationPlan[] | undefined,
+  selection: IsolationPlan | string | undefined,
+): IsolationPlan | undefined {
+  if (!selection) return undefined
+  if (typeof selection === 'string') return plans?.find((p) => p.key === selection)
+  const fresh = plans?.find((p) => p.key === selection.key)
+  if (!fresh || fresh === selection) return selection
+  const newest = (plan: IsolationPlan) => Math.max(0, ...plan.limits.map((l) => l.observedAt))
+  return newest(fresh) >= newest(selection) ? fresh : selection
+}
+
 export interface Installation {
   phase: 'image' | 'packages' | 'tools' | 'services'
   mode: 'active' | 'paused' | 'failed'
@@ -68,7 +109,10 @@ export type IsolationRequest =
   | { action: 'closeView'; id: string; key: string }
 
 export interface IsolationResult {
-  activation?: 'available' | 'download'
+  macBuiltin?: boolean
+  macNative?: boolean
+  activation?: 'available' | 'download' | 'mac'
+  macEngine?: 'standard' | 'direct'
   installing?: { phase: 'download' | 'verify' | 'extract'; current: number; total: number }
   browserMode?: 'host' | 'guest' | 'paused'
   spaces: IsolationSpace[]
@@ -106,10 +150,13 @@ export interface IsolationResult {
     | 'notReady'
     | 'setupFirst'
     | 'release'
+    | 'socketPath'
     | 'install'
 }
 
 export interface IsolationRuntime {
+  data?: string
+  macEngine?: 'standard' | 'direct'
   adapter: string
   engineDigest?: string
   helper?: string

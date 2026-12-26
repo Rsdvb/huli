@@ -1,5 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { sameEntries, type ThreadEntry, type ThreadState } from '@shared/thread'
+import { rowBuilder, threadRows } from '../src/ui/session/turns'
+import {
+  applyPatches,
+  type Patch,
+  sameEntries,
+  type ThreadEntry,
+  type ThreadState,
+} from '@shared/thread'
 import { changedTools, noteToolChanges } from '../src/threadChanges'
 import { pageEncoder } from '../src/threadPage'
 import { distanceFromEnd } from '../src/scrollPosition'
@@ -104,4 +111,45 @@ it('uses Legend List padding on Android, native insets on iOS and clamps bottom 
   expect(distanceFromEnd(event(320, 800))).toBe(320)
   expect(distanceFromEnd(event(0, 1120), 0)).toBe(0)
   expect(distanceFromEnd(event(320, 1130))).toBe(0)
+})
+
+it('reads only the last turn for contiguous reply appends and rescans after missed updates', () => {
+  const initial = thread(2000)
+  for (let i = 0; i < initial.order.length; i += 2) {
+    const id = initial.order[i]!
+    initial.byId[id] = { kind: 'user', id, content: [{ type: 'text', text: 'ask' }] }
+  }
+  const last = '1999'
+  initial.byId[last] = { ...initial.byId[last], streaming: true } as ThreadEntry
+  const build = rowBuilder()
+  const first = build(initial, true)
+  let reads = 0
+  const patched = (before: ThreadState, ...patches: Patch[]) => {
+    const next = applyPatches(before, patches)
+    next.byId = new Proxy(next.byId, {
+      get(target, key, receiver) {
+        reads++
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    noteToolChanges(before, next, patches)
+    return next
+  }
+  const add: Patch = { op: 'entry.appendText', id: last, text: ' more' }
+  const next = patched(initial, add, { op: 'session.update', changes: { title: 'streaming' } }, add)
+  reads = 0
+  const fast = build(next, true)
+  expect(reads).toBeLessThan(20)
+  expect(fast[0]).toBe(first[0])
+  expect(fast).toEqual(threadRows(next, true))
+  const changed: Patch = { op: 'entry.appendText', id: '1', text: ' earlier' }
+  const skipped = patched(next, changed)
+  const resumed = patched(skipped, add)
+  expect(build(resumed, true)).toEqual(threadRows(resumed, true))
+  const mixed = patched(resumed, changed, add)
+  expect(build(mixed, true)).toEqual(threadRows(mixed, true))
+  const done = patched(mixed, { op: 'entry.update', id: last, changes: { streaming: false } })
+  expect(build(done, false)).toEqual(threadRows(done))
+  const truncated = patched(done, { op: 'thread.truncate', id: '1998' })
+  expect(build(truncated, false)).toEqual(threadRows(truncated))
 })

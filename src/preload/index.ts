@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { HOST_METHODS, type AgentsApi, type HostEvent } from '@shared/agent-host'
 import type { GrantedAttachment } from '@shared/attachments'
+import { isolationDesktop } from '@shared/isolation'
 import type { AppCommand, KettuApi, QuitRequest } from '@shared/ipc'
 import { isLocale, type Locale } from '@shared/locale'
 import { TERMINAL_METHODS, type TerminalEvent, type TerminalsApi } from '@shared/terminal-host'
@@ -180,7 +181,7 @@ const api: KettuApi = {
   app: {
     getInfo: () => invoke('app:get-info'),
     chooseDataHome: () => invoke('app:choose-data-home'),
-    ...(process.platform === 'win32' && process.arch === 'x64'
+    ...(isolationDesktop(process.platform, process.arch)
       ? {
           isolation: (request: import('../shared/isolation').IsolationRequest) =>
             invoke('app:isolation', request),

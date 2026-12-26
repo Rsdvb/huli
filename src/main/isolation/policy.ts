@@ -103,6 +103,22 @@ export function fileOperation(r: NativeMessage) {
 }
 
 export function localPath(path: string): string {
+  return desktopPath(path, process.platform)
+}
+export function desktopPath(path: string, platform: NodeJS.Platform): string {
+  if (platform === 'darwin') {
+    if (
+      !path.startsWith('/') ||
+      path === '/' ||
+      /[\p{Cc}]/u.test(path) ||
+      path
+        .slice(1)
+        .split('/')
+        .some((part) => !part || part === '.' || part === '..')
+    )
+      throw Error('invalid')
+    return path
+  }
   if (!/^[A-Za-z]:[\\/]/.test(path) || /[:\p{Cc}]/u.test(path.slice(2))) throw Error('invalid')
   return path
 }

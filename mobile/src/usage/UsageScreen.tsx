@@ -8,6 +8,9 @@ import { ActivityIndicator, Animated, ScrollView, StyleSheet, Text, View } from 
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router, useIsFocused, useLocalSearchParams } from 'expo-router'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
+import { ISOLATION_AGENT_ID, type IsolationPlan } from '@shared/isolation'
+import { limitHolds } from '@shared/plan-limits'
+import { PlanUsageSheet } from '../components/PlanUsageSheet'
 import type { UsageScope } from '@shared/usage'
 import { TopBar, useScrollTopOnTabPress } from '../components/shell'
 import { useActiveHost, useAgents, useHostState, useMaybeLink } from '../host'
@@ -210,22 +213,36 @@ export default function UsageScreen() {
       )
   }
 
+  const [showPlan, setShowPlan] = useState<string | null>(null)
   const readable = (a: AgentStatus) =>
-    a.capabilities.reports && a.signIn !== 'required' && a.state !== 'not-installed'
+    a.id !== ISOLATION_AGENT_ID &&
+    a.capabilities.reports &&
+    a.signIn !== 'required' &&
+    a.state !== 'not-installed'
 
   // The agents with a plan to show: those reporting limits, or able to, or saying why not.
   const planAgents = useMemo(
     () =>
-      [...agents.values()].filter(
-        (a) =>
-          a.registered !== false &&
-          !a.uninstalled &&
-          (a.limits.length > 0 ||
-            (!a.hidden && !a.disabled && (a.capabilities.reports || !!a.limitsReason))),
-      ),
+      [...agents.values()]
+        .flatMap((a): (AgentStatus & { guest?: IsolationPlan })[] => {
+          if (a.id !== ISOLATION_AGENT_ID || !a.isolationPlans?.length) return [a]
+          const now = Date.now()
+          return a.isolationPlans.flatMap((p) => {
+            const limits = p.limits.filter((l) => limitHolds(l, now))
+            return limits.length ? [{ ...a, name: p.name, limits, guest: { ...p, limits } }] : []
+          })
+        })
+        .filter(
+          (a) =>
+            a.registered !== false &&
+            !a.uninstalled &&
+            (a.limits.length > 0 ||
+              (!a.hidden && !a.disabled && (a.capabilities.reports || !!a.limitsReason))),
+        ),
     [agents],
   )
 
+  const guest = planAgents.find((a) => a.guest?.key === showPlan)?.guest
   const hoursRead = usage.hours
   const derived = useMemo(() => {
     if (!read) return null
@@ -348,13 +365,17 @@ export default function UsageScreen() {
       <View style={styles.grid}>
         {planAgents.map((agent) => (
           <PlanCard
-            key={agent.id}
+            key={agent.guest?.key ?? agent.id}
             agent={agent}
             width={cardWidth}
             refreshing={refreshing.has(agent.id)}
             error={limitErrors[agent.id] ?? agent.limitsError ?? null}
             readable={readable(agent)}
-            onPress={() => router.push({ pathname: '/plan/[id]', params: { id: agent.id } })}
+            onPress={() =>
+              agent.guest
+                ? setShowPlan(agent.guest.key)
+                : router.push({ pathname: '/plan/[id]', params: { id: agent.id } })
+            }
           />
         ))}
       </View>
@@ -794,6 +815,14 @@ export default function UsageScreen() {
         {body()}
       </Animated.ScrollView>
       <TopBar header={header} filter={false} />
+      {guest && (
+        <PlanUsageSheet
+          visible
+          onClose={() => setShowPlan(null)}
+          agentId={ISOLATION_AGENT_ID}
+          isolationPlan={guest}
+        />
+      )}
       {read && (
         <RangeSheet
           visible={picking}

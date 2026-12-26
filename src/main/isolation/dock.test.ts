@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
@@ -69,4 +78,47 @@ it('rejects a switched root or a mismatched receipt after linking', async () => 
   await expect(api.profile('legacy')).rejects.toThrow('invalid')
   await api.unlink()
   await expect(api.ids()).resolves.toEqual([])
+})
+
+it('links a moved Cage disk only with matching storage ownership, including on reopen', async () => {
+  const { api, root, config } = await fixture()
+  await mkdir(api.base)
+  await writeFile(config, '{}')
+  const target = join(await realpath(root), 'Moved Cage')
+  await mkdir(join(target, 'state'), { recursive: true })
+  const marker = join(target, '.cage-storage-id')
+  const id = 'e'.repeat(32)
+  const metadata = join(api.base, 'environment-storage.json')
+  await symlink(join(target, 'state'), join(api.base, 'state'), 'junction')
+  await expect(api.link()).rejects.toThrow()
+  await writeFile(metadata, JSON.stringify({ directory: target, id }))
+  await writeFile(marker, '1'.repeat(32))
+  await expect(api.link()).rejects.toThrow()
+  await writeFile(marker, id)
+  await api.link()
+  await expect(api.profile('legacy')).resolves.toMatchObject({ config, shared: true })
+  await writeFile(marker, '2'.repeat(32))
+  await expect(api.profile('legacy')).rejects.toThrow()
+  await api.unlink()
+  expect(await readFile(marker, 'utf8')).toBe('2'.repeat(32))
+})
+
+it('checks the storage marker for legacy clones before saving a link', async () => {
+  const { api, root, config } = await fixture()
+  await mkdir(api.base)
+  await writeFile(config, '{}')
+  const clone = await createProfile(api.base, 'Moved')
+  const target = join(await realpath(root), 'Drive B')
+  await mkdir(join(target, 'state'), { recursive: true })
+  const dir = join(api.base, 'clones', clone)
+  const id = 'a'.repeat(32)
+  await symlink(join(target, 'state'), join(dir, 'state'), 'junction')
+  await writeFile(join(dir, 'environment-storage.json'), JSON.stringify({ directory: target, id }))
+  await expect(api.link()).rejects.toThrow()
+  await writeFile(join(target, '.cage-storage-id'), id)
+  await api.link()
+  expect((await api.profile('legacy-' + clone)).id).toBe('legacy-' + clone)
+  await rename(target, target + '-offline')
+  await expect(api.profile('legacy-' + clone)).rejects.toThrow()
+  await api.unlink()
 })

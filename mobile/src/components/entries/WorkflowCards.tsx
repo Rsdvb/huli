@@ -24,14 +24,13 @@ import { G, Icon } from '../../ui/session/icons'
 import { MONO, useSessionTokens } from '../../ui/session/palette'
 import { useAgentName } from './AccessEntries'
 import { AskCard, CardButton, E, kit, QuietLine, SendState, useSender } from './kit'
+import { answerSuggestion, useSuggestionAnswer } from './suggestionAnswers'
 import {
-  answerSuggestion,
   listedLines,
   pickOf,
   reportOf,
   savedOf,
   suggestionOf,
-  useSuggestionAnswer,
   workflowCardOf,
   type PickCall,
   type ReportCall,

@@ -5,7 +5,7 @@ import { readOpenText } from '../clipboard-text'
 import { confirm } from './files'
 import { encode, type Platform } from './platform'
 import { guid, localPath, type NativeMessage, type Selections } from './policy'
-import { nativeFile } from './runtime'
+import { activeRuntime, nativeFile } from './runtime'
 
 const imageLimit = 20 * 1024 * 1024
 function textLimit(text: string | null) {
@@ -25,7 +25,7 @@ export function checkPng(bytes: Buffer): void {
 }
 
 // The native protocol normally synchronizes even in the background. Only the
-// focused environment with explicit permission can own the Windows clipboard.
+// focused environment with explicit permission can own the host clipboard.
 export class WindowClipboard {
   private grant?: { connection: string; allowed: Promise<boolean> }
   private transfer = new AbortController()
@@ -50,7 +50,11 @@ export class WindowClipboard {
   private active() {
     return !this.win.isDestroyed() && this.win.isFocused() && this.win.isVisible()
   }
+  private manualOnly() {
+    return process.platform === 'darwin' && !activeRuntime()?.helper
+  }
   private async revision() {
+    if (this.manualOnly()) return 0
     const rev = Number(await this.platform.request('revision'))
     if (!Number.isSafeInteger(rev) || rev < 0) throw Error('invalid')
     return rev
@@ -105,15 +109,22 @@ export class WindowClipboard {
       if (action === 'clipboardSyncWrite') return { superseded: true, revision: -1 }
       throw Error('inactive')
     }
-    if (!this.active()) return unavailable()
+    const manualOnly = this.manualOnly()
+    if (
+      !this.active() ||
+      (manualOnly && (action === 'clipboardRevision' || action.startsWith('clipboardSync')))
+    )
+      return unavailable()
     if (!this.grant || this.grant.connection !== connection) {
       this.cancel()
       this.grant = {
         connection,
         allowed: confirm(
           this.win,
-          '允许此窗口与 Windows 共享剪贴板？',
-          '仅在此窗口位于前台时同步文字和图片。粘贴文件时会再次确认。切换连接或关闭窗口后失效。',
+          manualOnly ? '允许此窗口手动使用 Mac 剪贴板？' : '允许此窗口与本机共享剪贴板？',
+          manualOnly
+            ? '仅允许前台手动复制和粘贴。传入文件请使用文件选择器。'
+            : '仅在此窗口位于前台时同步文字和图片。粘贴文件时会再次确认。切换连接或关闭窗口后失效。',
         ),
       }
     }
@@ -125,16 +136,17 @@ export class WindowClipboard {
     if (!current()) return unavailable()
     if (action === 'clipboardRevision') return revision
     if (action === 'clipboardRead') {
-      const text = textLimit(await readOpenText('win32', clipboard))
-      if (!current() || revision !== (await this.revision())) throw Error('changed')
+      const text = textLimit(await readOpenText(process.platform, clipboard))
+      if (revision !== (await this.revision()) || !current()) throw Error('changed')
       return text
     }
     const sync = action === 'clipboardSyncRead'
     if (sync || action === 'clipboardReadContent') {
-      const text = await readOpenText('win32', clipboard)
+      const text = await readOpenText(process.platform, clipboard)
       if (text === null || !current()) return unavailable()
-      const paths = await this.files()
-      if (!this.cacheChecked) {
+      const paths = manualOnly ? [] : await this.files()
+      if (!current()) return unavailable()
+      if (!manualOnly && !this.cacheChecked) {
         this.cacheChecked = true
         void this.collect().catch(() => {
           this.cacheChecked = false
@@ -152,7 +164,7 @@ export class WindowClipboard {
           ))
         )
           throw Error('canceled')
-        if (!current() || revision !== (await this.revision())) return unavailable()
+        if (revision !== (await this.revision()) || !current()) return unavailable()
         if (!sync) return this.selections.remember(paths, connection)
         const result = await nativeFile(
           this.config,
@@ -163,7 +175,7 @@ export class WindowClipboard {
         )
         if (typeof result.files !== 'string') throw Error('failed')
         const files = guid(result.files)
-        if (!current() || revision !== (await this.revision())) {
+        if (revision !== (await this.revision()) || !current()) {
           await nativeFile(this.config, 'clipboard-files', connection, ['release', files])
           return unavailable()
         }
@@ -178,7 +190,7 @@ export class WindowClipboard {
         checkPng(bytes)
         content = { png: bytes.toString('base64') }
       } else content = { text: textLimit(text) }
-      if (!current() || revision !== (await this.revision())) return unavailable()
+      if (revision !== (await this.revision()) || !current()) return unavailable()
       return { revision, ...content }
     }
     if (action !== 'clipboardSyncWrite' && action !== 'clipboardWrite') throw Error('invalid')
@@ -215,13 +227,13 @@ export class WindowClipboard {
       const bytes = Buffer.from(read('png', 28 * 1024 * 1024), 'base64')
       checkPng(bytes)
       const png = new Blob([new Uint8Array(bytes)], { type: 'image/png' })
-      if (!current() || revision !== (await this.revision())) return unavailable()
+      if (revision !== (await this.revision()) || !current()) return unavailable()
       await clipboard.write([new ClipboardItem({ 'image/png': png })])
     } else {
       if (typeof fields.text !== 'string') throw Error('invalid')
       const text = textLimit(read('text', 2 * 1024 * 1024))
-      const prior = await readOpenText('win32', clipboard)
-      if (!current() || revision !== (await this.revision()) || (!manual && prior === null))
+      const prior = await readOpenText(process.platform, clipboard)
+      if (revision !== (await this.revision()) || !current() || (!manual && prior === null))
         return unavailable()
       if (prior === null || prior.replaceAll('\r\n', '\n') !== text.replaceAll('\r\n', '\n')) {
         if (text) await clipboard.writeText(text)

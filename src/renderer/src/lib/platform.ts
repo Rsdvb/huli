@@ -8,8 +8,8 @@ export const isWindows = platform === 'win32'
 /** The web client in a browser: no main process, no window of its own to frame. */
 export const isWeb = window.kettu.client === 'web'
 
-/** Only the local Windows x64 preload exposes the optional workbench. */
-export const supportsIsolation = isWindows && !isWeb && !!window.kettu.app?.isolation
+/** Only a supported local desktop exposes the workbench bridge. */
+export const supportsIsolation = (isWindows || isMac) && !isWeb && !!window.kettu.app?.isolation
 
 /** The hosted web client, which signs in to a Kettu account and reaches its hosts through the relay. */
 export const isHosted = isWeb && window.kettu.hosted === true

@@ -294,7 +294,7 @@ export type Later = ChannelMessage
 
 /**
  * Starts the device's side of a connection and resolves once the host answered the handshake;
- * the hello goes with it. Pairing passes the code's secret.
+ * a null hello defers it until this route wins. Pairing passes the code's secret.
  */
 export async function openChannel(
   dial: Dial,
@@ -302,13 +302,13 @@ export async function openChannel(
     hostKey: Uint8Array
     key: KeyPair
     psk?: Uint8Array
-    hello: Hello
+    hello: Hello | null
     signal?: AbortSignal
   },
 ): Promise<Opened> {
   const { signal, ...channelOptions } = options
   if (signal?.aborted) throw aborted()
-  const transport = await dial()
+  const transport = await dial(signal)
   if (signal?.aborted) {
     transport.close()
     throw aborted()
@@ -1522,84 +1522,60 @@ export class HostLink {
       if (routes.length === 0) return reject(new Error('No route to the host'))
       let failed = 0
       let done = false
-      const transports = new Set<Transport>()
+      // Each route owns its dial signal. The winning connection survives, even
+      // when the other routes are still in DNS, relay grace or a partial handshake.
+      const pending = new Set<() => void>()
       const stop = this.stopController.signal
       const finish = (): void => {
+        done = true
         stop.removeEventListener('abort', onStop)
         signal?.removeEventListener('abort', onStop)
+        for (const cancel of pending) cancel()
+        pending.clear()
       }
       const onStop = (): void => {
         if (done) return
-        done = true
         finish()
-        for (const transport of transports) transport.close()
         reject(aborted())
       }
       if (signal?.aborted || stop.aborted) return onStop()
       stop.addEventListener('abort', onStop, { once: true })
       signal?.addEventListener('abort', onStop, { once: true })
       for (const route of routes) {
-        void (async () => {
-          let transport: Transport | null = null
-          let late = false
-          let lost = false
-          let untrackTransport: (() => void) | null = null
-          const fail = (error: unknown): void => {
-            if (lost) return
-            lost = true
-            if (++failed === routes.length && !done) {
-              done = true
-              finish()
-              reject(error)
-            }
-          }
-          const deadline = setTimeout(() => {
-            late = true
-            transport?.close()
-            fail(new Error('The handshake took too long'))
-          }, HANDSHAKE_TIMEOUT_MS)
-          try {
-            transport = await route.dial(signal)
-            if (done || late || this.isStale(gen)) {
-              transport.close()
-              return
-            }
-            const dialed = transport
-            transports.add(dialed)
-            untrackTransport = this.trackPending(() => dialed.close())
-            const { opened } = await startDeviceChannel({
-              transport,
-              hostKey: this.options.hostKey,
-              key: this.options.key,
-              hello: null,
-            })
-            if (done || late || this.isStale(gen)) {
-              transport.close()
-              void opened.then(
-                (lateChannel) => lateChannel.close(),
-                () => {},
-              )
-              return
-            }
-            const channel = await opened
-            transports.delete(transport)
-            if (done || late || this.isStale(gen)) {
-              channel.close()
-              transport.close()
-              return
-            }
-            done = true
+        if (done) break
+        const attempt = new AbortController()
+        const cancel = (): void => {
+          clearTimeout(deadline)
+          attempt.abort()
+        }
+        const fail = (error: unknown): void => {
+          if (!pending.delete(cancel)) return
+          cancel()
+          if (++failed === routes.length && !done) {
             finish()
-            resolve({ opened: { channel, transport }, route })
-          } catch (error) {
-            if (transport) transports.delete(transport)
-            transport?.close()
-            fail(error)
-          } finally {
-            clearTimeout(deadline)
-            untrackTransport?.()
+            reject(error)
           }
-        })()
+        }
+        const deadline = setTimeout(
+          () => fail(new Error('The handshake took too long')),
+          HANDSHAKE_TIMEOUT_MS,
+        )
+        pending.add(cancel)
+        void openChannel((signal) => route.dial(signal), {
+          hostKey: this.options.hostKey,
+          key: this.options.key,
+          hello: null,
+          signal: attempt.signal,
+        }).then((opened) => {
+          if (!pending.delete(cancel) || done || this.isStale(gen)) {
+            opened.channel.close()
+            opened.transport.close()
+            return
+          }
+          clearTimeout(deadline)
+          finish()
+          resolve({ opened, route })
+        }, fail)
       }
     })
   }

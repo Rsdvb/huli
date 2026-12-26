@@ -78,6 +78,10 @@ export async function nativeFiles(
       if (!/^[A-F0-9]{8}(-[A-F0-9]{8}){7}$/.test(key)) throw Error('invalid')
       const path = await save('保存账户恢复密钥，请使用新文件名', '账户恢复密钥.txt', 'txt')
       if (!path) return false
+      if (process.platform === 'darwin') {
+        await writeFile(path, key + '\n', { flag: 'wx', mode: 0o600 })
+        return true
+      }
       return (await platform.request('save ' + encode(path) + ' ' + key)) === 'saved'
     }
     case 'importTheme': {

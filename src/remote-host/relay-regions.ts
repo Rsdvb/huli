@@ -13,6 +13,8 @@ import { effectiveRtt, failurePenalty } from '@shared/remote/paths'
 import {
   MAX_REGIONS,
   RELAY_PROTOCOL,
+  RELAY_URL,
+  relayIpAlias,
   RELAY_TOKENS_FEATURE,
   REGIONS_FEATURE,
   RELAY_DATA_LANE_FEATURE,
@@ -204,6 +206,12 @@ export class RemoteRegions {
         const regions = (this.source.list?.regions ?? []).filter(
           (region) => region.state === 'active' && region.url !== options.main,
         )
+        // A fresh installation has no verified edge to try if the main name
+        // fails. Only the built-in site's public catalog has this TLS alias.
+        if (!regions.length && options.main === RELAY_URL) {
+          const alias = relayIpAlias(options.main)
+          if (alias) return [{ url: alias }]
+        }
         return regions
           .map((region, order) => ({ region, order, rtt: this.times.rtt(region) }))
           .sort((a, b) => {
@@ -355,9 +363,18 @@ export class RemoteRegions {
     this.firstReport = null
   }
 
+  private get canReadRegions(): boolean {
+    return (
+      this.source.list !== null ||
+      (this.features === null
+        ? this.options.main === RELAY_URL
+        : this.features.includes(REGIONS_FEATURE))
+    )
+  }
+
   /** What the main relay offers is known: the list to read, and where the tokens may go. */
   private featuresRead(): void {
-    if (this.running && (this.features?.includes(REGIONS_FEATURE) || this.source.list !== null)) {
+    if (this.running && this.canReadRegions) {
       this.source.start()
     }
     this.replan()
@@ -456,7 +473,7 @@ export class RemoteRegions {
   /** 手动测速前强制刷新已签名区域清单，确保代理或网络切换后使用最新清单。 */
   private async refreshRegionList(): Promise<void> {
     if (this.features === null) await this.readFeatures()
-    if (this.features?.includes(REGIONS_FEATURE) || this.source.list !== null) {
+    if (this.canReadRegions) {
       this.source.start()
       await this.source.refresh()
     }

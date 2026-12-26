@@ -67,11 +67,12 @@ import {
 } from '../../session-updates'
 import {
   CARRIED_DATA_LIMIT,
-  cachedInInput,
+  mapTokenTotals,
   isAcpCommandSkill,
   markStackable,
   normalizeUsageCost,
 } from '../mapper'
+import { completionUsage } from '../usage-wire'
 import { parseAcpRetryUpdate } from '../agy-stream-retry'
 import { withoutRepeatedReply } from '../repeated-replies'
 import type { V2TerminalTracker } from './terminals'
@@ -981,16 +982,7 @@ export function mapV2AuthMethod(method: acp.AuthMethod): AuthMethodInfo {
 }
 
 export function mapV2TokenTotals(usage: acp.Usage | null | undefined): TokenTotals | null {
-  if (!usage) return null
-  const tokens = {
-    total: usage.totalTokens,
-    input: usage.inputTokens,
-    output: usage.outputTokens,
-    thought: usage.thoughtTokens ?? null,
-    cacheRead: usage.cachedReadTokens ?? null,
-    cacheWrite: usage.cachedWriteTokens ?? null,
-  }
-  return { ...tokens, input: tokens.input - cachedInInput(tokens) }
+  return mapTokenTotals(usage)
 }
 
 export function mapV2SubagentState(
@@ -1014,7 +1006,7 @@ export function mapV2SubagentState(
       kind: 'idle',
       stopReason,
       error,
-      tokens: mapV2TokenTotals(state.usage),
+      tokens: mapV2TokenTotals(completionUsage(state)),
     }
   }
   return { kind: 'unknown' }

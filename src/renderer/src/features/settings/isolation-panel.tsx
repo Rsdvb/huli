@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Bar } from '@renderer/components/ui/bar'
+import { isMac } from '@renderer/lib/platform'
 import { openInKite } from '@renderer/features/isolation/dock-state'
 import type { Installation, IsolationAction, IsolationResult } from '@shared/isolation'
-import { ISOLATION_AGENT_ID } from '@shared/isolation'
+import { ISOLATION_AGENT_ID, supportsDedicatedVM } from '@shared/isolation'
 import { Segmented, SetButton, SetInput, SettingSwitch, LoadingDots } from './controls'
 import { VMTransfer } from './vm-transfer'
 import { GroupNote } from './rows'
@@ -144,6 +145,39 @@ export function IsolationPanel() {
         <LoadingDots />
       </div>
     )
+  if (data.activation === 'mac') {
+    return (
+      <div className="flex flex-col items-start gap-3 p-4" data-isolation-setup="mac">
+        <div className="font-medium">{t('isolation.optional')}</div>
+        <GroupNote>{t(data.macBuiltin ? 'isolation.macIncluded' : 'isolation.macHint')}</GroupNote>
+        {data.installing && <div role="status">{t('isolation.macPreparing')}</div>}
+        {data.error && (
+          <div role="alert" className="text-destructive">
+            {t(data.error === 'socketPath' ? 'isolation.error.socketPath' : 'isolation.macError')}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {data.macBuiltin && (
+            <SetButton
+              loading={busy}
+              disabled={busy || !!data.installing}
+              onClick={() => change('enable')}
+            >
+              {t('isolation.enable')}
+            </SetButton>
+          )}
+          <SetButton
+            variant={data.macBuiltin ? 'ghost' : undefined}
+            loading={!data.macBuiltin && busy}
+            disabled={busy || !!data.installing}
+            onClick={() => change('file')}
+          >
+            {t('isolation.macChoose')}
+          </SetButton>
+        </div>
+      </div>
+    )
+  }
   if (data.activation) {
     const installing = data.installing
     const available = data.activation === 'available'
@@ -188,19 +222,29 @@ export function IsolationPanel() {
       </div>
     )
   }
+  const standard = !supportsDedicatedVM(data.macEngine)
   return (
     <div className="flex flex-col gap-3 p-4">
-      <Segmented<'single' | 'shared'>
-        label={t('isolation.mode')}
-        value={mode}
-        onChange={setMode}
-        disabled={busy}
-        options={[
-          { value: 'single', label: t('isolation.single') },
-          { value: 'shared', label: t('isolation.shared') },
-        ]}
-      />
-      <GroupNote>{mode === 'single' ? t('isolation.hint') : t('isolation.sharedHint')}</GroupNote>
+      {data.macEngine && (
+        <GroupNote>{t(standard ? 'isolation.macStandard' : 'isolation.macDirect')}</GroupNote>
+      )}
+      {!standard && (
+        <>
+          <Segmented<'single' | 'shared'>
+            label={t('isolation.mode')}
+            value={mode}
+            onChange={setMode}
+            disabled={busy}
+            options={[
+              { value: 'single', label: t('isolation.single') },
+              { value: 'shared', label: t('isolation.shared') },
+            ]}
+          />
+          <GroupNote>
+            {mode === 'single' ? t('isolation.hint') : t('isolation.sharedHint')}
+          </GroupNote>
+        </>
+      )}
       <form
         className="flex flex-wrap items-center gap-2"
         onSubmit={(e) => {
@@ -209,7 +253,7 @@ export function IsolationPanel() {
             void run({
               action: 'create',
               name,
-              ...(mode === 'shared' ? { shared: true as const } : {}),
+              ...(standard || mode === 'shared' ? { shared: true as const } : {}),
             })
         }}
       >
@@ -241,7 +285,7 @@ export function IsolationPanel() {
       </form>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <GroupNote>{t('isolation.rule')}</GroupNote>
-        <VMTransfer run={run} disabled={busy} />
+        {!standard && <VMTransfer run={run} disabled={busy} />}
       </div>
       {data?.vmTransfer && (
         <div role="status" className="text-sm">
@@ -442,7 +486,17 @@ export function IsolationPanel() {
           )}
         </div>
       ))}
-      <GroupNote>{t('isolation.notice')}</GroupNote>
+      <GroupNote>
+        {t(
+          isMac
+            ? data.macNative
+              ? standard
+                ? 'isolation.macSharedNotice'
+                : 'isolation.macNativeNotice'
+              : 'isolation.macNotice'
+            : 'isolation.notice',
+        )}
+      </GroupNote>
       <div className="flex flex-wrap items-center gap-2 border-t pt-3">
         <div className="min-w-40 flex-1">
           <div className="font-medium">{t('isolation.legacy')}</div>
@@ -524,26 +578,28 @@ export function IsolationPanel() {
               onChange={(enabled) => void run({ action: 'engineAlerts', enabled })}
             />
           </div>
-          <div className="flex w-full flex-wrap items-center justify-end gap-2 border-t pt-3">
-            <div className="min-w-36 flex-1">
-              <GroupNote>{t('isolation.offHint')}</GroupNote>
-            </div>
-            {confirmOff && (
-              <SetButton variant="ghost" onClick={() => setConfirmOff(false)}>
-                {t('isolation.cancel')}
-              </SetButton>
-            )}
-            <SetButton
-              disabled={busy || data.engine.checking || data.spaces.some((s) => s.opened)}
-              variant="ghost"
-              onClick={() => {
-                if (confirmOff) change('disable')
-                setConfirmOff(!confirmOff)
-              }}
-            >
-              {t(confirmOff ? 'isolation.confirmOff' : 'isolation.turnOff')}
-            </SetButton>
+        </div>
+      )}
+      {(data?.engine || data?.macEngine) && (
+        <div className="flex w-full flex-wrap items-center justify-end gap-2 border-t pt-3">
+          <div className="min-w-36 flex-1">
+            <GroupNote>{t('isolation.offHint')}</GroupNote>
           </div>
+          {confirmOff && (
+            <SetButton variant="ghost" onClick={() => setConfirmOff(false)}>
+              {t('isolation.cancel')}
+            </SetButton>
+          )}
+          <SetButton
+            disabled={busy || data.engine?.checking || data.spaces.some((s) => s.opened)}
+            variant="ghost"
+            onClick={() => {
+              if (confirmOff) change('disable')
+              setConfirmOff(!confirmOff)
+            }}
+          >
+            {t(confirmOff ? 'isolation.confirmOff' : 'isolation.turnOff')}
+          </SetButton>
         </div>
       )}
     </div>

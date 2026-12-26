@@ -11,6 +11,7 @@ import { removeProfile } from './remove'
 import { sections, showSettings } from './navigation'
 import { desktopFile } from '../desktop-output'
 import { isDocument } from './policy'
+import { supportsDedicatedVM } from '@shared/isolation'
 import { nativeWorkbench } from './bridge'
 import { closeListener, listenForClones } from './platform'
 import { Surface, type DockTarget } from './surface'
@@ -78,6 +79,9 @@ async function list(root: string): Promise<IsolationSpace[]> {
     const opened = windows.has(id)
     try {
       const profile = await load(root, id)
+      if (!profile.shared && !supportsDedicatedVM(activeRuntime()?.macEngine)) {
+        return { id, name: profile.name, opened, state: 'blocked' }
+      }
       return {
         id,
         name: profile.name,
@@ -255,6 +259,11 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
     action.action === 'activation'
   )
     throw Error('invalid')
+  if (
+    !supportsDedicatedVM(activeRuntime()?.macEngine) &&
+    ((action.action === 'create' && !action.shared) || action.action === 'importVM')
+  )
+    throw Error('invalid')
   if (action.action === 'importVM' || action.action === 'exportVM') {
     if (!owner || owner.isDestroyed() || (request as { key?: unknown }).key !== undefined)
       throw Error('invalid')
@@ -285,7 +294,7 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
       !owner.isDestroyed() &&
       (request as { checkAlerts?: unknown }).checkAlerts === true
     )
-      checkAlerts()
+      if (process.platform === 'win32') checkAlerts()
     return
   }
   if (action.action === 'engineAlerts') {
@@ -322,6 +331,7 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
   try {
     const profile = await load(root, id)
     const legacy = id.startsWith('legacy')
+    if (!profile.shared && !supportsDedicatedVM(activeRuntime()?.macEngine)) throw Error('invalid')
     if (!windows.has(id) && (await external(profile))) throw Error('legacyBusy')
     if (action.action === 'remove') {
       if (!owner || legacy || owner.isDestroyed()) throw Error('invalid')
@@ -424,9 +434,10 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
         throw Error('transfer', { cause: e })
       }
     }
-    await listenForClones(legacy ? legacyAccess(root).base : root, (clone) => {
-      void manageIsolation({ action: 'open', id: legacy ? 'legacy-' + clone : clone })
-    })
+    if (process.platform === 'win32')
+      await listenForClones(legacy ? legacyAccess(root).base : root, (clone) => {
+        void manageIsolation({ action: 'open', id: legacy ? 'legacy-' + clone : clone })
+      })
     await open(profile, action.action, dock)
     const win = windows.get(id)
     if (win && Object.hasOwn(sections, action.action)) {
@@ -492,7 +503,7 @@ export async function manageIsolation(
         windows.get(item.id) !== win
       )
         return { spaces: [], error: 'stale' }
-      attachBrowser(sessionID, key, win, profile.name, profile.config)
+      attachBrowser(sessionID, key, win, profile.name, profile.config, profile.id)
       return { spaces: [], browserMode: 'guest' }
     }
     if (frame) {
@@ -508,6 +519,11 @@ export async function manageIsolation(
     return { spaces: [], error: e instanceof Error && e.message === 'busy' ? 'busy' : 'invalid' }
   }
   const kind = (request as { action?: unknown } | null)?.action
+  if (process.platform === 'darwin') {
+    await (await import('./activation')).waitForRestore()
+    if (kind === 'checkEngine' || kind === 'rollbackEngine' || kind === 'engineAlerts')
+      return { spaces: [], error: 'invalid' }
+  }
   if (kind === 'activation') {
     try {
       const action = parseRequest(request)
@@ -517,7 +533,12 @@ export async function manageIsolation(
     } catch (e) {
       const reason = e instanceof Error ? e.message : ''
       const error =
-        reason === 'busy' || reason === 'legacyBusy' || reason === 'invalid' ? reason : 'install'
+        reason === 'busy' ||
+        reason === 'legacyBusy' ||
+        reason === 'socketPath' ||
+        reason === 'invalid'
+          ? reason
+          : 'install'
       return {
         ...(activeRuntime()
           ? await manageIsolation({ action: 'list' }, owner)
@@ -578,7 +599,9 @@ export async function manageIsolation(
   try {
     return {
       spaces: await list(root),
-      engine: updateInfo(),
+      ...(process.platform === 'darwin'
+        ? { macEngine: activeRuntime()?.macEngine, macNative: !!activeRuntime()?.helper }
+        : { engine: updateInfo() }),
       ...(update ? { update } : {}),
       ...(error ? { error } : {}),
       ...opened,

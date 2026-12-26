@@ -17,6 +17,7 @@ import {
 } from '../../../tools/isolation/host-ssh.mjs'
 import { Bridge, choices, promptContent } from '../../../tools/isolation/adapter.mjs'
 import {
+  parseAccess,
   parseTarget,
   physicalRoute,
   directCommand,
@@ -27,6 +28,25 @@ import {
   directRequest,
 } from '../../../tools/isolation/direct-ssh.mjs'
 
+test('Mac SSH uses a fixed helper and a single explicit local identity in paths with spaces', () => {
+  const client = { alias: 'test', user: 'ops', host: '192.168.33.20', port: 22, key: 'id_ed25519' }
+  const route = { index: 3, source: '192.168.33.10' }
+  const args = hostArgs(client, route, 'pwd', '/Users/Test User/.ssh', 'darwin')
+  assert.ok(args.includes('IdentityFile="/Users/Test User/.ssh/id_ed25519"'))
+  assert.ok(
+    args.includes('ProxyCommand=./kite-platform --ssh-link 3 192.168.33.10 192.168.33.20 22'),
+  )
+  assert.ok(args.includes('ForwardAgent=no') && args.includes('StrictHostKeyChecking=yes'))
+  assert.deepEqual(args.slice(-3), ['--', 'ops@192.168.33.20', 'pwd'])
+  for (const path of [
+    '/Users/test/../.ssh',
+    '/Users/test/.ssh/a',
+    'Users/test/.ssh',
+    '/Users/test%h/.ssh',
+    'C:/Users/test/.ssh',
+  ])
+    assert.throws(() => hostArgs(client, route, 'pwd', path, 'darwin'))
+})
 const address = 'ops@192.168.33.20:2222'
 const target = { user: 'ops', host: '192.168.33.20', port: 2222, key: 'id_ed25519' }
 test('only an explicit unicast IPv4 destination and a single guest identity name are accepted', () => {
@@ -141,6 +161,7 @@ test('remembered local access follows a single clone, account and project, with 
     authScope = '',
     last = ''
   const bridge = new Bridge({
+    hostAvailable: true,
     cli: join(dir, 'config.json'),
     profile,
     runtime,
@@ -152,12 +173,29 @@ test('remembered local access follows a single clone, account and project, with 
     authorize: async ({ scope, target }: { scope: string; target: string }) => {
       chosen = target
       authScope = scope
-      return { vm: true, ssh: true, windows: true, ticket, target }
+      return {
+        vm: true,
+        ssh: true,
+        windows: true,
+        browser: true,
+        apps: '*',
+        strict: false,
+        ticket,
+        target,
+      }
     },
     unseal: async (input: { ticket: string; scope: string }) => {
       assert.equal(input.ticket, ticket)
       assert.equal(input.scope, authScope)
-      return { vm: true, ssh: true, windows: true, ticket, target: chosen }
+      return {
+        vm: true,
+        ssh: true,
+        windows: true,
+        browser: true,
+        apps: '*',
+        ticket,
+        target: chosen,
+      }
     },
   })
   const open = async (cwd: string) => {
@@ -175,20 +213,20 @@ test('remembered local access follows a single clone, account and project, with 
   }
   const one = await open(project)
   await one('/direct-ssh ' + address)
-  assert.match(await one('/access'), /Windows/)
+  assert.match(await one('/access'), /Windows|Mac/)
   const two = await open(project)
-  assert.match(await two('/access status'), /Windows/)
+  assert.match(await two('/access status'), /(Windows|Mac).*本机浏览器.*所有可控软件/)
   assert.doesNotMatch(last, /当前 SSH/)
   await two('/direct-ssh ops@192.168.1.219')
   assert.doesNotMatch(await two('/access status'), /当前 SSH/)
   await two('/direct-ssh ' + address)
   assert.match(await two('/access status'), /当前 SSH/)
-  assert.doesNotMatch(await (await open(other))('/access status'), /Windows/)
+  assert.doesNotMatch(await (await open(other))('/access status'), /Windows|Mac/)
   save('account-space', { version: 1, subject: '2'.repeat(64) })
-  assert.doesNotMatch(await two('/access status'), /Windows/)
+  assert.doesNotMatch(await two('/access status'), /Windows|Mac/)
   save('account-space', { version: 1, subject: '1'.repeat(64) })
   await one('/access off')
-  assert.doesNotMatch(await two('/access status'), /Windows/)
+  assert.doesNotMatch(await two('/access status'), /Windows|Mac/)
   bridge.close()
 })
 
@@ -237,6 +275,7 @@ test('an isolated turn revalidates the share after confirmation, rejects replay 
     asked = 0,
     ran = 0
   const bridge = new Bridge({
+    hostAvailable: true,
     profile: config,
     collection: root,
     cli: join(dir, 'config.json'),
@@ -676,4 +715,24 @@ test('host picker output references only a displayed row and pins both Tailscale
     pickerRows([], { ...state, Peer: { one: { ...peer, Online: false } } }, local).length,
     0,
   )
+})
+
+test('old grants cannot activate browser or desktop, and app scope cannot go missing', () => {
+  const digest = 'b'.repeat(64)
+  const old = parseAccess('7 ' + digest)
+  assert.equal(old.apps, undefined)
+  assert.equal(old.browser, false)
+  assert.equal(old.windows, true)
+  assert.equal(parseAccess('v2 16 - ' + digest).apps, digest)
+  assert.equal(parseAccess('v2 31 ' + digest + ' *').browser, true)
+  for (const input of [
+    '8 -',
+    '31 ' + digest,
+    'v2 16 - -',
+    'v2 8 - *',
+    'v2 32 - -',
+    'v2 31 - *',
+    'v2 16 - ' + Array(17).fill(digest).join(','),
+  ])
+    assert.throws(() => parseAccess(input))
 })

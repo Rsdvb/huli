@@ -521,7 +521,7 @@ export function QueueStack(props: {
     act(
       item,
       () => link.request('sessions.sendNow', { sessionId, itemId: item.id }),
-      '没能立即发送',
+      '没能优先发送',
     )
 
   const edit = (item: QueuedPrompt) =>
@@ -672,15 +672,15 @@ export function QueueStack(props: {
                   {/* A report is Kettu's, not words of the user's to edit. */}
                   {!report && action('在输入框中编辑', () => edit(item))}
                   {running &&
-                    action(report ? '现在就告诉它' : '立即发送', () => sendNow(item), {
+                    action(report ? '优先告诉它' : '优先发送', () => sendNow(item), {
                       strong: true,
                       hint: report
                         ? steering
-                          ? '插入正在进行的回合'
-                          : '停止本轮，接着告诉它'
+                          ? '当前步骤后插入，无法插入时优先排队'
+                          : '本轮结束后优先告诉它'
                         : steering
-                          ? '立即插入当前对话'
-                          : '停止本轮，接着发送这条消息',
+                          ? '当前步骤后插入，无法插入时优先排队'
+                          : '本轮结束后优先发送这条消息',
                     })}
                 </>
               )}

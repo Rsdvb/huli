@@ -16,11 +16,12 @@
       "name": "Hong Kong",
       "names": { "zh-CN": "香港", "en": "Hong Kong" },
       "country": "HK",
+      "operator": "kite",
       "url": "https://23.145.92.222:9443",
       "pin": "as8S1XmcvzKCNTKW6yno52C1NP90w3pmEX7G0Qzyw4A",
       "state": "active",
       "bulk": true,
-      "group": "official"
+      "group": "community"
     }
   ],
   "stun": []

@@ -3939,13 +3939,9 @@ export class ClaudeConnection implements AgentConnection {
       return 'promptRequired'
     }
     if (options?.quiet) return leaveNote(session.turn, prompt)
-    // Huli: 'now' stops the part of the turn that runs to read the message, as the user's own
-    // steering should; a notice or between-steps message goes at 'next', between the turn's steps.
-    const uuid = this.send(
-      session,
-      prompt,
-      options?.betweenSteps || options?.notice ? 'next' : 'now',
-    )
+    // Match Claude Code's queued input: allow the current tool or stream to finish.
+    // Only the explicit stop action should interrupt it.
+    const uuid = this.send(session, prompt, 'next')
     session.turn.pendingSteers.add(followSteer(session, uuid, options))
     return 'injected'
   }

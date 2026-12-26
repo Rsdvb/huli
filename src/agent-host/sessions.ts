@@ -1,3 +1,4 @@
+import { withHiddenSession } from './agent-manager/hidden-activity'
 // Live sessions: the authoritative thread state, prompts, permissions, cancellation, the
 // session lifecycle, sub-sessions, and the session index.
 
@@ -12355,19 +12356,25 @@ export class SessionManager {
     // nor plugins from the computer go in.
     const contained = sandbox?.tier === 'container'
     const folders = this.agentFolders(record)
+    // The trusted local Cage adapter consumes a dedicated entry itself. No
+    // project servers, credentials, guide or tool gateway enter the guest.
     const mcpServers = contained
       ? []
-      : [
-          ...own,
-          ...(await this.libraryServers(
-            sessionId,
-            record,
-            runtime,
-            own,
-            project.servers,
-            options?.aside === true,
-          )),
-        ]
+      : record.agentId === ISOLATION_AGENT_ID
+        ? runtime?.kettu
+          ? (this.deps.mcp?.servers(sessionId, record, runtime.connection, false, false) ?? [])
+          : []
+        : [
+            ...own,
+            ...(await this.libraryServers(
+              sessionId,
+              record,
+              runtime,
+              own,
+              project.servers,
+              options?.aside === true,
+            )),
+          ]
     this.handedMcp.set(
       sessionId,
       mcpServers.map((server) => server.name),
@@ -14421,6 +14428,10 @@ export class SessionManager {
     switch (effect.kind) {
       case 'artifactWrite':
         this.deps.artifactWrite?.(live.record.id, effect)
+        break
+      case 'isolation-plan':
+        if (!live.replaying && !live.record.provider)
+          this.deps.agents.setIsolationPlan(agentId, effect.plan)
         break
       case 'limit':
       case 'limits-allowed':
@@ -21102,22 +21113,24 @@ export class SessionManager {
     if (cachedModel) return { config: cached, fallbackModel: cachedModel }
 
     if (typeof connection.newSession === 'function' && !connection.isClosed) {
-      let createdId: string | null = null
       try {
-        const opened = await connection.newSession(projectPath, { hidden: 'options' })
-        createdId = opened.sessionId
-        const restored = this.deps.agents.restoreConfig(
-          live.record.agentId,
-          opened.config,
-          live.record,
-        )
-        return { config: restored, fallbackModel: pickModel(restored) }
+        return await withHiddenSession(runtime, async () => {
+          const opened = await connection.newSession(projectPath, { hidden: 'options' })
+          try {
+            const restored = this.deps.agents.restoreConfig(
+              live.record.agentId,
+              opened.config,
+              live.record,
+            )
+            return { config: restored, fallbackModel: pickModel(restored) }
+          } finally {
+            if (runtime.init.capabilities.closeSession && !connection.isClosed) {
+              await connection.closeSession(opened.sessionId).catch(() => {})
+            }
+          }
+        })
       } catch {
         // Fall through to cached config if probing fails.
-      } finally {
-        if (createdId && runtime.init.capabilities.closeSession && !connection.isClosed) {
-          await connection.closeSession(createdId).catch(() => {})
-        }
       }
     }
     return { config: cached, fallbackModel: cachedModel }
@@ -27191,7 +27204,9 @@ export class SessionManager {
         // A query opened to read gets what an attach hands the agent, so that what Kettu adds,
         // its MCP servers above all, counts as the next turn sends it.
         options = await this.attachOptions(sessionId, record, runtime, { aside: true })
-        breakdown = await connection.readContext(record.acpSessionId, workDir(record), options)
+        breakdown = await withHiddenSession(runtime, () =>
+          connection.readContext!(record.acpSessionId, workDir(record), options!),
+        )
       } catch (error) {
         throw agentError(error)
       } finally {
@@ -30801,46 +30816,21 @@ export class SessionManager {
   }
 
   /**
-   * Sends a queued prompt now: into the running turn where the agent steers; otherwise as the next
-   * turn, by moving it to the front of the queue and stopping this one.
+   * Insert a queued message when the agent accepts it. An unavailable steer, a pending
+   * model switch or an approval must not implicitly stop work.
    */
   async sendNow(sessionId: string, itemId: string): Promise<void> {
     this.assertRegistered(sessionId)
     await this.sendItemNow(await this.revive(sessionId), itemId)
   }
 
-  /** Send now on a live session; `queued` when the turn was ending and the prompt stays first. */
-  private async sendItemNow(
-    live: Live,
-    itemId: string,
-  ): Promise<'steered' | 'interrupted' | 'queued'> {
-    if (live.applyingPendingSwitch) {
-      await live.applyingPendingSwitch.catch(() => {})
-    }
+  private async sendItemNow(live: Live, itemId: string, wakeSleep = false): Promise<void> {
+    if (live.applyingPendingSwitch) await live.applyingPendingSwitch.catch(() => {})
     const hasPendingSwitch = live.pendingModelSwitch !== null || live.pendingProviderSwitch !== null
     if (!hasPendingSwitch && this.deps.agents.status(live.record.agentId).capabilities.steering) {
-      const steerOutcome = await this.steerItemWithOutcome(live, itemId, true)
-      if (steerOutcome === 'steered') return 'steered'
-      if (steerOutcome === 'cancelled') return 'queued'
-      // 当支持 steering 的 Agent（如后台任务等待期间的 OMP）返回 promptRequired，
-      // 但当前回合仍在运行且无法直接发送新消息时，回退到中断当前回合以立即发出队首消息，
-      // 避免用户主动点击「立即发送」静默失效。
-      if (
-        !live.turn ||
-        live.turn.ended ||
-        canSend(live.thread.session.status) ||
-        !live.thread.session.queue.some((i) => i.id === itemId)
-      ) {
-        return 'queued'
-      }
-      live.sendNext = true
-      try {
-        await this.cancel(live.id)
-      } catch (error) {
-        live.sendNext = false
-        throw error
-      }
-      return 'interrupted'
+      // promptRequired already moves the item to the front, preserving its id and attachments.
+      await this.steerItemWithOutcome(live, itemId, true)
+      return
     }
     const { queue } = live.thread.session
     const item = queue.find((i) => i.id === itemId)
@@ -30848,6 +30838,9 @@ export class SessionManager {
     if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
     this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
     this.persist(live)
+    // Only a workflow waking an interruptible sleep may finish it early.
+    if (!wakeSleep || !this.hasInterruptibleWait(live) || this.blockingWaitingCount(live) > 0)
+      return
     live.sendNext = true
     try {
       await this.cancel(live.id)
@@ -30856,7 +30849,6 @@ export class SessionManager {
       live.sendNext = false
       throw error
     }
-    return 'interrupted'
   }
 
   async resumeQueue(sessionId: string): Promise<void> {
@@ -34475,7 +34467,7 @@ export class SessionManager {
         return live.thread.session.queue.some((item) => item.id === itemId) ? 'queued' : 'sent'
       }
       if (steerOnly) return 'queued'
-      await this.sendItemNow(live, itemId)
+      await this.sendItemNow(live, itemId, true)
       return live.thread.session.queue.some((item) => item.id === itemId) ? 'queued' : 'sent'
     } catch (error) {
       this.deps.diagnostics.log(

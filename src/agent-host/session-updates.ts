@@ -135,6 +135,7 @@ export type MapperEffect =
       swarmMember?: SwarmMemberInfo | null
     }
   | { kind: 'limit'; limit: PlanLimit }
+  | { kind: 'isolation-plan'; plan: import('@shared/isolation').IsolationPlan }
   // Huli: the session's MCP servers changed state, so an open panel reads them again; `login` ends
   // a sign-in the panel started.
   | { kind: 'mcp'; login?: { server: string; ok: boolean; error: string | null } }

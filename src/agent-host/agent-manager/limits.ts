@@ -128,6 +128,7 @@ import {
   sameLimitsErrorAction,
   sameEmail,
 } from './accounts'
+import * as activity from './hidden-activity'
 import {
   accountMoved,
   awaitsRun,
@@ -224,6 +225,10 @@ export interface UsageLimitsHost {
 /** Reading each agent's plan limits: when, from where and what to do when it fails. */
 export class UsageLimits {
   constructor(private readonly host: UsageLimitsHost) {}
+
+  private idleRuntime(slot: Slot): boolean {
+    return !!slot.runtime && activity.liveSessionCount(slot, this.host.hooks()) === 0
+  }
 
   /** Applies what a read of Cursor's usage tells of on-demand spending to the windows just read. */
   private syncCursorExtraUsage(slot: Slot, usage: VendorUsage, now: number): void {
@@ -625,11 +630,11 @@ export class UsageLimits {
       const now = Date.now()
       const version = runtime.init.version ?? slot.h.binaryVersion
       if (!version || compareVersions(version, '3.1.0') < 0) return
-      let hiddenSession: string | null = null
       let reply: unknown
       try {
-        hiddenSession = (await connection.newSession(os.homedir(), { hidden: 'limits' })).sessionId
-        reply = await connection.request<unknown>('_account/read', { sessionId: hiddenSession })
+        reply = await activity.runInHiddenSession(runtime, os.homedir(), 'limits', (sessionId) =>
+          connection.request!<unknown>('_account/read', { sessionId }),
+        )
       } catch (error) {
         if (this.isMethodNotFoundError(error)) {
           slot.limitsUnsupported = true
@@ -639,8 +644,6 @@ export class UsageLimits {
           )
         }
         throw this.limitsError(slot, error)
-      } finally {
-        if (hiddenSession) await connection.closeSession(hiddenSession).catch(() => {})
       }
       const usage = parseMistralAccount(reply, now)
       if (!usage) throw this.limitsError(slot, new Error(t('agent.unknownUsageReply')))
@@ -828,7 +831,7 @@ export class UsageLimits {
     let limits: PlanLimit[]
     const epoch = slot.accountEpoch
     try {
-      limits = await connection.readLimits()
+      limits = await activity.withHiddenSession(runtime, () => connection.readLimits!())
     } catch (error) {
       if (readForOther(slot, epoch)) return
       if (error instanceof LimitsReadFailed) {
@@ -1717,16 +1720,15 @@ export class UsageLimits {
    * Whether any Antigravity slot sharing `slot`'s home directory currently has active ACP
    * conversation or turn activity that could race with `agy` CLI startup recovery.
    */
-  antigravityBusy(slot: Slot): boolean {
+  antigravityBusy(slot: Slot, ownProbe = false): boolean {
     if (slot.def.id !== 'antigravity') return false
-    const busyCount = this.host.hooks().activeTurnSessions ?? this.host.hooks().busySessions
-    if (!busyCount) return false
-    if (busyCount(slot.id) > 0) return true
+    const hooks = this.host.hooks()
+    if (activity.homeBusy(slot, hooks, ownProbe)) return true
     const targetHome = pathKey(this.antigravityHome(slot).home, this.host.deps.platform)
     for (const peer of this.host.slots.values()) {
       if (peer === slot || peer.def.id !== 'antigravity') continue
       if (pathKey(this.antigravityHome(peer).home, this.host.deps.platform) !== targetHome) continue
-      if (busyCount(peer.id) > 0) return true
+      if (activity.homeBusy(peer, hooks)) return true
     }
     return false
   }
@@ -1949,7 +1951,7 @@ export class UsageLimits {
   async releaseAfterAntigravitySwitch(slot: Slot): Promise<void> {
     void this.cancelAntigravityUsage(slot)
     await this.host.hooks().accountChanged(slot.id)
-    if (slot.runtime && this.host.hooks().liveSessions(slot.id) === 0) {
+    if (this.idleRuntime(slot)) {
       await this.host.stopProcess(slot)
     }
   }
@@ -2010,7 +2012,7 @@ export class UsageLimits {
     }
     if (slot.runtime && !slot.runtime.connection.unpromptedSessions) return false
     const wasRunning = Boolean(slot.runtime)
-    if (options?.restartIdle && slot.runtime && this.host.hooks().liveSessions(slot.id) === 0) {
+    if (options?.restartIdle && this.idleRuntime(slot)) {
       // A long-lived idle `agy acp` process keeps pre-upgrade tier metadata cached; restart it
       // only when no live sessions are attached so existing sessions are never interrupted.
       await this.host.stopProcess(slot)
@@ -2059,12 +2061,7 @@ export class UsageLimits {
       log(`could not refresh its plan tier: ${agentError(error).message}`)
       return false
     } finally {
-      if (
-        !wasRunning &&
-        slot.runtime &&
-        this.host.hooks().liveSessions(slot.id) === 0 &&
-        !slot.idleTimer
-      ) {
+      if (!wasRunning && this.idleRuntime(slot) && !slot.idleTimer) {
         this.host.sessionsChanged(slot.id)
       }
     }

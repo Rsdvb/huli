@@ -1058,7 +1058,7 @@ export function Composer(props: ComposerProps) {
     showMenu(undefined, [
       { label: '加入队列 · 本轮结束后发送', onPress: () => void send() },
       {
-        label: props.steering ? '立即发送 · 立即插入当前这一轮' : '立即发送 · 停止本轮后发送',
+        label: props.steering ? '插入对话 · 等当前步骤结束' : '优先发送 · 等本轮结束',
         onPress: sendNow,
       },
     ])
@@ -1213,7 +1213,7 @@ export function Composer(props: ComposerProps) {
                 {...(queueing
                   ? { accessibilityHint: '先存在手机上，连上电脑后发送' }
                   : props.running && props.onSendNow
-                    ? { accessibilityHint: '本轮结束后发送 · 按住可立即发送' }
+                    ? { accessibilityHint: '本轮结束后发送 · 按住可优先发送' }
                     : {})}
               >
                 {sending ? (

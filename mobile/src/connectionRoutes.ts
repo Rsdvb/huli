@@ -60,8 +60,8 @@ export const routeDiagnostics = new RouteDiagnostics()
 type NoteAttempt = (attempt: RouteAttempt) => void
 
 /**
- * The relay as a route: dialed a moment after the direct addresses, unless one of them is open by
- * then; at once for a computer the phone has no usable address of.
+ * Give direct addresses a short lead, unless the last link used a relay.
+ * Only an established direct link can suppress the relay during reconnection.
  */
 function relayRoute(
   relay: HostRelay,
@@ -83,7 +83,9 @@ function relayRoute(
         now: only || recentRelay,
         attempts,
         // Picked as the only way, the relay is dialed even beside a direct connection, to move off it.
-        direct: () => !only && (attempts.opened || !!connectedDirect?.()),
+        // A TCP/WebSocket open can stall before the encrypted handshake.
+        // Only a welcomed direct link rules out starting the relay.
+        direct: () => !only && !!connectedDirect?.(),
       },
     ),
   }

@@ -1220,6 +1220,8 @@ export type BrowserCallAnswer = { result: BrowserCallResult } | { error: Browser
 
 /** A tool call forwarded from the agent host to main, answered by its id. */
 export interface BrowserCallRequest {
+  /** Set only by the local isolation adapter. Never reroute to another surface. */
+  cage?: { kind: 'host' | 'guest'; clone: string }
   callId: number
   sessionId: string
   tool: BrowserToolName

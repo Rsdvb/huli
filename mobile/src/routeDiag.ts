@@ -82,7 +82,8 @@ export function relayChoices(relay: HostRelay, regions: readonly ListedRegion[])
     const region = regions.find((r) => r.url === entry.url)
     const address = new URL(entry.url).host
     if (entry.own && node) return [{ id: 'own:' + node.url, title: ownNodeLabel(node), address }]
-    return region ? [{ id: region.id, title: '官方中转 · ' + regionName(region), address }] : []
+    const operator = region?.operator === 'kite' ? '纸鸢中转 · ' : '官方中转 · '
+    return region ? [{ id: region.id, title: operator + regionName(region), address }] : []
   })
 }
 

@@ -3,6 +3,9 @@
 // produces the same patches and effects, from session-updates.ts.
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
+import { isolationUsage } from './isolation-usage'
+import { completionUsage } from './usage-wire'
 import type { AgentAccount } from '@shared/agent-host'
 import { compactDiffItem } from '@shared/diff-hunks'
 import {
@@ -93,6 +96,7 @@ export const KNOWN_UPDATES: ReadonlySet<string> = new Set([
   'config_option_update',
   'session_info_update',
   'usage_update',
+  'token_usage',
   'notice',
   'compaction_update',
   'compaction_summary_chunk',
@@ -1061,8 +1065,8 @@ export function mapTokenTotals(usage: acp.Usage | null | undefined): TokenTotals
   if (!usage) return null
   const tokens = {
     total: usage.totalTokens,
-    input: usage.inputTokens,
-    output: usage.outputTokens,
+    input: usage.inputTokens ?? 0,
+    output: usage.outputTokens ?? 0,
     thought: usage.thoughtTokens ?? null,
     cacheRead: usage.cachedReadTokens ?? null,
     cacheWrite: usage.cachedWriteTokens ?? null,
@@ -1221,7 +1225,7 @@ function mapSubagentState(state: acp.StateUpdate | null | undefined): SubagentSt
                 : {}),
             }
           : null
-      return { kind: 'idle', stopReason, error, tokens: mapTokenTotals(idle.usage) }
+      return { kind: 'idle', stopReason, error, tokens: mapTokenTotals(completionUsage(idle)) }
     }
     default:
       return { kind: 'unknown' }
@@ -1343,7 +1347,12 @@ export function mapSessionUpdate(
     }
     case 'usage_update': {
       const previous = ctx.thread.session.usage
-      const rateLimit = update._meta?.['_claude/rateLimit']
+      const isolated = ctx.thread.session.agentId === ISOLATION_AGENT_ID
+      const guest =
+        isolated && !ctx.replaying ? isolationUsage(ctx.thread.session, update._meta, ctx.now) : {}
+      if (guest.isolationPlan)
+        out.effects.push({ kind: 'isolation-plan', plan: guest.isolationPlan })
+      const rateLimit = isolated ? undefined : update._meta?.['_claude/rateLimit']
       // 部分智能体（如 CodeBuddy 2.189+ 积分结算帧）会发送只含 `cost`、省略 `used`/`size` 的
       // `usage_update`，反之常规上下文帧会省略 `cost`；合并保留已有字段避免互相抹零。
       const hasUsed =
@@ -1370,10 +1379,11 @@ export function mapSessionUpdate(
       out.patches.push({
         op: 'session.update',
         changes: {
+          ...guest,
           usage: {
             used: keepPending ? 0 : nextUsed,
             size: nextSize,
-            cost,
+            cost: isolated && cost ? { ...cost, source: 'estimated' } : cost,
             tokens: previous?.tokens ?? null,
             ...(cache ? { cache } : {}),
             ...(keepPending ? { pending: true } : {}),

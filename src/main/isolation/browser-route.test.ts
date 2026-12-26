@@ -89,3 +89,27 @@ it('ending a turn cancels a pending answer without invoking host tools', async (
   expect(await guestBrowserCall(req, false)).toHaveProperty('error')
   restoreHost(req.sessionId, 5)
 })
+
+it('pins guest calls to their selected clone, including after disconnect and restoring the host', async () => {
+  const id = 'cage-browser'
+  const guest = { ...request(id), cage: { kind: 'guest' as const, clone: 'dddddddddd' } }
+  const host = { ...request(id), cage: { kind: 'host' as const, clone: guest.cage.clone } }
+  let opened = 0
+  const open = async () => {
+    opened++
+    return undefined
+  }
+  expect(await guestBrowserCall(guest, false)).toHaveProperty('error')
+  useGuest(id, { clone: 'cccccccccc', owner: 7, key: 'other', run: open })
+  expect(await guestBrowserCall(guest, false)).toHaveProperty('error')
+  useGuest(id, { clone: guest.cage.clone, owner: 7, key: 'selected', run: open })
+  expect(await guestBrowserCall(host, false)).toHaveProperty('error')
+  expect(await guestBrowserCall(guest, false)).toHaveProperty('result')
+  pauseGuest('selected')
+  expect(await guestBrowserCall(host, false)).toHaveProperty('error')
+  expect(await guestBrowserCall(guest, false)).toHaveProperty('error')
+  restoreHost(id, 7)
+  expect(await guestBrowserCall(guest, false)).toHaveProperty('error')
+  expect(guestBrowserCall(host, false)).toBeUndefined()
+  expect(opened).toBe(1)
+})

@@ -5,6 +5,8 @@
 // via `state_update` notifications. This class bridges that state machine onto Kettu's neutral
 // `AgentConnection` contract.
 
+import { CallTotals } from '../call-totals'
+import { completionUsage, retainUsage } from '../usage-wire'
 import { randomUUID } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
@@ -187,11 +189,9 @@ import {
 } from '../hidden-sessions'
 import {
   GOOSE_SESSION_UPDATE,
-  gooseCallUsage,
   mapAuthStatus,
   mapModelUsage,
   mapReportedAuthStatus,
-  mapTokenTotals,
 } from '../mapper'
 import {
   AGY_ELICITATION,
@@ -233,7 +233,7 @@ const CLOSED_SESSIONS = 256
 const V2_CLIENT_CAPABILITIES = {
   auth: { terminal: {} },
   elicitation: { url: {} },
-  session: { promptSuggestions: {} },
+  session: { promptSuggestions: {}, tokenUsage: {} },
   _meta: { [DELEGATED_SIGN_IN]: true },
 }
 
@@ -679,7 +679,7 @@ export class AcpV2Connection implements AgentConnection {
   private readonly runs = new Map<string, SessionRunState>()
   private readonly subagentParents = new Map<string, string>()
   private readonly terminals = new V2TerminalTracker()
-  private readonly gooseCalls = new Map<string, { tokens: TokenTotals | null; ids: Set<string> }>()
+  private readonly calls = new CallTotals()
   private readonly cancelTraces = new Map<string, AcpV2CancelTrace>()
   private readonly acpMetrics: AcpMetrics
   private readonly unprompted = new Set<string>()
@@ -1338,7 +1338,7 @@ export class AcpV2Connection implements AgentConnection {
       new TransformStream<AnyMessage, AnyMessage>({
         transform: (message, controller) => {
           if (!skipTraffic) hooks.traffic('in', message)
-          controller.enqueue(message)
+          controller.enqueue(retainUsage(message))
         },
       }),
     )
@@ -1547,24 +1547,20 @@ export class AcpV2Connection implements AgentConnection {
     const run = this.runs.get(sessionId)
     if (!run?.activePrompt && !run?.agentTurnActive) return
     if (this.targets.get(sessionId)?.context().replaying) return
-    const call = gooseCallUsage(params)
-    if (!call) return
-    const turn = this.gooseCalls.get(sessionId) ?? { tokens: null, ids: new Set<string>() }
-    if (call.messageId !== null) {
-      if (turn.ids.has(call.messageId)) return
-      turn.ids.add(call.messageId)
-    }
-    const tokens = mapTokenTotals(call.usage)
-    if (tokens) {
-      turn.tokens = addTokenTotals(turn.tokens, tokens)
-      this.acpMetrics.onStepTokens(sessionId, tokens)
-    }
-    this.gooseCalls.set(sessionId, turn)
+    const tokens = this.calls.add(sessionId, params, 'goose')
+    if (tokens) this.acpMetrics?.onStepTokens(sessionId, tokens)
   }
 
   private deliver(sessionId: string, update: SessionUpdate): void {
     const run = this.runOf(sessionId)
     const replaying = this.isReplayInProgress(sessionId, run)
+    if (update.sessionUpdate === 'token_usage') {
+      if (!replaying && (run.activePrompt || run.agentTurnActive)) {
+        const step = this.calls.add(sessionId, update, 'standard')
+        if (step) this.acpMetrics.onStepTokens(sessionId, step)
+      }
+      return
+    }
 
     if (
       (SessionUpdate.isToolCallUpdate(update) || SessionUpdate.isToolCallContentChunk(update)) &&
@@ -1801,8 +1797,7 @@ export class AcpV2Connection implements AgentConnection {
     if (activeCancel && activeCancel.responseAt === null) {
       activeCancel.responseAt = receivedAt
     }
-    const called = this.gooseCalls.get(sessionId)?.tokens ?? null
-    this.gooseCalls.delete(sessionId)
+    const called = this.calls.take(sessionId)
     const run = this.runs.get(sessionId)
     const trailingNotice = this.agy ? (run?.agyTurnNotice ?? null) : null
     if (run) run.agyTurnNotice = null
@@ -1818,7 +1813,7 @@ export class AcpV2Connection implements AgentConnection {
       }
     }
 
-    const tokens = mapV2TokenTotals(update.usage)
+    const tokens = mapV2TokenTotals(completionUsage(update))
     const models: ModelTokens[] = mapModelUsage(update._meta)
     const stopReason = isStopReason(update.stopReason) ? update.stopReason : 'end_turn'
     if (stopReason === 'end_turn' && trailingNotice) {
@@ -1839,14 +1834,14 @@ export class AcpV2Connection implements AgentConnection {
       this.targets.get(sessionId),
       stopReason === 'end_turn' ? 'end' : 'abort',
     )
-    const finalTokens = (this.goose ? called : null) ?? tokens
+    const finalTokens = (this.goose ? called.tokens : null) ?? tokens ?? called.tokens
     this.acpMetrics.onPromptEnd(sessionId, stopReason, finalTokens)
     return {
       kind: 'ok',
       result: {
         stopReason,
         tokens: finalTokens,
-        models,
+        models: models.length ? models : called.models,
       },
     }
   }
@@ -3351,7 +3346,7 @@ export class AcpV2Connection implements AgentConnection {
     this.codebuddySyncInFlight.delete(sessionId)
     this.terminals.clearSession(sessionId)
     this.clearChildrenOf(sessionId)
-    this.gooseCalls.delete(sessionId)
+    this.calls.delete(sessionId)
     this.cancelTraces.delete(sessionId)
   }
 
@@ -3493,7 +3488,7 @@ export class AcpV2Connection implements AgentConnection {
       if (run.pendingPrompt === pending) run.pendingPrompt = null
     }
     this.cancelTraces.delete(sessionId)
-    this.gooseCalls.delete(sessionId)
+    this.calls.delete(sessionId)
     this.acpMetrics.onPromptStart(sessionId)
     this.agyStreamRetry?.onPromptStart(sessionId)
 

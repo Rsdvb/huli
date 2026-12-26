@@ -13,6 +13,7 @@ export function attachBrowser(
   view: Surface,
   name: string,
   config: string,
+  clone: string,
 ) {
   const parent = view.parent
   let browser = ''
@@ -24,6 +25,7 @@ export function attachBrowser(
     view.placement?.key === key
   useGuest(session, {
     owner: parent.id,
+    clone,
     key,
     run: async (task, live) => {
       const ensure = async () => {

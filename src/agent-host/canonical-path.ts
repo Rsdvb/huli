@@ -24,6 +24,18 @@ function stripTrailingSeparators(target: string, isWin: boolean): string {
   return trimmed
 }
 
+// Win32 can collapse a parent segment before realpath sees a junction. When
+// traversing the original prefix and resolving it lexically disagree, ask for
+// confirmation. Paths without a parent segment need no extra filesystem calls.
+function* windowsParents(target: string) {
+  if (!target.includes('..')) return
+  let checks = 0
+  for (const match of target.matchAll(/(?:^|\\)\.\.(?=\\|$)/g)) {
+    if (++checks > MAX_ANCESTOR_DEPTH) throw Error('Too many parent segments')
+    yield path.win32.resolve(target.slice(0, match.index + (match.index ? 1 : 0)) || '.')
+  }
+}
+
 /**
  * Resolves symlinks asynchronously for `target`, falling back to the nearest existing ancestor
  * when the tail does not exist yet (for example a new file created by a write tool). Returns
@@ -44,6 +56,15 @@ export async function realpathWithMissingTail(
   const nativeTarget = isWin ? target.replace(/\//g, '\\') : target
   if (isWin !== (process.platform === 'win32')) {
     return pathApi.resolve(nativeTarget)
+  }
+  if (isWin) {
+    try {
+      for (const prefix of windowsParents(nativeTarget)) {
+        if (path.win32.relative(prefix, await realpath(prefix)) !== '') return null
+      }
+    } catch {
+      return null
+    }
   }
   let current = pathApi.isAbsolute(nativeTarget)
     ? stripTrailingSeparators(nativeTarget, isWin)
@@ -90,6 +111,15 @@ export function realpathWithMissingTailSync(
   }
   if (!pathApi.isAbsolute(nativeTarget)) {
     return null
+  }
+  if (isWin) {
+    try {
+      for (const prefix of windowsParents(nativeTarget)) {
+        if (path.win32.relative(prefix, realpathSync.native(prefix)) !== '') return null
+      }
+    } catch {
+      return null
+    }
   }
   let current = stripTrailingSeparators(nativeTarget, isWin)
   const tail: string[] = []

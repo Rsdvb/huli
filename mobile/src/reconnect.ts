@@ -11,7 +11,7 @@ import { AppState } from 'react-native'
 import * as Network from 'expo-network'
 import * as Notifications from 'expo-notifications'
 
-import { listenForWakeups, type WakeReason } from './wakeups'
+import { listenForWakeups, shareWakeups } from './wakeups'
 export type { WakeReason } from './wakeups'
 
 /** The phone's address now, or null when it has none or cannot tell. */
@@ -25,7 +25,7 @@ async function address(): Promise<string | null> {
 }
 
 /** Calls `wake` on each of them while the app is in front; returns what stops listening. */
-export function watchWakeups(wake: (reason: WakeReason) => void): () => void {
+export const watchWakeups = shareWakeups((wake) => {
   return listenForWakeups(wake, {
     inFront: () => AppState.currentState === 'active',
     address,
@@ -34,4 +34,4 @@ export function watchWakeups(wake: (reason: WakeReason) => void): () => void {
     onNetwork: (listener) => Network.addNetworkStateListener(listener),
     onPush: (listener) => Notifications.addNotificationReceivedListener(listener),
   })
-}
+})

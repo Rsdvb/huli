@@ -1,3 +1,5 @@
+import { cageCall, cageTools, type CageComputer } from './cage-tools'
+import type { FolderGrant, SessionGrant } from './grant'
 // The artifacts service: the `kettu` MCP server on 127.0.0.1, which each attached session
 // reaches with a token of its own, or for OpenCode with its process and folder's token. Streamable
 // HTTP with JSON responses, stateful sessions for push notifications, and a stateless fallback for
@@ -547,6 +549,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   terminals?: Omit<TerminalToolDeps, 'sessionOf' | 'folderOf'>
   /** The computer use tools; without it the service lists none. */
   computer?: ComputerCalls
+  cageComputer?: CageComputer
+  stopCageBrowser?(sessionId: string): void
   /** The workflow tools; without them the service lists none. */
   workflow?: WorkflowToolsDeps
   /** 工作流卡片工具在服务端完成执行后的通知，供宿主在 ACP 省略输出时补齐卡片元数据。 */
@@ -632,65 +636,6 @@ function normalizeSuggestMode(mode: ServiceSuggestMode): 'none' | 'tool' | 'mark
   if (mode === true || mode === 'tool') return 'tool'
   if (mode === 'marker') return 'marker'
   return 'none'
-}
-
-/** A token for one session. */
-interface SessionGrant {
-  token: string
-  project: string
-  sessionId: string
-  /** Tool-list revision bumped when this session's exposed tools change (e.g. step binding). */
-  toolsRevision: number
-  /** Reaches Kettu's own server too, not only the library's: Kettu's server is on for its agent. */
-  own: boolean
-  /** Whether the agent process has made at least one authenticated HTTP request to `/mcp`. */
-  connected: boolean
-  /** Lists the core tools and the gateway to the rest, for an agent that drops tools. */
-  gateway: boolean
-  /** Lists all but the tiered groups and a gateway to those, for an agent that declares all. */
-  tiered: boolean
-  /** Its agent loads Kettu's skills, which say what the server's instructions would. */
-  skills: boolean
-  /** Lists the next-message tool, for an agent that suggests by it. */
-  suggests: boolean
-  /** Lists Kettu's `set_plan` tool; false for agents that update plans via a built-in tool. */
-  plan: boolean
-  /** Projects tool inputSchemas to Gemini FunctionDeclaration format on `tools/list`. */
-  geminiSchema: boolean
-  /** The library servers handed to the session, which the token reaches, by id. */
-  servers: Set<string>
-  /** Those of them behind the gateway rather than declared, for an agent that drops tools. */
-  gated: Set<string>
-  /**
-   * 首次 attach 时会话可见的记忆是否为空；整个授权期间不再重算，避免工具列表在会话中途变化
-   * 而让预先加载的工具块失去 prompt cache。
-   */
-  memoryEmpty?: Promise<boolean>
-}
-
-/** A token for one agent process and folder, whose calls name their session in `_meta`. */
-interface FolderGrant {
-  token: string
-  project: string
-  /** 规范化后的目录键，用于 `folders` 索引定位与清理。 */
-  folderKey: string
-  process: AgentProcess
-  /** The sessions in memory that attached through it. */
-  sessions: Set<string>
-  /** 当前目录授权内活跃会话的工作流工具暴露形态（普通/步骤/混合）。 */
-  workflowExposure: 'ordinary' | 'step' | 'mixed'
-  /** 目录工具列表修订号；步骤会话加入或离开导致工具集合变化时递增。 */
-  toolsRevision: number
-  own: boolean
-  connected: boolean
-  gateway: boolean
-  tiered: boolean
-  skills: boolean
-  suggests: boolean
-  plan: boolean
-  geminiSchema: boolean
-  servers: Set<string>
-  gated: Set<string>
 }
 
 type Grant = SessionGrant | FolderGrant
@@ -1981,10 +1926,21 @@ export class ArtifactService {
     plan = true,
     skills = false,
     geminiSchema = false,
+    cage = false,
   ): McpServer[] {
     const url = this.url
     if (!url) return []
-    const grant = this.sessionGrant(sessionId, project, true)
+    const grant = this.sessionGrant(sessionId, project, true, cage)
+    if (cage)
+      return [
+        {
+          type: 'http',
+          secret: true,
+          name: SERVICE_NAME,
+          url: url + '?scope=cage&session=' + encodeURIComponent(sessionId),
+          headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],
+        },
+      ]
     return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema)
   }
 
@@ -2082,17 +2038,24 @@ export class ArtifactService {
     }
   }
 
-  private sessionGrant(sessionId: string, project: string, own: boolean): SessionGrant {
+  private sessionGrant(
+    sessionId: string,
+    project: string,
+    own: boolean,
+    cage = false,
+  ): SessionGrant {
     const held = this.sessions.get(sessionId)
     let grant = held === undefined ? undefined : this.grants.get(held)
     if (
       !grant ||
       !('sessionId' in grant) ||
+      !!grant.cage !== cage ||
       this.folderKey(grant.project) !== this.folderKey(project)
     ) {
       this.revoke(sessionId)
       grant = {
         token: newToken(),
+        cage,
         sessionId,
         project,
         toolsRevision: 0,
@@ -3081,7 +3044,10 @@ export class ArtifactService {
       },
     )
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: await this.answeredTools(grant),
+      tools:
+        'sessionId' in grant && grant.cage
+          ? cageTools(this.allTools(grant))
+          : await this.answeredTools(grant),
     }))
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const { name, arguments: input, _meta: meta } = request.params
@@ -3094,6 +3060,18 @@ export class ArtifactService {
       }
       const flags = this.guideFlagsFor(caller.sessionId)
       const signal = this.combineRequestSignal(extra.signal)
+      if ('sessionId' in grant && grant.cage)
+        return cageCall(
+          this.allTools(grant),
+          this.browserTools,
+          this.deps.cageComputer,
+          this.deps.stopCageBrowser,
+          caller,
+          name,
+          input,
+          meta,
+          signal,
+        )
       if (name === GATEWAY_TOOL && (grant.gateway || grant.tiered)) {
         return withTextFallback(await this.callGateway(sdk, grant, caller, input, flags, signal))
       }

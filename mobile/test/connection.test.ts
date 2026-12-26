@@ -174,6 +174,22 @@ describe('mobile connection races', () => {
       other.close()
     }
   })
+  it('tries the relay if the socket opens but the local handshake stalls on another network', async () => {
+    const token = vi.fn(async () => null)
+    relayTokens(token)
+    const routes = options().routes()
+    const direct = routes[0]!.dial()
+    const relay = routes[2]!.dial().catch(() => null)
+    sockets[0]!.readyState = 1
+    sockets[0]!.dispatchEvent(new Event('open'))
+    const local = await direct
+    expect(token).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(600)
+    expect(token).toHaveBeenCalledOnce()
+    await relay
+    local.close()
+  })
+
   it('counts only routes actually dialed and reacts to a failed direct handshake', async () => {
     const token = vi.fn(async () => null)
     relayTokens(token)

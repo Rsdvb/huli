@@ -249,8 +249,7 @@ export interface SessionView {
   acpSessionId: string | null
   status: SessionStatus
   title: string | null
-  /** Active role metadata; null or omitted when running without a role. */
-  role?: SessionRoleView | null
+  role?: SessionRoleView | null // Active role, absent when running without one.
   /** 会话选用的模型服务商；为 null 或缺省时不注入服务商覆盖。 */
   provider?: SessionProviderView | null
   /** Ephemeral：会话运行中预约在当前回合结束后切换的模型服务商目标；无预约时为 null 或缺省。 */
@@ -258,6 +257,7 @@ export interface SessionView {
   config: ConfigOption[]
   commands: SlashCommand[]
   usage: SessionUsage | null
+  isolationPlan?: import('./isolation').IsolationPlan // The selected VM only.
   /** Ephemeral context snapshot; absent on hosts that only answer context requests. */
   context?: ContextReport
   /** `canStartOver`: the agent may no longer have the session, so a new conversation is offered. */

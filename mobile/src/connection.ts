@@ -8,6 +8,8 @@ import Constants from 'expo-constants'
 import * as Device from 'expo-device'
 import { generateKeyPair, importKeyPair, type KeyPair } from '@shared/remote/noise'
 import { hello, HostLink } from '@shared/remote/link'
+import { REGIONS_CHANNEL_FEATURE } from '@shared/remote/relay-regions'
+import { receiveRegions } from './relay'
 import { pair, type Paired, type PairProgress } from '@shared/remote/pair'
 import {
   pairWithAccountHost,
@@ -188,17 +190,21 @@ export function linkTo(
     const words = routeDiagnostics.record(host.id, attempt)
     if (words) log.note({ type: 'route', route: attempt.kind, words })
   }
+  const greeting = hello(CLIENT)
   const link = new HostLink({
     ...connectionRoutes(current, note, side, adopt),
     hostKey: fromBase64(host.hostKey),
     key,
-    hello: hello(CLIENT),
+    hello: { ...greeting, features: [...(greeting.features ?? []), REGIONS_CHANNEL_FEATURE] },
     visible: () => AppState.currentState === 'active',
     sendDeadline,
     onEvent: (event) => {
       if (event.type === 'up') routeDiagnostics.reached(host.id)
       log.note(event)
     },
+  })
+  link.onMessage((message) => {
+    if (message.type === 'relay.regions') receiveRegions(message)
   })
   log.attach(link)
   return link

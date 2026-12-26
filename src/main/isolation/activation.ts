@@ -8,6 +8,7 @@ import { controllerIdentity, legacyAccess } from './legacy'
 import { privateDirectory, profileIds, loadProfile } from './profile'
 import {
   activeRuntime,
+  selectMacEngine,
   engine,
   publishRuntime,
   shippedHelper,
@@ -36,6 +37,11 @@ async function optedIn() {
 }
 
 export async function activationView(): Promise<IsolationResult> {
+  if (process.platform === 'darwin') {
+    const { macPins } = await import('./mac-runtime')
+    const pins = macPins()
+    return { spaces: [], activation: 'mac', macBuiltin: !!pins?.cli, installing: progress }
+  }
   const available =
     (await present(shipped())) || (await present(join(downloadDir(), 'kite-isolation', 'cage.exe')))
   return { spaces: [], activation: available ? 'available' : 'download', installing: progress }
@@ -86,14 +92,41 @@ async function acquire(file: string) {
   }
 }
 
-async function start() {
+type PreparedMac = Awaited<ReturnType<typeof import('./mac-runtime').macRuntime>>
+async function start(prepared?: PreparedMac) {
+  if (process.platform === 'darwin') {
+    const { restoreMacEngine } = await import('./mac-engine')
+    const { macPins, macRuntime } = await import('./mac-runtime')
+    const { root, bundle } = shippingRuntime()
+    const pins = macPins()
+    const native = prepared ?? (pins && (await macRuntime(root, bundle, pins)))
+    const chosen = await restoreMacEngine(root, undefined, native?.candidate)
+    selectMacEngine({ ...chosen, helper: native?.helper, helperDigest: native?.helperDigest })
+    try {
+      await engine()
+    } catch (error) {
+      selectMacEngine(undefined)
+      throw error
+    }
+    return
+  }
   if (!(await present(shipped()))) await useInstalledBundle(join(downloadDir(), 'kite-isolation'))
   await restoreEngine()
   await engine()
 }
 
 // A broken optional component must never prevent the regular desktop from opening.
-export async function restoreIsolation() {
+let restoring: Promise<void> | undefined
+export function restoreIsolation() {
+  restoring ??= restore().finally(() => {
+    restoring = undefined
+  })
+  return restoring
+}
+export async function waitForRestore() {
+  if (restoring) await restoring
+}
+async function restore() {
   try {
     if (!(await optedIn())) return
     // A previous standalone desktop may still own a workbench. A headless
@@ -130,6 +163,7 @@ export async function activate(owner: BrowserWindow, source: unknown, canChange:
   if (source !== 'enable' && source !== 'download' && source !== 'file' && source !== 'disable')
     throw Error('invalid')
   changing = true
+  let prepared: PreparedMac | undefined
   try {
     const { root } = shippingRuntime()
     if (source === 'disable') {
@@ -138,10 +172,53 @@ export async function activate(owner: BrowserWindow, source: unknown, canChange:
       if (!canChange() || owner.isDestroyed()) throw Error('busy')
       if (await optedIn()) await unlink(marker())
       publishRuntime(false)
+      selectMacEngine(undefined)
       return
     }
     if (activeRuntime()) throw Error('busy')
-    if (source !== 'enable') {
+    if (process.platform === 'darwin') {
+      if (source !== 'file' && source !== 'enable') throw Error('invalid')
+      const { checkMacProfileRoot, inspectMacEngine, rememberMacEngine } =
+        await import('./mac-engine')
+      checkMacProfileRoot(root)
+      if (source === 'enable') {
+        const { macPins, macRuntime } = await import('./mac-runtime')
+        const pins = macPins()
+        if (!pins?.cli) throw Error('invalid')
+        await profileIds(root)
+        await idle(root)
+        progress = { phase: 'extract', current: 0, total: 0 }
+        prepared = await macRuntime(root, shippingRuntime().bundle, pins)
+        if (owner.isDestroyed() || !canChange()) throw Error('busy')
+        await rememberMacEngine(root, 'builtin', 'direct')
+      } else {
+        const choice = await dialog.showOpenDialog(owner, {
+          title: '选择已安装的完整版 Cage.app',
+          defaultPath: '/Applications',
+          properties: ['openFile'],
+          filters: [{ name: 'Cage', extensions: ['app'] }],
+        })
+        if (choice.canceled || choice.filePaths.length !== 1 || owner.isDestroyed()) return
+        const candidate = await inspectMacEngine(choice.filePaths[0])
+        if (owner.isDestroyed()) return
+        const result = await dialog.showMessageBox(owner, {
+          type: 'warning',
+          buttons: ['取消', '接入标准版', '接入 Direct 版'],
+          defaultId: 0,
+          cancelId: 0,
+          message: '允许纸鸢在本机运行此 Cage 引擎？',
+          detail:
+            candidate.application +
+            '\n\n已校验签名完整性。自签名版本无法证明来源，请只使用你信任的安装包。自行构建的 Cage Direct 支持单账号绑定，其他版本请选择标准版。\n\nSHA-256  ' +
+            candidate.engineDigest,
+        })
+        if (result.response !== 1 && result.response !== 2) return
+        if (owner.isDestroyed() || !canChange()) throw Error('busy')
+        await profileIds(root)
+        await idle(root)
+        await rememberMacEngine(root, candidate, result.response === 2 ? 'direct' : 'standard')
+      }
+    } else if (source !== 'enable') {
       if ((await activationView()).activation !== 'download') throw Error('invalid')
       let local: string | undefined
       if (source === 'file') {
@@ -170,7 +247,7 @@ export async function activate(owner: BrowserWindow, source: unknown, canChange:
       )
     }
     await idle(root)
-    await start()
+    await start(prepared)
     if (!canChange() || owner.isDestroyed()) throw Error('busy')
     if (!(await optedIn())) await writeFile(marker(), 'v1', { flag: 'wx', mode: 0o600 })
     publishRuntime(true)

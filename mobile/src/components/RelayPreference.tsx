@@ -1,5 +1,6 @@
 import type { HostRelay } from '@shared/remote/relay'
 import type { ListedRegion } from '@shared/remote/relay-regions'
+import { cloudEnabled } from '../relayPlan'
 import { relayChoices } from '../routeDiag'
 import { haptic } from '../ui/haptics'
 import { Icon } from '../ui/Icon'
@@ -24,9 +25,11 @@ export function RelayPreference({
     <ListGroup
       header="首选中转节点"
       footer={
-        unavailable
-          ? '首选节点暂不可用，当前跟随电脑。节点恢复后会再次优先尝试。'
-          : '仅在使用中转时生效。首选节点连不上时会尝试其他可用节点。自建中转无需登录 Kite Cloud。'
+        cloudEnabled(relay) && !regions.length
+          ? '暂未取得有效的区域清单。连上电脑后会再次检查，已保存的首选节点会保留。'
+          : unavailable
+            ? '首选节点暂不可用，当前跟随电脑。节点恢复后会再次优先尝试。'
+            : '仅在使用中转时生效。首选节点连不上时会尝试其他可用节点。自建中转无需登录 Kite Cloud。'
       }
     >
       {[null, ...choices].map((choice) => {

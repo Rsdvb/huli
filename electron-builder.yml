@@ -112,6 +112,20 @@ mac:
   # Chromium's licenses, which the Windows and Linux builds ship beside the app from Electron's own
   # files but the macOS app bundle leaves out.
   extraResources:
+    - from: resources/kite-isolation
+      to: kite-isolation
+      filter:
+        - guest-ssh.mjs
+        - runtime.zip
+    - from: tools/isolation
+      to: kite-isolation
+      filter:
+        - adapter.mjs
+        - direct-ssh.mjs
+        - host-ssh.mjs
+        - surfaces.mjs
+        - usage.mjs
+        - LICENSE
     - from: node_modules/electron/dist/LICENSES.chromium.html
       to: LICENSES.chromium.html
   # Each platform's files holds the whole list, with none at the top level: electron-builder walks
@@ -165,6 +179,10 @@ win:
       to: kite-isolation/adapter.mjs
     - from: tools/isolation/direct-ssh.mjs
       to: kite-isolation/direct-ssh.mjs
+    - from: tools/isolation/usage.mjs
+      to: kite-isolation/usage.mjs
+    - from: tools/isolation/surfaces.mjs
+      to: kite-isolation/surfaces.mjs
     - from: tools/isolation/host-ssh.mjs
       to: kite-isolation/host-ssh.mjs
     - from: tools/isolation/LICENSE

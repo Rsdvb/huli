@@ -18,8 +18,8 @@
       "denied": "Say what to do differently",
       "runningQueue": "Queue a message · Esc stops",
       "runningTouch": "Queue a message",
-      "runningSteer": "Send into this turn · Esc stops",
-      "runningSteerTouch": "Send into this turn",
+      "runningSteer": "Insert after this step · Esc stops",
+      "runningSteerTouch": "Insert after this step",
       "waitingBackground": "Reply… · Esc stops",
       "waitingBackgroundTouch": "Reply…",
       "pickAgent": "Pick an agent to carry on with…"
@@ -31,12 +31,12 @@
     "waitForStart": "Wait for {{agent}} to start",
     "stopTooltip": "Stop <shortcut>{{shortcut}}</shortcut>",
     "queueTooltip": "Queue <shortcut>{{shortcut}}</shortcut>",
-    "queueHoldTooltip": "Queue <shortcut>{{shortcut}}</shortcut> · hold to send now",
-    "steerHoldTooltip": "Send now <shortcut>{{shortcut}}</shortcut> · hold to queue",
+    "queueHoldTooltip": "Queue <shortcut>{{shortcut}}</shortcut> · hold to prioritize",
+    "steerHoldTooltip": "Prioritize <shortcut>{{shortcut}}</shortcut> · hold to queue",
     "queueIt": "Queue it",
     "queueItHint": "Sends when this turn ends",
-    "sendNow": "Send now",
-    "sendNowHint": "Sends it into this turn straight away"
+    "sendNow": "Prioritize message",
+    "sendNowHint": "Insert after this step or send first next turn"
   },
   "controls": {
     "model": "Model",

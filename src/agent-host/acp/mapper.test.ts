@@ -1,5 +1,7 @@
 import type { SessionUpdate, ToolCallUpdate } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it } from 'vitest'
+import { updateIsolationPlans } from './isolation-usage'
+import { ISOLATION_AGENT_ID, isolationPlanFor, isolationSelection } from '@shared/isolation'
 import type { PlanLimit } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import {
@@ -2804,4 +2806,124 @@ describe('entry ID collision isolation across turns and trimmed windows (#5221)'
       content: [{ type: 'markdown', markdown: 'explicit stderr' }],
     })
   })
+})
+
+it('keeps guest quota scoped to its session and preserves metering across partial frames', () => {
+  const windows = {
+    status: 'allowed',
+    unifiedWindows: {
+      five_hour: { status: 'allowed', utilization: 0.31 },
+      seven_day: { status: 'allowed_warning', utilization: 0.83 },
+    },
+  }
+  const updates: SessionUpdate[] = [
+    {
+      sessionUpdate: 'usage_update',
+      used: 96,
+      size: 0,
+      _meta: {
+        'sh.kettu/omittedSize': true,
+        'kite/request': {
+          inputTokens: 10,
+          cachedReadTokens: 80,
+          cachedWriteTokens: 6,
+          outputTokens: 4,
+        },
+      },
+    },
+    {
+      sessionUpdate: 'usage_update',
+      used: 0,
+      size: 0,
+      _meta: {
+        'sh.kettu/omittedUsed': true,
+        'sh.kettu/omittedSize': true,
+        'kite/limits': windows,
+        'kite/account': { key: 'cage-' + 'a'.repeat(24), name: 'Alpha' },
+      },
+    },
+    {
+      sessionUpdate: 'usage_update',
+      used: 0,
+      size: 200000,
+      cost: { amount: 0.12, currency: 'USD' },
+      _meta: { 'sh.kettu/omittedUsed': true },
+    },
+  ]
+  const { thread, effects } = run(updates, { session: { agentId: ISOLATION_AGENT_ID } })
+  expect(thread.session.usage).toMatchObject({
+    used: 96,
+    size: 200000,
+    cost: { amount: 0.12, source: 'estimated' },
+  })
+  expect(thread.session.lastRequest).toMatchObject({
+    input: 10,
+    output: 4,
+    cacheRead: 80,
+    cacheWrite: 6,
+  })
+  expect(thread.session.isolationPlan?.limits).toMatchObject([
+    { window: 'five_hour', usedPercent: 31 },
+    { window: 'seven_day', usedPercent: 83 },
+  ])
+  expect(effects.map((e) => e.kind)).not.toContain('limit')
+  expect(effects.filter((e) => e.kind === 'isolation-plan')).toEqual([
+    { kind: 'isolation-plan', plan: thread.session.isolationPlan },
+  ])
+  expect(
+    run(updates, { session: { agentId: ISOLATION_AGENT_ID }, replaying: true }).effects.some(
+      (e) => e.kind === 'isolation-plan',
+    ),
+  ).toBe(false)
+  expect(run(updates).thread.session.isolationPlan?.limits).toBeUndefined()
+  expect(
+    run([], { session: { agentId: ISOLATION_AGENT_ID } }).thread.session.isolationPlan?.limits,
+  ).toBeUndefined()
+})
+
+it('keeps separate VM quotas even for identically named environments', () => {
+  const first = {
+    key: 'cage-' + 'a'.repeat(24),
+    name: 'VM',
+    limits: [
+      {
+        window: 'five_hour',
+        label: '5h',
+        state: 'ok' as const,
+        usedPercent: 32,
+        resetsAt: 300,
+        observedAt: 5,
+      },
+    ],
+  }
+  const second = {
+    ...first,
+    key: 'cage-' + 'b'.repeat(24),
+    limits: [{ ...first.limits[0]!, usedPercent: 97, observedAt: 10 }],
+  }
+  const all = updateIsolationPlans([first], second, 11)
+  expect(isolationPlanFor(all, first)?.limits[0]?.usedPercent).toBe(32)
+  expect(isolationPlanFor(all, undefined)).toBeUndefined()
+  const fromPicker = (value: string) =>
+    isolationSelection({
+      agentId: ISOLATION_AGENT_ID,
+      config: [
+        { id: 'cage-environment', name: 'VM', category: 'model_config', type: 'select', value },
+      ],
+      isolationPlan: first,
+    })
+  expect(isolationPlanFor(all, fromPicker(second.key))).toEqual(second)
+  expect(isolationPlanFor(all, fromPicker('default'))).toBeUndefined()
+  expect(isolationPlanFor([], fromPicker(first.key))).toEqual(first)
+  const week = {
+    ...first,
+    limits: [{ ...first.limits[0]!, window: 'seven_day', resetsAt: 500, observedAt: 20 }],
+  }
+  const changed = updateIsolationPlans(all, week, 20)
+  expect(isolationPlanFor(changed, first)?.limits.map((l) => l.window)).toEqual([
+    'five_hour',
+    'seven_day',
+  ])
+  expect(isolationPlanFor(changed, second)).toEqual(second)
+  expect(updateIsolationPlans(changed, week, 310)).toEqual([week])
 })

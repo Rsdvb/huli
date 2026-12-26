@@ -130,6 +130,7 @@ export class CloudSession {
   private access: { token: string; expiresAt: number } | null = null
   private relay: { token: string; expiresAt: number } | null = null
   private refreshing: Promise<string | null> | null = null
+  private issuing: { generation: number; result: Promise<string | null> } | null = null
   private signingIn = false
   private reason: 'revoked' | null = null
   /** The vault could not be read, as before the first unlock: read again when next asked. */
@@ -275,7 +276,8 @@ export class CloudSession {
    * as without the network. A sign-in the cloud ended signs out here.
    */
   async accessToken(refused: string | null = null): Promise<string | null> {
-    if (!this.stored && this.unread) await this.load()
+    if (!this.stored && this.loading) await this.loading
+    else if (!this.stored && this.unread) await this.load()
     if (!this.stored) return null
     if (this.unsaved) await this.save(this.stored)
     const access = this.access
@@ -306,14 +308,39 @@ export class CloudSession {
     const kept = this.relay
     if (kept && kept.expiresAt - RELAY_MARGIN_MS > this.now()) return kept.token
     const generation = this.generation
+    // On resume every paired computer can reconnect at once. Share one issuance
+    // within a sign-in, but never its result or cleanup across a new sign-in.
+    if (this.issuing?.generation === generation) return this.issuing.result
+    const result = this.issueRelay(generation).finally(() => {
+      if (this.issuing?.result === result) this.issuing = null
+    })
+    this.issuing = { generation, result }
+    return result
+  }
+
+  private async issueRelay(generation: number): Promise<string | null> {
     try {
       const issued = await this.withAccess((token) => this.env.api.relayToken(token))
-      if (!issued || generation !== this.generation) return null
-      this.relay = issued
-      return issued.token
-    } catch {
-      return null
+      if (generation !== this.generation) return null
+      if (issued) {
+        if (issued.expiresAt <= this.now()) return null
+        this.relay = issued
+        return issued.token
+      }
+    } catch (error) {
+      if (!(error instanceof AccountNetworkError)) {
+        if (generation === this.generation) this.relay = null
+        return null
+      }
     }
+    // A failed proactive refresh does not expire the existing relay-only token.
+    const kept = this.relay
+    return generation === this.generation &&
+      this.stored &&
+      kept &&
+      kept.expiresAt > this.now() + 15000
+      ? kept.token
+      : null
   }
 
   /** Signs out at the cloud, then forgets the sign-in here, even when the cloud is away. */
@@ -334,6 +361,8 @@ export class CloudSession {
       if (generation !== this.generation) return null
       // Only the cloud's own answer that the sign-in ended signs out; a network failure, a
       // timeout or a server error keeps it for the next try.
+      // An explicit denial must not accidentally enable offline relay fallback.
+      if (!(error instanceof AccountNetworkError)) this.relay = null
       if (isRevokedRefreshError(error)) await this.forget('revoked')
       return null
     }

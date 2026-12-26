@@ -13,6 +13,7 @@ import {
 import { writingId } from '@shared/turn-phase'
 import { workflowCardOf } from '../../components/entries/workflowTools'
 import { diffTexts, type Diff } from '../../diff'
+import { appendedReplyOnly } from '../../threadChanges'
 import { splitReply, type ReplyPart, type ReplySplit } from './markdown'
 import type { AgentEntry, Row } from './rowTypes'
 
@@ -304,15 +305,28 @@ export function rowBuilder(): (thread: ThreadState, live: boolean) => Row[] {
   const partsOf = partsReader()
   let turns = new Map<ThreadEntry, Turn>()
   let shown: Row[] = []
+  let lastTurn = 0
+  let lastRow = 0
   let seen: { order: string[]; byId: Record<string, ThreadEntry>; live: boolean } | null = null
   return (thread, live) => {
     const { order, byId } = thread
     if (seen && seen.order === order && seen.byId === byId && seen.live === live) return shown
+    // A plain append cannot change earlier turns, their flags or the final turn's user key.
+    // Keep the full scan for a skipped render, a page load or any other kind of batch.
+    const resume =
+      seen &&
+      seen.order === order &&
+      seen.live === live &&
+      lastTurn > 0 &&
+      lastTurn < order.length - 1 &&
+      appendedReplyOnly(seen.byId, thread)
+    const startRow = resume ? lastRow : 0
+    let i = resume ? lastTurn : 0
     seen = { order, byId, live }
-    const kept = new Map<ThreadEntry, Turn>()
-    const rows: Row[] = []
+    const kept = resume ? turns : new Map<ThreadEntry, Turn>()
+    const rows: Row[] = resume ? shown.slice(0, startRow) : []
     let shownByKey: Map<string, Row> | null = null
-    let i = 0
+    lastTurn = lastRow = 0
     while (i < order.length) {
       const first = byId[order[i]!]
       if (!first) {
@@ -360,6 +374,10 @@ export function rowBuilder(): (thread: ThreadState, live: boolean) => Row[] {
           turn = { entries, rows: keepRowsFromMap(shownByKey, built) }
         }
       }
+      if (end === order.length) {
+        lastTurn = i
+        lastRow = rows.length
+      }
       kept.set(first, turn)
       for (const row of turn.rows) rows.push(row)
       i = end
@@ -375,7 +393,7 @@ export function rowBuilder(): (thread: ThreadState, live: boolean) => Row[] {
       if (old && old !== row && sameRow(old, row)) next[r] = old
     }
     let changed = next.length !== shown.length
-    for (let r = 0; !changed && r < next.length; r++) changed = next[r] !== shown[r]
+    for (let r = startRow; !changed && r < next.length; r++) changed = next[r] !== shown[r]
     if (changed) shown = next
     return shown
   }

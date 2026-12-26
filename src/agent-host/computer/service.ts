@@ -1,3 +1,15 @@
+import { createHash } from 'node:crypto'
+import {
+  elevatedError,
+  elevatedDenied,
+  elevatedEnded,
+  foregroundOff,
+  stoppedError,
+  disabledError,
+  notSetUpError,
+  invalidToken,
+  notAllowed,
+} from './errors'
 // The computer use service: whether a call may use the computer, which app it touches, the user's
 // approval of that app, the one session that holds the computer, and the driver that acts.
 
@@ -53,6 +65,19 @@ import {
 } from './policy'
 import { isBlankPng, placeholderPng } from './screenshot'
 import { ComputerToolError, computerCall, tokenSnapshot, type ComputerCall } from './tools'
+
+type CageScope = { apps: string; signal: AbortSignal | undefined }
+function permitted(scope: CageScope, path: string | null, platform: Platform) {
+  if (!path || scope.signal?.aborted) return false
+  return (
+    scope.apps === '*' ||
+    scope.apps.split(',').includes(
+      createHash('sha256')
+        .update(platform === 'darwin' ? path : path.toLowerCase())
+        .digest('hex'),
+    )
+  )
+}
 
 /** A session holds the computer this long after its last call, unless its turn ends first. */
 export const HOLD_IDLE_MS = 2 * 60_000
@@ -429,9 +454,14 @@ export class ComputerUse {
   }
 
   /** Serves a tool call of `sessionId`, a subagent's already counted as the session above it. */
-  async call(sessionId: string, name: string, input: unknown): Promise<CallToolResult> {
+  async call(
+    sessionId: string,
+    name: string,
+    input: unknown,
+    cage?: CageScope,
+  ): Promise<CallToolResult> {
     try {
-      return await this.run(sessionId, computerCall(name, input, this.deps.platform))
+      return await this.run(sessionId, computerCall(name, input, this.deps.platform), cage)
     } catch (error) {
       if (error instanceof ComputerToolError) return failure(error.code, error.message)
       if (this.stopped.has(sessionId)) return failure('stopped', stoppedError().message)
@@ -741,7 +771,11 @@ export class ComputerUse {
     await this.deps.driver?.stop()
   }
 
-  private async run(sessionId: string, call: ComputerCall): Promise<CallToolResult> {
+  private async run(
+    sessionId: string,
+    call: ComputerCall,
+    cage?: CageScope,
+  ): Promise<CallToolResult> {
     const driver = this.deps.driver
     if (!driver) {
       throw new ComputerToolError(
@@ -753,13 +787,19 @@ export class ComputerUse {
     const refusal = this.deps.turnRefusal(sessionId)
     if (refusal) throw new ComputerToolError('unavailable', refusal)
     if (!this.deps.settings().enabled) throw disabledError()
-    if (this.stopped.has(sessionId)) throw stoppedError()
+    if (cage?.signal?.aborted || this.stopped.has(sessionId)) throw stoppedError()
     await this.setUp(sessionId)
     if (!this.deps.settings().enabled) throw disabledError()
-    if (this.stopped.has(sessionId)) throw stoppedError()
+    if (cage?.signal?.aborted || this.stopped.has(sessionId)) throw stoppedError()
     this.take(sessionId)
-    if (call.pid === null) return this.listApps(driver)
+    if (call.pid === null) return this.listApps(driver, cage)
+    if (cage) {
+      this.apps = null
+      this.levels = null
+    }
     const { app, path } = await this.appOf(driver, call.pid)
+    if (cage && !permitted(cage, path, this.deps.platform)) throw notAllowed(app, 'deny')
+    const background = !!cage && cage.apps !== '*'
     const blocked = blockedApp(app, call.pid, this.deps.self)
     if (blocked) throw new ComputerToolError('blocked', BLOCKED[blocked])
     if (call.keys && refusedShortcut(call.keys, this.deps.platform)) {
@@ -803,18 +843,18 @@ export class ComputerUse {
         `${app.name} runs as administrator, where computer use acts in the background only.`,
       )
     }
-    if (foreground && call.acts && !settings.allowForeground) throw foregroundOff()
+    if (foreground && call.acts && (background || !settings.allowForeground)) throw foregroundOff()
     if (viaElevated) await this.approveElevated(sessionId, app)
-    else await this.approve(sessionId, app)
+    else if (!cage) await this.approve(sessionId, app)
     if (call.acts && this.appCrashCount(sessionId, app.id) >= APP_ACT_CRASH_LIMIT) {
       throw new ComputerToolError('failed', this.appCrashPausedMessage(app.name))
     }
     // The user may have pressed Stop, or another session taken over, while the card waited.
-    if (this.stopped.has(sessionId)) throw stoppedError()
+    if (cage?.signal?.aborted || this.stopped.has(sessionId)) throw stoppedError()
     const target: DriverLike = viaElevated
       ? await this.elevatedDriver(sessionId, app, call.pid)
       : driver
-    if (this.stopped.has(sessionId)) throw stoppedError()
+    if (cage?.signal?.aborted || this.stopped.has(sessionId)) throw stoppedError()
     const using: Using = { name: app.name, path, action: call.acts ? 'act' : 'read' }
     this.take(sessionId, using, call)
     // While the user holds the app, the call waits in segments under the harnesses' time limits.
@@ -827,10 +867,23 @@ export class ComputerUse {
       throw stoppedError()
     }
     try {
-      if (this.stopped.has(sessionId)) throw stoppedError()
+      if (cage?.signal?.aborted || this.stopped.has(sessionId)) throw stoppedError()
       if (!this.deps.settings().enabled) throw disabledError()
       if (call.acts && this.appCrashCount(sessionId, app.id) >= APP_ACT_CRASH_LIMIT) {
         throw new ComputerToolError('failed', this.appCrashPausedMessage(app.name))
+      }
+      if (cage) {
+        // The user may have answered a card or held control long enough for Windows to reuse a PID.
+        this.apps = null
+        const fresh = await this.appOf(driver, call.pid)
+        if (this.stopped.has(sessionId) || cage.signal?.aborted) throw stoppedError()
+        if (
+          fresh.path !== path ||
+          fresh.app.id !== app.id ||
+          blockedApp(fresh.app, call.pid, this.deps.self) ||
+          !this.deps.settings().enabled
+        )
+          throw notAllowed(app, 'deny')
       }
       if (call.acts) this.acted(sessionId, call)
       const read = call.tool === 'computer_get_window_state'
@@ -839,7 +892,14 @@ export class ComputerUse {
         read && call.args.include_accessibility_tree !== false
           ? { ...call.args, tree_format: 'both' }
           : call.args
-      const result = await this.deliver(sessionId, app, target, call, args, !viaElevated)
+      const result = await this.deliver(
+        sessionId,
+        app,
+        target,
+        call,
+        args,
+        !viaElevated && !background,
+      )
       if (read && call.windowId !== null) {
         this.remember(result, call.pid, call.windowId, call.args.since !== undefined)
         this.titled(call.pid, call.windowId)
@@ -1500,7 +1560,7 @@ export class ComputerUse {
     return { app, path: found.launchPath }
   }
 
-  private async listApps(driver: DriverLike): Promise<CallToolResult> {
+  private async listApps(driver: DriverLike, cage?: CageScope): Promise<CallToolResult> {
     this.apps = null
     this.levels = null
     const apps = await this.listedApps(driver)
@@ -1509,6 +1569,7 @@ export class ComputerUse {
       const app = appIdentity(found, this.deps.platform)
       if (!app) return []
       const blocked = blockedApp(app, found.pid, this.deps.self)
+      if (cage && (blocked || !permitted(cage, found.launchPath, this.deps.platform))) return []
       const admin = blocked === null && elevated.get(found.pid) === true
       return [
         {
@@ -2023,80 +2084,4 @@ function stillTheirs(app: string): CallToolResult {
     content: [{ type: 'text', text: message }],
     structuredContent: { code: 'user_has_control', message },
   }
-}
-
-function elevatedError(app: ComputerApp): ComputerToolError {
-  return new ComputerToolError(
-    'elevated',
-    `${app.name} runs as administrator (管理员权限运行，普通权限无法操作): computer use runs ` +
-      'without administrator rights, so Windows does not let it click or type there. ' +
-      'Ask the user to run it normally, or to do this step themselves.',
-  )
-}
-
-function elevatedDenied(app: ComputerApp): ComputerToolError {
-  return new ComputerToolError(
-    'not_allowed',
-    `The user did not allow driving ${app.name} as administrator in this turn.`,
-  )
-}
-
-function elevatedEnded(app: ComputerApp): ComputerToolError {
-  return new ComputerToolError(
-    'not_allowed',
-    `The user ended administrator access to ${app.name} for this turn. Do not try it again until ` +
-      'they send another message.',
-  )
-}
-
-function foregroundOff(): ComputerToolError {
-  return new ComputerToolError(
-    'not_allowed',
-    'The user’s settings keep computer use in the background, so this action cannot be sent in ' +
-      'the foreground. Try it in the background, or find another way.',
-  )
-}
-
-function stoppedError(): ComputerToolError {
-  return new ComputerToolError(
-    'stopped',
-    'The user stopped computer use for this turn. Do not use the computer again until they send ' +
-      'another message.',
-  )
-}
-
-function disabledError(): ComputerToolError {
-  return new ComputerToolError(
-    'unavailable',
-    'Computer use is disabled in Kettu settings. Turn on “Allow agents to use this computer” in ' +
-      'Settings › Permissions › Computer use first.',
-  )
-}
-
-function notSetUpError(outcome: 'declined' | 'timeout'): ComputerToolError {
-  return new ComputerToolError(
-    'unavailable',
-    outcome === 'declined'
-      ? 'The user chose not to set up computer use for now. Do not use the computer again in ' +
-          'this turn; do the task another way, or tell the user what you needed it for.'
-      : 'The user did not finish setting up computer use in time. Do not use the computer ' +
-          'again in this turn; do the task another way, or tell the user what you needed it for.',
-  )
-}
-
-function invalidToken(): ComputerToolError {
-  return new ComputerToolError(
-    'invalid',
-    'That element token is not from a read of this app’s window. Read the window with ' +
-      'computer_get_window_state, then use a token from it.',
-  )
-}
-
-function notAllowed(app: ComputerApp, answer: ComputerAppAnswer): ComputerToolError {
-  return new ComputerToolError(
-    'not_allowed',
-    answer === 'timeout'
-      ? `The user did not answer whether computer use may use ${app.name}.`
-      : `The user did not allow computer use of ${app.name} in this turn.`,
-  )
 }

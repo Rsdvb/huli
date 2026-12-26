@@ -1,4 +1,6 @@
 import path from 'node:path'
+import { localEndpoint, surfaces } from '../../../tools/isolation/surfaces.mjs'
+import { mcpServers } from '../acp/connection'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -4538,4 +4540,132 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
     service.servers('s-1', '/repo')
     expect(service.hasSessionConnected('s-1')).toBe(false)
   })
+})
+
+it('limits the Cage SDK to local window tools and independent browser routes across the HTTP boundary', async () => {
+  const requests: unknown[] = []
+  const desktop = vi.fn(async () => ({ content: [{ type: 'text', text: 'approved' }] }))
+  const service = new ArtifactService({
+    log: () => {},
+    plan: {},
+    sessions: {},
+    computer: { call: vi.fn() },
+    cageComputer: { call: desktop, stop: vi.fn() },
+    browserCall: async (request: unknown) => {
+      requests.push(request)
+      return {
+        result: {
+          text: 'ok',
+          value: { title: 'test', url: 'https://example.org', status: 200, snapshot: 'test' },
+        },
+      }
+    },
+  } as unknown as ArtifactServiceDeps)
+  services.push(service)
+  await service.start()
+  const entry = service.servers('cage-local', '/repo', 'all', false, false, false, false, true)
+  expect(entry[0]?.secret).toBe(true)
+  const headers = mcpServers(entry)
+  const post = localEndpoint(headers)!
+  expect(post).toBeTypeOf('function')
+  expect(localEndpoint([...headers, ...headers])).toBeUndefined()
+  expect(
+    localEndpoint([{ ...headers[0], url: 'http://example.org/mcp?scope=cage&session=test' }]),
+  ).toBeUndefined()
+  const abort = new AbortController()
+  const clone = '0123456789'
+  const strict = surfaces(post, clone, undefined, abort.signal)!
+  expect((await strict.list()).map((t) => t.name)).toEqual([
+    'guest_browser_navigate',
+    'guest_browser_tabs',
+    'guest_browser_take_screenshot',
+  ])
+  const sdk = surfaces(post, clone, { browser: true, apps: '*' }, abort.signal)!
+  const tools = await sdk.list()
+  const names = tools.map((t) => t.name)
+  expect(names).toContain('computer_list_apps')
+  expect(names).toContain('host_browser_click')
+  expect(sdk.label('mcp__kite_direct__guest_browser_navigate')).toBe('隔离浏览器 · 打开网页')
+  expect(sdk.label('mcp__kite_direct__host_browser_navigate')).toBe('本机浏览器 · 打开网页')
+  expect(strict.label('mcp__kite_direct__host_browser_navigate')).toBeUndefined()
+  expect(names).not.toContain('host_browser_upload_file')
+  expect(names).not.toContain('computer_screen_click')
+  expect(JSON.stringify(tools)).not.toContain('Bearer')
+  const send = (endpoint: typeof sdk, name: string, args: Record<string, unknown>) =>
+    endpoint.call(
+      {
+        id: 2,
+        jsonrpc: '2.0',
+        method: 'tools/call',
+        params: {
+          name,
+          arguments: args,
+          _meta: { kind: 'desktop', apps: '*', clone: '1111111111' },
+        },
+      },
+      async () => true,
+      async () => {},
+      abort.signal,
+    )
+  const url = 'https://example.org'
+  for (const [name, args] of [
+    ['host_browser_navigate', { url: 'file:///bad' }],
+    ['host_browser_navigate', { url, forward_ports: [8080] }],
+    ['host_browser_evaluate', {}],
+    ['guest_browser_click', {}],
+    ['computer_list_apps', { host: 'someone' }],
+    ['call_kettu_tool', {}],
+  ] as const)
+    expect((await send(sdk, name, args)).result.isError).toBe(true)
+  expect((await send(strict, 'host_browser_navigate', { url })).result.isError).toBe(true)
+  expect((await send(strict, 'computer_list_apps', {})).result.isError).toBe(true)
+  expect(desktop).not.toHaveBeenCalled()
+  expect(requests).toEqual([])
+  expect((await send(strict, 'guest_browser_navigate', { url })).result.isError).toBe(false)
+  expect((await send(sdk, 'host_browser_navigate', { url })).result.isError).toBe(false)
+  expect(requests).toMatchObject([
+    { cage: { kind: 'guest', clone } },
+    { cage: { kind: 'host', clone } },
+  ])
+  expect((await send(sdk, 'computer_list_apps', {})).result.content[0].text).toBe('approved')
+  expect(desktop).toHaveBeenCalledOnce()
+  service.revoke('cage-local')
+  expect((await send(sdk, 'computer_list_apps', {})).result.isError).toBe(true)
+  expect(desktop).toHaveBeenCalledOnce()
+})
+
+it('cancels the pending Cage browser approval when the SDK disconnects', async () => {
+  const started = Promise.withResolvers<void>()
+  const complete = Promise.withResolvers<unknown>()
+  const stopCageBrowser = vi.fn(() =>
+    complete.resolve({ error: { code: 'not_allowed', message: 'stopped' } }),
+  )
+  const service = new ArtifactService({
+    log: () => {},
+    plan: {},
+    sessions: {},
+    stopCageBrowser,
+    browserCall: () => {
+      started.resolve()
+      return complete.promise
+    },
+  } as unknown as ArtifactServiceDeps)
+  services.push(service)
+  await service.start()
+  const servers = service.servers('stop-cage', '/repo', 'all', false, false, false, false, true)
+  const controller = new AbortController()
+  const endpoint = localEndpoint(mcpServers(servers))!
+  const call = endpoint(
+    'tools/call',
+    {
+      name: 'browser_navigate',
+      arguments: { url: 'https://example.org' },
+      _meta: { kind: 'guest', clone: '1234567890' },
+    },
+    controller.signal,
+  )
+  await started.promise
+  controller.abort()
+  await expect(call).rejects.toThrow()
+  await vi.waitFor(() => expect(stopCageBrowser).toHaveBeenCalledWith('stop-cage'))
 })

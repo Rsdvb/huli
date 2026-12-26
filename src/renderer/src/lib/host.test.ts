@@ -69,6 +69,7 @@ import {
   resetsOf,
 } from '@renderer/lib/plan-readings'
 import { planTier } from '@renderer/lib/plan-tier'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import { usageCards } from '@renderer/features/usage/plan-cards'
 import { dueReads, limitsView } from '@renderer/features/tray/model'
 import type {
@@ -3249,6 +3250,40 @@ describe('plan-limit views respect officialDisabled (#6702)', () => {
     expect(singleFocused.every((entry) => entry.hostScoped === undefined)).toBe(true)
     const singleUsage = usageCards(singleHostMixed, singleReadings, {}, {}, now)
     expect(singleUsage.cards.every((card) => card.showHostLabel === false)).toBe(true)
+  })
+
+  it('shows separate cards for isolated plans without exposing an agent-wide limit', () => {
+    const now = 1800000000000
+    const plan = (key: string, usedPercent: number, resetsAt = now + 10000) => ({
+      key,
+      name: 'VM',
+      limits: [
+        {
+          window: 'five_hour',
+          label: '5h',
+          usedPercent,
+          resetsAt,
+          state: 'ok' as const,
+          observedAt: now - 500,
+        },
+      ],
+    })
+    const agent = {
+      id: ISOLATION_AGENT_ID,
+      harnessId: ISOLATION_AGENT_ID,
+      harnessName: 'Cage',
+      name: 'Cage',
+      state: 'available',
+      signIn: 'signed-in',
+      account: null,
+      limits: [],
+      capabilities: { reports: false },
+      isolationPlans: [plan('first', 31), plan('second', 78), plan('expired', 99, now - 1)],
+    } as unknown as AgentStatus
+    const { cards } = usageCards([{ hostId: null, agents: [agent] }], new Map(), {}, {}, now)
+    expect(cards.map((c) => c.rings[0]?.percent)).toEqual([31, 78])
+    expect(cards[0]?.key).not.toBe(cards[1]?.key)
+    expect(agent.limits).toEqual([])
   })
 
   describe('OpenCode workspaces and own balances on the Usage page', () => {

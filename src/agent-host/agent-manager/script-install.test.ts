@@ -66,16 +66,21 @@ describe('a program its vendor script installed (#10288)', () => {
   })
 
   it('updates from the address the installer noted', async () => {
+    // This fixture resolves an actual directory. Match the host's realpath and script format.
+    const platform = process.platform === 'win32' ? 'win32' : 'linux'
     const home = await tempFolder('kettu-kimi-')
-    const program = path.join(home, '.kimi-code/bin/kimi')
+    const program = path.join(home, '.kimi-code/bin', platform === 'win32' ? 'kimi.exe' : 'kimi')
     await mkdir(path.dirname(program), { recursive: true })
     for (const [region, url] of [
       ['global', GLOBAL],
       ['mainland-cn', MAINLAND],
     ] as const) {
       await writeFile(path.join(home, '.kimi-code/region'), `${region}\n`)
-      expect(await commandFor(program, home)).toMatchObject({
-        command: `curl -fsSL ${url} | bash`,
+      expect(await commandFor(program, home, { platform })).toMatchObject({
+        command:
+          platform === 'win32'
+            ? `irm ${url.replace('.sh', '.ps1')} | iex`
+            : `curl -fsSL ${url} | bash`,
         asked: [],
       })
     }

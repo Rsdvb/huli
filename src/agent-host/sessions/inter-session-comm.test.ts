@@ -2069,7 +2069,7 @@ describe('inter-session directive vs passive notification framing (#8045)', () =
 })
 
 describe('running sub-session follow-up and steering stall guards (#7651)', () => {
-  it('refuses direct steer while a non-question tool permission blocks the turn, lets sendNow interrupt it, and still allows steering over question cards', async () => {
+  it('refuses direct steer while a non-question tool permission blocks the turn, keeps sendNow from cancelling it, and still allows steering over question cards', async () => {
     const { sessions, fake } = setup(true)
     await sessions.load()
 
@@ -2130,10 +2130,14 @@ describe('running sub-session follow-up and steering stall guards (#7651)', () =
     expect((await sessions.open(childId)).session.queue).toHaveLength(1)
     expect(toolPermissionOutcome).toBeNull()
 
-    // 2. Explicit sendNow falls back to cancel(), clearing the blocked tool permission and
-    //    starting the next turn with the user's supplement immediately.
+    // A supplement must not dismiss a pending approval. An explicit stop still can.
     await sessions.sendNow(childId, queued.itemId!)
+    expect(toolPermissionOutcome).toBeNull()
+    expect(fake.cancels).toEqual([])
+    expect((await sessions.open(childId)).session.queue).toHaveLength(1)
+    await sessions.cancel(childId)
     await toolPerm
+    await sessions.resumeQueue(childId)
     expect(toolPermissionOutcome).toBe('cancelled')
     expect(fake.cancels).toContain(childAcpId)
     await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))

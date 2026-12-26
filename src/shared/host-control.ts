@@ -15,6 +15,7 @@ import type { AttachmentGrant } from './attachments'
 import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from './bots'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeEvent } from './host-dispatch'
 import type {
+  BrowserCallRequest,
   BrowserForward,
   BrowserOriginAnswer,
   BrowserOriginDecision,
@@ -874,6 +875,7 @@ export type HostToMain =
   // A browser tool call for main to run on the session's page; answered by browser-result.
   | {
       type: 'host:browser-call'
+      cage?: BrowserCallRequest['cage']
       callId: number
       sessionId: string
       tool: string

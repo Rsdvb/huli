@@ -2,6 +2,7 @@ import type { BrowserCallRequest, BrowserCallAnswer } from '@shared/browser'
 
 type Task = { kind: 'open'; url: string } | { kind: 'capture' }
 type Controller = {
+  clone?: string
   owner: number
   key: string
   run: (task: Task, live: () => boolean) => Promise<string | undefined>
@@ -73,9 +74,22 @@ export function guestBrowserCall(
 ): Promise<BrowserCallAnswer> | undefined {
   const { sessionId, tool, args } = request
   const route = routes.get(sessionId)
+  const refuse = (message: string) => Promise.resolve(denied(message))
+  if (request.cage) {
+    if (request.cage.kind === 'host') {
+      if (route)
+        return refuse('会话仍绑定隔离浏览器。使用纸鸢本机浏览器前，请在浏览器菜单恢复本机。')
+      return
+    }
+    if (
+      request.cage.kind !== 'guest' ||
+      !request.cage.clone ||
+      route?.controller?.clone !== request.cage.clone
+    )
+      return refuse('请在当前对话的浏览器菜单选择同一隔离环境，并保持工作台可见。没有切换到本机。')
+  }
   if (!route) return
   const controller = route.controller
-  const refuse = (message: string) => Promise.resolve(denied(message))
   if (
     !controller ||
     readOnly ||

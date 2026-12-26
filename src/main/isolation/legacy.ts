@@ -3,6 +3,8 @@ import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { privateDirectory, loadProfile, idFormat } from './profile'
 
+import { diskDirectory } from './storage'
+
 const receipt = 'legacy-link.json'
 async function present(path: string) {
   try {
@@ -15,9 +17,11 @@ async function present(path: string) {
 
 async function inspect(dir: string, requireConfig = true) {
   await privateDirectory(dir)
+  // A moved disk is a junction with an ownership record and a matching
+  // marker. Validate the same invariants as a native profile on every use.
+  await diskDirectory(dir)
   for (const key of [
     'config.json',
-    'state',
     'clones',
     'desktop-entry',
     'control.json',
@@ -74,8 +78,9 @@ export function legacyAccess(root: string, home = homedir()) {
       await privateDirectory(root)
       if (!(await present(base))) throw Error('legacyMissing')
       const identity = await inspect(base)
-      const list = [base, ...(await locations(base)).map((id) => join(base, 'clones', id))]
-      for (const dir of list) {
+      if (await controllerIdentity(join(base, 'config.json'))) throw Error('legacyBusy')
+      for (const id of await locations(base)) {
+        const dir = join(base, 'clones', id)
         await inspect(dir, false)
         if (await controllerIdentity(join(dir, 'config.json'))) throw Error('legacyBusy')
       }

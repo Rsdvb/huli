@@ -10,7 +10,8 @@ name: Huli build
 # whose URL from HULI_CHANNEL_URL. Artifacts only carry the files from job to job, sealed with the
 # HULI_ARTIFACT_KEY secret (tools/huli/seal-artifacts.mjs) so a signed-in user who downloads one
 # while the run goes on gets nothing: each is kept a day at most and the cleanup job deletes them
-# all once the run ends, failed or not. The release on GitHub is a tag with notes and no files.
+# all once the run ends. A failed full release keeps sealed inputs for a one-day retry window.
+# The release on GitHub is a tag with notes and no files.
 # iOS goes to TestFlight's internal testers, and signed ad hoc to the update channel, where only
 # the team's registered devices can install it.
 #
@@ -21,6 +22,10 @@ on:
     inputs:
       all_platforms:
         description: Include Android and Linux this time, even if the last two releases include them
+        type: boolean
+        default: false
+      require_mac_cage:
+        description: Fail if the pinned Mac isolation app cannot be bundled
         type: boolean
         default: false
       # Tries the iOS signing and both exports on a branch: no other job, no TestFlight upload, no
@@ -250,6 +255,23 @@ jobs:
     runs-on: ${{ vars.HULI_MAC_RUNNER == 'true' && fromJSON('["self-hosted","macOS","huli"]') || 'macos-26' }}
     steps:
       - uses: actions/checkout@v7
+      # Only a short-lived link to one archive, never an owner's GitHub token.
+      - name: Fetch pinned Mac isolation archive
+        if: runner.environment == 'github-hosted'
+        env:
+          ARCHIVE_URL: ${{ secrets.KITE_CAGE_ARCHIVE_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "$ARCHIVE_URL" ]] || exit 0
+          case "$ARCHIVE_URL" in
+            https://codeload.github.com/Rsdvb/Cage-Direct/legacy.tar.gz/3183d5fadeeae136a4b5bb3f3973d1eca27fb44b\?*) ;;
+            *) echo 'Unexpected archive origin' >&2; exit 1 ;;
+          esac
+          umask 077
+          curl -q --silent --fail --proto '=https' --max-time 120 --retry 2 \
+            -o "$RUNNER_TEMP/cage-direct.tar.gz" "$ARCHIVE_URL"
+          bash tools/isolation/platform-mac.sh --verify-archive
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -295,6 +317,14 @@ jobs:
           cache-dependency-path: native/bridge/go.sum
       - name: Build the protocol bridge
         run: node tools/huli/build-bridge.mjs --os darwin --arch arm64
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+        with:
+          enable-cache: false
+      - name: Stage the Mac isolation runtime
+        run: bash tools/isolation/platform-mac.sh
+        env:
+          KITE_CAGE_TOKEN: ${{ secrets.KITE_CAGE_READ_TOKEN }}
+          KITE_CAGE_REQUIRED: ${{ inputs.require_mac_cage && '1' || vars.KITE_CAGE_REQUIRED }}
       # With the Developer ID certificate kept on the Mac, the app is signed and notarized and
       # installs its updates itself, from the zip Squirrel.Mac takes; without it, it stays an
       # unsigned build whose updates link to the disk image.
@@ -582,7 +612,8 @@ jobs:
     if: >-
       always() && !inputs.ios_dry_run && needs.desktop.result == 'success' &&
       needs.cloud.result == 'success' &&
-      (needs.mac.result == 'success' || needs.mac.result == 'skipped')
+      (needs.mac.result == 'success' || needs.mac.result == 'skipped') &&
+      (!inputs.all_platforms || (needs.mac.result == 'success' && needs.ios.result == 'success' && needs.android.result == 'success'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -718,11 +749,11 @@ jobs:
             --title "Kite $VERSION" --notes-file notes.md "${files[@]}"
 
   # Deletes every artifact of this run once the jobs that upload and download them are done, even
-  # when one failed, so the public repository never offers a build for download.
+  # when one failed, except for the sealed, one-day full-release retry window.
   cleanup:
     name: Delete the artifacts
     needs: [changes, desktop, mac, cloud, ios, android, release]
-    if: always() && needs.changes.outputs.build == 'true'
+    if: always() && needs.changes.outputs.build == 'true' && (!inputs.all_platforms || needs.release.result == 'success')
     runs-on: ubuntu-24.04
     permissions:
       actions: write

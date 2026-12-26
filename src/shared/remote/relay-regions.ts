@@ -99,6 +99,8 @@ export interface ListedRegion {
   state: RegionState
   /** Whether this region carries high-bandwidth Data Lane traffic; omitted when false. */
   bulk?: boolean
+  /** A pinned edge run by Kite itself, as declared in the signed list. */
+  operator?: 'kite'
   /** Cloud relay tier (`'official'` or `'community'`); omitted on main or legacy lists. */
   group?: RelayGroup
   /** Server-reported load penalty in ms (0..60_000, default 0 when omitted in signed list). */
@@ -361,6 +363,9 @@ function parseRegion(value: unknown, main: string): ListedRegion | null {
     state,
     ...(bulk === true ? { bulk: true } : {}),
     ...(parsedGroup ? { group: parsedGroup } : {}),
+    ...(fields.operator === 'kite' && main === RELAY_URL && pin && parsedGroup === 'community'
+      ? { operator: 'kite' as const }
+      : {}),
     penaltyMs: penaltyMs ?? 0,
   }
 }

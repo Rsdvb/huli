@@ -7,6 +7,16 @@
   },
   "isolation": {
     "optional": "Use Claude Code in a separate VM",
+    "macHint": "Select a trusted full installation of Cage.app on macOS 14 or later. Kite checks the signature and pins the engine. Select the app again after updating Cage. New VM profiles are kept in ~/.kite-vm.",
+    "macChoose": "Choose Cage.app and enable",
+    "macIncluded": "Cage Direct is included. Kite verifies and unpacks it on first use. New VMs use ~/.kite-vm. Requires macOS 14 or later.",
+    "macPreparing": "Verifying and preparing the VM components…",
+    "macSharedNotice": "Accounts in the same VM share storage and networking. Clipboard sync requires consent and a focused window. Sending files requires confirmation.",
+    "macNativeNotice": "Browsing and terminals start in the VM. Clipboard sync requires consent and focus. In dedicated chats use /access to permit local browser, desktop or shell tools and /host-ssh to choose a remote host. Mac shell access includes files and credentials outside the project.",
+    "macError": "Check the macOS version, free space, signatures and VM components. Select an external app again after updating it.",
+    "macStandard": "Standard Cage separates data by VM. Accounts in one VM share files and networking. Allow each account for chat after signing in.",
+    "macDirect": "Using local Cage Direct. Dedicated mode requires account binding support in the engine.",
+    "macNotice": "Share individual projects only. Write access changes local files. Copy and paste manually in the active window. Use the picker for files. Browsing and terminals stay in the VM. Host commands and SSH permissions are unavailable.",
     "optionalHint": "Local Claude and other agents stay available. Choose Claude · 纸鸢隔离 in a new chat after enabling it. Linux downloads during setup. Dedicated accounts have separate disks.",
     "included": "The components are ready. Quit Kite Isolation first. Enabling this feature reuses its existing environments and grants.",
     "obtain": "Download Direct.3 with the GitHub CLI (about 425 MiB) or import Cage-Direct-0.2.9-rc-direct.3-win64.zip. Kite checks the full archive. Quit Kite Isolation first.",
@@ -77,6 +87,7 @@
       "diskMissing": "Storage unavailable. Reconnect it and refresh."
     },
     "error": {
+      "socketPath": "The local path is too long for the virtual machine socket. Use a shorter local home directory.",
       "unavailable": "This build lacks the isolation engine.",
       "install": "Could not enable isolation. Check GitHub CLI access, the offline archive version and free space.",
       "invalid": "Check the name or account binding.",

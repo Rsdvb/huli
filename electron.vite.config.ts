@@ -20,6 +20,9 @@ import { devBrand } from './tools/huli/dev-brand.mjs'
 const sharedAlias = { '@shared': resolve('src/shared') }
 // Pin the private Win32 helper in the built main bundle, not in a sidecar
 // next to the executable. Other platforms build without this Windows file.
+const macPins = resolve('resources/kite-isolation/mac-pins.json')
+const macManifest =
+  process.platform === 'darwin' && existsSync(macPins) ? readFileSync(macPins, 'utf8') : ''
 const helper = resolve('resources/Cage.exe')
 const platformDigest = existsSync(helper)
   ? createHash('sha256').update(readFileSync(helper)).digest('hex')
@@ -124,7 +127,10 @@ const PAGES = {
 
 export default defineConfig({
   main: {
-    define: { __KITE_ISOLATION_PLATFORM__: JSON.stringify(platformDigest) },
+    define: {
+      __KITE_MAC_PINS__: JSON.stringify(macManifest),
+      __KITE_ISOLATION_PLATFORM__: JSON.stringify(platformDigest),
+    },
     resolve: { alias: sharedAlias },
     plugins: [ssh2PureJs(), csstreeInlineData(), notices(), runtime(), brand()],
     build: {

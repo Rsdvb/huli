@@ -12,9 +12,8 @@
 // soon as they come. Unpairing a computer deletes its folder.
 
 import { Directory, File, Paths } from 'expo-file-system'
-import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
-import type { SessionListCursor } from '@shared/remote/host-lists'
-import type { SessionFolder } from '@shared/session-folders'
+import type { CachedLists } from './fleetCore'
+export type { CachedLists } from './fleetCore'
 import type { SessionView, ThreadEntry, ThreadState } from '@shared/thread'
 import { pageEncoder } from './threadPage'
 import { isRemoved } from './removedComputers'
@@ -23,17 +22,6 @@ const VERSION = 1
 /** Threads kept per computer, the least recently opened dropped first. */
 const THREADS_KEPT = 20
 let encodePage = pageEncoder()
-
-export interface CachedLists {
-  savedAt: number
-  sessions: SessionSummary[]
-  agents: AgentStatus[]
-  projects: Project[]
-  /** Missing in a cache written before folders. */
-  folders?: SessionFolder[]
-  /** Where `sessions` stood on the computer; missing in a cache written before cursors. */
-  listCursor?: SessionListCursor | null
-}
 
 export interface CachedThread {
   savedAt: number

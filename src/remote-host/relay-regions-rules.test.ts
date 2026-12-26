@@ -9,7 +9,8 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { REGION_KEYS, PREFERENCE_TTL_MS } from '@shared/remote/relay-regions'
 import vectors from '@shared/remote/relay-vectors.json'
-import type { RelayRegion } from '@shared/remote/relay'
+import { RELAY_URL, relayIpAlias, type RelayRegion } from '@shared/remote/relay'
+import deployment from '../../cloud/deploy/regions.signed.json'
 
 // A region of the relay the vectors sign for.
 const at = (name: string): string => `https://${name}.relay.kettu.sh`
@@ -37,7 +38,7 @@ vi.mock('./relay-net', () => ({
       header: (name: string) => (name === 'etag' ? '"42"' : null),
       text: JSON.stringify(body),
     })
-    if (answers.failMain && origin === vectors.regions.main) {
+    if (answers.failMain && (origin === vectors.regions.main || origin === RELAY_URL)) {
       throw new Error('main relay unreachable')
     }
     if (pathname === '/v1') {
@@ -147,6 +148,7 @@ afterEach(async () => {
 })
 
 async function regions(options: {
+  main?: string
   features: string[]
   relayToken: string | null
   device?: boolean
@@ -165,7 +167,7 @@ async function regions(options: {
   let relayToken = options.relayToken
   const loaded = await RemoteRegions.load({
     userDataPath: dir,
-    main: MAIN,
+    main: options.main ?? MAIN,
     app: 'desktop',
     keys: KEYS,
     device: options.device ?? false,
@@ -189,6 +191,17 @@ async function regions(options: {
 }
 
 describe('the remote host’s relay regions', () => {
+  it('recovers the pinned community edge on first use when the Kite domain is down', async () => {
+    answers.failMain = true
+    answers.signedList = deployment
+    const t = await regions({ main: RELAY_URL, features: [], relayToken: 'relay-token' })
+    await expect.poll(() => t.regions.planCommunity()?.map((r) => r.id)).toEqual(['ash', 'hk'])
+    expect(answers.regionRequests.map((r) => r.url)).toEqual([
+      relayIpAlias(RELAY_URL) + '/v1/regions',
+    ])
+    expect(t.regions.planCommunity()?.[1]?.pin).toBeTruthy()
+  })
+
   it('signs in by the region rules once it holds a relay token and the signed list', async () => {
     // 固定时钟，避免模拟瞬时 ping 跨越真实毫秒边界导致等权区域 RTT 排序抖动。
     const now = Date.now()

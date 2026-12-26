@@ -7,6 +7,8 @@
 // response's `usage`, and `session/fork` with its fork point in `_meta`); nothing else
 // unstable is advertised or called.
 
+import { CallTotals } from './call-totals'
+import { completionUsage, retainUsage } from './usage-wire'
 import os from 'node:os'
 import { Readable, Writable } from 'node:stream'
 import {
@@ -137,7 +139,6 @@ import {
   GOOSE_SESSION_UPDATE,
   KNOWN_UPDATES,
   chunkTokens,
-  gooseCallUsage,
   mapAuthStatus,
   mapCommands,
   mapReportedAuthStatus,
@@ -619,7 +620,7 @@ const CLIENT_CAPABILITIES = {
   fs: { readTextFile: false, writeTextFile: false },
   terminal: false,
   auth: { terminal: true },
-  session: { notices: {}, compaction: {}, configOptions: { boolean: {} } },
+  session: { notices: {}, compaction: {}, tokenUsage: {}, configOptions: { boolean: {} } },
   subagents: {},
   // A form or a page a session asks for shows as a card; a sign-in's page opens on the client that
   // asked for the sign-in.
@@ -1066,8 +1067,8 @@ export class AcpConnection implements AgentConnection {
   private readonly prompting = new Map<string, symbol>()
   /** The tokens of the model calls of each prompt in flight, as its message chunks carried them. */
   private readonly chunkUsage = new Map<string, TokenTotals>()
-  /** goose's model calls of each prompt in flight, from its own notifications, by message id. */
-  private readonly gooseCalls = new Map<string, { tokens: TokenTotals | null; ids: Set<string> }>()
+  /** Standard ACP and provider-specific model calls, grouped by prompt. */
+  private readonly calls = new CallTotals()
   /** agy's plan files, by session. */
   private readonly agyPlans = new Map<string, AgyPlans>()
   private readonly agyPlanTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -2144,7 +2145,7 @@ export class AcpConnection implements AgentConnection {
             hooks.ignored(sessionId, `session update ${variant}`)
             return
           }
-          controller.enqueue(this.normalizeIncomingMessage(message))
+          controller.enqueue(this.normalizeIncomingMessage(retainUsage(message)))
         },
       }),
     )
@@ -2863,6 +2864,13 @@ export class AcpConnection implements AgentConnection {
     if (this.muted.has(sessionId)) return
     this.learnChild(sessionId, update)
     const target = this.targets.get(sessionId)
+    if (update.sessionUpdate === 'token_usage') {
+      if (this.prompting.has(sessionId) && !target?.context().replaying) {
+        const step = this.calls.add(sessionId, update, 'standard')
+        if (step) this.acpMetrics?.onStepTokens(sessionId, step)
+      }
+      return
+    }
     this.countChunk(sessionId, update, target)
     if (target) {
       this.notePlanWrite(sessionId, update)
@@ -3032,19 +3040,8 @@ export class AcpConnection implements AgentConnection {
     const sessionId = (params as { sessionId?: unknown } | null | undefined)?.sessionId
     if (typeof sessionId !== 'string' || !this.prompting.has(sessionId)) return
     if (this.targets.get(sessionId)?.context().replaying) return
-    const call = gooseCallUsage(params)
-    if (!call) return
-    const turn = this.gooseCalls.get(sessionId) ?? { tokens: null, ids: new Set<string>() }
-    if (call.messageId !== null) {
-      if (turn.ids.has(call.messageId)) return
-      turn.ids.add(call.messageId)
-    }
-    const tokens = mapTokenTotals(call.usage)
-    if (tokens) {
-      turn.tokens = addTokenTotals(turn.tokens, tokens)
-      this.acpMetrics?.onStepTokens(sessionId, tokens)
-    }
-    this.gooseCalls.set(sessionId, turn)
+    const tokens = this.calls.add(sessionId, params, 'goose')
+    if (tokens) this.acpMetrics?.onStepTokens(sessionId, tokens)
   }
 
   private learnChild(sessionId: string, update: SessionUpdate): void {
@@ -4774,7 +4771,7 @@ export class AcpConnection implements AgentConnection {
     this.agyNotFoundRetry.delete(sessionId)
     this.clearAgyCleanResume(sessionId)
     this.chunkUsage.delete(sessionId)
-    this.gooseCalls.delete(sessionId)
+    this.calls.delete(sessionId)
   }
 
   private rememberAgyListedAppDataDirs(appDataDirs: ReadonlyMap<string, string>): void {
@@ -5041,12 +5038,12 @@ export class AcpConnection implements AgentConnection {
     this.agyStreamRetry?.onPromptStart(sessionId)
     this.ompWait?.onPromptStart(sessionId)
     this.chunkUsage.delete(sessionId)
-    this.gooseCalls.delete(sessionId)
+    this.calls.delete(sessionId)
     this.acpMetrics?.onPromptStart(sessionId)
     let answer: ChainAnswer | null = null
     let markerSuggestion: PromptResult['markerSuggestion']
     let chunked: TokenTotals | null = null
-    let called: TokenTotals | null = null
+    let called: ReturnType<CallTotals['take']> | undefined
     let failed = false
     let ranCompact = false
     let capturedUsageText: string | null = null
@@ -5079,7 +5076,7 @@ export class AcpConnection implements AgentConnection {
             const response = await sent
             attempt = {
               response,
-              tokens: mapTokenTotals(response.usage),
+              tokens: mapTokenTotals(completionUsage(response)),
               models: mapModelUsage(response._meta),
             }
           }
@@ -5247,8 +5244,7 @@ export class AcpConnection implements AgentConnection {
         this.ompWait?.onPromptEnd(sessionId, aborted)
         chunked = this.chunkUsage.get(sessionId) ?? null
         this.chunkUsage.delete(sessionId)
-        called = this.gooseCalls.get(sessionId)?.tokens ?? null
-        this.gooseCalls.delete(sessionId)
+        called = this.calls.take(sessionId)
         this.carryCommands(sessionId, aborted)
         this.subagents?.turnEnded(sessionId)
         this.agySwarm?.onPromptEnd(sessionId)
@@ -5269,8 +5265,12 @@ export class AcpConnection implements AgentConnection {
       stopReason: isStopReason(response.stopReason) ? response.stopReason : 'end_turn',
       // What the response reports wins, so a call is never counted from both; goose's response
       // holds only its latest call, so the sum of its calls wins there.
-      tokens: (this.goose ? called : null) ?? tokens ?? (models.length === 0 ? chunked : null),
-      models,
+      tokens:
+        (this.goose ? called?.tokens : null) ??
+        tokens ??
+        called?.tokens ??
+        (models.length === 0 ? chunked : null),
+      models: models.length ? models : (called?.models ?? []),
       ...(markerSuggestion ? { markerSuggestion } : {}),
     }
     this.agyMetrics?.onPromptEnd(sessionId, result.stopReason)

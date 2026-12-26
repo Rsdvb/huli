@@ -4,6 +4,7 @@
 // permission request or a question waits. Kettu's turn is that chain of prompts and ends with the
 // last one's answer, its tokens those of them all.
 
+import { completionUsage } from './usage-wire'
 import type { PromptResponse } from '@agentclientprotocol/sdk/unstable'
 import type { TokenTotals } from '@shared/thread'
 import type { ModelTokens } from '../connection'
@@ -109,7 +110,7 @@ export class PromptChain {
           const response: PromptResponse = await current
           answered = response
           failure = null
-          const turn = mapTokenTotals(response.usage)
+          const turn = mapTokenTotals(completionUsage(response))
           if (turn) tokens = addTokenTotals(tokens, turn)
           models = addModels(models, mapModelUsage(response._meta))
         } catch (error) {

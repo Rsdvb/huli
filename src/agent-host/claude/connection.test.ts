@@ -3036,10 +3036,10 @@ describe('a turn', () => {
     expect(await s.connection.steer(sessionId, [{ type: 'text', text: 'also' }])).toBe('injected')
     await settle()
     expect(query.inputs[1]).toMatchObject({
-      priority: 'now',
+      priority: 'next',
       message: { content: [{ type: 'text', text: 'also' }] },
     })
-    // The steering stops the part that ran, whose result says so; the turn runs on after it.
+    // A late aborted segment from the CLI must still leave the follow-up alive.
     query.emit({
       type: 'result',
       subtype: 'success',

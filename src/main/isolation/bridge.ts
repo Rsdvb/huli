@@ -40,6 +40,7 @@ export function nativeWorkbench(
     const value = String(active) + String(visible)
     if (value === lastState) return
     lastState = value
+    if (!visible || !active) shared.cancel()
     if (!visible) recording = false
     contents.send('isolation:state', active, visible)
   }

@@ -6,6 +6,7 @@
 // with its add menu, the session's mode and model menus, and the computer's status under it, whose
 // rings open the plan's usage and what fills the context.
 
+import { ISOLATION_AGENT_ID, isolationPlanFor, isolationSelection } from '@shared/isolation'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import {
   ActivityIndicator,
@@ -908,7 +909,7 @@ function Session() {
     // Once queued, a failed send-now leaves the message in the queue, not lost.
     link
       .request('sessions.sendNow', { sessionId: id, itemId })
-      .catch((error: unknown) => Alert.alert('没能立即发送', hostErrorText(error)))
+      .catch((error: unknown) => Alert.alert('没能优先发送', hostErrorText(error)))
   }
 
   // Picking the session's own agent undoes a switch; another's model makes it the pending one.
@@ -1030,18 +1031,23 @@ function Session() {
   const starting = status === 'starting'
   const awaiting = status === 'awaiting_permission'
   const steering = !!agent?.capabilities.steering
+  const selectedPlan =
+    agent?.id === ISOLATION_AGENT_ID
+      ? isolationPlanFor(agent.isolationPlans, isolationSelection(session))
+      : undefined
+  const sessionLimits = agent?.id === ISOLATION_AGENT_ID ? selectedPlan?.limits : agent?.limits
   const reached = useMemo(
     () =>
-      limitsForModel(agent?.limits ?? [], config.model?.option).find(
+      limitsForModel(sessionLimits ?? [], config.model?.option).find(
         (l) => l.state === 'reached',
       ) ?? null,
-    [agent?.limits, config.model?.option],
+    [sessionLimits, config.model?.option],
   )
   // Between turns, a used-up plan suggests an agent with room; picking it waits for the message.
   const quota =
     agent && !pendingSwitch && !mustSwitch
       ? planQuota(
-          { ...agent, limits: limitsForModel(agent.limits, config.model?.option) },
+          { ...agent, limits: limitsForModel(sessionLimits ?? [], config.model?.option) },
           Date.now(),
         )
       : null
@@ -1637,7 +1643,7 @@ function Session() {
                 {...(changes.folder && changes.repo !== false
                   ? { onFolderPress: changes.open }
                   : {})}
-                limits={limitsForModel(agent?.limits ?? [], config.model?.option)}
+                limits={limitsForModel(sessionLimits ?? [], config.model?.option)}
                 onLimitPress={() => {
                   haptic.tap()
                   setUsageOpen(true)
@@ -1801,6 +1807,7 @@ function Session() {
         visible={usageOpen}
         onClose={() => setUsageOpen(false)}
         agentId={agentId || null}
+        isolationPlan={selectedPlan}
         usage={usage}
       />
       {actions.element}

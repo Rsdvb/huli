@@ -405,7 +405,7 @@ EOF
 fi
 ln -sfn /etc/nginx/sites-available/huli-cloud /etc/nginx/sites-enabled/huli-cloud
 
-# 8c. The relay at the address the domain spells: its WebSockets alone, with the address's own
+# 8c. The IP site serves relay WebSockets, ping and the signed list with its own
 # certificate (Let's Encrypt issues short-lived ones for an IP address; see cloud/README.md). A
 # client dialing an address sends no SNI, so this site is port 443's default, unless another site
 # already is, in which case it is left out and said so. The certificate's key is reused on
@@ -436,6 +436,14 @@ server {
         proxy_connect_timeout 10s;
         proxy_read_timeout 120s;
         proxy_send_timeout 120s;
+    }
+    # Public, signed metadata only. Account and update paths stay name-only.
+    location = /v1/regions {
+        limit_except GET { deny all; }
+        proxy_pass http://127.0.0.1:3010;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header Authorization "";
+        proxy_set_header Cookie "";
     }
     location = /v1/ping {
         proxy_pass http://127.0.0.1:3010;

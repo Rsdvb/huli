@@ -9,6 +9,8 @@ import { isIPv4 } from 'node:net'
 import { directCommand, parseTarget, isTailAddress } from './direct-ssh.mjs'
 
 const run = promisify(execFile)
+const mac = process.platform === 'darwin'
+const label = mac ? 'Mac' : 'Windows'
 const folder = join(homedir(), '.ssh')
 const safeAlias = /^[\p{L}\p{N}_][\p{L}\p{N}_.-]{0,62}$/u
 
@@ -34,7 +36,9 @@ export function configTargets(text) {
       return
     if (
       file !== '~/.ssh/' + name &&
-      file.toLowerCase() !== join(folder, name).replaceAll('\\', '/').toLowerCase()
+      (mac
+        ? file !== join(folder, name)
+        : file.toLowerCase() !== join(folder, name).replaceAll('\\', '/').toLowerCase())
     )
       return
     if (
@@ -87,8 +91,10 @@ async function checked(name, limit) {
     meta.isSymbolicLink() ||
     meta.nlink !== 1n ||
     meta.size > limit ||
-    (await realpath(file)).toLowerCase() !== file.toLowerCase() ||
-    !/^[A-Za-z]:\\/.test(file) ||
+    (mac
+      ? (await realpath(file)) !== file || !file.startsWith('/')
+      : (await realpath(file)).toLowerCase() !== file.toLowerCase() ||
+        !/^[A-Za-z]:\\/.test(file)) ||
     /[%$\p{C}"]/u.test(file)
   )
     throw Error()
@@ -178,12 +184,10 @@ export async function pickHost(helper, opts, state, local) {
   if (!rows.length)
     return {
       error:
-        '没有可用目标。请检查 Windows 的 Tailscale 在线设备或 ~/.ssh/config 里的独立 IPv4 配置。跳板、代理、复杂规则和外部密钥路径不在列表中。',
+        '没有可用目标。请检查 本机 的 Tailscale 在线设备或 ~/.ssh/config 里的独立 IPv4 配置。跳板、代理、复杂规则和外部密钥路径不在列表中。',
     }
   const data = rows.map(({ target: t, name, host }) =>
-    [t ? 'Windows' : 'VM', name, host, t?.user ?? '', t?.port ?? 22, t?.key ?? 'id_ed25519'].join(
-      '\t',
-    ),
+    [t ? label : 'VM', name, host, t?.user ?? '', t?.port ?? 22, t?.key ?? 'id_ed25519'].join('\t'),
   )
   const task = run(helper, ['--pick-ssh'], { ...opts, timeout: 180000, maxBuffer: 1024 })
   task.child.stdin.on('error', () => {})
@@ -197,7 +201,7 @@ export async function pickHost(helper, opts, state, local) {
       return { ...selected, stamp: await binding(selected.target) }
     } catch {
       return {
-        error: 'Windows 身份不可用。请检查所选配置、密钥文件和 known_hosts，未切换到其他身份。',
+        error: '本机 身份不可用。请检查所选配置、密钥文件和 known_hosts，未切换到其他身份。',
       }
     }
   }
@@ -207,7 +211,7 @@ export async function pickHost(helper, opts, state, local) {
 // The only transport is the pinned local helper in the verified resources
 // directory. Use the system client for authentication. Never load a private
 // key into the adapter, inherit an agent, or run commands from ssh_config.
-export function hostArgs(target, route, command, root) {
+export function hostArgs(target, route, command, root, platform = 'win32') {
   const { user, host, port, key, alias } = target
   const { source, index } = route
   const parsed = parseTarget(user + '@' + host + ':' + port + ' ' + key)
@@ -221,7 +225,9 @@ export function hostArgs(target, route, command, root) {
     source === host ||
     !!route.tail !== isTailAddress(host) ||
     (route.tail ? !isTailAddress(source) : !Number.isSafeInteger(index) || index <= 0) ||
-    !/^[a-zA-Z]:[\\/]/.test(root) ||
+    (platform === 'darwin'
+      ? !/^\/(?:[^/]+\/)*\.ssh$/.test(root) || root.includes('\\') || /(?:^|\/)\.{1,2}\//.test(root)
+      : !/^[a-zA-Z]:[\\/]/.test(root)) ||
     /[%$\p{C}"]/u.test(root)
   )
     throw Error()
@@ -244,7 +250,14 @@ export function hostArgs(target, route, command, root) {
     'ConnectionAttempts=1',
     'UserKnownHostsFile="' + base + '/known_hosts"',
     'IdentityFile="' + base + '/' + key + '"',
-    'ProxyCommand=.\\Cage.exe ' + bridge + ' ' + source + ' ' + host + ' ' + port,
+    (platform === 'darwin' ? 'ProxyCommand=./kite-platform ' : 'ProxyCommand=.\\Cage.exe ') +
+      bridge +
+      ' ' +
+      source +
+      ' ' +
+      host +
+      ' ' +
+      port,
   ]
   return [
     '-F',
@@ -263,29 +276,33 @@ export function hostArgs(target, route, command, root) {
 
 export async function hostCommand({ target, stamp, command, route, opts, helper, checkRoute }) {
   const fail = (text) => ({ failed: true, text })
-  const stale = () => fail('Windows 授权或主机记录已变化。请在本机重新选择目标。未尝试其他密钥。')
-  if (!stamp || dirname(helper) !== opts.cwd || helper !== join(opts.cwd, 'Cage.exe'))
+  const stale = () => fail('本机 授权或主机记录已变化。请在本机重新选择目标。未尝试其他密钥。')
+  if (
+    !stamp ||
+    dirname(helper) !== opts.cwd ||
+    helper !== join(opts.cwd, mac ? 'kite-platform' : 'Cage.exe')
+  )
     return stale()
   try {
     if ((await binding(target)) !== stamp) return stale()
   } catch {
     return stale()
   }
-  const exe = join(opts.env.SystemRoot, 'System32', 'OpenSSH', 'ssh.exe')
-  const args = hostArgs(target, route, command, folder)
+  const exe = mac ? '/usr/bin/ssh' : join(opts.env.SystemRoot, 'System32', 'OpenSSH', 'ssh.exe')
+  const args = hostArgs(target, route, command, folder, process.platform)
   await checkRoute()
   opts.signal.throwIfAborted()
   try {
     const { stdout } = await run(exe, args, { ...opts, timeout: 60000 })
     return { text: stdout || '命令成功，无标准输出。' }
   } catch (e) {
-    if (e.code === 'ENOENT') return fail('Windows OpenSSH 客户端不可用。')
+    if (e.code === 'ENOENT') return fail('本机 OpenSSH 客户端不可用。')
     if (e.code === 255)
       return fail(
-        'Windows SSH 未正常完成。请在本机核对主机指纹、密钥权限和线路，确认远程状态后再操作。',
+        '本机 SSH 未正常完成。请在本机核对主机指纹、密钥权限和线路，确认远程状态后再操作。',
       )
     if (!Number.isInteger(e.code) || e.killed || opts.signal.aborted)
-      return fail('Windows SSH 已中止。命令可能已运行，请先核对远程状态，不要重试。')
+      return fail('本机 SSH 已中止。命令可能已运行，请先核对远程状态，不要重试。')
     return fail('远程退出码 ' + e.code + '\n' + e.stdout)
   }
 }

@@ -74,7 +74,11 @@ export function planRelay(
   ]
   if (mode === 'priority') {
     for (const e of endpoints) {
-      const slot = e.own ? 'own:' + e.url : e.url === RELAY_URL ? 'community' : 'official'
+      const slot = e.own
+        ? 'own:' + e.url
+        : e.url === RELAY_URL
+          ? 'community'
+          : (regions.find((r) => r.url === e.url)?.group ?? 'official')
       e.tier = e === first ? 0 : 1 + order.indexOf(slot)
     }
     endpoints.sort((a, b) => a.tier! - b.tier!)

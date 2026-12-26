@@ -1,6 +1,7 @@
 import { accountBalanceRead, accountBalances, walletTotals } from '@shared/account-balances'
 import type { AgentStatus, LimitsErrorAction, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { MergedQuotaProvenance, ReconciledExternalCard } from '@shared/external-quotas'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import { limitHolds, windowParts } from '@shared/plan-limits'
 import type { AgentId, HarnessId } from '@shared/thread'
 import {
@@ -294,6 +295,31 @@ export function usageCards(
     for (const agent of agents) {
       if (agent.officialDisabled === true) continue
       const place = { hostId, agentId: agent.id, agentName: agent.name }
+      if (agent.id === ISOLATION_AGENT_ID && agent.isolationPlans?.length) {
+        for (const plan of agent.isolationPlans) {
+          const limits = plan.limits.filter((limit) => limitHolds(limit, now))
+          if (!limits.length) continue
+          const rings = cardRings(limits, now)
+          cards.push({
+            key: ownKey(hostId, agent.id + ':' + plan.key),
+            agentId: agent.id,
+            harnessId: agent.harnessId,
+            hostId,
+            name: plan.name,
+            email: null,
+            plan: null,
+            tier: null,
+            rings,
+            balances: [],
+            state: rings.length ? 'ready' : 'notYet',
+            readAt: readAtOf(limits),
+            places: [place],
+            resets: null,
+            showHostLabel: hosts.length > 1,
+          })
+        }
+        continue
+      }
       // Huli: what each API profile's key has left, from its vendor, as a card of its own.
       for (const read of agent.profileBalances ?? []) {
         const profile = agent.profiles?.items.find((item) => item.id === read.profileId)

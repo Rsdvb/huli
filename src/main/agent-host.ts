@@ -634,7 +634,7 @@ export class AgentHost {
         threadWorkerPath,
         usageWorkerPath,
         agyWorkerPath,
-        ...(process.platform === 'win32' ? { isolationRuntime: activeRuntime() } : {}),
+        ...(activeRuntime() ? { isolationRuntime: activeRuntime() } : {}),
         // The router runs on the user's Node.js, which cannot read inside app.asar.
         sessionRouterPath: unpackedPath(sessionRouterPath),
         clineHostPath,
@@ -2144,6 +2144,7 @@ export class AgentHost {
           callId,
           sessionId,
           tool: tool as BrowserCallRequest['tool'],
+          ...(message.cage ? { cage: message.cage } : {}),
           args,
           projectPath: typeof projectPath === 'string' ? projectPath : '',
           ...(typeof allowTab === 'string' ? { allowTab } : {}),

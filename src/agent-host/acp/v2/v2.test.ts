@@ -1860,6 +1860,7 @@ describe('ACP v2 connection end-to-end', () => {
     try {
       let mode:
         | 'fast-no-running-ok'
+        | 'metered'
         | 'fast-no-running-error'
         | 'fast-no-running-chunk-bare'
         | 'fast-no-running-tool-bare'
@@ -1899,6 +1900,22 @@ describe('ACP v2 connection end-to-end', () => {
         })
         .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
           const sid = ctx.params.sessionId
+          if (mode === 'metered') {
+            for (const model of ['first', 'second'])
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: 'token_usage',
+                  model,
+                  usage: { totalTokens: 9, inputTokens: 7, outputTokens: 2 },
+                },
+              })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+            })
+            return { messageId: 'calls' }
+          }
           if (mode === 'fast-no-running-ok') {
             await ctx.client.notify(v2Methods.client.session.update, {
               sessionId: sid,
@@ -2139,6 +2156,11 @@ describe('ACP v2 connection end-to-end', () => {
         expect(sentNoRunOk).toEqual(['fast-no-running-ok-1'])
         expect(noRunOkResult.stopReason).toBe('end_turn')
         expect(noRunOkResult.tokens).toMatchObject({ total: 42, input: 30, output: 12 })
+
+        mode = 'metered'
+        const metered = await conn.prompt(sessionId, [{ type: 'text', text: 'metered' }])
+        expect(metered.tokens).toMatchObject({ total: 18, input: 14, output: 4 })
+        expect(metered.models?.map((m) => m.model)).toEqual(['first', 'second'])
 
         // 2. Fast idle error before session/prompt response WITHOUT running (#6477, #8343).
         mode = 'fast-no-running-error'

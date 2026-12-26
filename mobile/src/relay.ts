@@ -24,7 +24,7 @@ import {
 } from './routeDiag'
 
 /** How long the relay waits for a direct address to answer before it is dialed too. */
-export const RELAY_GRACE_MS = 2500
+export const RELAY_GRACE_MS = 600
 /** How long the relay has to join the computer. */
 const RELAY_TIMEOUT_MS = 15_000
 
@@ -61,6 +61,10 @@ export function configureRegions(
   timings.clear()
   catalog = regions
   native = sockets
+}
+
+export function receiveRegions(message: unknown): void {
+  void catalog?.forwarded(message)
 }
 
 /** The order is advisory. The first actual join wins, including on a new network. */
@@ -102,9 +106,11 @@ async function cloudAuth(hasOwn: boolean) {
 
 async function prepare(relay: HostRelay, preferred?: string | null) {
   const own = ownNodes(relay)
-  const auth = cloudEnabled(relay) ? await cloudAuth(own.length > 0) : null
+  const cloud = cloudEnabled(relay)
+  const ready = cloud && signedIn() ? catalog?.ready() : undefined
+  const auth = cloud ? await cloudAuth(own.length > 0) : null
   const token = typeof auth === 'string' ? auth : null
-  if (token) await catalog?.ready()
+  if (token) await (ready ?? catalog?.ready())
   const plan = currentPlan(relay, preferred, token !== null)
   return { auth, token, plan, own }
 }
@@ -134,8 +140,8 @@ async function dialWatched(
     relays: plan.endpoints,
     mode: plan.mode,
     staggerMs: 80,
-    // Leave time for every slot within the shared 15 second deadline.
-    tierStaggerMs: Math.min(1800, Math.floor(12000 / Math.max(1, plan.endpoints.length))),
+    // Leave time for a fallback and the encrypted handshake in the link's 10s budget.
+    tierStaggerMs: Math.min(1200, Math.floor(7000 / Math.max(1, plan.endpoints.length))),
     id,
     token,
     openSocket: (url, pin) => {
@@ -215,8 +221,11 @@ export async function dialRelayTo(
   note?: (attempt: RouteAttempt) => void,
   preferred?: string | null,
 ): Promise<Transport & { region?: string }> {
+  if (signal?.aborted) throw new RelayUnavailable('aborted')
   const startedAt = Date.now()
   const { auth, token, plan, own } = await prepare(relay, preferred)
+  // A shared token or catalog request can outlive this network or route.
+  if (signal?.aborted) throw new RelayUnavailable('aborted')
   if (auth instanceof RelayUnavailable && !plan.endpoints.length) {
     auth.attempt = {
       key: 'relay',
@@ -233,6 +242,10 @@ export async function dialRelayTo(
     ...(signal ? { signal } : {}),
   })
   // A try given up, as for a new network, says nothing of the relay.
+  if (signal?.aborted) {
+    if (result.kind === 'joined') result.socket.close(1000)
+    throw new RelayUnavailable('aborted')
+  }
   if (result.kind !== 'aborted') note?.(attempt)
   if (result.kind !== 'joined') {
     const error = new RelayUnavailable(result.kind === 'refused' ? result.reason : result.kind)
@@ -259,7 +272,6 @@ export async function dialRelayTo(
  * starts, not saved addresses. An open socket may yet fail its handshake. */
 export class DirectAttempts {
   private pending = 0
-  private openCount = 0
   private readonly empty = new AbortController()
 
   async run(open: () => Promise<Transport>): Promise<Transport> {
@@ -269,20 +281,12 @@ export class DirectAttempts {
     }
     try {
       const transport = await open()
-      this.openCount++
-      transport.onClose(() => {
-        this.openCount--
-        ended()
-      })
+      transport.onClose(ended)
       return transport
     } catch (error) {
       ended()
       throw error
     }
-  }
-
-  get opened(): boolean {
-    return this.openCount > 0
   }
 
   get waiting(): AbortSignal | undefined {

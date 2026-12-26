@@ -105,7 +105,11 @@ function useReadings({
       }
     }),
   )
-  const nativeLimits = useAgentNewestLimits(hostId, activeProviderId ? null : limitAgentId)
+  const nativeLimits = useAgentNewestLimits(
+    hostId,
+    activeProviderId ? null : limitAgentId,
+    sessionId,
+  )
   const external = useComposerProviderLimits(hostId, activeProviderId, providerLimitModel)
   const limits = (activeProviderId ? external?.limits : nativeLimits) ?? NO_LIMITS
   const model = activeProviderId ? providerLimitModel : limitModel

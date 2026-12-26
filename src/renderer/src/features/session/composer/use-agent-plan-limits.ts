@@ -1,4 +1,6 @@
 import { useEffect, useMemo } from 'react'
+import { ISOLATION_AGENT_ID, isolationPlanFor, isolationSelection } from '@shared/isolation'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
 import { supportsModelProviders } from '@shared/agent-providers'
@@ -84,7 +86,13 @@ function selectAgentNewestLimits(
 export function useAgentNewestLimits(
   hostId: string | null,
   agentId: AgentId | null,
+  sessionId?: string,
 ): PlanLimit[] | undefined {
+  const local = useThreadsStore((s) =>
+    agentId === ISOLATION_AGENT_ID && sessionId
+      ? isolationSelection(s.replicas[sessionId]?.state?.session)
+      : undefined,
+  )
   const providerOfficialDisabled = useAgentProvidersStore((s) =>
     agentId
       ? supportsModelProviders(harnessOf(agentId)) &&
@@ -93,9 +101,11 @@ export function useAgentNewestLimits(
   )
   const providersByHost = useAgentProvidersStore((s) => s.byHost)
   return useAgentsStore((s) =>
-    providerOfficialDisabled
-      ? undefined
-      : selectAgentNewestLimits(s, providersByHost, hostId, agentId),
+    agentId === ISOLATION_AGENT_ID
+      ? isolationPlanFor(agentsOn(s, hostId).byId[agentId]?.isolationPlans, local)?.limits
+      : providerOfficialDisabled
+        ? undefined
+        : selectAgentNewestLimits(s, providersByHost, hostId, agentId),
   )
 }
 

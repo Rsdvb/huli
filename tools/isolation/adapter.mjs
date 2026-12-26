@@ -27,6 +27,8 @@ import {
   runWindows,
   windowsTool,
   windowsInstruction,
+  hostLabel,
+  shellTool,
   pickDirect,
   directRequest,
   executeDirect,
@@ -36,8 +38,15 @@ import {
   serverName,
   toolName,
 } from './direct-ssh.mjs'
+import { localEndpoint, surfaces } from './surfaces.mjs'
+import { turnMeter } from './usage.mjs'
 
 const ignore = () => {}
+const nativeGrants =
+  process.platform !== 'darwin' ||
+  (process.env.KITE_ISOLATION_MAC === 'direct' &&
+    !!process.env.KITE_ISOLATION_HELPER &&
+    /^[0-9a-f]{64}$/.test(process.env.KITE_ISOLATION_HELPER_PIN ?? ''))
 const digest = (text) => createHash('sha256').update(text).digest('hex')
 const DEFAULT = 'cage-default'
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
@@ -103,6 +112,9 @@ function projectPath(request, profile, runtime, collection) {
     runtime,
     root,
     root.replace(/-Isolation$/, ''),
+    ...(process.platform === 'darwin' && process.env.KITE_ISOLATION_DATA
+      ? [process.env.KITE_ISOLATION_DATA]
+      : []),
     path.join(path.dirname(root), 'Huli'),
     import.meta.dirname,
     path.dirname(profile),
@@ -166,6 +178,7 @@ export function choices(profile, hint = '') {
         )
           continue
       } else {
+        if (process.platform === 'darwin' && process.env.KITE_ISOLATION_MAC === 'standard') continue
         if (desc.single_account !== true || lstatSync(binding).isSymbolicLink()) continue
         const bound = JSON.parse(readFileSync(binding, 'utf8'))
         if (bound.version !== 1 || !/^[a-f0-9]{64}$/.test(bound.subject)) continue
@@ -224,9 +237,14 @@ export function choices(profile, hint = '') {
 
 export function selectAccount(profile, choice, hint = '') {
   const roster = choices(profile, hint)
-  check(choice !== DEFAULT, '请先在纸鸢设置的「隔离环境」登录 Claude，然后在新对话选择已授权的环境')
+  check(
+    choice !== DEFAULT,
+    roster.length
+      ? '请先在新对话选择已授权的纸鸢隔离环境'
+      : '请在设置的「隔离环境」中打开纸鸢虚拟机，登录 Claude Code。共用虚拟机还需点击「允许对话使用」。旧 Cage 账号请在原工作台使用。',
+  )
   const chosen = roster.find((a) => a.value === choice)
-  check(chosen, '原账号不可用，请在纸鸢的隔离工作台中重新授权')
+  check(chosen, '原账号不可用，请在原纸鸢隔离环境中检查 Claude Code 登录和对话授权')
   check(
     roster.filter((a) => a.value === chosen.value).length === 1 &&
       (chosen.shared || roster.filter((a) => a.profile === chosen.profile).length === 1),
@@ -395,14 +413,36 @@ function accessText(s) {
   const labels = [
     grant?.vm && '虚拟机内工具',
     grant?.ssh && grant.ssh === s.direct && '当前 SSH 目标',
-    grant?.windows && 'Windows 本地命令',
+    grant?.windows && hostLabel + ' 本地命令',
+    grant?.browser && '纸鸢本机浏览器',
+    grant?.apps &&
+      (grant.apps === '*'
+        ? '所有可控软件'
+        : '后台控制 ' + grant.apps.split(',').length + ' 个指定软件'),
   ].filter(Boolean)
   const savedSSH = grant?.ticket && grant.target !== '-' && (!grant.ssh || grant.ssh !== s.direct)
-  if (!labels.length && !savedSSH) return '默认权限。发送 /access 打开本机授权窗口。'
+  const info = s.local
+    ? '隔离浏览器可在当前对话的浏览器菜单中选择。'
+    : '纸鸢工具未连接，桌面和浏览器工具不可用。'
+  if (!labels.length && !savedSSH)
+    return (
+      (s.direct ? 'SSH 目标已选，每次需确认。' : '严格隔离。') +
+      info +
+      '发送 /access 打开本机授权窗口。'
+    )
+  const mode =
+    grant.windows && grant.browser && grant.apps === '*'
+      ? '完全开放'
+      : !grant.windows && grant.apps && grant.apps !== '*'
+        ? '智能融合'
+        : '自定义权限'
   return (
+    mode +
+    ' · ' +
     (grant.ticket ? '此项目已记住授权。' : '仅本次会话授权。') +
-    (labels.length ? '免逐次确认的范围为 ' + labels.join('、') + '。' : '') +
-    (grant.windows ? 'Windows 命令可访问项目外的文件和凭据。' : '') +
+    (labels.length ? '已授权 ' + labels.join('、') + '。' : '') +
+    info +
+    (grant.windows ? hostLabel + ' 命令可访问项目外的文件和凭据。' : '') +
     (savedSSH ? '已记住的 SSH 权限仅在选回原目标后生效。' : '') +
     '发送 /access off 撤销。'
   )
@@ -451,7 +491,7 @@ function validateSelection(model, effort) {
 
 function options(session, roster) {
   const choices = [
-    { value: DEFAULT, name: '请选择隔离环境' },
+    { value: DEFAULT, name: roster.length ? '请选择隔离环境' : '暂无可用的 Claude Code 账号' },
     ...roster.map(({ value, name }) => ({ value, name })),
   ]
   if (!choices.some((c) => c.value === session.choice)) {
@@ -539,12 +579,12 @@ const guestTools = new Set([
 const localCommands = [
   {
     name: 'access',
-    description: '设置或记住虚拟机、SSH 和 Windows 权限',
+    description: '切换严格隔离、智能融合、完全开放，管理桌面、浏览器和 SSH 权限',
     input: { hint: '直接发送以授权 | status | off' },
   },
   {
     name: 'host-ssh',
-    description: '打开 Windows 宿主机 SSH 配置和 Tailscale 设备选择器',
+    description: '打开本机 SSH 配置和 Tailscale 设备选择器',
     input: { hint: '直接发送以选择目标 | off' },
   },
   {
@@ -573,7 +613,7 @@ function localChoice(s, text) {
         (s.direct
           ? '当前目标为 ' +
             s.direct.address +
-            (s.direct.target.alias ? ' · Windows 宿主机密钥。' : ' · 虚拟机密钥。')
+            (s.direct.target.alias ? ' · 本机密钥。' : ' · 虚拟机密钥。')
           : '当前未启用 SSH 直连。') +
         '\n\n' +
         directHelp
@@ -624,6 +664,7 @@ function restoreRecord(s, file) {
     s.choice = saved.choice
     s.model = saved.model
     s.effort = saved.effort
+    s.metering = saved.metering
   } else s.choice = raw
   check(
     typeof s.choice === 'string' && (s.choice === DEFAULT || /^cage-[0-9a-f]{24}$/.test(s.choice)),
@@ -793,6 +834,7 @@ export class Bridge {
     start = spawn,
     call = callCage,
     pick = pickDirect,
+    hostAvailable = nativeGrants,
     authorize = authorizeSession,
     unseal = readAccess,
     windowsRun = runWindows,
@@ -809,6 +851,7 @@ export class Bridge {
       start,
       call,
       collection,
+      hostAvailable,
       authorize,
       unseal,
       windowsRun,
@@ -849,7 +892,9 @@ export class Bridge {
         if (current)
           this.update(current, {
             sessionUpdate: 'available_commands_update',
-            availableCommands: localCommands,
+            availableCommands: !this.hostAvailable
+              ? localCommands.filter(({ name }) => name === 'model' || name === 'effort')
+              : localCommands,
           })
       }
     } catch (error) {
@@ -893,6 +938,7 @@ export class Bridge {
         check(existsSync(file), '此目录或隔离环境没有该会话，请新建会话')
         restoreRecord(s, file)
       }
+      s.local = localEndpoint(p.mcpServers)
       const config = options(s, choices(this.profile))
       if (resume) this.dropIdle(this.sessions.get(id))
       this.sessions.set(id, s)
@@ -935,7 +981,12 @@ export class Bridge {
   }
   remember(s) {
     const file = this.record(s)
-    const data = JSON.stringify({ choice: s.choice, model: s.model, effort: s.effort })
+    const data = JSON.stringify({
+      choice: s.choice,
+      model: s.model,
+      effort: s.effort,
+      metering: s.metering,
+    })
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
     if (s.used) {
       const previous = {}
@@ -1020,7 +1071,7 @@ export class Bridge {
           '已选择 ' +
             address +
             ' · ' +
-            (target.alias ? 'Windows 宿主机密钥' : '虚拟机密钥') +
+            (target.alias ? '本机密钥' : '虚拟机密钥') +
             '。' +
             (route ? '仅在 Tailscale 检测为点对点时连接。' : '使用物理网卡。') +
             '默认逐条确认，已授权目标可免确认。标准输出会发送给 Claude。发送 /host-ssh off 关闭。',
@@ -1030,13 +1081,17 @@ export class Bridge {
     } catch (error) {
       if (turn.cancelled) return { stopReason: 'cancelled' }
       if (error instanceof UserError) throw error
-      throw new UserError('未能完成宿主机选择，请在 Windows 本机检查窗口及 SSH 配置。已关闭直连。')
+      throw new UserError('未能完成宿主机选择，请在本机检查窗口及 SSH 配置。已关闭直连。')
     } finally {
       s.turn = null
     }
   }
 
   async refreshAccess(s, account, dir, signal) {
+    if (!this.hostAvailable) {
+      check(!s.access && !s.direct, '此 Mac 环境只支持虚拟机内的操作。')
+      return
+    }
     if (account.shared) {
       check(!s.access, '共用环境不支持额外授权。')
       return
@@ -1109,9 +1164,13 @@ export class Bridge {
           (prev?.vm ? 1 : 0) |
           (prev?.ssh && prev.ssh === direct ? 2 : 0) |
           (prev?.windows ? 4 : 0) |
-          (prev?.ticket ? 8 : 0),
+          (prev?.browser ? 8 : 0) |
+          (prev?.apps ? 16 : 0) |
+          (prev?.ticket ? 32 : 0),
+        apps: prev?.apps ?? '-',
+        connected: !!s.local,
         remote: direct
-          ? direct.address + (direct.target.alias ? ' · Windows 密钥' : ' · 虚拟机密钥')
+          ? direct.address + (direct.target.alias ? ' · 本机密钥' : ' · 虚拟机密钥')
           : '',
       })
       if (turn.cancelled) return { stopReason: 'cancelled' }
@@ -1124,7 +1183,18 @@ export class Bridge {
           s.direct === direct,
         '环境、目标或项目授权已更改，请重新确认。',
       )
-      if (grant.vm || grant.windows || (direct && grant.ssh)) {
+      if (grant.strict) {
+        saveTicket(this.runtime, scope)
+        delete s.access
+        delete s.direct
+        this.text(s, accessText(s))
+      } else if (
+        grant.vm ||
+        grant.windows ||
+        grant.apps ||
+        grant.browser ||
+        (direct && grant.ssh)
+      ) {
         saveTicket(this.runtime, scope, grant.ticket)
         s.access = {
           scope,
@@ -1132,6 +1202,8 @@ export class Bridge {
           target: grant.ssh ? destination(direct) : '-',
           vm: grant.vm === true,
           windows: grant.windows === true,
+          apps: grant.apps,
+          browser: grant.browser === true,
           ssh: grant.ssh === true ? direct : null,
         }
         this.text(s, accessText(s))
@@ -1151,6 +1223,10 @@ export class Bridge {
     const text = content.length === 1 && blocks[0].type === 'text' ? content[0].text.trim() : ''
     const access = /^\/access(?:\s+(status|off))?$/i.exec(text)
     if (/^\/(access|host-ssh|direct-ssh|model|effort)(?:\s|$)/i.test(text)) this.dropIdle(s)
+    if (!this.hostAvailable && /^\/(access|host-ssh|direct-ssh)(?:\s|$)/i.test(text))
+      throw new UserError(
+        'Mac 隔离对话仅使用虚拟机内的工具。需要 SSH 时，请在隔离终端中使用虚拟机自己的密钥。',
+      )
     if (access) return this.chooseAccess(s, access[1]?.toLowerCase())
     if (/^\/host-ssh$/i.test(text)) return this.chooseHost(s)
     const local =
@@ -1301,16 +1377,24 @@ export class Bridge {
       if (s.model !== 'default') args.push('--model', s.model)
       if (s.effort !== 'auto') args.push('--effort', s.effort)
       args.push(s.used ? '--resume' : '--session-id', s.id)
+      if (!shared)
+        turn.surfaces = surfaces(
+          s.local,
+          path.basename(path.dirname(profile)),
+          extra,
+          turn.abort.signal,
+        )
       args.push(
         '--append-system-prompt',
         localInstruction +
           (direct ? ' ' + remoteInstruction : '') +
-          (extra?.windows ? ' ' + windowsInstruction : ''),
+          (extra?.windows ? ' ' + windowsInstruction : '') +
+          (turn.surfaces?.instruction ?? ''),
       )
-      if (!shared && !direct && !extra?.windows)
+      if (!shared && !direct && !extra?.windows && !extra?.browser && !extra?.apps)
         turn.signature = JSON.stringify([identity, value, s.model, s.effort, !!extra?.vm])
       turn.extra = extra
-      if (direct || extra) {
+      if (direct || extra || turn.surfaces) {
         if (direct) args.push('--disallowedTools', 'Bash(ssh:*)', 'Bash(scp:*)', 'Bash(sftp:*)')
         turn.direct = direct
         turn.validate = async () => {
@@ -1336,7 +1420,7 @@ export class Bridge {
       )
       if (turn.cancelled) return { stopReason: 'cancelled' }
       verify()
-      const result = await this.run(s, turn, args, prepared, profile)
+      const result = await this.run(s, turn, args, prepared, profile, name)
       if (result.stopReason === 'end_turn' && directoryID(dir) === identity)
         pin(receipt(dir), 'confirmed')
       return result
@@ -1394,8 +1478,9 @@ export class Bridge {
     lines.on('line', idle.stop)
   }
 
-  run(s, turn, args, content, profile) {
+  run(s, turn, args, content, profile, displayName = '') {
     return new Promise((resolve, reject) => {
+      const meter = turnMeter(s, (update) => this.update(s, update), displayName)
       const idle = this.idle
       const reuse =
         idle?.session === s &&
@@ -1424,9 +1509,10 @@ export class Bridge {
         timer
       const direct = turn.direct
       const windows = turn.extra?.windows === true
-      const services = !!direct || windows
+      const surface = turn.surfaces
+      const services = !!direct || windows || !!surface
       const init = services ? randomUUID() : null
-      let ready = !services
+      let ready = !services || reuse
       let active
       const directCalls = new Set()
       const calls = new Set()
@@ -1462,12 +1548,12 @@ export class Bridge {
           toolCallId: id,
           kind: 'other',
           title: localWindows
-            ? 'Windows 本机命令'
+            ? hostLabel + ' 本机命令'
             : remoteCalls.has(id)
               ? turn.extra?.ssh === direct
                 ? 'SSH 直连 · 会话授权'
-                : 'SSH 直连 · 等待 Windows 确认'
-              : title,
+                : 'SSH 直连 · 等待本机确认'
+              : (surface?.label(title) ?? title),
           status: 'in_progress',
         })
       }
@@ -1481,7 +1567,9 @@ export class Bridge {
           })
       }
       const handleDirect = async (key, rpc) => {
-        const localWindows = windows && rpc?.params?.name === 'windows'
+        const localWindows = windows && rpc?.params?.name === shellTool
+        const isSurface =
+          surface && rpc?.method === 'tools/call' && ![shellTool, 'exec'].includes(rpc.params?.name)
         const abort = new AbortController()
         let poll,
           expiry,
@@ -1510,6 +1598,7 @@ export class Bridge {
             return false
           directCalls.add(key)
           active = abort
+          if (isSurface) return true // monitor validates before dispatch and during the action
           await turn.validate()
           if (!available()) return false
           if (localWindows || (direct && turn.extra?.ssh === direct)) return true
@@ -1549,7 +1638,7 @@ export class Bridge {
               })
           }
           if (localWindows) {
-            update('Windows 本机执行 · ' + command)
+            update(hostLabel + ' 本机执行 · ' + command)
             const output = await this.windowsRun({
               command,
               dir: s.dir,
@@ -1563,7 +1652,7 @@ export class Bridge {
           const route = isTailAddress(direct.target.host) ? 'Tailscale 点对点' : '物理网卡'
           update(
             'SSH 直连 · 核对' +
-              (direct.target.alias ? 'Windows 宿主机' : '虚拟机') +
+              (direct.target.alias ? hostLabel + ' 宿主机' : '虚拟机') +
               '身份与' +
               route,
           )
@@ -1585,9 +1674,13 @@ export class Bridge {
           return output
         }
         try {
-          const response = await directRequest(rpc, approve, execute, { ssh: !!direct, windows })
+          const response = isSurface
+            ? await surface.call(rpc, approve, monitor, abort.signal)
+            : await directRequest(rpc, approve, execute, { ssh: !!direct, windows })
+          if (surface && rpc?.method === 'tools/list' && response.result?.tools)
+            response.result.tools.push(...(await surface.list()))
           if (revoked && control.has(key))
-            return fail('隔离授权或网络状态已变化，已中止直连。请核对远程任务状态')
+            return fail('隔离授权或网络状态已变化，已停止工具调用。请核对任务状态。')
           if (available())
             write({
               type: 'control_response',
@@ -1626,7 +1719,11 @@ export class Bridge {
         }
         // This only dispatches to our SDK server. Authorization always happens
         // inside tools/call, even if Claude skips can_use_tool entirely.
-        if ((direct && r.tool_name === toolName) || (windows && r.tool_name === windowsTool)) {
+        if (
+          (direct && r.tool_name === toolName) ||
+          (windows && r.tool_name === windowsTool) ||
+          surface?.label(r.tool_name)
+        ) {
           write({
             type: 'control_response',
             response: {
@@ -1696,7 +1793,7 @@ export class Bridge {
           msg.response?.request_id === init
         ) {
           if (msg.response.subtype !== 'success')
-            return fail('当前 Claude 版本不支持 SSH 直连，请更新或关闭直连')
+            return fail('当前 Claude 版本无法启用隔离工具，请检查虚拟机里的 Claude 版本。')
           ready = true
           reset()
           sendPrompt()
@@ -1708,6 +1805,7 @@ export class Bridge {
           control.get(msg.request_id)?.finish(false)
           control.delete(msg.request_id)
         }
+        meter.observe(msg)
         if (msg.type === 'stream_event') {
           const e = msg.event
           if (e?.type === 'message_start') partial = ''
@@ -1801,13 +1899,14 @@ export class Bridge {
         }
         if (result.session_id && result.session_id !== s.id)
           return reject(new UserError('隔离引擎会话编号不一致'))
+        const reply = meter.finish(result)
         try {
           this.remember(s)
         } catch {
           return reject(new UserError('无法保存会话索引，请检查本地目录权限'))
         }
         if (!emitted) this.text(s, result.result)
-        resolve({ stopReason: 'end_turn' })
+        resolve(reply)
       }
       proc.once('error', startup)
       proc.stdin.on('error', inputError)
@@ -1822,9 +1921,9 @@ export class Bridge {
           parent_tool_use_id: null,
           message: { role: 'user', content },
         })
-      if (services) {
+      if (services && !reuse) {
         clearTimeout(timer)
-        timer = setTimeout(() => fail('直连工具启动超时，请检查 Claude 版本'), 15000)
+        timer = setTimeout(() => fail('隔离工具启动超时，请检查 Claude 版本'), 15000)
         write({
           type: 'control_request',
           request_id: init,
@@ -1843,7 +1942,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     !root ||
     !path.isAbsolute(cli) ||
     !path.isAbsolute(root) ||
-    !root.endsWith('-Isolation')
+    (!root.endsWith('-Isolation') &&
+      !(process.platform === 'darwin' && root === path.join(homedir(), '.kite-vm')))
   )
     throw Error('Missing Kite isolation runtime')
   // The chat adapter can launch before Settings has loaded the VM manager.
@@ -1855,8 +1955,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const staged = /^engine-[a-zA-Z0-9]{6}\/kite-isolation\/cage\.exe$/.test(
     path.relative(root, cli).split(path.sep).join('/'),
   )
-  if (staged && !/^[a-f0-9]{64}$/.test(pin ?? '')) throw Error('Missing Kite engine pin')
-  const expected = staged ? pin : '49615282d1c766838b3757c73eb6e923d5999caf35cfa6af4512b2dc18394c07'
+  const mac = process.platform === 'darwin'
+  if (
+    mac &&
+    (!path.isAbsolute(process.env.KITE_ISOLATION_DATA ?? '') ||
+      !cli.endsWith('.app/Contents/Resources/cage') ||
+      realpathSync(cli) !== cli ||
+      !['direct', 'standard'].includes(process.env.KITE_ISOLATION_MAC))
+  )
+    throw Error('Invalid Mac Cage runtime')
+  if ((mac || staged) && !/^[a-f0-9]{64}$/.test(pin ?? '')) throw Error('Missing Kite engine pin')
+  const expected =
+    mac || staged ? pin : '49615282d1c766838b3757c73eb6e923d5999caf35cfa6af4512b2dc18394c07'
   if (hash.digest('hex') !== expected) throw Error('Unexpected Kite isolation engine')
   const profile = path.join(root, 'config.json')
   const runtime = path.join(root, 'acp')

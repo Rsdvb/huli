@@ -142,7 +142,10 @@ export function startCloud(): void {
         VAULT_OPTIONS,
       ).catch(() => {})
     : Promise.resolve()
-  void seeded.then(() => session.load())
+  // Start the normal vault read synchronously so a simultaneous first dial
+  // can await it instead of mistaking a slow Keychain for a signed-out phone.
+  if (CLOUD_REVOKED_AT_LAUNCH) void seeded.then(() => session.load())
+  else void session.load()
   // A Keychain that could not be read at launch, as before the first unlock, is read again once
   // the app comes to the front.
   AppState.addEventListener('change', (next) => {
