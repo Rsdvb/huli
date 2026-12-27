@@ -22,6 +22,8 @@ import { returnedFile, sessionsFile } from '../storage'
 import type { StoredThread, ThreadPage, ThreadWrite } from '../threads/model'
 import type { ThreadStore } from '../threads/store'
 
+// The rollouts are real files, so their paths are this computer's.
+const PLATFORM = process.platform === 'win32' ? 'win32' : 'darwin'
 const THREAD_ID = '019b1234-5678-7abc-8def-1234567890ab'
 
 interface Deferred<T> {
@@ -349,7 +351,7 @@ function buildManager(options: {
   const outside =
     options.outside ??
     claudeOutside({
-      platform: 'darwin',
+      platform: PLATFORM,
       home: dir,
       env: async () => ({}),
       codexEnv: async () => ({ CODEX_HOME: codexHomeDir }),
@@ -365,7 +367,7 @@ function buildManager(options: {
     diagnostics,
     git: () => null,
     events,
-    platform: 'darwin',
+    platform: PLATFORM,
     reportsDir: path.join(dir, 'reports'),
     settings: () =>
       ({

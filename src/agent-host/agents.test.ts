@@ -102,6 +102,11 @@ function makeSettings(overrides: Partial<HostSettings> = {}): HostSettings {
 }
 
 /** 构造指向真实临时可执行文件的 binary 可用探测结果。 */
+// Installs laid out as real files take the paths, and the programs' names, of this computer.
+const WINDOWS = process.platform === 'win32'
+const HOST = WINDOWS ? 'win32' : 'linux'
+const EXE = WINDOWS ? '.exe' : ''
+
 function availableBinaryDetection(program: string, args: string[] = ['acp']): Detection {
   return {
     state: 'available',
@@ -4376,13 +4381,13 @@ describe('Hosted CLI binaryPath switch without restarting running sessions (#651
   it('discovers a global cline CLI on PATH while keeping cline-sdk preferred for Kettu installs (#6538)', async () => {
     const dir = await tempFolder('kettu-cline-detect-')
     const binDir = path.join(dir, 'bin')
-    const globalCline = path.join(binDir, 'cline')
+    const globalCline = path.join(binDir, `cline${EXE}`)
     await mkdir(binDir, { recursive: true })
     await writeFile(globalCline, '#!/bin/sh\necho 3.0.76\n')
     await chmod(globalCline, 0o755)
 
     const detectedGlobal = await detectAgent(CLINE, {
-      platform: 'darwin',
+      platform: WINDOWS ? 'win32' : 'darwin',
       env: { PATH: binDir },
       nodeRuntime: { command: process.execPath, env: {} },
       binaryOverride: null,
@@ -5061,7 +5066,7 @@ describe('CodeBuddy model probing and caching (#6241)', () => {
     const dir = await tempFolder('kettu-codebuddy-detect-')
     const binDir = path.join(dir, 'homebrew', 'bin')
     await mkdir(binDir, { recursive: true })
-    const binaryFile = path.join(binDir, 'codebuddy')
+    const binaryFile = path.join(binDir, `codebuddy${EXE}`)
     await writeFile(binaryFile, '#!/bin/sh\necho 2.191.1\n', 'utf8')
     await chmod(binaryFile, 0o755)
 
@@ -5121,7 +5126,7 @@ describe('CodeBuddy model probing and caching (#6241)', () => {
     const dir = await tempFolder('kettu-codebuddy-probe-')
     const binDir = path.join(dir, 'bin')
     await mkdir(binDir, { recursive: true })
-    const binaryFile = path.join(binDir, 'codebuddy')
+    const binaryFile = path.join(binDir, `codebuddy${EXE}`)
     await writeFile(binaryFile, '#!/bin/sh\necho 2.191.1\n', 'utf8')
     await chmod(binaryFile, 0o755)
 
@@ -7811,6 +7816,17 @@ describe('GROK CLI update check and update command channel alignment (#7375)', (
 })
 
 describe('pnpm 12 global install detection (#7053)', () => {
+  /** A command pnpm 12 wrote: its native shim with the target beside it, on Windows always. */
+  async function nativeShim(file: string, target: string): Promise<void> {
+    await writeFile(file, Buffer.alloc(70 * 1024, 0x7f))
+    await chmod(file, 0o755)
+    const name = path.basename(file, EXE)
+    await writeFile(
+      path.join(path.dirname(file), `.pnpm-shim-v1-${name}-target`),
+      Buffer.from(`exe:${path.normalize(target)}`, WINDOWS ? 'utf16le' : 'utf8'),
+    )
+  }
+
   it('detects pnpm 12 global opencode and codex installs and surfaces manual/automatic update commands (#7053)', async () => {
     const hash = '3111fef87e941e471bcc6687110383058e154fef0e476eb15783389638fccfe9'
     const root = await tempFolder('kettu-pnpm12-global-')
@@ -7837,9 +7853,9 @@ describe('pnpm 12 global install detection (#7053)', () => {
       'bin',
       'codex.js',
     )
-    const opencodeShim = path.join(pnpmBinDir, 'opencode')
-    const codexShim = path.join(pnpmBinDir, 'codex')
-    const pnpmExe = path.join(pnpmHome, 'pnpm')
+    const opencodeShim = path.join(pnpmBinDir, `opencode${EXE}`)
+    const codexShim = path.join(pnpmBinDir, `codex${EXE}`)
+    const pnpmExe = path.join(pnpmHome, `pnpm${EXE}`)
 
     await mkdir(path.dirname(opencodeTarget), { recursive: true })
     await mkdir(path.dirname(codexTarget), { recursive: true })
@@ -7889,6 +7905,12 @@ describe('pnpm 12 global install detection (#7053)', () => {
     await chmod(opencodeShim, 0o755)
     await chmod(codexShim, 0o755)
 
+    if (WINDOWS) {
+      const packages = `../global/v11/${hash}/node_modules`
+      await nativeShim(opencodeShim, `${packages}/@opencode/cli/bin/opencode.exe`)
+      await nativeShim(codexShim, `${packages}/@openai/codex/bin/codex.js`)
+    }
+
     const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(root)
     let opencodeVersion = '2.5.1'
     const ranPrograms: Array<{ program: string; args: string[] }> = []
@@ -7896,7 +7918,7 @@ describe('pnpm 12 global install detection (#7053)', () => {
     const createManager = (pathEnv: string) => {
       const nodeRuntime = { command: process.execPath, env: {} }
       const env = new EnvironmentService({
-        platform: 'linux',
+        platform: HOST,
         nodeRuntime,
         baseEnv: { PATH: pathEnv, HOME: root },
         resolve: async ({ baseEnv }) => ({
@@ -7914,7 +7936,7 @@ describe('pnpm 12 global install detection (#7053)', () => {
       })
       return new AgentManager({
         catalog: [OPENCODE, CODEX],
-        platform: 'linux',
+        platform: HOST,
         nodeRuntime,
         appVersion: '0.0.0-test',
         env,
@@ -7973,14 +7995,14 @@ describe('pnpm 12 global install detection (#7053)', () => {
         command: 'pnpm',
         args: ['add', '-g', '--global-dir', pnpmGlobalDir, '@opencode/cli@latest'],
       },
-      'linux',
+      HOST,
     )
     const expectedCodexCmd = formatCommand(
       {
         command: 'pnpm',
         args: ['add', '-g', '--global-dir', pnpmGlobalDir, '@openai/codex@latest'],
       },
-      'linux',
+      HOST,
     )
 
     // 1. Even when `pnpm` is absent from PATH, Harness still detects `pnpm` and offers manual update command.
@@ -8006,7 +8028,7 @@ describe('pnpm 12 global install detection (#7053)', () => {
     }
 
     // 2. When `pnpm` is on PATH, clicking update executes `pnpm add -g --global-dir ...`.
-    const runnableAgents = createManager(`${pnpmHome}:${pnpmBinDir}`)
+    const runnableAgents = createManager([pnpmHome, pnpmBinDir].join(path.delimiter))
     try {
       await runnableAgents.list()
       expect(runnableAgents.status('opencode').cli?.method).toBe('pnpm')
@@ -8062,7 +8084,7 @@ describe('pnpm 12 global install detection (#7053)', () => {
     await symlink(path.dirname(path.dirname(storeLinkBin)), groupPkgLink)
 
     // Layout A: Relocatable pnpm 12 shim invoked via an external symlink in ~/.local/bin.
-    const relocatableShim = path.join(pnpmBinDir, 'opencode-reloc')
+    const relocatableShim = path.join(pnpmBinDir, `opencode-reloc${EXE}`)
     await writeFile(
       relocatableShim,
       [
@@ -8074,27 +8096,20 @@ describe('pnpm 12 global install detection (#7053)', () => {
       'utf8',
     )
     await chmod(relocatableShim, 0o755)
+    const target = `../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe`
+    if (WINDOWS) await nativeShim(relocatableShim, target)
     const localBinDir = path.join(root, '.local', 'bin')
     await mkdir(localBinDir, { recursive: true })
-    const symlinkedShim = path.join(localBinDir, 'opencode')
+    const symlinkedShim = path.join(localBinDir, `opencode${EXE}`)
     await symlink(relocatableShim, symlinkedShim)
 
     // Layout B: Direct symlink into `global/v11/<hash>` whose package links into `store/v11/links`.
-    const directSymlinkBin = path.join(pnpmBinDir, 'opencode-link')
-    await symlink(
-      `../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe`,
-      directSymlinkBin,
-    )
+    const directSymlinkBin = path.join(pnpmBinDir, `opencode-link${EXE}`)
+    await symlink(path.normalize(target), directSymlinkBin)
 
     // Layout C: Native shim binary (> 64 KB) with `.pnpm-shim-v1-<name>-target` sidecar.
-    const nativeShimBin = path.join(pnpmBinDir, 'opencode-native')
-    await writeFile(nativeShimBin, Buffer.alloc(70 * 1024, 0x7f))
-    await chmod(nativeShimBin, 0o755)
-    await writeFile(
-      path.join(pnpmBinDir, '.pnpm-shim-v1-opencode-native-target'),
-      `exe:../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe`,
-      'utf8',
-    )
+    const nativeShimBin = path.join(pnpmBinDir, `opencode-native${EXE}`)
+    await nativeShim(nativeShimBin, target)
 
     const realPnpmGlobalDir = await realpath(pnpmGlobalDir)
     const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(root)
@@ -8102,12 +8117,13 @@ describe('pnpm 12 global install detection (#7053)', () => {
     try {
       for (const [cliPath, expectedGlobalDir] of [
         [symlinkedShim, realPnpmGlobalDir],
-        [directSymlinkBin, pnpmGlobalDir],
+        // pnpm links no command on Windows, where it writes the shims above and below.
+        ...(WINDOWS ? [] : [[directSymlinkBin, pnpmGlobalDir] as const]),
         [nativeShimBin, pnpmGlobalDir],
       ] as const) {
         const nodeRuntime = { command: process.execPath, env: {} }
         const env = new EnvironmentService({
-          platform: 'darwin',
+          platform: WINDOWS ? 'win32' : 'darwin',
           nodeRuntime,
           baseEnv: { PATH: '/usr/bin', HOME: root },
           resolve: async ({ baseEnv }) => ({
@@ -8125,7 +8141,7 @@ describe('pnpm 12 global install detection (#7053)', () => {
         })
         const agents = new AgentManager({
           catalog: [OPENCODE],
-          platform: 'darwin',
+          platform: WINDOWS ? 'win32' : 'darwin',
           nodeRuntime,
           appVersion: '0.0.0-test',
           env,
@@ -8158,7 +8174,7 @@ describe('pnpm 12 global install detection (#7053)', () => {
               command: 'pnpm',
               args: ['add', '-g', '--global-dir', expectedGlobalDir, '@opencode/cli@latest'],
             },
-            'darwin',
+            WINDOWS ? 'win32' : 'darwin',
           )
           await vi.waitFor(() => {
             expect(agents.status('opencode').cli?.update).toEqual({
@@ -8522,6 +8538,8 @@ describe('Codex transient spawn EBUSY startup retry (#7028)', () => {
 })
 
 describe('agent update checks and the copy an update changes (#6633)', () => {
+  // npm's global folder, below its prefix.
+  const NPM_LIB = WINDOWS ? 'prefix' : 'prefix/lib'
   const PACKAGE = path.join('node_modules', '@opencode', 'cli', 'bin', 'opencode.exe')
 
   async function executable(file: string): Promise<string> {
@@ -8534,12 +8552,13 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
   /** A manager whose OpenCode is `program`, with every request and command recorded, none run. */
   async function fixture(root: string, program: string, extraEnv: Record<string, string> = {}) {
     const tools = path.join(root, 'tools')
-    for (const tool of ['npm', 'pnpm', 'yarn', 'bun']) await executable(path.join(tools, tool))
+    for (const tool of ['npm', 'pnpm', 'yarn', 'bun'])
+      await executable(path.join(tools, tool + EXE))
     const nodeRuntime = { command: process.execPath, env: {} }
     const env = new EnvironmentService({
-      platform: 'linux',
+      platform: HOST,
       nodeRuntime,
-      baseEnv: { PATH: tools, HOME: root, ...extraEnv },
+      baseEnv: { PATH: tools, HOME: root, USERPROFILE: root, ...extraEnv },
       resolve: async ({ baseEnv }) => ({
         env: baseEnv,
         source: 'inherited',
@@ -8549,7 +8568,7 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
       }),
       probe: async () => ({
         nodeVersion: process.version,
-        npmPath: path.join(tools, 'npm'),
+        npmPath: path.join(tools, `npm${EXE}`),
         nodePath: process.execPath,
       }),
     })
@@ -8563,7 +8582,7 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
     }
     const agents = new AgentManager({
       catalog: [OPENCODE],
-      platform: 'linux',
+      platform: HOST,
       nodeRuntime,
       appVersion: '0.0.0-test',
       env,
@@ -8638,7 +8657,7 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
     const cases = [
       {
         manager: 'npm',
-        folder: 'prefix/lib',
+        folder: NPM_LIB,
         args: (root: string) => ['install', '-g', '--prefix', path.join(root, 'prefix'), latest],
       },
       {
@@ -8676,7 +8695,7 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
       // A second copy, which npm installed, stays as it is.
       await executable(path.join(root, 'second/lib', PACKAGE))
       const target = await executable(path.join(root, folder, PACKAGE))
-      const program = path.join(root, 'bin', 'opencode')
+      const program = path.join(root, 'bin', `opencode${EXE}`)
       await mkdir(path.dirname(program))
       await symlink(target, program)
       const { agents, ran, tools } = await fixture(root, program)
@@ -8694,12 +8713,12 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
               args: args(root),
               ...(folderOfBun ? { env: { BUN_INSTALL: folderOfBun } } : {}),
             },
-            'linux',
+            HOST,
           ),
         )
         await agents.updateCli('opencode')
         expect(ran).toHaveLength(1)
-        expect(ran[0]?.program).toBe(path.join(tools, manager))
+        expect(ran[0]?.program).toBe(path.join(tools, manager + EXE))
         expect(ran[0]?.args.slice(0, args(root).length)).toEqual(args(root))
         expect(ran[0]?.bunInstall).toBe(folderOfBun)
       } finally {
@@ -8718,7 +8737,13 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
         folder: 'mise/installs/npm-opencode-cli/2.5.1/lib',
         manual: { reason: 'manager', manager: 'mise' },
       },
-      { folder: 'project', manual: { reason: 'not-global', manager: 'npm' }, named: true },
+      {
+        folder: 'project',
+        // Without `lib` in a global folder's path, only its package.json tells a project on Windows.
+        project: WINDOWS,
+        manual: { reason: 'not-global', manager: 'npm' },
+        named: true,
+      },
       {
         folder: 'app/lib',
         project: true,
@@ -8760,9 +8785,9 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
 
   it('updates a global copy beside a package.json that is not about it (#9985)', async () => {
     const root = await realpath(await tempFolder('kettu-update-stray-'))
-    const program = await executable(path.join(root, 'prefix/lib', PACKAGE))
+    const program = await executable(path.join(root, NPM_LIB, PACKAGE))
     await writeFile(
-      path.join(root, 'prefix/lib/package.json'),
+      path.join(root, NPM_LIB, 'package.json'),
       '{"dependencies":{"@deepseek-ai/dsh":"0.1.0-rc.6"}}',
     )
     const { agents, ran } = await fixture(root, program)
@@ -8778,14 +8803,16 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
 
   it('installs a program that cannot run again the way it was installed (#9836)', async () => {
     const root = await realpath(await tempFolder('kettu-update-broken-'))
-    const program = await executable(path.join(root, 'prefix/lib', PACKAGE))
+    const program = await executable(path.join(root, NPM_LIB, PACKAGE))
     const { agents, ran, breakProgram } = await fixture(root, program)
     try {
       breakProgram()
       await agents.list()
       const args = ['install', '-g', '--prefix', path.join(root, 'prefix'), '@opencode/cli@latest']
       await vi.waitFor(() =>
-        expect(agents.status('opencode').cli?.reinstall).toBe(['npm', ...args].join(' ')),
+        expect(agents.status('opencode').cli?.reinstall).toBe(
+          formatCommand({ command: 'npm', args }, HOST),
+        ),
       )
       await agents.updateCli('opencode')
       expect(ran[0]?.args.slice(0, args.length)).toEqual(args)
@@ -8797,7 +8824,7 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
 
   it('keeps a version skipped until a newer one is out or the skip is stopped', async () => {
     const root = await realpath(await tempFolder('kettu-update-skip-'))
-    const program = await executable(path.join(root, 'prefix/lib', PACKAGE))
+    const program = await executable(path.join(root, NPM_LIB, PACKAGE))
     const { agents, ran, change, release } = await fixture(root, program)
     const skipped = () => skippedAgentVersion(agents.status('opencode'))
     try {
@@ -8832,7 +8859,7 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
 
   it('asks for nothing by itself while the checks are off, and still checks by hand', async () => {
     const root = await realpath(await tempFolder('kettu-update-switch-'))
-    const program = await executable(path.join(root, 'prefix/lib', PACKAGE))
+    const program = await executable(path.join(root, NPM_LIB, PACKAGE))
     const { agents, requests, change } = await fixture(root, program)
     const pause = () => new Promise((resolve) => setTimeout(resolve, 60))
     try {
