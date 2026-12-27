@@ -37,7 +37,7 @@ export function vmReading(
     ?.choices?.some((o) => o.name.includes('预设'))
   const source = preset
     ? tr('使用预设模型', 'Using presets')
-    : tr('模型未更新', 'Models not refreshed')
+    : tr('显示上次读到的模型', 'Showing the last known models')
   const message = !selected
     ? tr('选择虚拟机后可设置权限', 'Select a VM to set permissions')
     : live

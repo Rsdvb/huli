@@ -78,6 +78,7 @@ test('a selected VM supplies its own models and per-model effort without sending
   const bridge = new Bridge({
     cli: join(root, 'unused'),
     profile,
+    runtime: join(root, 'runtime'),
     collection: root,
     send: () => {},
     discover: async ({ selector }: { selector: string }) => {
@@ -142,8 +143,9 @@ test('a selected VM supplies its own models and per-model effort without sending
   const fallback = await set('cage-environment', vm)
   assert.equal(fallback[0].currentValue, 'default')
   assert.equal(fallback[1].currentValue, 'auto')
-  assert.match(fallback[0].options[0].name, /预设/)
-  assert.match(fallback[1].options[0].name, /预设/)
+  // The failed read keeps the last list of this account.
+  assert.equal(fallback[0].options[1].name, 'Opus 4.6')
+  assert.equal(fallback[1].options[0].name, '自动')
   assert.equal(calls, 2)
   const revoked = await set('cage-environment', vm)
   assert.equal(revoked[2].currentValue, 'cage-default')

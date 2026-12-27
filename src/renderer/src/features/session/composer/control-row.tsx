@@ -132,7 +132,7 @@ function FoldedOption({ option, onSelect, scopeKey, alone }: OptionProps & { alo
       <DropdownMenuSubTrigger>
         <span className="min-w-0 flex-1 truncate">{names.option(option)}</span>
         <span className="max-w-1/2 min-w-0 truncate text-tertiary">
-          {names.choice(choiceName(option, value))}
+          {names.choice(choiceName(option, value), option.id)}
         </span>
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className="w-64" aria-label={names.option(option)}>
@@ -160,7 +160,9 @@ function OptionChoices({
         {option.choices.map((choice) => (
           <CheckRow key={choice.value} value={choice.value} described={!!choice.description}>
             <ItemText
-              name={<ChoiceName name={names.choice(choice.name)} className="font-normal" />}
+              name={
+                <ChoiceName name={names.choice(choice.name, option.id)} className="font-normal" />
+              }
               description={choice.description}
             />
           </CheckRow>
@@ -184,7 +186,7 @@ function OptionMenu({
   const names = useOptionNames()
   const [value, pick] = useSelectPick(option, onSelect, { scopeKey })
   const [open, setOpen] = useState(false)
-  const shown = names.choice(choiceName(option, value))
+  const shown = names.choice(choiceName(option, value), option.id)
   const optionTitle = t('controls.optionValue', { name: names.option(option), value: shown })
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>

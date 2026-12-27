@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { mkdtemp, realpath, rmdir } from 'node:fs/promises'
+import path from 'node:path'
 import { probePath } from './rooms.mjs'
 
 const aliases = {
@@ -33,6 +35,7 @@ export function catalogOf(rows) {
   if (!Array.isArray(rows) || rows.length > 256) return
   const models = []
   const byModel = new Map()
+  const kept = []
   for (const row of rows) {
     const value = row?.value
     if (!validModel(value) || byModel.has(value)) continue
@@ -53,12 +56,17 @@ export function catalogOf(rows) {
       row.supportsEffort !== false && Array.isArray(row.supportedEffortLevels)
         ? row.supportedEffortLevels
         : []
+    const known = Object.keys(levels).filter((k) => k === 'auto' || supported.includes(k))
     byModel.set(
       value,
-      Object.entries(levels)
-        .filter(([k]) => k === 'auto' || supported.includes(k))
-        .map(([value, name]) => ({ value, name })),
+      known.map((value) => ({ value, name: levels[value] })),
     )
+    kept.push({
+      value,
+      ...(name ? { displayName: name } : {}),
+      ...(resolved ? { resolvedModel: resolved } : {}),
+      supportedEffortLevels: known,
+    })
   }
   if (!models.length) return
   // Omit --model for the default, including on clients that omit it from the list.
@@ -66,7 +74,7 @@ export function catalogOf(rows) {
     models.unshift({ value: 'default', name: '跟随环境' })
     byModel.set('default', [{ value: 'auto', name: '自动' }])
   }
-  return { models, byModel }
+  return { models, byModel, rows: kept }
 }
 
 export function modelOptions(s) {
@@ -78,9 +86,35 @@ export function modelOptions(s) {
 
 export const effortOptions = (s) => s.catalog?.byModel.get(s.model) ?? fallbackEfforts
 
-export function applyCatalog(s, rows) {
-  s.catalog = catalogOf(rows)
-  if (!s.catalog) return
+// Keep the last list of each account. A stopped VM or a failed read then shows that
+// list instead of generic presets. Saved rows pass the same checks as guest rows.
+function saveCatalog(file, { rows }) {
+  const draft = file + '.' + randomUUID()
+  try {
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    writeFileSync(draft, JSON.stringify(rows), { flag: 'wx', mode: 0o600 })
+    renameSync(draft, file)
+  } catch {
+    // The list is only a convenience. The next read saves it again.
+    rmSync(draft, { force: true })
+  }
+}
+
+export function recallCatalog(s, file) {
+  try {
+    if (statSync(file).size > 256 * 1024) return
+    if (applyCatalog(s, JSON.parse(readFileSync(file, 'utf8')))) s.catalog.stale = true
+  } catch {
+    /* Nothing was read for this account yet. */
+  }
+}
+
+/** Returns whether the rows held a usable list. An unusable one keeps what was shown. */
+export function applyCatalog(s, rows, file) {
+  const next = catalogOf(rows)
+  if (!next) return false
+  s.catalog = next
+  if (file) saveCatalog(file, next)
   if (!s.catalog.byModel.has(s.model)) {
     if (s.used) {
       // Preserve a pinned transcript if the agent dropped its model.
@@ -89,6 +123,7 @@ export function applyCatalog(s, rows) {
     } else s.model = 'default'
   }
   if (!effortOptions(s).some((e) => e.value === s.effort)) s.effort = 'auto'
+  return true
 }
 
 function initialize(cli, selector, cwd, env) {
@@ -302,7 +337,7 @@ export async function refreshCatalog(bridge, s, services, wake = false) {
 }
 
 async function loadCatalog(bridge, s, services, wake, token) {
-  const { selectAccount, env, status, approved } = services
+  const { selectAccount, env, status, approved, catalogFile } = services
   let leave
   try {
     const chosen = selectAccount(bridge.profile, s.choice, s.hint)
@@ -342,14 +377,13 @@ async function loadCatalog(bridge, s, services, wake, token) {
       call,
       report,
     })
-    if (current() && rows?.length) {
-      applyCatalog(s, rows)
-      if (s.catalog) report('ready')
-    }
+    if (current() && applyCatalog(s, rows, catalogFile(value))) report('ready')
   } catch {
     /* A stopped or unavailable VM must not prevent a draft or resume. */
   } finally {
     leave?.()
+    if (!s.catalog && !s.turn && s.discovery === token && s.choice === token.choice)
+      recallCatalog(s, catalogFile(s.choice))
   }
 }
 

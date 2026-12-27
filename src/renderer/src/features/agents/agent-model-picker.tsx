@@ -981,7 +981,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             return {
               id: o.id,
               active: activeSpeed || expandedContext,
-              label: choice ? names.choice(choice.name) : '',
+              label: choice ? names.choice(choice.name, o.id) : '',
               tone: intense ? ('intense' as const) : ('accent' as const),
               icon: activeSpeed ? <Glyph icon={FlashIcon} size={11} /> : undefined,
             }
@@ -1892,7 +1892,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         return {
           id: o.id,
           label: names.option(o),
-          hint: o.description ?? names.option(o),
+          hint: names.hint(o, shownConfig),
           value,
           disabled,
           choices: o.choices.map((c, index) => {
@@ -1901,8 +1901,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             const expandedContext = contextWindow && index > 0
             return {
               id: c.value,
-              label: names.choice(c.name),
-              hint: c.description ?? o.description ?? names.choice(c.name),
+              label: names.choice(c.name, o.id),
+              hint: c.description ?? names.hint(o, shownConfig, c.name),
               ...(activeSpeed
                 ? {
                     trigger: true,

@@ -149,7 +149,7 @@ import { botDeliveryOver } from '@shared/bot-delivery'
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import { readStartValues } from '@shared/bot-read-agents'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
-import { ISOLATION_AGENT_ID, isolationSummary } from '@shared/isolation'
+import { ISOLATION_AGENT_ID, isolationSummary, vmListsModels } from '@shared/isolation'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
 import {
   classifyProtectedPath,
@@ -43547,7 +43547,7 @@ export class SessionManager {
 
   /** Agent-wide or scope-matched fresh catalog options applicable to a detached session, if any. */
   private cachedCatalogFor(record: SessionRecord): readonly ConfigOption[] | null {
-    if (record.origin === 'subagent' || record.provider) return null
+    if (record.origin === 'subagent' || record.provider || vmListsModels(record)) return null
     const folder = workDir(record)
     const refreshed = this.modelsRefreshed.get(this.modelCatalogScopeKey(record.agentId, folder))
     if (refreshed && refreshed.config.length > 0) return refreshed.config
@@ -43608,7 +43608,7 @@ export class SessionManager {
     readAt: number | null,
     excludeSessionId?: string,
   ): void {
-    if (fresh.length === 0) return
+    if (fresh.length === 0 || vmListsModels({ agentId })) return
     const scopeKey = this.modelCatalogScopeKey(agentId, folder)
     for (const other of this.live.values()) {
       if (other.id === excludeSessionId || other.closing || other.prepared) continue
@@ -43695,7 +43695,8 @@ export class SessionManager {
    */
   async refreshModels(sessionId: string): Promise<void> {
     this.assertRegistered(sessionId)
-    if (this.recordOf(sessionId).origin === 'subagent') return
+    const record = this.recordOf(sessionId)
+    if (record.origin === 'subagent' || vmListsModels(record)) return
     const live = await this.revive(sessionId)
     if (live.prepared || live.closing) return
     if (!live.connection && live.thread.session.status !== 'closed') return

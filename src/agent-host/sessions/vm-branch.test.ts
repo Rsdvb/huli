@@ -4,6 +4,7 @@ import path from 'node:path'
 import { agent, methods } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ISOLATION_AGENT_ID } from '@shared/isolation'
+import type { ConfigOption } from '@shared/thread'
 import { AcpConnection, inProcessTransport } from '../acp/connection'
 import type { AgentManager } from '../agents'
 import type { AgentConnection, PromptResult, RewindPoint, SessionTarget } from '../connection'
@@ -20,7 +21,7 @@ afterEach(async () => {
 })
 
 /** An isolated chat whose VM knows the replies in `known`. */
-async function chat() {
+async function chat(config: ConfigOption[] = [], readConfig = vi.fn()) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kite-vm-branch-'))
   const known = new Set<string>()
   const calls: string[] = []
@@ -29,7 +30,7 @@ async function chat() {
   let count = 0
   const connection = {
     isClosed: false,
-    newSession: async () => ({ sessionId: `new-${++count}`, config: [] }),
+    newSession: async () => ({ sessionId: `new-${++count}`, config }),
     resumeSession: async () => ({ config: [] }),
     loadSession: async () => ({ config: [] }),
     forkSession: async (id: string, _cwd: string, _options: unknown, point?: unknown) => {
@@ -104,6 +105,7 @@ async function chat() {
       ensureReady: async () => runtime,
       authRequired: () => {},
       signedIn: () => {},
+      readConfig,
     } as unknown as AgentManager,
     projects: {
       list: () => [],
@@ -178,6 +180,26 @@ it('an isolated chat forks and goes back inside its VM', async () => {
   expect(c.calls.at(-1)).toBe(`rewind new-1 ${c.replies[1]!.slice(2)}`)
   expect(c.prompts.at(-1)).toMatchObject({ sessionId: expect.stringMatching(/^cut-/) })
   expect(c.prompts.at(-1)!.text).not.toContain('reply second')
+})
+
+it('opening the model menu keeps the list of the VM', async () => {
+  const listing = (...names: string[]): ConfigOption[] => [
+    {
+      id: 'model',
+      name: '模型',
+      category: 'model',
+      type: 'select',
+      value: 'opus',
+      choices: names.map((name) => ({ value: name.split(' ')[0]!.toLowerCase(), name })),
+    },
+  ]
+  const readConfig = vi.fn(async () => listing('Opus（预设）', 'Haiku（预设）'))
+  const own = listing('Opus 5.6', 'Fable 5.2')
+  const { sessions, id } = await chat(own, readConfig)
+  await sessions.refreshModels(id)
+  await sessions.refreshAgentModels(ISOLATION_AGENT_ID)
+  expect(readConfig).not.toHaveBeenCalled()
+  expect((await sessions.snapshot(id)).session.config).toEqual(own)
 })
 
 it('replies the VM does not know are carried over instead, as before', async () => {

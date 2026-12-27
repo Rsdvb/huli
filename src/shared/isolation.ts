@@ -1,6 +1,12 @@
 export const ISOLATION_OWNER = 'pca9e00000001'
 export const ISOLATION_AGENT_ID = `plugin~${ISOLATION_OWNER}-isolated` as const
 
+/**
+ * Each VM lists its own models. A hidden session has no VM, so its presets must never
+ * replace the list of a chat.
+ */
+export const vmListsModels = ({ agentId }: { agentId: string }) => agentId === ISOLATION_AGENT_ID
+
 export function isolationSummary(
   agentId: string,
   config: readonly import('./thread').ConfigOption[] | undefined,

@@ -681,7 +681,8 @@ export class Bridge {
       const roster = choices(this.profile)
       if (s.model !== p.value && s.effort !== p.value && s.choice !== p.value) this.dropIdle(s)
       configure(s, roster, p)
-      if (p.configId === 'cage-environment' && !s.catalog) await this.refreshModels(s)
+      if (p.configId === 'cage-environment' && (!s.catalog || s.catalog.stale))
+        await this.refreshModels(s)
       return options(s, choices(this.profile))
     }
     check(!s.turn, '请等待本轮结束再发送新消息')
@@ -693,6 +694,10 @@ export class Bridge {
     }
   }
 
+  catalogFile(choice) {
+    return path.join(this.runtime, 'catalogs', digest(choice) + '.json')
+  }
+
   refreshModels(s, wake = false) {
     return refreshCatalog(
       this,
@@ -701,6 +706,7 @@ export class Bridge {
         selectAccount,
         env: childEnvironment,
         status: validateStatus,
+        catalogFile: (choice) => this.catalogFile(choice),
         approved: (account, dir) => {
           const project = projectPath(s.dir, account.profile, this.runtime)
           const matches = (separate) =>
@@ -1674,8 +1680,11 @@ export class Bridge {
         ) {
           if (msg.response.subtype !== 'success')
             return fail('当前客户端无法启用工作台工具，请检查虚拟机中的客户端版本。')
-          if (!s.catalog && Array.isArray(msg.response.response?.models)) {
-            applyCatalog(s, msg.response.response.models)
+          if (
+            (!s.catalog || s.catalog.stale) &&
+            applyCatalog(s, msg.response.response?.models, this.catalogFile(s.choice))
+          ) {
+            s.readState = 'ready'
             this.update(s, {
               sessionUpdate: 'config_option_update',
               ...options(s, choices(this.profile)),

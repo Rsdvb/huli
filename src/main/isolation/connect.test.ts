@@ -1,8 +1,20 @@
 import { expect, test, vi } from 'vitest'
-import { ensureEnvironment, refreshCatalog } from '../../../tools/isolation/models.mjs'
+import {
+  ensureEnvironment,
+  modelOptions,
+  refreshCatalog,
+} from '../../../tools/isolation/models.mjs'
 import { Rooms } from '../../../tools/isolation/rooms.mjs'
 import { guestWorkspace } from '../../../tools/isolation/workspaces.mjs'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -45,6 +57,7 @@ test('overlapping reads for one VM keep the original result and release the rese
   }
   const services = {
     selectAccount: () => ({ profile: 'work', selector: 'account', value: choice }),
+    catalogFile: () => '',
   }
   await Promise.all([
     refreshCatalog(bridge, session, services, true),
@@ -63,6 +76,46 @@ test('overlapping reads for one VM keep the original result and release the rese
   await read
   expect(bridge.discover).toHaveBeenCalledTimes(2)
   expect(bridge.rooms.busy).toBe(false)
+})
+
+test('a stopped VM shows the last list of its own account instead of presets', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'kite-catalogs-'))
+  t.onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  const read = async (choice: string, rows: unknown, more = {}) => {
+    const session = { id: 'chat', choice, model: 'default', effort: 'auto', ...more }
+    await refreshCatalog(
+      {
+        rooms: new Rooms(),
+        sessions: new Map([[session.id, session]]),
+        discover: async (_: unknown, { report }: { report: (state: string) => void }) => {
+          if (!rows) report('stopped')
+          return rows
+        },
+      },
+      session,
+      {
+        selectAccount: () => ({ profile: 'work', selector: 'account', value: choice }),
+        catalogFile: (value: string) => join(dir, 'catalogs', value + '.json'),
+      },
+    )
+    return session as typeof session & { readState: string; catalog?: { stale?: boolean } }
+  }
+  const [mine, other] = ['a', 'b'].map((c) => 'cage-' + c.repeat(24)) as [string, string]
+  const live = await read(mine, [
+    { value: 'default', resolvedModel: 'claude-opus-5-6' },
+    { value: 'opus', displayName: 'Opus 5.6', supportedEffortLevels: ['high'], extra: 'secret' },
+  ])
+  expect(live.readState).toBe('ready')
+  const later = await read(mine, undefined, { used: true, model: 'opus', effort: 'high' })
+  expect(modelOptions(later)).toEqual(modelOptions(live))
+  expect(later).toMatchObject({ readState: 'stopped', model: 'opus', effort: 'high' })
+  expect(later.catalog!.stale).toBe(true)
+  expect(readFileSync(join(dir, 'catalogs', mine + '.json'), 'utf8')).not.toContain('secret')
+  // Another account never borrows the list, and an unusable reply keeps the one saved.
+  expect((await read(other, undefined)).catalog).toBeUndefined()
+  expect(modelOptions(await read(mine, [{ value: '--bad' }]))).toEqual(modelOptions(live))
+  writeFileSync(join(dir, 'catalogs', mine + '.json'), '{')
+  expect((await read(mine, undefined)).catalog).toBeUndefined()
 })
 
 test('only an owner start may wake a stopped, initialized VM and only once', async () => {
@@ -102,6 +155,7 @@ test('a manual start joins a passive read without waking a discarded draft', asy
     }
     const services = {
       selectAccount: () => ({ profile: 'work', selector: 'account', value: choice }),
+      catalogFile: () => '',
     }
     const probe = refreshCatalog(bridge, session, services)
     const start = refreshCatalog(bridge, session, services, true)

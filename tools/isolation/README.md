@@ -27,7 +27,11 @@ in the workbench before starting.
 The CLI shares its working directory. Discovery reuses a share only when the
 current project was already confirmed for this account. Otherwise
 it uses a fresh empty directory and requests its removal after the check.
-If the guest is unavailable, the menu labels the fallback choices as presets. An automatic effort omits the CLI override.
+If the guest is unavailable, the menu shows the last list read for this account.
+The list stays in the adapter's runtime folder and holds only model identifiers,
+labels and effort levels. Before the first read, the menu labels its choices as
+presets. An automatic effort omits the CLI override. Opening the menu never
+replaces the list of the chat's VM with that of a session without a VM.
 
 ## macOS 14 or later
 
