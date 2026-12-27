@@ -136,7 +136,12 @@ function ResetDialog({ status, onClose }: { status: AgentStatus; onClose: () => 
   }
 
   return (
-    <Dialog open onOpenChange={(next) => !next && phase.kind !== 'running' && onClose()}>
+    <Dialog
+      protected
+      surface="confirm"
+      open
+      onOpenChange={(next) => !next && phase.kind !== 'running' && onClose()}
+    >
       <SettingsDialogContent className="sm:max-w-150">
         <SettingsDialogHeader title={t('agents.resetEnv.title', { name: status.name })}>
           {t('agents.resetEnv.lead')}

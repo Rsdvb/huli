@@ -22,7 +22,7 @@ const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 const SNAPSHOT = path.join(ROOT, 'tools/capabilities/snapshot.json')
 const require = createRequire(path.join(ROOT, 'package.json'))
 
-const CODEX_SOURCES = ['src/agent-host/codex', 'src/agent-host/marketplace/codex-plugins.ts']
+const CODEX_SOURCES = ['src/agent-host/codex']
 const CLAUDE_SOURCES = ['src/agent-host/claude']
 const KITE_SDK_TYPES = 'src/agent-host/claude/sdk.ts'
 

@@ -208,6 +208,12 @@ const CODEX_KEEP = [
 // Codex's databases of threads, goals and queues, which nothing rebuilds.
 const CODEX_KEPT_DATABASE = /^(state|thread_history|goals|queue|memories|memories_v2)_\d+\.sqlite/
 
+const AGY_TOKEN_FILES = [
+  'antigravity-oauth-token',
+  'antigravity-oauth-token-unified',
+  'antigravity-oauth-token-unified-session',
+  'antigravity-unified-session',
+] as const
 const AGY_CACHE_PATHS = [
   'log',
   'cli.log',
@@ -450,7 +456,10 @@ async function codexPlan(ctx: ResetContext): Promise<ResetPlan> {
 
 function antigravityPlan(ctx: ResetContext): ResetPlan {
   const p = pathsOf(ctx.platform)
-  const base = p.join(ctx.home, '.gemini')
+  // An added agent's folder is a home of its own, with its sign-in in files: the user's ~/.gemini
+  // and the keyring are the default agent's and the Antigravity app's, and stay.
+  const own = ctx.chosen !== null
+  const base = p.join(own ? p.resolve(ctx.home, ctx.chosen!) : ctx.home, '.gemini')
   const folder = p.join(base, 'antigravity-cli')
   const at = (name: string): string => p.join(folder, ...name.split(/[\\/]/))
   // go-keyring's entry, service `gemini` and user `antigravity`, which the Antigravity app reads.
@@ -464,9 +473,14 @@ function antigravityPlan(ctx: ResetContext): ResetPlan {
     folder,
     known: ALL,
     entries: [
-      { category: 'credentials', kind: 'secret', secret: keyring },
-      // The token's file where the keyring cannot be reached, as over SSH or in WSL.
-      { category: 'credentials', kind: 'path', path: at('antigravity-oauth-token') },
+      ...(own ? [] : [{ category: 'credentials', kind: 'secret', secret: keyring } as const]),
+      // The token's files where the keyring cannot be reached, as over SSH or in WSL, or is not
+      // to be; agy 1.5.32 and later write the unified ones.
+      ...AGY_TOKEN_FILES.map((name): ResetEntry => ({
+        category: 'credentials',
+        kind: 'path',
+        path: at(name),
+      })),
       { category: 'credentials', kind: 'path', path: at('mcp_oauth_tokens.json') },
       { category: 'credentials', kind: 'path', path: at('cache/acp-auth-state.json') },
       { category: 'credentials', kind: 'path', path: at('cache/onboarding.json') },
@@ -476,6 +490,15 @@ function antigravityPlan(ctx: ResetContext): ResetPlan {
         kind: 'path',
         path: p.join(base, 'jetski-standalone-oauth-token'),
       },
+      ...(own
+        ? [
+            {
+              category: 'credentials',
+              kind: 'path',
+              path: p.join(base, 'antigravity-unified-session'),
+            } as const,
+          ]
+        : []),
       { category: 'identifiers', kind: 'path', path: at('installation_id') },
       ...AGY_CACHE_PATHS.map((name): ResetEntry => ({
         category: 'caches',
@@ -491,7 +514,7 @@ function antigravityPlan(ctx: ResetContext): ResetPlan {
       { path: p.join(base, 'AGENTS.md'), whole: true },
     ],
     roots: [base],
-    shared: 'app',
+    shared: own ? null : 'app',
   }
 }
 

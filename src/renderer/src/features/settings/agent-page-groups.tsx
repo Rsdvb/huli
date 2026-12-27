@@ -9,6 +9,7 @@ import {
   isUnrestrictedSandboxMode,
   takesClaudeSettings,
   takesCodebuddySettings,
+  takesCodexSettings,
   takesOptionalPermissionModes,
   takesStartMode,
 } from '@shared/agents'
@@ -27,6 +28,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { readiness } from '@renderer/features/agents/readiness'
 import { signInTerminal } from '@renderer/features/agents/sign-in-terminal'
 import { usePluginName } from '@renderer/features/marketplace/plugin-hooks'
 import {
@@ -36,6 +38,7 @@ import {
   readHostAgentOptions,
   useAgentOptionsStore,
 } from '@renderer/stores/agent-options'
+import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import {
@@ -45,9 +48,11 @@ import {
 } from '@renderer/stores/view'
 import { FOLLOW_AGENT, harnessVersion, startModeView, useAction } from './agent-helpers'
 import { CommandLine, Segmented, SetButton, SettingSelect, SettingSwitch, Skel } from './controls'
+import { NetworkChoiceRow } from './agent-network-rows'
 import { AgentProxyRow } from './agent-proxy-row'
 import { ClaudeSettingsRows } from './claude-settings-rows'
 import { CodebuddySettingsRows } from './codebuddy-settings-rows'
+import { CodexSettingsRows } from './codex-settings-rows'
 import { PlaceRow } from './places'
 import { BlockLine, GroupLabel, RowFrame, RowGroup, RowLine, RowShell, RowText } from './rows'
 import { entryText } from './model'
@@ -135,6 +140,13 @@ export function EnableGroup({ status }: { status: AgentStatus }) {
   )
 }
 
+/** Huli: whether Codex can run to be asked for its settings; the page says why it cannot. */
+function codexAnswers(status: AgentStatus): boolean {
+  if (!takesCodexSettings(status.id) || status.disabled) return false
+  const { kind } = readiness(status)
+  return kind !== 'missing' && kind !== 'failed'
+}
+
 /** Settings › Agents › [Agent] › Run: harness link, start mode, proxy, and harness runtime options. */
 export function RunGroup({ status }: { status: AgentStatus }) {
   const { hostId, useSettingsStore } = useHostScope()
@@ -184,9 +196,14 @@ export function RunGroup({ status }: { status: AgentStatus }) {
         {takesCodebuddySettings(status.id) && (
           <CodebuddySettingsRows key={`codebuddy-settings-${status.id}`} status={status} />
         )}
+        {codexAnswers(status) && (
+          <CodexSettingsRows key={`codex-settings-${status.id}`} status={status} />
+        )}
         {!status.isDefault && status.harnessId === 'antigravity' && status.isolation && (
           <AntigravityIsolationRows key={`agy-isolation-${status.id}`} status={status} />
         )}
+        {/* Huli: the agent network is this computer's alone. */}
+        {hostId === null && !isWeb && <NetworkChoiceRow agentId={status.id} />}
       </RowGroup>
     </section>
   )

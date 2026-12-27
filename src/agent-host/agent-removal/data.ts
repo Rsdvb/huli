@@ -594,6 +594,19 @@ async function codexData(facts: DataFacts, files: RemovalFiles): Promise<DataPla
 async function antigravityData(facts: DataFacts, files: RemovalFiles): Promise<DataPlan> {
   const p = pathsOf(facts.platform)
   const base = p.join(facts.home, '.gemini')
+  if (facts.chosen) {
+    // An added agent's folder is a home of its own: the user's ~/.gemini, the keyring and the app
+    // are not its. Its configuration may be a link to the user's own, which stays.
+    const home = p.resolve(facts.home, facts.chosen)
+    const config = p.join(home, '.gemini', 'config')
+    const linked = (await files.kind(config)) === 'link'
+    // A folder the user picked may hold more than agy's.
+    const step = facts.picked
+      ? folder(p.join(home, '.gemini', 'antigravity-cli'))
+      : { ...folder(home), ...(linked ? { unlink: [config] } : {}) }
+    const kept: RemovalKept[] = linked ? [{ path: p.join(base, 'config'), reason: 'agents' }] : []
+    return done({ known: true, steps: [step], kept: await present(kept, files), notes: [] })
+  }
   const reset = await resetPlan('antigravity', facts)
   // The keyring entry, the older token and the app's own folder are the Antigravity app's too.
   const kept: RemovalKept[] = [
@@ -626,6 +639,13 @@ export async function planData(facts: DataFacts, files: RemovalFiles): Promise<D
       return codexData(facts, files)
     case 'antigravity':
       return antigravityData(facts, files)
+    case 'zcode': {
+      if (!facts.chosen) return unknown()
+      // A home of its own, with all of ZCode's in `.zcode`; one the user picked may hold more.
+      const own = resolve(facts.chosen)
+      const steps = [folder(facts.picked ? p.join(own, '.zcode') : own)]
+      return done({ known: true, steps, kept: [], notes: [] })
+    }
     case 'deepseek': {
       const moved = facts.chosen ?? value(facts, 'DSH_HOME')
       const kept: RemovalKept[] = [{ path: p.join(home, '.agents'), reason: 'agents' }]

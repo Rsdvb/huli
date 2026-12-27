@@ -49,6 +49,7 @@ import {
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
+import { GIT_OTHERS } from './file-list-git'
 import { commandFailureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './git/exec'
 import { t } from './i18n'
 import { mapLimit } from './map-limit'
@@ -1107,19 +1108,12 @@ export class FilesService {
   ): Promise<InternalFileList | null> {
     const [staged, others, deleted, untracked, excluded] = await Promise.all([
       this.git(root, ['ls-files', '-z', '--stage']),
-      this.git(root, ['ls-files', '-z', '--others', '--exclude-standard']),
+      this.git(root, [...GIT_OTHERS]),
       this.git(root, ['ls-files', '-z', '--deleted']),
       // Untracked folders, each once as `name/` however much it holds, where empty ones may be.
-      this.git(root, ['ls-files', '-z', '--others', '--directory', '--exclude-standard']),
+      this.git(root, [...GIT_OTHERS, '--directory']),
       // An ignored folder once as `name/`, which git does not go into.
-      this.git(root, [
-        'ls-files',
-        '-z',
-        '--others',
-        '--ignored',
-        '--directory',
-        '--exclude-standard',
-      ]),
+      this.git(root, [...GIT_OTHERS, '--ignored', '--directory']),
     ])
     const cached = gitOutput('git ls-files --stage', staged)
     const extra = gitOutput('git ls-files --others', others)

@@ -2,7 +2,7 @@
 // takes the steps the user ticked. Every path is checked again right before it goes; files and
 // folders go to the system's trash when asked, else for good. Only paths and names are logged.
 
-import { rm, rmdir } from 'node:fs/promises'
+import { lstat, readlink, rm, rmdir, symlink, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import {
   removalStepId,
@@ -136,6 +136,29 @@ async function removePaths(paths: string[], ctx: RunContext): Promise<void> {
   for (const target of paths) await rm(target, { recursive: true, force: true, maxRetries: 2 })
 }
 
+/**
+ * Takes links out of a folder before it goes, so nothing they lead to can go with it. The answer
+ * puts them back, for a folder that stayed after all.
+ */
+async function detachLinks(
+  links: readonly string[],
+  platform: Platform,
+): Promise<() => Promise<void>> {
+  const detached: { link: string; target: string }[] = []
+  for (const link of links) {
+    const info = await lstat(link).catch(() => null)
+    if (!info?.isSymbolicLink()) continue
+    const target = await readlink(link)
+    await unlink(link)
+    detached.push({ link, target })
+  }
+  return async () => {
+    for (const { link, target } of detached) {
+      await symlink(target, link, platform === 'win32' ? 'junction' : 'dir').catch(() => {})
+    }
+  }
+}
+
 /** Removes each folder while it is empty, stopping at the first that is not. */
 async function prune(folders: readonly string[]): Promise<void> {
   for (const folder of folders) {
@@ -173,7 +196,16 @@ async function runStep(resolved: ResolvedStep, ctx: RunContext): Promise<string 
       check(planned.path)
       if (planned.kite && planned.kind === 'folder' && ctx.discard) {
         await ctx.discard(planned.path)
-      } else await removePaths([planned.path], ctx)
+      } else {
+        for (const link of planned.unlink ?? []) check(link)
+        const restore = await detachLinks(planned.unlink ?? [], ctx.platform)
+        try {
+          await removePaths([planned.path], ctx)
+        } catch (error) {
+          await restore()
+          throw error
+        }
+      }
       break
     case 'contents': {
       check(planned.path)

@@ -3,12 +3,25 @@
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
+import { apiKeyProblem } from '@shared/api-key'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@renderer/components/ui/alert-dialog'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
+import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
+import { i18n } from '@renderer/lib/i18n'
 import { clearFirstRead, readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useAction } from './agent-helpers'
-import { ControlError, SetButton } from './controls'
+import { ControlError, LoadingDots, SetButton } from './controls'
 import {
   DIALOG_MONO_FIELD,
   SettingsDialogBody,
@@ -20,6 +33,15 @@ import { RowFrame, RowText } from './rows'
 
 export interface KeyValue {
   key: string
+}
+
+/**
+ * Huli: why the key typed cannot be handed over, as the host would refuse it; null when it can.
+ * A provider's address and model go through Model providers, so the key goes alone.
+ */
+function keyProblem(value: KeyValue): string | null {
+  const problem = apiKeyProblem({ key: value.key }, false)
+  return problem && i18n.t(`settings:agents.key.problem.${problem}`)
 }
 
 /** 仅支持厂商自有 API 密钥直接登录的智能体输入框。 */
@@ -64,12 +86,36 @@ export function ApiKeyFields({
 }
 
 /** Whether Kettu handed the harness a key, and setting, replacing or clearing it. */
-export function ApiKeyRow({ status }: { status: AgentStatus }) {
-  const { request } = useHostScope()
-  const { t } = useTranslation('settings')
-  const [open, setOpen] = useState(false)
+export function ApiKeyRow({
+  status,
+  open,
+  onOpenChange: setOpen,
+}: {
+  status: AgentStatus
+  /** Huli: the dialog that sets the key, which the sign-in notice opens too. */
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const { request, useAgentsStore } = useHostScope()
+  const { t } = useTranslation(['settings', 'common'])
   const [act, busy, error] = useAction()
+  const [clearing, setClearing] = useState(false)
+  // Huli: a key just saved is checked by reading the sign-in again, which says whether it took.
+  const [check, setCheck] = useState<'checking' | 'rejected' | null>(null)
   const set = !!status.apiKey?.set
+  const checkKey = (): void => {
+    setCheck('checking')
+    void request('agents.readSignIn', { agentId: status.id })
+      .catch(() => {})
+      .then(() => {
+        const signIn = useAgentsStore.getState().byId[status.id]?.signIn
+        if (signIn === 'required') return setCheck('rejected')
+        setCheck(null)
+        if (signIn === 'signed-in') {
+          toast(t('agents.key.accepted', { name: status.name }), undefined, { tone: 'success' })
+        }
+      })
+  }
   return (
     <RowFrame
       id="api-key"
@@ -95,19 +141,63 @@ export function ApiKeyRow({ status }: { status: AgentStatus }) {
       }
     >
       <ControlError error={error} />
-      <SetButton onClick={() => setOpen(true)}>
+      {check && (
+        <span
+          role="status"
+          className={check === 'rejected' ? 'k-value k-error' : 'k-value k-muted'}
+          data-wrap=""
+        >
+          {check === 'checking' && <LoadingDots decorative className="size-3" />}
+          {check === 'checking'
+            ? t('agents.key.checking')
+            : t('agents.key.rejected', { name: status.name })}
+        </span>
+      )}
+      <SetButton
+        onClick={() => {
+          setCheck(null)
+          setOpen(true)
+        }}
+      >
         {t(set ? 'agents.key.replace' : 'agents.key.setButton')}
       </SetButton>
       {set && (
-        <SetButton
-          variant="ghost"
-          disabled={busy}
-          onClick={() => act(() => request('agents.clearApiKey', { agentId: status.id }))}
-        >
+        <SetButton variant="ghost" disabled={busy} onClick={() => setClearing(true)}>
           {t('agents.key.clear')}
         </SetButton>
       )}
-      <ApiKeyDialog status={status} open={open} onOpenChange={setOpen} />
+      <ApiKeyDialog status={status} open={open} onOpenChange={setOpen} onSaved={checkKey} />
+      {/* Huli: clearing the key signs the agent out; Codex's runs `codex logout`. */}
+      <AlertDialog protected surface="confirm" open={clearing} onOpenChange={setClearing}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('agents.key.clearConfirm.title', { name: status.name })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t(
+                status.harnessId === 'codex'
+                  ? 'agents.key.clearConfirm.bodyCodex'
+                  : 'agents.key.clearConfirm.body',
+                { name: status.name },
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                setClearing(false)
+                setCheck(null)
+                act(() => request('agents.clearApiKey', { agentId: status.id }))
+              }}
+            >
+              {t('agents.key.clear')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </RowFrame>
   )
 }
@@ -116,10 +206,13 @@ function ApiKeyDialog({
   status,
   open,
   onOpenChange,
+  onSaved,
 }: {
   status: AgentStatus
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Huli: the key was handed to the harness. */
+  onSaved: () => void
 }) {
   const { hostId, request } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
@@ -135,6 +228,8 @@ function ApiKeyDialog({
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
     if (!value.key.trim() || busy) return
+    const problem = keyProblem(value)
+    if (problem) return setError(problem)
     setBusy(true)
     setError(null)
     try {
@@ -145,6 +240,7 @@ function ApiKeyDialog({
       clearFirstRead(hostId, status.id)
       void readFirstOptions(hostId, status.id, true)
       close()
+      onSaved()
     } catch (e) {
       setError(errorMessage(e))
       setBusy(false)

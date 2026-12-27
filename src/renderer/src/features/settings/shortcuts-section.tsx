@@ -202,6 +202,7 @@ export function useShortcutsSection(): SectionDef {
         }
         persistedConflicts={persistedConflicts}
         stopShortcut={stopShortcut}
+        screenshot={screenshot}
         toggleWindowShortcut={activeToggleWindow}
         captureAreaShortcut={activeCaptureArea}
         onRecordingChange={(next) => setRecordingId(next)}

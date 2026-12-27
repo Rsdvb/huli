@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Copy01Icon, Folder01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { WorktreeSavedCommits } from '@shared/git'
+import { binKey } from '@shared/recycle-bin'
 import type { TaskSummary } from '@shared/workflow'
 import {
   AlertDialog,
@@ -19,9 +20,11 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { useHostHasBin } from '@renderer/features/recycle-bin/support'
+import { binnedToast, movedTitle } from '@renderer/features/recycle-bin/undo'
 import { toastRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { WorktreeStake } from '@renderer/features/worktrees/worktree-stake'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { tooOldForTask } from '@renderer/lib/older-host'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { archiveTask } from './actions'
@@ -88,7 +91,7 @@ function DeleteForm({
   close: () => void
   onDeleted?: (() => void) | undefined
 }) {
-  const { t } = useTranslation(['tasks', 'sidebar', 'common'])
+  const { t } = useTranslation(['tasks', 'sidebar', 'settings', 'common'])
   // As they were when the question came up; what happens to them meanwhile asks nothing new.
   const [tasks, setTasks] = useState(asked)
   const [read, setRead] = useState<Read>({ state: 'reading' })
@@ -111,11 +114,14 @@ function DeleteForm({
   const removable = left.filter(isRemovable)
   const several = tasks.length > 1
   const [first] = tasks
+  // Huli: the tasks and their sessions wait in the recycle bin, where the host has one.
+  const binOn = useHostHasBin(first ? taskHost(first.id) : null)
 
   const remove = async () => {
     const going = along ? removable : []
     const saved: WorktreeSavedCommits[] = []
     const deleted = new Set<string>()
+    const binned = new Map<string | null, TaskSummary[]>()
     let stopped = false
     setFailure(null)
     if (going.length > 0) setBusy(true)
@@ -126,9 +132,11 @@ function DeleteForm({
         for (const entry of going) {
           if (entry.task.id === task.id) await removeLeft(entry, saved)
         }
+        const hostId = taskHost(task.id)
         await host('tasks.delete', { taskId: task.id })
         useTasksStore.getState().removed(task.id)
         deleted.add(task.id)
+        binned.set(hostId, [...(binned.get(hostId) ?? []), task])
       }
       if (going.length > 0) close()
       onDeleted?.()
@@ -144,6 +152,16 @@ function DeleteForm({
       }
     } finally {
       setBusy(false)
+      // Huli: Undo puts them back with their steps' sessions.
+      for (const [hostId, gone] of binned) {
+        binnedToast(
+          gone.length === 1
+            ? movedTitle(gone[0]!.title)
+            : t('settings:recycleBin.movedCount', { count: gone.length }),
+          gone.map((task) => binKey('task', task.id)),
+          hostId,
+        )
+      }
       if (saved.length > 0) {
         toastRemoval({ text: t(stopped ? 'leftBehind.partly' : 'leftBehind.removed'), saved })
       }
@@ -162,10 +180,12 @@ function DeleteForm({
         </AlertDialogTitle>
         <AlertDialogDescription>
           {several
-            ? t('menu.deleteManyBody')
+            ? t(binOn ? 'menu.deleteManyBody' : 'menu.deleteManyBodyForGood')
             : unknown && first?.branch
-              ? t('menu.deleteBodyBranch', { branch: first.branch })
-              : t('menu.deleteBody')}
+              ? t(binOn ? 'menu.deleteBodyBranch' : 'menu.deleteBodyBranchForGood', {
+                  branch: first.branch,
+                })
+              : t(binOn ? 'menu.deleteBody' : 'menu.deleteBodyForGood')}
         </AlertDialogDescription>
       </AlertDialogHeader>
 

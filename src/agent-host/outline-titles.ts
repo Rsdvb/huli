@@ -19,8 +19,10 @@ export const TITLE_CHARS = 60
 /** A session whose last summary failed waits this long before the next. */
 export const SUMMARY_RETRY_MS = 5 * 60_000
 
-// As words, so Gemini is not taken for a mini model.
-export const SMALL_MODEL = /\b(haiku|mini|flash|nano)\b/i
+// As words, so Gemini is not taken for a mini model. Huli: Luna is the small one of Codex, whose
+// list has no mini left; without it a title fell to the default of Codex's own config, which the
+// account may no longer have.
+export const SMALL_MODEL = /\b(haiku|mini|flash|nano|luna)\b/i
 
 const INSTRUCTION =
   "Write a title of at most six words for each message below, in the message's own language. " +

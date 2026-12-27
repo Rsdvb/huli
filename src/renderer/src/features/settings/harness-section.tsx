@@ -37,7 +37,6 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { DialogLedger, DialogOption } from '@renderer/components/ui/dialog-parts'
-import { toast } from '@renderer/components/ui/toast'
 import {
   cliOutdated,
   programUnchecked,
@@ -56,13 +55,13 @@ import { PANEL } from '@renderer/features/session/entries/helpers'
 import { unskipFleetHarnessUpdate } from '@renderer/features/updates/harness-updates'
 import { manualUpdateText } from '@renderer/features/updates/manual-update'
 import { mediumAgo } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import {
   awaitsPackage,
   harnessStatuses,
   ofHarness,
   usableAgents,
+  without,
   type AgentsStoreHook,
 } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -98,6 +97,7 @@ import {
   retryHarnessUpdate,
   useHarnessUpdatePhase,
 } from './harness-update-actions'
+import { uninstallHarness } from './harness-uninstall'
 import { harnessVersion, useAction, useHarnessCheck, VENDORS } from './agent-helpers'
 import {
   CommandLine,
@@ -124,6 +124,7 @@ import {
   RowText,
 } from './rows'
 import { environmentText } from './environment-text'
+import { NodeRuntimeLines } from './node-runtime-lines'
 import { entryText } from './model'
 import { openProxySettings } from './proxy-action'
 import { useApply } from './use-apply'
@@ -171,9 +172,18 @@ function HarnessState({ status }: { status: AgentStatus }) {
   const { t } = useTranslation('settings')
   const updated = useAgentsStore((s) => ofHarness(s.updated, status.harnessId))
   const taskError = useAgentsStore((s) => ofHarness(s.taskErrors, status.harnessId))
+  const uninstalling = useAgentsStore((s) => !!s.uninstalling[status.harnessId])
   const phase = useHarnessUpdatePhase(status)
   const task: AgentTask | null = status.task
   const harness = status.harnessId
+  if (uninstalling) {
+    return (
+      <span className="k-end k-muted">
+        <LoadingDots decorative className="size-3" />
+        {t('harnesses.uninstall.working')}
+      </span>
+    )
+  }
   if (task?.state === 'running' || status.state === 'installing') {
     return (
       <span className="k-end k-muted">
@@ -449,6 +459,7 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
   const { request, useAgentsStore } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
   const environment = useAgentsStore((s) => s.environment)
+  const uninstalling = useAgentsStore((s) => !!s.uninstalling[status.harnessId])
   const [act, busy, error] = useAction()
   const r = readiness(status)
   const problem = harnessProblem(status)
@@ -504,7 +515,8 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
             </span>
           </Notice>
         )}
-        {kind && !ownNotice && <InstallNotice status={status} kind={kind} />}
+        {/* Huli: no install notice while the harness uninstalls. */}
+        {kind && !ownNotice && !uninstalling && <InstallNotice status={status} kind={kind} />}
 
         <VersionGroup status={status} />
         <ProgramGroup status={status} />
@@ -564,7 +576,8 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
             </CollapsibleContent>
           </Collapsible>
         )}
-        {installed && <UninstallGroup status={status} />}
+        {/* Huli: kept while it uninstalls, as what it installed is already forgotten. */}
+        {(uninstalling || installed) && <UninstallGroup status={status} />}
       </div>
     </div>
   )
@@ -572,7 +585,8 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
 
 /**
  * Uninstalls what Kettu installed for the harness, and its agents, while the user's own program
- * and configuration stay; offers to remove the program too when its install route can.
+ * and configuration stay; offers to remove the program too when its install route can. Huli: the
+ * confirmation closes at once, and the row says it is uninstalling, or why it could not.
  */
 function UninstallGroup({ status }: { status: AgentStatus }) {
   return (
@@ -585,37 +599,16 @@ function UninstallGroup({ status }: { status: AgentStatus }) {
 }
 
 function UninstallRow({ status }: { status: AgentStatus }) {
-  const { api, request, useAgentsStore, useSettingsStore } = useHostScope()
+  const scope = useHostScope()
+  const { useAgentsStore } = scope
   const { t } = useTranslation(['settings', 'common'])
   const [open, setOpen] = useState(false)
   const [removeProgram, setRemoveProgram] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const uninstall = async (): Promise<void> => {
-    if (busy) return
+  const busy = useAgentsStore((s) => !!s.uninstalling[status.harnessId])
+  const error = useAgentsStore((s) => s.uninstallErrors[status.harnessId] ?? null)
+  const uninstall = (): void => {
     setOpen(false)
-    setBusy(true)
-    setError(null)
-    try {
-      const result = await request('agents.uninstall', {
-        agentId: status.harnessId,
-        removeProgram,
-      })
-      const agents = useAgentsStore.getState()
-      const ids = agents.order.filter(
-        (id) =>
-          agents.byId[id]?.harnessId === status.harnessId && agents.byId[id]?.registered !== false,
-      )
-      for (const id of ids) await api.settings.removeAgent(id, false)
-      await useSettingsStore.getState().update({
-        agents: { [status.harnessId]: { uninstalled: true, enabled: false } },
-      })
-      openHarnessSettings(null)
-      if (result.error) toast(result.error, undefined, { tone: 'warning' })
-    } catch (e) {
-      setError(errorMessage(e))
-      setBusy(false)
-    }
+    void uninstallHarness(scope, status, removeProgram)
   }
   return (
     <>
@@ -631,12 +624,14 @@ function UninstallRow({ status }: { status: AgentStatus }) {
         <DangerButton
           busy={busy}
           onClick={() => {
-            setError(null)
+            useAgentsStore.setState((s) => ({
+              uninstallErrors: without(s.uninstallErrors, status.harnessId),
+            }))
             setRemoveProgram(false)
             setOpen(true)
           }}
         >
-          {t('harnesses.uninstall.button')}
+          {t(busy ? 'harnesses.uninstall.working' : 'harnesses.uninstall.button')}
         </DangerButton>
       </RowFrame>
       <AlertDialog protected surface="confirm" open={open} onOpenChange={setOpen}>
@@ -676,7 +671,7 @@ function UninstallRow({ status }: { status: AgentStatus }) {
           )}
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => void uninstall()}>
+            <AlertDialogAction variant="destructive" disabled={busy} onClick={uninstall}>
               {t('harnesses.uninstall.confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -1650,6 +1645,7 @@ export function EnvironmentFooter() {
           {error}
         </p>
       )}
+      {environment?.node && <NodeRuntimeLines node={environment.node} />}
     </div>
   )
 }

@@ -17,6 +17,8 @@ export interface PlannedStep {
   run?: { program: string; args: string[] }
   /** The folder a command removes, which its size is read from. */
   measure?: string
+  /** Links in the folder to what must stay, taken out before it goes. */
+  unlink?: string[]
   /** Folders removed after the step when it left them empty, innermost first. */
   prune?: string[]
 }

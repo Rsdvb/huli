@@ -253,8 +253,8 @@ which keeps the user's order from then on; a row dropped on a project of another
 
 - Order: dragging a row of a group that goes by latest activity turns it to the user's order, says
   so once with Undo, and from then on new sessions (and ones moved or put back in) come first and
-  activity no longer reorders it. The group's menu has 会话排序 › 按最近活动排序 / 手动排序 (back to
-  activity with Undo); a session's menu has 上移 and 下移, as do Alt+↑ and Alt+↓ on a focused row.
+  activity no longer reorders it. A folder's menu has 会话排序 › 按最近活动排序 / 手动排序 (back to
+  activity with Undo), and a project's order goes by the heading's own sort menu; a session's menu has 上移 and 下移, as do Alt+↑ and Alt+↓ on a focused row.
   The picked rows move together, in their order. Groups never dragged keep their order as before.
 - Stored on the host (`src/shared/session-order.ts`): a project's `sessionOrder` in
   `state/projects.json` (No project's as `noProjectSessionOrder`), the row ids in the order shown
@@ -867,6 +867,8 @@ system identifier (MachineGuid, MAC addresses, hardware ids).
   OpenCode's sources where they are sure; the others offer only their sign-out and Kite's keys.
   `.claude.json` and its backups lose only the keys named (`json-keys.ts`: every other byte kept,
   a file that does not parse left alone, written beside it and moved over it).
+- An added Antigravity agent is reset in its own `<folder>/.gemini` alone, its sign-in's files
+  there included: the keyring's entry and `~/.gemini` are the default agent's and the app's.
 - Left alone on purpose: what every Claude Code shares whatever its folder (`%TEMP%\claude`,
   `claude-cli-nodejs` logs, `~/.claude/.device-keys.json`), Codex's MCP keyring entries (keyed by
   server, shared by every Codex folder), its Windows sandbox users and ACLs, and the Codex and
@@ -914,9 +916,11 @@ an uninstall marks the harness `uninstalled`, as Settings › Harness's own unin
   entries the reset names: Claude Code's folder, `.claude.json` and its backups (its
   `.device-keys.json` kept while other Claude agents remain); Codex's folder but `packages` and, on
   Windows, its sandbox accounts' files; agy's `~/.gemini/antigravity-cli` (the Antigravity app's
-  folder, sign-in and older token kept); dsh's folder (never `~/.agents`); Doubao's data folder but
+  folder, sign-in and older token kept), or an added agy's own home, whose link to the user's
+  `~/.gemini/config` is taken out first; dsh's folder (never `~/.agents`); Doubao's data folder but
   its program; Pi, Cline, DimCode, Codebuddy and OpenCode's XDG folders; an added agent's own
-  folder. The dialog says where Claude's apps and the Codex app share the folder. The other
+  folder (of a folder the user picked for agy or ZCode, only `.gemini/antigravity-cli` or
+  `.zcode`). The dialog says where Claude's apps and the Codex app share the folder. The other
   agents' places come from their own docs and code, with sources and dates at the top of
   `data.ts`. Where the vendor ships an uninstall that deletes the data, that command runs with the
   agent's own CLI and environment, before any program step, and the dialog shows its line and,
@@ -2254,6 +2258,12 @@ flight, answered before the drop, and the view stayed there until another patch 
 - **Sub-agents' numbers**: a finished sub-agent on another computer is read by `sessions.stats`, a
   hundred in a request, which is all its rows show; an older host (`unknown_method`) is read whole
   as before. Reads of another computer's sub-agents go two at a time (`subagent/progress.ts`).
+- **What a listing, a title and an update check no longer waste**: git is never sent through an
+  untracked `node_modules` (`file-list-git.ts`), whose folder is listed once, as ignored, even in a
+  repository whose `.gitignore` lacks it: there one listing took git 12 s twice and timed out. Luna
+  counts as a small model (`SMALL_MODEL`), as Codex offers no mini; titles had fallen to the default
+  of Codex's own config, which an account may no longer have. A host that refuses `updates.check`,
+  as it does a guest, is not asked by itself again until it reconnects (`fleet-updates.ts`).
 - **File lists by hash**: the desktop names `known` on `files.list` for a project on another
   computer, as the phone does, so its up to 3 MB list goes again only once it changed.
 - **Checks**: `threads.test.ts` (a resync behind an older snapshot, a batch past a gap behind a
@@ -2922,7 +2932,8 @@ profiles.
 
 Huli's own files: `src/agent-host/node-runtime/` (`release.ts`, `install.ts`, `transport.ts`,
 `service.ts`, `validate.ts`, with `release.test.ts`, `install.test.ts`, `environment.test.ts` and
-`fixtures/index.json`), `src/renderer/src/features/agents/node-install.tsx` and `node-runtime.ts`.
+`fixtures/index.json`), `src/renderer/src/features/agents/node-install.tsx` and `node-runtime.ts`,
+and `features/settings/node-runtime-lines.tsx` (the lines under Settings › Harness).
 Hooks into upstream files: `src/agent-host/shell-env.ts` (`ManagedNode`, `chooseNode`,
 `withNodeBin`, `setNodeSetup`, `info().node`), `src/agent-host/host.ts` (the service, its load
 before the first detection, `nodeSetupChanged`, the handlers, `ownProxy`),

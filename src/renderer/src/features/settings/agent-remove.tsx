@@ -160,7 +160,7 @@ function RemoveDialog({ status, onClose }: { status: AgentStatus; onClose: () =>
           : 'agents.remove.button'
 
   return (
-    <Dialog open onOpenChange={(next) => !next && close()}>
+    <Dialog protected surface="confirm" open onOpenChange={(next) => !next && close()}>
       <SettingsDialogContent className="sm:max-w-150">
         <SettingsDialogHeader title={t('agents.remove.title', { name: status.name })}>
           {t('agents.remove.body')}

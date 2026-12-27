@@ -2,7 +2,7 @@
 // there with sizes, a run takes only the steps asked for by id and still in the plan, each path is
 // checked again as it goes, what is kept stays byte for byte, and npm gets its words intact.
 
-import { chmod, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, readdir, stat, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { removalStepId } from '@shared/agent-removal'
@@ -91,6 +91,60 @@ async function claudeHome(): Promise<{ home: string; facts: RemovalFacts; progra
 }
 
 const ids = (steps: { id: string }[]): string[] => steps.map((step) => step.id)
+
+describe('an added agy with the user’s own configuration linked in', () => {
+  async function linkedAgent() {
+    const { home, facts } = await claudeHome()
+    const chosen = path.join(home, 'agents', 'antigravity~work')
+    const shared = path.join(home, '.gemini', 'config')
+    const link = path.join(chosen, '.gemini', 'config')
+    await put(path.join(shared, 'mcp_config.json'), 'mine')
+    await put(path.join(home, '.gemini', 'antigravity-cli', 'conversations', 'a.db'), 'main')
+    await put(path.join(chosen, '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified'))
+    await symlink(shared, link, platform === 'win32' ? 'junction' : 'dir')
+    const agy: RemovalFacts = {
+      ...facts,
+      data: { ...facts.data, harness: 'antigravity', chosen },
+      otherFolders: [path.join(home, '.gemini', 'antigravity-cli')],
+    }
+    const secrets = memorySecrets(['gemini:antigravity', 'gemini'])
+    const prepared = await prepareRemoval(agy, { secrets, log: () => {} })
+    const run = (trash: ((paths: string[]) => Promise<void>) | null) =>
+      runRemoval(prepared, ids(prepared.preview.data.steps), {
+        secrets,
+        trash,
+        run: async () => ({ error: null, output: '' }),
+        progress: () => {},
+        log: () => {},
+      })
+    return { home, chosen, shared, link, secrets, run }
+  }
+
+  it('goes whole, and the configuration, the main agent and the keyring stay', async () => {
+    const { home, chosen, shared, secrets, run } = await linkedAgent()
+    expect((await run(null)).failed).toEqual([])
+    expect(await exists(chosen)).toBe(false)
+    expect(await readFile(path.join(shared, 'mcp_config.json'), 'utf8')).toBe('mine')
+    expect(
+      await exists(path.join(home, '.gemini', 'antigravity-cli', 'conversations', 'a.db')),
+    ).toBe(true)
+    expect(secrets.names).toHaveLength(2)
+  })
+
+  it('reaches the trash without the link, which comes back when the trash fails', async () => {
+    const { link, shared, run } = await linkedAgent()
+    let linkedThen: boolean | null = null
+    const result = await run(async () => {
+      linkedThen = (await lstat(link).catch(() => null)) !== null
+      throw new Error('no trash')
+    })
+    expect(linkedThen).toBe(false)
+    expect(result.failed).toHaveLength(1)
+    expect((await lstat(link)).isSymbolicLink()).toBe(true)
+    expect(await readFile(path.join(link, 'mcp_config.json'), 'utf8')).toBe('mine')
+    expect(await exists(shared)).toBe(true)
+  })
+})
 
 describe('agent removal on disk', () => {
   it('lists what is there with sizes, and nothing that is not', async () => {

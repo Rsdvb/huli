@@ -230,6 +230,26 @@ describe('Antigravity', () => {
       expect(refusal(plan, path.posix.join(folder, kept), 'linux'), kept).not.toBeNull()
     }
   })
+
+  it('resets an added agent in its own folder alone, never the default one’s sign-in', async () => {
+    for (const platform of ['win32', 'darwin', 'linux'] as const) {
+      const p = platform === 'win32' ? path.win32 : path.posix
+      const chosen = p.join(HOMES[platform], '.kettu', 'agents', 'antigravity~work')
+      const plan = await resetPlan('antigravity', ctx(platform, {}, chosen))
+      const own = p.join(chosen, '.gemini', 'antigravity-cli')
+      expect(plan).toMatchObject({ folder: own, shared: null })
+      expect(secrets(plan)).toEqual([])
+      expect(removedPaths(plan)).toContain(p.join(own, 'antigravity-oauth-token-unified'))
+      for (const target of removedPaths(plan)) {
+        expect(target.startsWith(p.join(chosen, '.gemini')), target).toBe(true)
+      }
+      const main = p.join(HOMES[platform], '.gemini', 'antigravity-cli', 'installation_id')
+      expect(refusal(plan, main, platform)).not.toBeNull()
+      // It may be a link to the user's own configuration.
+      const config = p.join(chosen, '.gemini', 'config', 'mcp_config.json')
+      expect(refusal(plan, config, platform)).not.toBeNull()
+    }
+  })
 })
 
 describe('every plan', () => {

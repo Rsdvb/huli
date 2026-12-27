@@ -3,6 +3,7 @@
 import { Notification01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useHostContext } from '@renderer/lib/host-features'
+import { useFeature } from '@renderer/lib/features'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { IslandManageRow, IslandSidesSelect } from './island-row'
 import { NotificationSoundRow } from './notification-sound-row'
@@ -25,6 +26,7 @@ export function useNotificationsSection(): SectionDef {
   const when = group('when', t('notifications.groups.when'))
   const inSession = group('in-session', t('notifications.groups.inSession'))
   const how = group('how', t('notifications.groups.how'))
+  const agentNotesOn = useFeature('agentNotify')
   const islandDescription = useIslandDescription()
   const channelRows = usePluginChannelRows()
   const noticeRows = usePluginNoticeRows()
@@ -54,14 +56,19 @@ export function useNotificationsSection(): SectionDef {
         <NotificationSwitch field="permission" label={t('notifications.permission.name')} />
       ),
     },
-    {
-      id: 'agent-notes',
-      setting: 'notifications.agent-notes',
-      group: when,
-      render: () => (
-        <NotificationSwitch field="agentNotes" label={t('notifications.agentNotes.name')} />
-      ),
-    },
+    // Huli: what an agent's notify tool sends, while Settings > Features has the tool on.
+    ...(agentNotesOn
+      ? [
+          {
+            id: 'agent-notes',
+            setting: 'notifications.agent-notes' as const,
+            group: when,
+            render: () => (
+              <NotificationSwitch field="agentNotes" label={t('notifications.agentNotes.name')} />
+            ),
+          },
+        ]
+      : []),
     {
       id: 'turn-ended',
       setting: 'notifications.turn-ended',

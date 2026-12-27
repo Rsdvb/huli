@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Globe02Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { originLabel } from '@shared/browser'
+import { binKey } from '@shared/recycle-bin'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
@@ -16,6 +17,8 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { toast } from '@renderer/components/ui/toast'
+import { useHostHasBin } from '@renderer/features/recycle-bin/support'
+import { binnedToast } from '@renderer/features/recycle-bin/undo'
 import { forgetSite } from '@renderer/features/session/link-open'
 import { errorMessage } from '@renderer/lib/host'
 import { basename } from '@renderer/lib/format'
@@ -203,6 +206,7 @@ export function RememberedSitesList({ label }: { label: ReactNode }) {
 export function RemoveAll() {
   const { t } = useTranslation(['settings', 'common'])
   const { hostId, request } = useHostScope()
+  const binOn = useHostHasBin(hostId)
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -239,9 +243,17 @@ export function RemoveAll() {
     setBusy(true)
     setError(null)
     try {
+      // Huli: each top-level one waits in the recycle bin with its sub-sessions; Undo puts all back.
+      const keys = Object.values(useSessionsStore.getState().byId)
+        .filter((summary) => hostOfSession(summary) === hostId && summary.parentId === null)
+        .map((summary) => binKey('session', summary.id))
       await request('sessions.removeAll', undefined)
       await refreshHostSessions(hostId, { clearHydrated: true })
-      toast(t('advanced.removeSessions.removed'))
+      if (!binnedToast(t('advanced.removeSessions.removed'), keys, hostId)) {
+        toast(
+          t(binOn ? 'advanced.removeSessions.removed' : 'advanced.removeSessions.removedForGood'),
+        )
+      }
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -261,7 +273,9 @@ export function RemoveAll() {
               {t('advanced.removeSessions.dialogTitle', { count: dialogCount })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('advanced.removeSessions.dialogDescription')}
+              {binOn
+                ? t('advanced.removeSessions.dialogDescription')
+                : t('advanced.removeSessions.dialogDescriptionForGood')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

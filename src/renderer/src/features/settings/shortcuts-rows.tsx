@@ -363,6 +363,7 @@ export function ShortcutsCheatSheet({
   recordingId,
   persistedConflicts,
   stopShortcut,
+  screenshot,
   toggleWindowShortcut,
   captureAreaShortcut,
   onRecordingChange,
@@ -371,6 +372,8 @@ export function ShortcutsCheatSheet({
   recordingId: CustomizableShortcutId | null
   persistedConflicts: Partial<Record<CustomizableShortcutId, ShortcutConflict>>
   stopShortcut?: string
+  /** Huli: the global screenshot hotkey, which a shortcut may not share. */
+  screenshot?: string | null
   toggleWindowShortcut?: string
   captureAreaShortcut?: string
   onRecordingChange: (id: CustomizableShortcutId | null) => void
@@ -411,6 +414,7 @@ export function ShortcutsCheatSheet({
                 recording={recordingId === shortcut.action}
                 persistedConflict={persistedConflicts[shortcut.action]}
                 stopShortcut={stopShortcut}
+                screenshot={screenshot}
                 toggleWindowShortcut={toggleWindowShortcut}
                 captureAreaShortcut={captureAreaShortcut}
                 onRecordingChange={onRecordingChange}

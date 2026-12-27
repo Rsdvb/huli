@@ -85,7 +85,7 @@ import {
   stopFleetHarnessBatch,
   updateFleetHarnesses,
 } from '@renderer/features/updates/harness-updates'
-import { errorMessage } from '@renderer/lib/host'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
@@ -296,6 +296,8 @@ const pendingHostResyncs = new Map<
   { settleSameVersionRestart?: boolean; forceCheck?: boolean }
 >()
 const autoCheckAttempts = new Map<string, number>()
+/** Huli: hosts that let this computer read their update but not check for one, as a guest. */
+const autoCheckRefused = new Set<string>()
 let restartExpiryTimer: ReturnType<typeof setTimeout> | null = null
 
 const MAX_CONSUMED_CONFIRMATIONS = 200
@@ -468,6 +470,7 @@ export function resetSshAutoUpdateState(): void {
   syncingHostInfo.clear()
   pendingHostResyncs.clear()
   autoCheckAttempts.clear()
+  autoCheckRefused.clear()
   clearAllSshAutoAttempts()
   legacyIdlePollMs = LEGACY_IDLE_POLL_MS
   legacyBusyProbe = null
@@ -1112,6 +1115,7 @@ function recordCheckedIdleResult(hostId: string, status: UpdateStatus): void {
  * checks a host again by itself once it has found a version.
  */
 function skippedCheckDue(hostId: string, status: UpdateStatus, now: number): boolean {
+  if (autoCheckRefused.has(hostId)) return false
   if (skippedVersionOnOffer(status) === null) return false
   if (status.phase && status.phase !== 'available' && status.phase !== 'ready') return false
   const last = autoCheckAttempts.get(hostId)
@@ -1133,6 +1137,7 @@ function selfBuild(): { selfVersion: string | null; selfChannel: UpdateChannel }
  * this computer does, and again only when this computer already has a newer Stable version.
  */
 function canAutoCheckRemoteHost(hostId: string, status: UpdateStatus, now: number): boolean {
+  if (autoCheckRefused.has(hostId)) return false
   const last = autoCheckAttempts.get(hostId)
   if (last !== undefined && now - last < AUTO_CHECK_COOLDOWN_MS) return false
   if (updateChannelOf(status) === 'beta') return true
@@ -1290,8 +1295,9 @@ export async function syncRemoteHostUpdates(
             const checked = await adminCall(hostId, 'updates.check')
             applyRemoteUpdateStatus(hostId, checked)
             recordCheckedIdleResult(hostId, checked)
-          } catch {
+          } catch (error) {
             // Keep the already-read status; manual checks or a later reconnect can retry.
+            if (errorCode(error) === 'forbidden') autoCheckRefused.add(hostId)
           }
         }
       }
@@ -1359,6 +1365,7 @@ export function fleetHostClosed(hostId: string): void {
   immediateRestartHosts.delete(hostId)
   interactiveUpdateHosts.delete(hostId)
   deferredRemoteRestarts.delete(hostId)
+  autoCheckRefused.delete(hostId)
   fleetHarnessHostClosed(hostId)
   // If a legacy SSH host disconnected while waiting for sessions to finish (before installation
   // ever started), stop polling and allow re-evaluation when it reconnects.

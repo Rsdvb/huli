@@ -22,11 +22,16 @@ import {
  * Runs the agent's terminal sign-in in the built-in terminal of the side panel in view, when it
  * works in a folder of this computer, else of New session in one. Without such a folder, and for an
  * agent on another computer, it runs in the sign-in dialog, in that computer's home folder.
+ * Huli: true when it closed Settings for a terminal of a side panel.
  */
-export function signInTerminal(status: AgentStatus, command: string, hostId: string | null): void {
+export function signInTerminal(
+  status: AgentStatus,
+  command: string,
+  hostId: string | null,
+): boolean {
   if (hostId !== null) {
     void signInAtHome(hostId, status.id, command)
-    return
+    return false
   }
   const view = useViewStore.getState()
   const projects = useProjectsStore.getState().projects
@@ -45,7 +50,7 @@ export function signInTerminal(status: AgentStatus, command: string, hostId: str
     })
   if (!projectPath) {
     void signInAtHome(null, status.id, command)
-    return
+    return false
   }
   closeSettings()
   if (!here) newSession(projectPath)
@@ -60,4 +65,5 @@ export function signInTerminal(status: AgentStatus, command: string, hostId: str
     const reason = useTerminalsStore.getState().errors[panel] ?? ''
     toast(await copySignInCommand(command, reason), undefined, { tone: 'warning' })
   })
+  return true
 }

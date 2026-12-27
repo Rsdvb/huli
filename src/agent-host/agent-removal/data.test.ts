@@ -156,6 +156,33 @@ describe('planData', () => {
     expect(planned.steps.some((step) => step.kind === 'secret')).toBe(false)
   })
 
+  it('takes an added agy’s own home, never the default agent’s folder or sign-in', async () => {
+    const home = HOMES.win32
+    const chosen = `${home}\\.kettu\\agents\\antigravity~work`
+    const config = `${chosen}\\.gemini\\config`
+    const own = await plan(facts('win32', 'antigravity', { chosen }), {
+      [`${chosen}\\.gemini\\antigravity-cli\\log\\a`]: { kind: 'file' },
+    })
+    expect(own).toMatchObject({ steps: [{ kind: 'folder', path: chosen }], kept: [], notes: [] })
+    expect(own.steps[0]).not.toHaveProperty('unlink')
+    const linked = await plan(facts('win32', 'antigravity', { chosen }), {
+      [config]: { kind: 'link', target: `${home}\\.gemini\\config` },
+      [`${home}\\.gemini\\config\\mcp_config.json`]: { kind: 'file' },
+    })
+    expect(linked.steps).toMatchObject([{ path: chosen, unlink: [config] }])
+    expect(linked.kept).toEqual([{ path: `${home}\\.gemini\\config`, reason: 'agents' }])
+    const picked = await plan(facts('win32', 'antigravity', { chosen: 'D:\\agy', picked: true }))
+    expect(paths(picked)).toEqual(['D:\\agy\\.gemini\\antigravity-cli'])
+  })
+
+  it('takes only ZCode’s folder out of one the user picked', async () => {
+    const chosen = '/data/zcode'
+    expect(paths(await plan(facts('linux', 'zcode', { chosen })))).toEqual([chosen])
+    const picked = await plan(facts('linux', 'zcode', { chosen, picked: true }))
+    expect(paths(picked)).toEqual([`${chosen}/.zcode`])
+    expect((await plan(facts('linux', 'zcode'))).known).toBe(false)
+  })
+
   it('takes dsh’s folder but never the agents folder it shares', async () => {
     const home = HOMES.darwin
     const planned = await plan(facts('darwin', 'deepseek'), {

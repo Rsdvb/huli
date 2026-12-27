@@ -1,7 +1,8 @@
 // The page of one agent.
 
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
+  CommandLineIcon,
   ComputerTerminal01Icon,
   Edit02Icon,
   RefreshIcon,
@@ -26,9 +27,11 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { AgentStateLine } from '@renderer/features/agents/agent-state'
+import { startAgentInTerminal, useStartsInTerminal } from '@renderer/features/agents/agent-terminal'
 import { programCopy } from '@renderer/features/agents/harness-problem'
 import { readiness, usesModelProviders } from '@renderer/features/agents/readiness'
 import { signInTerminal } from '@renderer/features/agents/sign-in-terminal'
+import { useHostLabel } from '@renderer/features/sidebar/host-label'
 import { usePluginName } from '@renderer/features/marketplace/plugin-hooks'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
@@ -37,7 +40,9 @@ import {
   cancelAgentSignIn,
   clearAgentCredentials,
   signInAgent,
+  useSignInImage,
   useSignInPage,
+  useSignInStarted,
 } from '@renderer/stores/agents'
 import {
   usableBoundProvidersFor,
@@ -60,17 +65,20 @@ import { AgentProviders, ModelProviders, ProviderBalances } from './agent-provid
 import { AgentModelProvidersSection } from './agent-model-providers'
 import { formatNameList } from './providers/helpers'
 import {
+  asksForKey,
   harnessVersion,
   useAction,
   useAgentOptionsRead,
   useAgentReads,
   useHasOtherAgents,
+  useSignInRead,
   VENDORS,
 } from './agent-helpers'
-import { ControlError, IconAction, Pill, SetButton, SetInput } from './controls'
+import { ControlError, IconAction, LoadingDots, Pill, SetButton, SetInput } from './controls'
 import { AntigravityLoginDialog } from './antigravity-login-dialog'
 import { consumePendingAgyLogin } from './antigravity-login-state'
 import { AgentCapabilitiesGroup } from './agent-capabilities'
+import { ProfilesGroup } from './agent-profiles'
 import { FavoriteModelsGroup } from './favorite-models'
 import { GroupLabel, ItemPageHeader, RowFrame, RowGroup, RowText } from './rows'
 import { useScopedDot } from './use-scoped-dot'
@@ -78,6 +86,7 @@ import { RenameDialog, DangerGroup } from './agent-danger'
 import { sourcesLine } from './agent-sources-line'
 import { EnableGroup, RunGroup, FilesAndServersGroup } from './agent-page-groups'
 import { ApiKeyRow } from './agent-api-key'
+import { offerWayBack } from './sign-in-way-back'
 
 /** An agent's own page: its account, API key, usage and configuration. */
 export function AgentPage({ agentId }: { agentId: AgentId }) {
@@ -169,6 +178,17 @@ function AgentPageLine({ status }: { status: AgentStatus }) {
         <span aria-hidden className="k-dot" />
         <span className="k-name">
           {t('agents.turnedOff')} · {harness}
+        </span>
+      </>
+    )
+  }
+  // Huli: while the sign-in is read, the agent is not known to be ready.
+  if (ready && !onlyProviders && status.readingSignIn) {
+    return (
+      <>
+        <LoadingDots decorative className="size-3" />
+        <span className="k-name">
+          {t('agents:state.checkingSignIn')} · {harness}
         </span>
       </>
     )
@@ -279,7 +299,8 @@ function AgentEnvKeyRow({
 function AgentPageBody({ status }: { status: AgentStatus }) {
   const { hostId, request } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
-  const [act, busy, error] = useAction()
+  const [act, busy, error, clearError] = useAction()
+  const hostLabel = useHostLabel(hostId)
   const sources = useAgentProviderConfig(hostId, status.id)
   const officialDisabled = officialSourceOff(sources, status)
   // One that signs in to vendors itself needs none of them while a provider of Kettu's is on.
@@ -293,9 +314,11 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
     force: !officialDisabled && status.signIn === 'required',
     skipAccount: officialDisabled,
   })
+  const signInReading = useSignInRead(status)
   const refreshAccount = useRefresh()
   const [accountError, setAccountError] = useState<string | null>(null)
   const [signingOut, setSigningOut] = useState(false)
+  const [keyOpen, setKeyOpen] = useState(false)
   const [credentialsClearedFor, setCredentialsClearedFor] = useState<AgentId | null>(null)
   const isAntigravity = status.harnessId === 'antigravity'
   const [agyLoginOpen, setAgyLoginOpen] = useState(
@@ -304,6 +327,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   useAgentOptionsRead(status, { paused: agyLoginOpen || officialDisabled })
   const signOut = () => act(() => request('agents.logout', { agentId: status.id }))
   const running = status.state === 'ready'
+  const off = status.disabled === true
   const providerMode = status.providers !== undefined
   const modelProviderMode = status.modelProviders !== undefined
   // A DeepSeek account is billed by use like an API key, with no plan limits.
@@ -311,21 +335,59 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   const remote = isWeb || hostId !== null
   const wsl = useHostPlatformsStore((s) => hostWslDistroById(s, hostId) !== null)
   const signInMethods = orderSignInMethods(status.authMethods, { remote, wsl })
-  const terminalSignIn = signInMethods.find((m) => m.type === 'terminal' && m.command)
+  const terminalSignIn = signInMethods.find(
+    (m) => m.type === 'terminal' && m.command && !asksForKey(status, m),
+  )
+  const signInPage = useSignInPage(hostId, status.id)
+  const signInImage = useSignInImage(hostId, status.id)
+  const signInStarted = useSignInStarted(hostId, status.id)
+  const startsInTerminal = useStartsInTerminal(status, hostId)
+  // Huli: an error of a sign-in tried while the agent was off is gone once it is on again.
+  useEffect(() => clearError(), [off, clearError])
+  // Huli: the methods show as soon as the agent's start names them. A sign-in started here shows
+  // while it waits, and an agent that tells whether it is signed in only once a session starts
+  // offers its sign-in without saying it needs one.
+  const readingMethods =
+    status.readingSignIn === true ||
+    (signInReading && status.signIn === 'unknown' && status.authMethods.length === 0)
+  const waiting =
+    (signInPage !== null || signInImage !== null || signInStarted) && status.signIn !== 'signed-in'
+  const unsure = r.kind === 'ready' && status.signIn === 'unknown' && !readingMethods
+  const pageSignIns =
+    unsure && !off && !isAntigravity
+      ? signInMethods.filter((m) => m.type === 'agent' && !(remote && !m.delegated))
+      : []
+  // Huli: an agent that signs in only through its own page or picture has no terminal to name.
+  const signsInItself =
+    !terminalSignIn && status.authMethods.some((m) => m.type === 'agent' || m.type === 'env')
+  // Huli: a sign-in in this computer's terminal closes Settings, so it offers the way back.
+  const runSignIn = (command: string): void => {
+    if (signInTerminal(status, command, hostId)) offerWayBack(status)
+  }
   // Only what the agent reported: the group goes when none of its rows has anything to show.
   const accountLabel = status.account?.kind === 'none' ? '' : (status.account?.label ?? '')
   const hasAccountRows =
     !!accountLabel ||
+    readingMethods ||
+    status.signIn === 'required' ||
     !!status.account?.email ||
     !!status.apiKey ||
     !!status.isolation ||
     status.authMethods.some((m) => m.type === 'env' && (m.envVars?.length ?? 0) > 0) ||
-    !!terminalSignIn ||
+    (!off && (isAntigravity || !!terminalSignIn || pageSignIns.length > 0)) ||
     (status.canLogout && status.signIn === 'signed-in')
-  const signInPage = useSignInPage(hostId, status.id)
 
   const actions = (
     <>
+      {startsInTerminal && (
+        <SetButton
+          icon={<Icon icon={CommandLineIcon} size={14} />}
+          title={t('agents.terminal.startHint')}
+          onClick={() => void startAgentInTerminal(status, hostId)}
+        >
+          {t('agents.terminal.start')}
+        </SetButton>
+      )}
       {r.kind === 'failed' && (
         <SetButton
           loading={busy}
@@ -353,7 +415,15 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
             data-wrap=""
             data-selectable=""
           >
-            <WithCode text={(status.plugin && status.detail) || r.message} />{' '}
+            {/* Huli: another computer's agent says which one needs the fix. */}
+            <WithCode
+              text={
+                (status.plugin && status.detail) ||
+                (r.kind === 'missing' && hostId !== null
+                  ? t('agents.missingOnHost', { host: hostLabel, message: r.message })
+                  : r.message)
+              }
+            />{' '}
             {r.kind === 'missing' && !status.plugin && (
               <button
                 type="button"
@@ -376,8 +446,8 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
         )}
         {(!officialDisabled || accountExpanded) &&
           !providerMode &&
-          !providersSuffice &&
-          r.kind === 'sign-in' &&
+          !off &&
+          ((r.kind === 'sign-in' && !providersSuffice) || waiting) &&
           (status.authMethods.length > 0 || isAntigravity || status.credentialExpired) && (
             <div>
               <SignInNotice
@@ -385,9 +455,12 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                 methods={signInMethods}
                 busy={busy}
                 page={signInPage}
+                image={signInImage}
+                pending={signInStarted}
                 remote={remote}
                 credentialsCleared={credentialsClearedFor === status.id}
-                onTerminal={(command) => signInTerminal(status, command, hostId)}
+                onTerminal={runSignIn}
+                {...(status.apiKey && { onApiKey: () => setKeyOpen(true) })}
                 {...(isAntigravity && {
                   onAgyLogin: () => setAgyLoginOpen(true),
                 })}
@@ -413,7 +486,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                       if (recovery.postClearAction.kind === 'authenticate') {
                         await signInAgent(hostId, status.id, recovery.postClearAction.method.id)
                       } else if (recovery.postClearAction.kind === 'terminal') {
-                        signInTerminal(status, recovery.postClearAction.command, hostId)
+                        runSignIn(recovery.postClearAction.command)
                       }
                     }),
                 })}
@@ -471,14 +544,10 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                 status={status}
                 reading={reading}
                 running={running}
-                onSignIn={(command) => signInTerminal(status, command, hostId)}
+                onSignIn={runSignIn}
               />
             ) : modelProviderMode ? (
-              <ModelProviders
-                status={status}
-                reading={reading}
-                onSignIn={(command) => signInTerminal(status, command, hostId)}
-              />
+              <ModelProviders status={status} reading={reading} onSignIn={runSignIn} />
             ) : hasAccountRows ? (
               <section className="k-group" aria-label={t('agents.account')}>
                 <GroupLabel
@@ -519,19 +588,30 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                 <RowGroup>
                   {/* A subscription's label is its plan; the other kinds, and a DeepSeek account,
                       which has none, name how the agent signs in. */}
-                  {accountLabel && (
+                  {(accountLabel || readingMethods || status.signIn === 'required') && (
                     <Fact
                       name={t(
                         status.account?.kind === 'account' && !dshAccount
                           ? 'agents.plan'
                           : 'agents.loginMethod',
                       )}
+                      pending={
+                        readingMethods
+                          ? t('agents.readingSignIn')
+                          : status.signIn === 'required'
+                            ? t('agents.notSignedIn')
+                            : null
+                      }
                     >
-                      {accountLabel}
+                      {readingMethods ? null : accountLabel || null}
                     </Fact>
                   )}
-                  {status.account?.email && (
-                    <Fact name={t('agents.email')}>{status.account.email}</Fact>
+                  {status.account?.email && !readingMethods && (
+                    <Fact
+                      name={t(status.account.email.includes('@') ? 'agents.email' : 'agents.phone')}
+                    >
+                      {status.account.email}
+                    </Fact>
                   )}
                   {status.isolation && (
                     <RowFrame
@@ -561,7 +641,9 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                       </span>
                     </RowFrame>
                   )}
-                  {status.apiKey && <ApiKeyRow status={status} />}
+                  {status.apiKey && (
+                    <ApiKeyRow status={status} open={keyOpen} onOpenChange={setKeyOpen} />
+                  )}
                   {status.authMethods
                     .filter((method) => method.type === 'env')
                     .flatMap((method) =>
@@ -574,8 +656,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                         />
                       )),
                     )}
-                  {(isAntigravity ||
-                    terminalSignIn ||
+                  {((!off && (isAntigravity || terminalSignIn || pageSignIns.length > 0)) ||
                     (status.canLogout && status.signIn === 'signed-in')) && (
                     <RowFrame
                       text={
@@ -588,16 +669,34 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                                     ? 'agents.antigravity.signInHintFile'
                                     : 'agents.antigravity.signInHintKeychain',
                                 )
-                              : t('agents.signInRowHint')
+                              : t(
+                                  unsure
+                                    ? 'agents.signInUnknownHint'
+                                    : signsInItself
+                                      ? 'agents.signInRowHintItself'
+                                      : 'agents.signInRowHint',
+                                  { name: status.name },
+                                )
                           }
                         />
                       }
                     >
+                      {!waiting &&
+                        pageSignIns.map((method) => (
+                          <SetButton
+                            key={method.id}
+                            disabled={busy}
+                            title={method.description}
+                            onClick={() => act(() => signInAgent(hostId, status.id, method.id))}
+                          >
+                            {method.name}
+                          </SetButton>
+                        ))}
                       {status.canLogout && status.signIn === 'signed-in' && !status.disabled && (
                         <SetButton
                           variant="destructive"
                           disabled={busy}
-                          onClick={() => (status.sharesSignIn ? setSigningOut(true) : signOut())}
+                          onClick={() => setSigningOut(true)}
                         >
                           {t('agents.signOut')}
                         </SetButton>
@@ -619,12 +718,17 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                           )}
                         </SetButton>
                       ) : (
+                        !off &&
                         terminalSignIn?.command && (
                           <SetButton
                             icon={<Icon icon={ComputerTerminal01Icon} size={14} />}
-                            onClick={() => signInTerminal(status, terminalSignIn.command!, hostId)}
+                            onClick={() => runSignIn(terminalSignIn.command!)}
                           >
-                            {t('agents.signInAgain')}
+                            {t(
+                              status.signIn === 'signed-in'
+                                ? 'agents.signInAgain'
+                                : 'agents.signInInTerminal',
+                            )}
                           </SetButton>
                         )
                       )}
@@ -650,6 +754,8 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
             ]}
           />
         )}
+
+        {!providerMode && status.profiles && <ProfilesGroup status={status} />}
 
         <AgentModelProvidersSection status={status} />
 
@@ -682,15 +788,28 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
           onOpenChange={setAgyLoginOpen}
         />
       )}
-      {/* Signing out of an agent that shares its sign-in signs its vendor's own apps out too. */}
+      {/* Huli: every sign-out asks first. Signing out of an agent that shares its sign-in signs
+          its vendor's own apps out too. */}
       <AlertDialog protected surface="sign-in" open={signingOut} onOpenChange={setSigningOut}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {t('agents.signOutShared.title', { name: status.name })}
+              {t(
+                status.sharesSignIn ? 'agents.signOutShared.title' : 'agents.signOutConfirm.title',
+                {
+                  name: status.name,
+                },
+              )}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('agents.signOutShared.body', { name: status.name })}
+              {status.sharesSignIn
+                ? t('agents.signOutShared.body', { name: status.name })
+                : status.isDefault && status.cli?.command
+                  ? t('agents.signOutConfirm.bodyCli', {
+                      name: status.name,
+                      command: status.cli.command,
+                    })
+                  : t('agents.signOutConfirm.body', { name: status.name })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
