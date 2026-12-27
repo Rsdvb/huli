@@ -39,7 +39,7 @@ export function accessText(s) {
   ].join('')
 }
 
-// Only the owner's window or a paired owner device can request this extension.
+// Kite's window or a paired device requests this for a chat of its own, a guest's device too.
 // The IPC never carries keys, native receipts, project paths or executable paths.
 export async function accessPanel(bridge, s, p, ops) {
   const {

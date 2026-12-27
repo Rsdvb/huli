@@ -2,7 +2,7 @@ import type { SessionUpdate } from '@agentclientprotocol/sdk/unstable'
 import { expect, test } from 'vitest'
 import { createActivity } from '../../../tools/isolation/activity.mjs'
 import { kiteTasks } from '../../agent-host/acp/kite-tasks'
-import { windowsTool } from '../../../tools/isolation/direct-ssh.mjs'
+import { hostPreview, windowsTool } from '../../../tools/isolation/direct-ssh.mjs'
 
 function fixture(session = { choice: 'a' }) {
   const updates: SessionUpdate[] = []
@@ -79,6 +79,84 @@ test('resumed tasks refresh from the CLI and successful empty lists clear the pl
   f.tool('d', 'TodoWrite', { todos: [] })
   f.result('d')
   expect(f.plan()).toEqual([])
+})
+
+test('a finished list gives way to the next turn, and only then', () => {
+  const f = fixture()
+  const add = (g: typeof f, id: string, subject: string) => {
+    g.tool('add' + id, 'TaskCreate', { subject })
+    g.result('add' + id, { task: { id, subject } })
+  }
+  const finish = (g: typeof f, id: string) => {
+    g.tool('end' + id, 'TaskUpdate', { taskId: id, status: 'completed' })
+    g.result('end' + id)
+  }
+  add(f, '1', '搭建')
+  finish(f, '1')
+  add(f, '2', '验收')
+  expect(f.plan()).toMatchObject([{ content: '搭建' }, { content: '验收' }])
+  finish(f, '2')
+  const next = fixture(f.session)
+  const all = [
+    { id: '1', subject: '搭建', status: 'completed' },
+    { id: '2', subject: '验收', status: 'completed' },
+  ]
+  next.tool('list', 'TaskList', {})
+  next.result('list', { tasks: all })
+  add(next, '3', '发布')
+  expect(next.plan()).toMatchObject([{ content: '发布', status: 'pending' }])
+  next.tool('again', 'TaskList', {})
+  next.result('again', { tasks: [...all, { id: '3', subject: '发布', status: 'in_progress' }] })
+  expect(next.plan()).toMatchObject([{ content: '发布', status: 'in_progress' }])
+})
+
+test('a call without a result is told apart from one that failed', () => {
+  const f = fixture()
+  f.tool('read', 'Read', { file_path: '/vm/a' })
+  f.tool('plan', 'TaskUpdate', { taskId: '1', status: 'completed' })
+  f.activity.interrupt()
+  expect(f.updates.slice(1)).toMatchObject([
+    { toolCallId: 'read', status: 'failed', _meta: { 'kite/cut': true } },
+  ])
+  f.tool('next', 'Read', { file_path: '/vm/b' })
+  f.result('next', undefined, true)
+  expect(f.updates.at(-1)).toMatchObject({ toolCallId: 'next', status: 'failed' })
+  expect(f.updates.at(-1)).not.toHaveProperty('_meta')
+})
+
+test('a call the CLI dropped to ask again does not keep running beside the new one', () => {
+  const f = fixture()
+  const begin = (id: string) => {
+    f.stream({ type: 'message_start' })
+    f.stream({
+      type: 'content_block_start',
+      content_block: { type: 'tool_use', id, name: 'Read', input: {} },
+    })
+  }
+  begin('dropped')
+  begin('kept')
+  expect([...f.activity.calls.keys()]).toEqual(['kept'])
+  f.tool('kept', 'Read', { file_path: '/vm/a' })
+  f.stream({ type: 'message_start' })
+  expect([...f.activity.calls.keys()]).toEqual(['kept'])
+})
+
+test('a host command shows what it is for, and else the first line that does something', () => {
+  const f = fixture()
+  f.tool('h', windowsTool, { command: 'private', description: '运行测试' })
+  expect(f.updates).toMatchObject([{ title: '运行测试', kind: 'execute' }])
+  expect(JSON.stringify(f.updates)).not.toContain('private')
+  const preview = (command: string) => hostPreview(command).split(' · ').slice(1)
+  expect(
+    preview(
+      '$ErrorActionPreference = "Continue"\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\ncd C:\\a; npm test',
+    ),
+  ).toEqual(['npm test', '共 3 行'])
+  expect(preview("cd '/c/my app' && export LC_ALL=C.UTF-8; git status")).toEqual(['git status'])
+  expect(preview('cd C:\\a')).toEqual(['cd C:\\a'])
+  expect(preview('cd $(git rev-parse --show-toplevel) && ls')).toEqual([
+    'cd $(git rev-parse --show-toplevel) && ls',
+  ])
 })
 
 test('merges partial and final frames once, excluding file contents, commands and host paths', () => {

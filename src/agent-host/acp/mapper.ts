@@ -4,7 +4,7 @@
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { ISOLATION_AGENT_ID } from '@shared/isolation'
-import { isolationUsage } from './isolation-usage'
+import { isolationDenial, isolationUsage } from './isolation-usage'
 import { completionUsage } from './usage-wire'
 import type { AgentAccount } from '@shared/agent-host'
 import { compactDiffItem, crlfToLf, encodeOldEol } from '@shared/diff-hunks'
@@ -655,6 +655,16 @@ function mapToolCall(
   if (update.title != null) changes.title = update.title
   if (update.kind != null) changes.toolKind = toolKind(update.kind)
   if (update.status != null) changes.status = update.status
+  // Huli: a call of an isolated chat that got no result, since its turn or connection ended first.
+  if (
+    update.status === 'failed' &&
+    update._meta?.['kite/cut'] === true &&
+    ctx.thread.session.agentId === ISOLATION_AGENT_ID
+  ) {
+    changes.status = 'cancelled'
+    const denied = isolationDenial(update._meta['kite/denied'])
+    if (denied) changes.denied = denied
+  }
   const platform = ctx.platform ?? (process.platform as Platform)
   const effectiveToolKind =
     changes.toolKind ?? (existing?.kind === 'tool' ? existing.toolKind : undefined)

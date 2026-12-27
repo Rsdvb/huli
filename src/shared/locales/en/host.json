@@ -1249,6 +1249,7 @@
     "listSeparator": ", ",
     "changeSeparator": "; ",
     "exitPlan": {
+      "approve": "Approve and start",
       "keepPlanning": "Keep planning"
     },
     "allowEdit": "Allow this edit",

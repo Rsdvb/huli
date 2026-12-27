@@ -1229,6 +1229,7 @@
     "listSeparator": "、",
     "changeSeparator": "；",
     "exitPlan": {
+      "approve": "批准并开始执行",
       "keepPlanning": "继续规划"
     },
     "allowEdit": "允许这次修改",

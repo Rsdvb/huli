@@ -157,6 +157,9 @@ test('following a task needs the host grant and exact arguments', async () => {
   expect(execute).toHaveBeenLastCalledWith('npm run dev', 'background')
   await ask(shellTool, { command: 'pwd', background: false }, true)
   expect(execute).toHaveBeenLastCalledWith('pwd')
+  await ask(shellTool, { command: 'pwd', description: ' 查看\n目录 ' }, true)
+  expect(execute).toHaveBeenLastCalledWith('pwd', undefined, '查看 目录')
+  expect(await ask(shellTool, { command: 'pwd', description: 1 }, true)).toHaveProperty('error')
   // SSH has no background and keeps its single argument.
   expect(await ask('exec', { command: 'uptime', background: true }, true)).toHaveProperty('error')
 })

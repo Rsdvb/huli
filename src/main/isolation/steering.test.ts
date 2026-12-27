@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { expect, test, vi } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import { Bridge } from '../../../tools/isolation/adapter.mjs'
 
 async function fixture() {
@@ -15,7 +15,10 @@ async function fixture() {
     kill: vi.fn(() => proc.emit('close', 1)),
   })
   const messages: { uuid: string; priority?: string }[] = []
-  proc.stdin.on('data', (line) => messages.push(JSON.parse(line.toString())))
+  proc.stdin.on('data', (line) => {
+    const message = JSON.parse(line.toString())
+    if (message.request?.sdkMcpServers?.length !== 0) messages.push(message)
+  })
   const profile = join(dir, 'config.json')
   const send = vi.fn()
   const bridge = new Bridge({
@@ -108,6 +111,94 @@ test('a report about ended background tasks is not taken for the reply', async (
   expect(await done).toMatchObject({ stopReason: 'end_turn' })
   expect(JSON.stringify(f.send.mock.calls)).toContain('the reply')
 })
+// As Claude Code 2.1.358 ends a turn whose stream was reset, after its own tries.
+const lost = {
+  is_error: true,
+  terminal_reason: 'api_error',
+  api_error: 'connection_failed',
+  api_error_status: null,
+  result: 'API Error: Connection to the API was lost (ECONNRESET). This is usually temporary.',
+}
+const errorLine = {
+  type: 'assistant',
+  message: { id: 'x', model: '<synthetic>', content: [{ type: 'text', text: lost.result }] },
+}
+afterEach(() => vi.useRealTimers())
+
+test('a turn goes on by itself after the connection dropped', async (t) => {
+  const f = await fixture()
+  t.onTestFinished(f.cleanup)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const line = (data: object) => f.proc.stdout.write(JSON.stringify(data) + '\n')
+  const done = f.start()
+  line({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 600 })
+  line({
+    type: 'assistant',
+    message: { id: 'm', content: [{ type: 'tool_use', id: 'cut', name: 'Read', input: {} }] },
+  })
+  line(errorLine)
+  f.result(lost)
+  const sent = () => JSON.stringify(f.send.mock.calls)
+  await vi.waitFor(() => expect(sent()).toContain('"error":"ECONNRESET"'))
+  expect(sent()).toContain('"sessionUpdate":"api_retry","attempt":1,"maxRetries":10')
+  expect(sent()).toContain('kite/cut')
+  expect(f.messages).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(f.messages).toHaveLength(2)
+  expect(JSON.stringify(f.messages[1])).toContain('Go on with the task')
+  f.result({ result: 'the rest' })
+  f.proc.emit('close', 0)
+  // Both parts count.
+  expect(await done).toMatchObject({ stopReason: 'end_turn', usage: { inputTokens: 4 } })
+  expect(sent()).toContain('the rest')
+  expect(sent()).not.toContain('API Error')
+})
+
+test('a connection that stays lost ends the turn with its reason, and stop ends the wait', async (t) => {
+  const f = await fixture()
+  t.onTestFinished(f.cleanup)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const failed = expect(f.start()).rejects.toThrow(/网络连接中断（ECONNRESET），自动续接 3 次/)
+  for (let i = 1; i <= 4; i++) {
+    f.result(lost)
+    await vi.waitFor(() => expect(f.messages).toHaveLength(i))
+    await vi.advanceTimersByTimeAsync(i < 4 ? 20_000 : 0)
+  }
+  f.proc.emit('close', 1)
+  await failed
+  expect(f.messages).toHaveLength(4)
+
+  const g = await fixture()
+  t.onTestFinished(g.cleanup)
+  const stopped = g.start()
+  g.result(lost)
+  await vi.waitFor(() => expect(g.send).toHaveBeenCalled())
+  await g.bridge.request('session/cancel', { sessionId: 's' })
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(await stopped).toEqual({ stopReason: 'cancelled' })
+  expect(g.messages).toHaveLength(1)
+})
+
+test('what a retry cannot help is reported at once, by what it is', async (t) => {
+  const cases = [
+    [{ api_error_status: 401, api_error: 'authentication_failed' }, /登录已失效/],
+    [{ api_error_status: 429 }, /额度已用完/],
+    [{ api_error_status: 529 }, /服务暂时不可用（529）/],
+    [{ api_error_status: null, api_error: 'invalid_request' }, /未完成本轮/],
+  ] as const
+  for (const [extra, reason] of cases) {
+    const f = await fixture()
+    t.onTestFinished(f.cleanup)
+    const failed = expect(f.start()).rejects.toThrow(reason)
+    f.proc.stdout.write(JSON.stringify(errorLine) + '\n')
+    f.result({ ...lost, ...extra })
+    f.proc.emit('close', 1)
+    await failed
+    expect(f.messages).toHaveLength(1)
+    expect(JSON.stringify(f.send.mock.calls)).toContain('API Error')
+  }
+})
+
 test('only explicit stop aborts a pending steer and no input follows it', async (t) => {
   const f = await fixture()
   t.onTestFinished(f.cleanup)

@@ -203,6 +203,9 @@ The bridge maps successful TodoWrite and TaskCreate, TaskUpdate,
 TaskList and TaskGet results to the same plan the desktop and phone show for
 a local conversation. A child agent's checklist stays separate. A resumed
 CLI can restore its list with TaskList. A turn ending does not mark steps done.
+Newer versions of Claude Code leave the task tools out of such a run, so the
+bridge asks for them with `CLAUDE_CODE_ENABLE_TODO_TOOLS` in the CLI's flag
+settings. A finished list gives way when a later turn starts a new one.
 
 With no plan, the phone shows the running operation below the title. The
 bridge sends tool categories, short descriptions, guest filenames and counts.
@@ -211,9 +214,27 @@ progress. Approval requests still show the proposed action. Running background
 tasks reported by the CLI are visible while the stream is connected. The board
 cannot stop those or read their logs.
 
+When the CLI repeats a request, the chat says that it is reconnecting. When the
+CLI gives up because the connection dropped, the bridge sends it one message to
+go on, after 2, 8 and 20 seconds, up to three times in a row and ten in a turn.
+The conversation and finished steps stay, and no tool call is sent again by the
+bridge. Stop ends the wait. If the network stays away, the turn ends with that
+reason. An expired sign-in, a used up limit and a failing service are named too
+and are not retried. A call that got no result because of this shows as
+cancelled, not failed.
+
+A subagent has a chat of its own under the chat that started it, with its
+prompt, tools and replies (`guest-agents.mjs`). The bridge asks for its text
+with `forwardSubagentText` in the `initialize` request. Questions and plans of
+the VM's Claude use the cards of Kite's own chats with Claude
+(`guest-asks.mjs`, `src/agent-host/acp/isolation-cards.ts`). Nothing answers a
+request for the person, however long it waits. Compaction, refused calls, a
+changed model and warnings of the CLI appear in the chat (`guest-notices.mjs`).
+
 Work done through the host tools appears as in a local session. A command shows
-itself and its output, and a changed file shows its lines before and after, up
-to 1 MiB of text. Background commands on the host are listed on the same board,
+what the agent says it is for, itself and its output, and a changed file shows
+its lines before and after, up to 1 MiB of text. With full access, commands in
+the VM show their text and output too. Background commands on the host are listed on the same board,
 which can read their output and stop them. Thinking is shown when Kite asks for
 it and the model provides it.
 
@@ -302,8 +323,9 @@ the model. `/compact` runs in the VM.
 
 Open **Isolation permissions** beside the chat input after choosing a VM,
 or choose the conversation under **Settings → Isolation**. The desktop and
-paired owner devices use the same confirmation flow. It loads running apps
-and SSH destinations on demand. Check the account and project before saving.
+paired devices use the same confirmation flow, and so does a guest of the
+computer for sessions of its own. It loads running apps and SSH destinations
+on demand. Check the account and project before saving.
 
 The VM review selector controls guest tools. Auto review requires CLI
 support and lasts for this session only. Access to this computer is a choice

@@ -1,4 +1,4 @@
-// A tool call from an isolated session whose owner gave it full access to this computer. While it
+// A tool call from an isolated session that was given full access to this computer. While it
 // runs, Kettu's gates treat that session as a local one in Full access. Nothing outlives the call.
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { FULL_ACCESS_RANK } from '@shared/permission-modes'

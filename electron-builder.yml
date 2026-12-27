@@ -142,6 +142,10 @@ mac:
         - host-pdf.mjs
         - rooms.mjs
         - task-board.mjs
+        - turn-recovery.mjs
+        - guest-notices.mjs
+        - guest-asks.mjs
+        - guest-agents.mjs
         - image-shrink.mjs
         - host-ssh.mjs
         - surfaces.mjs
@@ -239,6 +243,14 @@ win:
       to: kite-isolation/rooms.mjs
     - from: tools/isolation/task-board.mjs
       to: kite-isolation/task-board.mjs
+    - from: tools/isolation/turn-recovery.mjs
+      to: kite-isolation/turn-recovery.mjs
+    - from: tools/isolation/guest-notices.mjs
+      to: kite-isolation/guest-notices.mjs
+    - from: tools/isolation/guest-asks.mjs
+      to: kite-isolation/guest-asks.mjs
+    - from: tools/isolation/guest-agents.mjs
+      to: kite-isolation/guest-agents.mjs
     - from: tools/isolation/image-shrink.mjs
       to: kite-isolation/image-shrink.mjs
     - from: tools/isolation/direct-ssh.mjs

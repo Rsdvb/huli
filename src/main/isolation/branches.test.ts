@@ -212,7 +212,11 @@ test('thinking is asked for and shown apart, and the index holds no text', async
   const f = vm()
   const id = await f.open()
   await f.say(id, '私密的话')
-  expect(f.settings).toContainEqual({ showThinkingSummaries: true })
+  // Without the variable, Claude Code has no task tools and the chat never shows a plan.
+  expect(f.settings).toContainEqual({
+    showThinkingSummaries: true,
+    env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' },
+  })
   expect(f.updates.find((u) => u.sessionUpdate === 'agent_thought_chunk')?.content?.text).toBe('想')
   const { readdirSync } = await import('node:fs')
   const index = join(f.base, 'acp', 'sessions')

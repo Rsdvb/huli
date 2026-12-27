@@ -42,6 +42,7 @@ import {
   fenceBody,
   formatMs,
   numberedRead,
+  commandHead,
   thoughtTitle,
   toolLabel,
   toolTime,
@@ -115,6 +116,7 @@ export function answerText(entry: ToolEntry): string | null {
 /** What the line names: the command for a shell call, else the path or the agent's title. */
 export function target(entry: ToolEntry, root: string | null): string {
   const label = toolLabel(entry, root)
+  if (label.kind === 'command' && label.target) return commandHead(label.target)
   return (label.target ?? entry.title).split('\n')[0]!
 }
 
@@ -396,7 +398,7 @@ export const ToolRow = memo(function ToolRow(props: { entry: ToolEntry; note?: s
     <StepLine
       icon={TOOL_ICONS[entry.toolKind]}
       name={label.verb ?? label.target ?? entry.title}
-      summary={label.verb && label.target ? label.target.split('\n')[0] : (note ?? null)}
+      summary={label.verb && label.target ? target(entry, root) : (note ?? null)}
       mono={label.kind === 'command'}
       middle={label.kind !== 'title'}
       extra={

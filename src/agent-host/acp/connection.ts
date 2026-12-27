@@ -401,6 +401,7 @@ import {
   type Removal,
 } from './hidden-sessions'
 import { formAnswer, pendingElicitation, sessionElicitation } from './elicitation'
+import { askIsolationCard, isolationCard } from './isolation-cards'
 import {
   askedCall,
   mcpNaming,
@@ -1348,6 +1349,9 @@ export class AcpConnection implements AgentConnection {
           hooks.log('warn', `Permission request for unknown session ${ctx.params.sessionId}`)
           return { outcome: { outcome: 'cancelled' } }
         }
+        const card =
+          hooks.agentId === ISOLATION_AGENT_ID ? isolationCard(ctx.params.toolCall) : null
+        if (card) return askIsolationCard(card, ctx.params.toolCall, target, ctx.signal)
         // 解包 agy 懒加载 MCP 包装层（call_mcp_tool）与 Kettu 网关（call_kettu_tool），还原为真实工具再做权限判定。
         const asked = this.agy
           ? unwrapAgyMcpTool(ctx.params.toolCall, target.context().scope)

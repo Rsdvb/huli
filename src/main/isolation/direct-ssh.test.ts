@@ -369,8 +369,7 @@ test('an isolated turn revalidates the share after confirmation, rejects replay 
         const row = JSON.parse(String(data))
         if (row.request?.subtype === 'apply_flag_settings') return
         if (row.type === 'control_request') {
-          assert.notEqual(mode, 'off')
-          assert.deepEqual(row.request.sdkMcpServers, ['kite_direct'])
+          assert.deepEqual(row.request.sdkMcpServers, mode === 'off' ? [] : ['kite_direct'])
           reply({
             type: 'control_response',
             response: { request_id: row.request_id, subtype: 'success' },

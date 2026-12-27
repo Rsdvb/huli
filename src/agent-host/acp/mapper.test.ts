@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { updateIsolationPlans } from './isolation-usage'
 import { ISOLATION_AGENT_ID, isolationPlanFor, isolationSelection } from '@shared/isolation'
 import type { PlanLimit } from '@shared/agent-host'
+import type { AgentId } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import {
   applyPatches,
@@ -3081,4 +3082,20 @@ it('keeps separate VM quotas even for identically named environments', () => {
   ])
   expect(isolationPlanFor(changed, second)).toEqual(second)
   expect(updateIsolationPlans(changed, week, 310)).toEqual([week])
+})
+
+it('shows a call of an isolated chat that got no result as cancelled, not failed', () => {
+  const status = (agentId: AgentId, _meta?: Record<string, unknown>) => {
+    const { thread } = run(
+      [
+        { sessionUpdate: 'tool_call', toolCallId: 'a', title: 'x', status: 'in_progress' },
+        { sessionUpdate: 'tool_call_update', toolCallId: 'a', status: 'failed', _meta },
+      ],
+      { session: { agentId } },
+    )
+    return Object.values(thread.byId).find((e) => e?.kind === 'tool')
+  }
+  expect(status(ISOLATION_AGENT_ID, { 'kite/cut': true })).toMatchObject({ status: 'cancelled' })
+  expect(status(ISOLATION_AGENT_ID)).toMatchObject({ status: 'failed' })
+  expect(status('opencode', { 'kite/cut': true })).toMatchObject({ status: 'failed' })
 })

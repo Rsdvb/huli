@@ -78,6 +78,39 @@ export function toolLabel(
   return { verb: null, target: toolTitle(entry.title), kind: 'title' }
 }
 
+// What agents open most commands on Windows with: a change of folder, the encoding, how errors
+// are taken, a variable for the locale.
+const SETUP =
+  /^(?:(?:cd|pushd|sl|Set-Location)(?:\s+-(?:LiteralPath|Path))?\s+(?:'[^']*'|"[^"]*"|[^\s;&|'"]+)|export\s+\w+=[^\s;&|'"]*|\$(?:ErrorActionPreference|ProgressPreference|OutputEncoding)\s*=[^;&|]*|\[Console\]::\w+\s*=[^;&|]*)\s*(?:;|&&|$)\s*/i
+
+function withoutSetup(line: string): string {
+  let rest = line
+  while (rest !== '' && SETUP.test(rest)) rest = rest.replace(SETUP, '')
+  return rest
+}
+
+/**
+ * Huli: the one line that tells a command from the next in the thread: past what only prepares it,
+ * and for a PowerShell here-string, whose own first line is only `@'`, the program it goes to and
+ * how the text starts. The whole command shows once its row is opened.
+ */
+export function commandHead(command: string): string {
+  const lines = command
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '')
+  // Lines of their own that only prepare, when the command goes on below them.
+  while (lines.length > 1 && withoutSetup(lines[0]!) === '') lines.shift()
+  const first = lines[0] ?? ''
+  const shown = withoutSetup(first) || first
+  const quote = /^@(['"])$/.exec(shown)?.[1]
+  if (!quote) return shown
+  const end = lines.findIndex((line, i) => i > 0 && line.startsWith(`${quote}@`))
+  const text = lines.slice(1, end < 0 ? undefined : end)[0]
+  const into = end < 0 ? '' : lines[end]!.slice(2).replace(/^\s*\|\s*/, '')
+  return [into, text].filter(Boolean).join(' · ') || shown
+}
+
 const FENCED = /^(`{3,})[^\n`]*\n([\s\S]*?)\n?\1$/
 
 /**

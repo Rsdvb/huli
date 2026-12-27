@@ -52,7 +52,7 @@ afterEach(async () => {
 })
 
 /** A manager whose agents offer `modes`, the first of them live in a new session. */
-async function setup(modes: readonly string[]) {
+async function setup(modes: readonly string[], guests = new Set<string>()) {
   const configs = new Map<string, ConfigOption[]>()
   const targets = new Map<string, SessionTarget>()
   const attached: SessionOptions[] = []
@@ -125,6 +125,7 @@ async function setup(modes: readonly string[]) {
     file,
     returned: returnedFile(dir, () => {}),
     portOpen: () => false,
+    isGuest: (id) => guests.has(id),
     threads: null,
     reportsDir: path.join(dir, 'reports'),
     diagnostics: new Diagnostics(),
@@ -354,5 +355,19 @@ describe('a call of an isolated session with full access to the computer', () =>
     })
     expect(full()).toEqual([false, false])
     expect(await later).toEqual([false, false])
+  })
+
+  it('counts for a guest’s session too, which asks for everything else', async () => {
+    const guests = new Set<string>()
+    const { sessions, startFull } = await setup(['full-access'], guests)
+    const id = await startFull('gemini')
+    guests.add(id)
+    expect(sessions.accessTier(id)).toBe('ask')
+    await asFullAccess(id, async () => {
+      expect(sessions.accessTier(id)).toBe('full')
+      expect(sessions.isSessionFullAccess(id)).toBe(true)
+      expect(sessions.settingsFullAccess(id)).toBe(false)
+    })
+    expect(sessions.isSessionFullAccess(id)).toBe(false)
   })
 })

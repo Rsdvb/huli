@@ -87,8 +87,8 @@ import {
   PlanApprovalCard,
   PlanPill,
   pinnedPlan,
-  planPage,
 } from '../../components/entries/PlanCards'
+import { planPage } from '../../components/entries/PlanPanel'
 import { createStore, useSelector } from '../../select'
 import {
   cutNoticeOf,

@@ -4,8 +4,7 @@ import { bashTool, clippedOutput, hostPreview, shellTool } from './direct-ssh.mj
 import { fileKind, fileTitle, fileTools, runFileTool } from './host-files.mjs'
 import { imageSchema, readHostImage, readHostPdf } from './host-image.mjs'
 import { HostTasks, taskSchema } from './host-tasks.mjs'
-
-const SHOWN = 20_000
+import { fenced } from './tasks.mjs'
 
 /** Everything the host command grant opens, by plain tool name. */
 export const hostTools = new Set([
@@ -26,15 +25,7 @@ export function callLane(name, { local, surface }) {
   return name === 'edit_host_file' || name === 'write_host_file' ? 'write' : null
 }
 
-/** Output as it is, whatever characters it holds. The card needs less of it than the model. */
-function fenced(text) {
-  const body =
-    text.length > SHOWN ? text.slice(0, SHOWN / 2) + '\n…\n' + text.slice(-SHOWN / 2) : text
-  const fence = '`'.repeat(Math.max(2, ...[...body.matchAll(/`{3,}/g)].map((m) => m[0].length)) + 1)
-  return fence + '\n' + body.replace(/\n$/, '') + '\n' + fence
-}
-
-export async function hostCall(s, { name, input, background, run, signal, ops }) {
+export async function hostCall(s, { name, input, about = '', background, run, signal, ops }) {
   const { update, monitor, settle, holds } = ops
   if (name === imageSchema.name) {
     await monitor()
@@ -64,8 +55,11 @@ export async function hostCall(s, { name, input, background, run, signal, ops })
     await monitor()
     return s.hostTasks.read(input, signal)
   }
-  const title = hostPreview(input)
-  update(title, { kind: 'execute', rawInput: { command: input } })
+  const title = about || hostPreview(input)
+  update(title, {
+    kind: 'execute',
+    rawInput: { command: input, ...(about ? { description: about } : {}) },
+  })
   const show = (text) =>
     update(title, { content: [{ type: 'content', content: { type: 'text', text: fenced(text) } }] })
   // Where the last command ended, unless that folder is gone.

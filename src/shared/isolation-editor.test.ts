@@ -23,12 +23,12 @@ const state: PanelState = {
   programs: [{ id: 'prog', name: 'Editor' }],
   savedTarget: false,
 }
-test('paired device access is an owner decision, never an extension tool', () => {
+test('paired devices and guests may manage VM access, an extension never', () => {
   expect(forbiddenToDevices('sessions.isolationAccess', {})).toBe(false)
-  expect(guestRefusesMethod('sessions.isolationAccess')).toBe(true)
+  expect(guestRefusesMethod('sessions.isolationAccess')).toBe(false)
   expect(HOST_METHODS_CLOSED.trust).toContain('sessions.isolationAccess')
   expect(forbiddenToDevices('sessions.isolationConnect', {})).toBe(false)
-  expect(guestRefusesMethod('sessions.isolationConnect')).toBe(true)
+  expect(guestRefusesMethod('sessions.isolationConnect')).toBe(false)
   expect(HOST_METHODS_CLOSED.trust).toContain('sessions.isolationConnect')
 })
 test('settings show only owner sessions with a selected VM, even after a restart', () => {

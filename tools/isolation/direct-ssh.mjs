@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto'
 import { ImageError, imageSchema, viewArgs } from './host-image.mjs'
 import { fileArgs, fileSchemas, fileTools } from './host-files.mjs'
 import { taskArgs, taskSchema, trackFolder } from './host-tasks.mjs'
+import { label } from './tasks.mjs'
 
 const run = promisify(execFile)
 export const serverName = 'kite_direct'
@@ -50,14 +51,23 @@ export const fileToolOf = (name) =>
     : undefined
 export const isHostTool = (name) =>
   isShell(name) || [imageTool, taskTool].includes(name) || !!fileToolOf(name)
+// Statements that only prepare a command and say nothing about what it does.
+const setup =
+  /^(?:(?:cd|pushd|sl|Set-Location)\s+(?:'[^']*'|"[^"]*"|[^\s;&|'"]+)|export\s+\w+=[^\s;&|'"]*|set\s+-[\w ]+|\$(?:ErrorActionPreference|ProgressPreference|OutputEncoding)\s*=[^;&|]*|\[Console\]::\w+\s*=[^;&|]*|#.*)\s*(?:;|&&|$)\s*/i
+function withoutSetup(line) {
+  let rest = line.trim()
+  while (rest && setup.test(rest)) rest = rest.replace(setup, '')
+  return rest
+}
 export function hostPreview(command) {
   const lines = command.trim().split('\n')
-  const preview = lines[0].trim().slice(0, 180)
+  const first = lines.map(withoutSetup).find(Boolean) ?? lines[0].trim()
+  const preview = first.slice(0, 180)
   return (
     hostLabel +
     ' 本机执行 · ' +
     preview +
-    (lines.length > 1 ? ' · 共 ' + lines.length + ' 行' : lines[0].length > 180 ? '…' : '')
+    (lines.length > 1 ? ' · 共 ' + lines.length + ' 行' : first.length > 180 ? '…' : '')
   )
 }
 export const windowsInstruction = [
@@ -229,6 +239,12 @@ const windowsSchema = {
     properties: {
       command: { type: 'string', minLength: 1, maxLength: hostLimit },
       background: { type: 'boolean', description: 'Return at once and keep it running.' },
+      description: {
+        type: 'string',
+        maxLength: 300,
+        description:
+          'What it does in a few words of the user’s language, without secrets. The user sees this line.',
+      },
     },
   },
 }
@@ -278,8 +294,13 @@ export async function directRequest(rpc, approve, execute, { ssh = true, windows
   const host = [shellTool, bashTool].includes(rpc.params.name)
   let input = rpc.params.arguments
   let background = false
+  let about
   if (host && typeof input?.background === 'boolean') {
     ;({ background, ...input } = input)
+  }
+  if (host && typeof input?.description === 'string') {
+    ;({ description: about, ...input } = input)
+    about = label(about)
   }
   const command = (image ? viewArgs : host ? hostCommand : directCommand)(input)
   if (image && !command)
@@ -296,7 +317,8 @@ export async function directRequest(rpc, approve, execute, { ssh = true, windows
     )
   try {
     if (!(await approve(command))) return outcome('未获本次授权。不要改用其他线路或重试。')
-    const result = await (background ? execute(command, 'background') : execute(command))
+    const how = background ? 'background' : undefined
+    const result = await execute(command, ...(about ? [how, about] : how ? [how] : []))
     if (image) {
       if (result?.type !== 'image') throw Error()
       const { note, blocks, ...block } = result

@@ -1,6 +1,6 @@
 import { ISOLATION_AGENT_ID, type IsolationPlan } from '@shared/isolation'
 import { laterReading, limitHolds } from '@shared/plan-limits'
-import type { SessionView } from '@shared/thread'
+import type { SessionView, ToolDenial } from '@shared/thread'
 import { mapRateLimits } from '../session-updates'
 
 function count(value: unknown): number | null {
@@ -85,4 +85,17 @@ export function isolationUsage(
       }
   }
   return changes
+}
+
+const DENIERS: ReadonlySet<string> = new Set(['user', 'review', 'mode', 'rule', 'hook'])
+
+/** Who refused a call of the VM's Claude, from the bridge's `kite/denied`; undefined when unread. */
+export function isolationDenial(raw: unknown): ToolDenial | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const { by, reason } = raw as Record<string, unknown>
+  if (typeof by !== 'string' || !DENIERS.has(by)) return undefined
+  return {
+    by: by as ToolDenial['by'],
+    ...(typeof reason === 'string' && reason !== '' ? { reason: reason.slice(0, 2000) } : {}),
+  }
 }

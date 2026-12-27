@@ -26,12 +26,13 @@ import { GlassCapsule, useGlassMode } from '../../ui/Glass'
 import { useReducedMotion } from '../../ui/motion'
 import { SegmentedControl } from '../../ui/SegmentedControl'
 import { useSteps } from '../../ui/steps'
-import type { MenuPage, ViewHandle } from '../../ui/session/Popover'
+import type { ViewHandle } from '../../ui/session/Popover'
 import { Clamp, clipTo } from '../../ui/session/Clamp'
 import { useSessionRows } from '../../ui/session/context'
 import { copyText, haptic } from '../../ui/session/feedback'
 import { G, Icon } from '../../ui/session/icons'
 import { useSessionTokens } from '../../ui/session/palette'
+import { planCounts, type PlanItems } from '../../ui/session/plan'
 import { useDisclosure } from '../../ui/session/disclosure'
 import { PressScale } from '../../ui/session/Press'
 import { Markdown } from '../Markdown'
@@ -583,8 +584,6 @@ function PlanSpinner(props: { size?: number }) {
   )
 }
 
-type PlanItems = PlanEntry['items']
-
 /**
  * The plan's steps while it pins under the header; null once every step is done and its turn
  * ended, or with no plan.
@@ -605,9 +604,10 @@ function currentStep(items: PlanItems): { index: number; text: string | null } {
 }
 
 function planLabel(items: PlanItems): string {
-  const { index, text } = currentStep(items)
+  const { text } = currentStep(items)
+  const { done, doing } = planCounts(items)
   return text
-    ? `计划：第 ${index + 1} 步，共 ${items.length} 步，${text}`
+    ? `计划：已完成 ${done} 步，共 ${items.length} 步，${text}${doing > 1 ? `，等 ${doing} 项同时进行` : ''}`
     : `计划：${items.length} 步都已完成`
 }
 
@@ -616,7 +616,8 @@ export const PLAN_PILL_ROOM = 44
 
 /**
  * The session's plan, floating under the header as a glass capsule: its ring, or a turning ring
- * while the step runs, the step it is on and which of how many. Tapped, it opens the step list
+ * while the step runs, the step it is on, how many run beside it, and how many of all are done.
+ * Tapped, it opens the step list
  * (`planPage`). It steps aside while the conversation is flung, so it never sits over text being
  * read: Liquid Glass melts away and back on its own (glass under a fading opacity draws nothing,
  * and once faded out it stayed clear, leaving the step's words over the reply's), while its
@@ -637,6 +638,7 @@ export function PlanPill(props: {
   const reduce = useReducedMotion()
   const { items, activity } = props
   const { index, text } = currentStep(items)
+  const { done, doing } = planCounts(items)
   const working = !!activity || (props.running && items[index]?.status === 'in_progress')
   const hidden = useSelector(props.scrolling, (fast) => fast)
   const shown = useRef(new Animated.Value(1)).current
@@ -684,9 +686,12 @@ export function PlanPill(props: {
               <Text style={[styles.pillText, { color: c.text }]} numberOfLines={1}>
                 {activity ?? text ?? '都已完成'}
               </Text>
+              {!activity && props.running && doing > 1 && (
+                <Text style={[styles.pillCount, { color: c.textSecondary }]}>等 {doing} 项</Text>
+              )}
               {!activity && (
                 <Text style={[styles.pillCount, { color: c.textTertiary }]}>
-                  {index + 1}/{items.length}
+                  {done}/{items.length}
                 </Text>
               )}
             </Animated.View>
@@ -695,80 +700,6 @@ export function PlanPill(props: {
       </View>
     </Animated.View>
   )
-}
-
-function PlanStep(props: { item: PlanItems[number]; running: boolean }) {
-  const { c } = useSessionTokens()
-  const { status, content } = props.item
-  return (
-    <View style={styles.step} accessible accessibilityLabel={`${STATUS_WORD[status]}，${content}`}>
-      <View style={styles.stepMark}>
-        {status === 'in_progress' && props.running ? (
-          <PlanSpinner size={18} />
-        ) : status === 'completed' ? (
-          <Icon icon={G.check} size={16} color={c.success} weight="semibold" />
-        ) : (
-          <Icon
-            icon={status === 'in_progress' ? G.doing : G.todo}
-            size={17}
-            color={status === 'in_progress' ? c.tint : c.textTertiary}
-          />
-        )}
-      </View>
-      <Text
-        style={[
-          styles.stepText,
-          {
-            color: status === 'completed' ? c.textTertiary : c.text,
-            fontWeight: status === 'in_progress' ? '600' : '400',
-          },
-        ]}
-        numberOfLines={2}
-      >
-        {content}
-      </Text>
-    </View>
-  )
-}
-
-const STATUS_WORD: Record<string, string> = {
-  completed: '已完成',
-  in_progress: '正在做',
-  pending: '未开始',
-}
-
-/** The plan as a Markdown task list, for 复制计划. */
-function planText(items: PlanItems): string {
-  return items
-    .map((item) => `- [${item.status === 'completed' ? 'x' : ' '}] ${item.content}`)
-    .join('\n')
-}
-
-/** The pill's menu: every step with its state, then 复制计划. */
-export function planPage(items: PlanItems | null, running: boolean): MenuPage | null {
-  if (!items) return null
-  return {
-    entries: [
-      {
-        kind: 'custom',
-        key: 'steps',
-        node: (
-          <View style={styles.steps} accessibilityLabel={planLabel(items)}>
-            {items.map((item, i) => (
-              <PlanStep key={i} item={item} running={running} />
-            ))}
-          </View>
-        ),
-      },
-      { kind: 'divider', key: 'divider' },
-      {
-        key: 'copy',
-        label: '复制计划',
-        icon: G.copy,
-        onPress: () => void copyText(planText(items)),
-      },
-    ],
-  }
 }
 
 const styles = StyleSheet.create({
@@ -855,8 +786,4 @@ const styles = StyleSheet.create({
   pillContent: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
   pillText: { flexShrink: 1, fontSize: 14, fontWeight: '500' },
   pillCount: { fontSize: 13, fontVariant: ['tabular-nums'] },
-  steps: { paddingHorizontal: 8, paddingVertical: 4, gap: 2 },
-  step: { flexDirection: 'row', gap: 12, paddingVertical: 7 },
-  stepMark: { width: 20, height: 21, alignItems: 'center', justifyContent: 'center' },
-  stepText: { flex: 1, fontSize: 16, lineHeight: 21 },
 })

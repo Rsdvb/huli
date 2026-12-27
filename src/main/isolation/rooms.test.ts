@@ -101,7 +101,7 @@ function vm(full = false) {
       proc.stdin.on('data', (chunk) => {
         for (const line of String(chunk).trim().split('\n')) {
           const msg = JSON.parse(line)
-          if (msg.request?.subtype === 'initialize') {
+          if (msg.request?.subtype === 'initialize' && msg.request.sdkMcpServers.length) {
             shares.add(cwd)
             const response = { request_id: msg.request_id, subtype: 'success' }
             send({ type: 'control_response', response })

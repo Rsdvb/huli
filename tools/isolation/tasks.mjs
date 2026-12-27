@@ -1,7 +1,10 @@
 // The guest's task list lives across prompts in this session only. Never use a
 // child agent's list as the main plan, or treat an attempted change as success.
 export const planInstruction =
-  ' For multi-step work, keep a short user-visible plan in your built-in task tools (TaskCreate and TaskUpdate, or TodoWrite) when available. Use the user’s language. Mark the current step in progress and update steps as you finish them. When resuming an existing task list, read it first.'
+  ' For work of several steps, keep a short plan in your built-in task tools (TaskCreate and TaskUpdate, or TodoWrite). Kite shows it to the user as live progress on the phone and the computer. If those tools are deferred, load them with ToolSearch first. Use the user’s language. Mark the current step in progress before you start it and completed as soon as it is done. When you go on with an existing task list, read it with TaskList first.'
+
+// Newer versions of Claude Code leave these tools out unless asked, and then there is no plan.
+export const planSettings = { env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' } }
 
 const sessions = new WeakMap()
 const planTools = new Set(['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'TodoWrite'])
@@ -17,6 +20,15 @@ export function label(value, max = 300) {
     .trim()
   return text.length > max ? text.slice(0, max - 1) + '…' : text
 }
+const SHOWN = 20_000
+/** Output as it is, whatever characters it holds. The card needs less of it than the model. */
+export function fenced(text) {
+  const body =
+    text.length > SHOWN ? text.slice(0, SHOWN / 2) + '\n…\n' + text.slice(-SHOWN / 2) : text
+  const fence = '`'.repeat(Math.max(2, ...[...body.matchAll(/`{3,}/g)].map((m) => m[0].length)) + 1)
+  return fence + '\n' + body.replace(/\n$/, '') + '\n' + fence
+}
+
 function taskId(id) {
   return (
     (typeof id === 'string' && id.length <= 256 && id.trim()) ||
@@ -27,9 +39,14 @@ function step(content, status) {
   return { content, status: statuses.has(status) ? status : 'pending', priority: 'medium' }
 }
 
-export function planResult(session, name, input, block, result, publish) {
-  const previous = sessions.get(session)
-  const tasks = previous?.choice === session.choice ? (previous?.tasks ?? new Map()) : new Map()
+/** `turn` is any object of the running turn's own. */
+export function planResult(session, name, input, block, result, publish, turn) {
+  const before = sessions.get(session)
+  const previous = before?.choice === session.choice ? before : undefined
+  const tasks = previous?.tasks ?? new Map()
+  // Finished lists of earlier turns, which the CLI still counts among its tasks.
+  const past = previous?.past ?? new Set()
+  let changed = previous?.changed
   if (name === 'TodoWrite') {
     if (!Array.isArray(input?.todos)) return
     const entries = input.todos
@@ -38,7 +55,7 @@ export function planResult(session, name, input, block, result, publish) {
       .filter((t) => t.content)
     if (!entries.length && input.todos.length) return
     tasks.clear()
-    sessions.set(session, { choice: session.choice, tasks })
+    sessions.set(session, { choice: session.choice, tasks, past, changed: turn })
     publish({ sessionUpdate: 'plan', entries })
     return
   }
@@ -47,11 +64,25 @@ export function planResult(session, name, input, block, result, publish) {
     const text = Array.isArray(block.content) ? block.content[0]?.text : block.content
     const id = taskId(task?.id) || (name === 'TaskCreate' && /#(\d+)/.exec(label(text))?.[1])
     const subject = label(task?.subject) || label(input?.subject)
-    if (!id || !subject || (tasks.size >= maxItems && !tasks.has(id))) return
+    if (!id || !subject) return
+    // New work after a finished list starts a list of its own.
+    if (
+      name === 'TaskCreate' &&
+      changed !== turn &&
+      [...tasks.values()].every((t) => t.status === 'completed')
+    ) {
+      for (const old of tasks.keys()) past.add(old)
+      tasks.clear()
+    }
+    if (tasks.size >= maxItems && !tasks.has(id)) return
+    if (name === 'TaskCreate') changed = turn
+    past.delete(id)
     tasks.set(id, step(subject, task?.status))
   } else if (name === 'TaskUpdate') {
     const id = taskId(input?.taskId)
     if (!id) return
+    changed = turn
+    past.delete(id)
     const old = tasks.get(id)
     if (input.status === 'deleted') {
       if (!tasks.delete(id)) return
@@ -67,12 +98,13 @@ export function planResult(session, name, input, block, result, publish) {
       const id = taskId(task?.id)
       const subject = label(task?.subject)
       if (!id || !subject) return
+      if (past.has(id) && task.status === 'completed') continue
       fresh.set(id, step(subject, task.status))
     }
     tasks.clear()
     for (const [id, item] of fresh) tasks.set(id, item)
   } else return
-  sessions.set(session, { choice: session.choice, tasks })
+  sessions.set(session, { choice: session.choice, tasks, past, changed })
   publish({ sessionUpdate: 'plan', entries: [...tasks.values()] })
 }
 

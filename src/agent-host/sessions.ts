@@ -42198,9 +42198,6 @@ export class SessionManager {
   ) {
     return this.serializeConfig(id, async () => {
       this.assertUserWritable(id)
-      if (this.deps.portDevice?.(portId)?.guest || this.deps.isGuest?.(id)) {
-        throw new HostError('restricted', '只有设备所有者可管理隔离权限。')
-      }
       const live = await this.revive(id)
       if (
         live.record.agentId !== ISOLATION_AGENT_ID ||
@@ -44545,7 +44542,8 @@ export class SessionManager {
    */
   accessTier(sessionId: string): AccessTier {
     if (pluginOfCaller(sessionId) !== null) return 'full'
-    if (this.deps.isGuest?.(sessionId)) return 'ask'
+    // Huli: a guest's session always asks, save a call of its VM that was given full access.
+    if (this.deps.isGuest?.(sessionId) && !fullCallRank(sessionId)) return 'ask'
     if (!this.live.has(sessionId) && !this.records.has(sessionId)) return 'ask'
     const { rank, planning } = this.modeRankOf(sessionId)
     if (planning) return 'ask'
@@ -44620,7 +44618,6 @@ export class SessionManager {
 
   /** Whether Full access answers Kettu's gates for the turn (never throws for unknown ids). */
   isSessionFullAccess(sessionId: string): boolean {
-    if (this.deps.isGuest?.(sessionId)) return false
     return this.accessTier(sessionId) === 'full'
   }
 

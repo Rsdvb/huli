@@ -40,7 +40,16 @@ import { isFull, localEndpoint, surfaces } from './surfaces.mjs'
 import { callLane, hostCall, hostTools } from './host-calls.mjs'
 import { createQueue } from './host-tasks.mjs'
 import { createActivity } from './activity.mjs'
-import { planInstruction } from './tasks.mjs'
+import { planInstruction, planSettings } from './tasks.mjs'
+import {
+  createRecovery,
+  isErrorLine,
+  lostConnection,
+  stopOf,
+  unfinished,
+} from './turn-recovery.mjs'
+import { askAnswer, askCard, guestTools, questions } from './guest-asks.mjs'
+import { createNotices } from './guest-notices.mjs'
 import { promptContent, steer } from './messages.mjs'
 import {
   branchOf,
@@ -326,31 +335,6 @@ function configure(s, roster, { configId, value }) {
   }
 }
 
-// Only built-in guest tools. New tool types, questions, plan transitions
-// and all host capabilities have separate authorization paths.
-const guestTools = new Set([
-  'Bash',
-  'Read',
-  'Write',
-  'Edit',
-  'MultiEdit',
-  'Glob',
-  'Grep',
-  'NotebookEdit',
-  'WebSearch',
-  'WebFetch',
-  'Task',
-  'Agent',
-  'TaskOutput',
-  'TaskStop',
-  'TodoWrite',
-  'Skill',
-  'ToolSearch',
-  'NotebookRead',
-  'LSP',
-])
-// These wait for the person's own answer, whatever is allowed.
-const questions = new Set(['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'])
 const localCommands = [
   {
     name: 'access',
@@ -545,7 +529,10 @@ export class Bridge {
       const outcome = msg.result?.outcome
       this.pending
         .get(msg.id)
-        ?.finish(!msg.error && outcome?.outcome === 'selected' && outcome.optionId === 'allow')
+        ?.finish(
+          !msg.error && outcome?.outcome === 'selected' && outcome.optionId === 'allow',
+          msg.result?._meta,
+        )
       return
     }
     try {
@@ -772,13 +759,13 @@ export class Bridge {
     s.used = true
   }
 
-  ask(s, toolCall, id = randomUUID()) {
+  /** Waits for the person as long as the turn does. `heard` gets what came with the answer. */
+  ask(s, toolCall, id = randomUUID(), { room, heard } = {}) {
     if (!s.turn || s.turn.cancelled) return Promise.resolve(false)
     return new Promise((resolve) => {
-      const timer = setTimeout(() => finish(false), 5 * 60_000)
-      const finish = (allow) => {
-        clearTimeout(timer)
+      const finish = (allow, meta) => {
         this.pending.delete(id)
+        heard?.(meta)
         resolve(allow)
       }
       this.pending.set(id, { s, finish })
@@ -786,7 +773,7 @@ export class Bridge {
         id,
         method: 'session/request_permission',
         params: {
-          sessionId: s.id,
+          sessionId: room ?? s.id,
           toolCall,
           options: [
             { optionId: 'deny', kind: 'reject_once', name: '拒绝' },
@@ -1384,7 +1371,13 @@ export class Bridge {
         windows,
         surface,
         authorized: turn.extra?.ssh === direct,
-        publish: (update) => this.update(s, update),
+        full: isFull(turn.extra),
+        publish: (update, room) => this.update(room ? { id: room } : s, update),
+        progress: (sessionId, progress, parent) =>
+          this.emit({
+            method: '_kite/tasks',
+            params: { sessionId: parent ?? s.id, subagents: [{ sessionId, progress }] },
+          }),
         report: (tasks) => {
           s.guestTasks = tasks
           publishTasks(this, s)
@@ -1392,6 +1385,12 @@ export class Bridge {
       })
       const { calls, remoteCalls, tool, finishTool } = activity
       const replies = trackReplies(s)
+      const recovery = createRecovery({ publish: (update) => this.update(s, update) })
+      const notices = createNotices({
+        publish: (update) => this.update(s, update),
+        deny: (id, denied) => finishTool(id, true, undefined, undefined, { denied }),
+      })
+      let errorLine = ''
       const control = new Map()
       const stop = (turn.stop = () => {
         stopCalls()
@@ -1402,10 +1401,20 @@ export class Bridge {
         failure ??= new UserError(reason)
         stop()
       }
+      let quiet = 0
       const reset = () => {
+        quiet = 0
+        again()
+      }
+      const again = () => {
         clearTimeout(timer)
         timer = setTimeout(
-          () => fail('隔离引擎长时间没有响应，请检查环境和网络'),
+          () => {
+            // Nothing is wrong while the person has not answered, or a tool works for hours.
+            const asks = [...this.pending.values()].some((p) => p.s === s)
+            if (ready && (asks || (calls.size && ++quiet < 12))) return again()
+            fail('隔离引擎长时间没有响应，请检查环境和网络')
+          },
           ready ? 15 * 60_000 : 15000,
         )
       }
@@ -1477,7 +1486,7 @@ export class Bridge {
             void monitor().catch(revoke)
           }, 3000)
         }
-        const execute = async (command, how) => {
+        const execute = async (command, how, about) => {
           if (!available()) throw Error()
           const called = rpc.params._meta?.['claudecode/toolUseId']
           const id = remoteCalls.has(called)
@@ -1486,8 +1495,9 @@ export class Bridge {
               ? [...remoteCalls][0]
               : null
           const update = (title, more) => {
+            const room = activity.roomOf(id)
             if (id && remoteCalls.has(id) && available())
-              this.update(s, {
+              this.update(room ? { id: room } : s, {
                 sessionUpdate: 'tool_call_update',
                 toolCallId: id,
                 title,
@@ -1499,6 +1509,7 @@ export class Bridge {
             return hostCall(s, {
               name,
               input: command,
+              about,
               background: how === 'background',
               run: this.windowsRun,
               signal: abort.signal,
@@ -1601,7 +1612,7 @@ export class Bridge {
           return
         }
         const id = typeof r.tool_use_id === 'string' ? r.tool_use_id : key
-        tool(id, r.tool_name, r.input, !!msg.parent_tool_use_id)
+        tool(id, r.tool_name, r.input, msg.parent_tool_use_id)
         const free = isFull(turn.extra) ? !questions.has(r.tool_name) : guestTools.has(r.tool_name)
         const elsewhere =
           windows &&
@@ -1635,39 +1646,22 @@ export class Bridge {
         const call = calls.get(id)
         if (call) call.approval = true
         const approval = randomUUID()
-        const permission = this.ask(
-          s,
-          {
-            toolCallId: id,
-            title: r.tool_name,
-            status: 'pending',
-            kind: 'other',
-            rawInput: r.input,
-            content: [
-              {
-                type: 'content',
-                content: {
-                  type: 'text',
-                  text: JSON.stringify(r.input, null, 2),
-                },
-              },
-            ],
-          },
-          approval,
-        )
+        let answer
+        const permission = this.ask(s, askCard(r.tool_name, r.input, id), approval, {
+          room: activity.roomOf(id),
+          heard: (meta) => (answer = meta),
+        })
         control.set(key, { finish: this.pending.get(approval)?.finish, toolCallId: id })
         const allow = await permission
         if (!control.delete(key) || ended || turn.cancelled || result) return
-        if (!allow) finishTool(id, true)
+        if (!allow) finishTool(id, true, undefined, undefined, { denied: { by: 'user' } })
         else activity.approved(id)
         write({
           type: 'control_response',
           response: {
             request_id: key,
             subtype: 'success',
-            response: allow
-              ? { behavior: 'allow', updatedInput: r.input }
-              : { behavior: 'deny', message: 'Permission declined in Kite' },
+            response: askAnswer(r.input, allow, answer),
           },
         })
       }
@@ -1706,6 +1700,8 @@ export class Bridge {
         meter.observe(msg)
         activity.observe(msg)
         replies.observe(msg)
+        recovery.observe(msg)
+        notices.observe(msg)
         if (msg.subtype === 'compact_boundary') {
           delete s.notes
           delete turn.notes
@@ -1725,12 +1721,13 @@ export class Bridge {
           if (e?.type === 'content_block_delta' && !msg.parent_tool_use_id)
             this.text(s, e.delta?.thinking, replies.id, 'agent_thought_chunk')
         }
-        if (msg.type === 'assistant' || msg.type === 'user') {
+        if (msg.type === 'assistant' && !msg.parent_tool_use_id) {
           let full = ''
           for (const block of msg.message?.content ?? []) {
-            if (block.type === 'text' && msg.type === 'assistant') full += block.text
+            if (block.type === 'text') full += block.text
           }
-          if (full) {
+          if (isErrorLine(msg)) errorLine = full
+          else if (full) {
             if (full.startsWith(partial)) this.text(s, full.slice(partial.length), replies.id)
             partial = ''
             emitted = true
@@ -1766,6 +1763,19 @@ export class Bridge {
               return
             }
           }
+          const goOn = (text) => {
+            // A message the user sent meanwhile already takes the turn further.
+            if (!pendingInput.size) write(userMessage([{ type: 'text', text }], randomUUID()))
+          }
+          if (!failure && !turn.cancelled && recovery.resume(msg, goOn)) {
+            meter.segment(msg)
+            activity.interrupt()
+            partial = errorLine = ''
+            emitted = false
+            return
+          }
+          if (msg.stop_reason === 'refusal') notices.refusal(errorLine)
+          else if (!lostConnection(msg)) this.text(s, errorLine)
           delete turn.steer
           stopCalls()
           result = msg
@@ -1817,7 +1827,9 @@ export class Bridge {
         ended = true
         delete turn.steer
         clearTimeout(timer)
+        recovery.stop()
         this.clear(s)
+        notices.close()
         activity.close()
         if (keep) {
           proc.off('close', closed)
@@ -1827,7 +1839,8 @@ export class Bridge {
           lines.off('line', lineHandler)
           this.park(s, turn, proc, lines)
         }
-        const done = !!result && !result.is_error && result.subtype === 'success' && !code
+        const stopReason = stopOf(result, recovery.reply, code)
+        const done = stopReason !== null
         // The CLI already has what was said, even when the turn did not finish.
         const held = replies.end(done)
         if (held && turn.notes) s.notes = turn.notes
@@ -1843,7 +1856,7 @@ export class Bridge {
         if (!done) {
           if (s.from && /No message found/.test(JSON.stringify(result?.errors ?? '')))
             return reject(new UserError('虚拟机里已经没有这条回复，请从更新的回复分出对话。'))
-          return reject(new UserError('隔离引擎未完成本轮，请检查工作台解锁、账号授权和网络状态'))
+          return reject(unfinished(result, recovery.count))
         }
         if (result.session_id && result.session_id !== guestID(s))
           return reject(new UserError('隔离引擎会话编号不一致'))
@@ -1853,8 +1866,8 @@ export class Bridge {
         } catch {
           return reject(new UserError('无法保存会话索引，请检查本地目录权限'))
         }
-        if (!emitted) this.text(s, result.result)
-        resolve(reply)
+        if (!emitted && stopReason !== 'refusal') this.text(s, result.result)
+        resolve({ ...reply, stopReason })
       }
       proc.once('error', startup)
       proc.stdin.on('error', inputError)
@@ -1862,6 +1875,14 @@ export class Bridge {
       lines.on('error', outputError)
       lines.on('line', lineHandler)
       proc.once('close', closed)
+      const userMessage = (input, uuid, priority) => ({
+        type: 'user',
+        session_id: guestID(s),
+        parent_tool_use_id: null,
+        uuid,
+        ...(priority ? { priority } : {}),
+        message: { role: 'user', content: input },
+      })
       const sendPrompt = () => {
         // As in Kite's own chats with Claude. A CLI that does not know it answers with an error.
         if (turn.thoughts && !reuse)
@@ -1870,18 +1891,10 @@ export class Bridge {
             request_id: randomUUID(),
             request: {
               subtype: 'apply_flag_settings',
-              settings: { showThinkingSummaries: true },
+              settings: { showThinkingSummaries: true, ...planSettings },
             },
           })
-        const user = (input, uuid, priority) => ({
-          type: 'user',
-          session_id: guestID(s),
-          parent_tool_use_id: null,
-          uuid,
-          ...(priority ? { priority } : {}),
-          message: { role: 'user', content: input },
-        })
-        write(user(content, randomUUID()))
+        write(userMessage(content, randomUUID()))
         turn.steer = (input) => {
           if (
             s.turn !== turn ||
@@ -1897,7 +1910,7 @@ export class Bridge {
           const id = randomUUID()
           pendingInput.add(id)
           try {
-            write(user(input, id, 'next'))
+            write(userMessage(input, id, 'next'))
           } catch (error) {
             pendingInput.delete(id)
             throw error
@@ -1905,14 +1918,20 @@ export class Bridge {
           return true
         }
       }
+      if (!reuse) {
+        // What a subagent says comes only when asked for here.
+        const sdkMcpServers = services ? [serverName] : []
+        const request = {
+          subtype: 'initialize',
+          hooks: {},
+          sdkMcpServers,
+          forwardSubagentText: true,
+        }
+        write({ type: 'control_request', request_id: init ?? randomUUID(), request })
+      }
       if (services && !reuse) {
         clearTimeout(timer)
         timer = setTimeout(() => fail('工作台工具启动超时，请检查客户端版本'), 15000)
-        write({
-          type: 'control_request',
-          request_id: init,
-          request: { subtype: 'initialize', hooks: {}, sdkMcpServers: [serverName] },
-        })
       } else sendPrompt()
     })
   }

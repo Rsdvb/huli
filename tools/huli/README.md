@@ -2477,6 +2477,15 @@ What kept the phone's sessions from going stale or doubled, from the 12-05 audit
   names no `client-ids`: the phone then never sends again what may have gone. An older phone sends
   no id and is served as before; `pace` and the shown list are messages every host takes.
 
+- **The plan's panel** (`components/entries/PlanPanel.tsx`, `ui/session/plan.ts`). The pill under
+  the header counts what is done (`0/4`) and says how many steps run at once (等 3 项). Its panel,
+  任务进度, has the count, a bar with a part per step (joined past 16) and the steps down one line;
+  the finished start of a long plan folds, and a step left in progress by a turn that ended shows
+  as not started, as on the desktop.
+- **A command's row** names what it runs (`commandHead` in `ui/session/work.ts`): past a change of
+  folder, and for a PowerShell here-string the program it goes to and the text's first line, where
+  it showed `@'` alone. Opened, the row has the whole command; a permission card shows it as it is.
+
 ### Secret cards on the phone (手机上的密钥卡片)
 
 From the owner's iPhone on build .91 (12-08): a `request_secrets` card could not be filled in, and
@@ -4602,8 +4611,13 @@ scan, re-import and clearing, Storage, the mobile devices agents may use without
 to the sidebar folders, and any change to the model providers and the agents' bindings to them
 (`providers.list`, `providers.get`, `providers.presets`, `agentProviders.listAll` and
 `agentProviders.get` stay, to pick a model for its own session, with no key's end, no profile's
-key end and no provider's request headers). It hears no `remote.*` admin events, nor the agent host's of tasks,
-routines, Bots or the agents' sign-in links.
+key end and no provider's request headers). In a session of its own in Kite's VM a guest manages the
+isolation permissions as the owner does, up to full access to this computer
+(`sessions.isolationAccess`, `sessions.isolationConnect`, the owner's choice of 2026-12-28), and the
+calls of a session with full access pass Kite's gates; a settings change still waits for the owner.
+Remembered permissions belong to the VM, account and project, so the owner's and a guest's sessions
+there share them, and either can clear them. It hears no `remote.*` admin events, nor the agent
+host's of tasks, routines, Bots or the agents' sign-in links.
 
 **Removing a guest** takes it off this computer's list first, forgets its devices (their
 connections end at once), stops its sessions' running turns (`host:stop-guest`) and then tells Kite
