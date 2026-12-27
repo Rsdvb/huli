@@ -194,7 +194,8 @@ The adapter advertises ACP steering. Plain text and inline images go to the
 existing CLI input stream with next-step priority. File staging and
 slash commands use the front of the normal queue. While the turn is starting
 or settling, the host keeps the queued message. Only Stop cancels a tool.
-Result frames that identify older inputs cannot close a pending steer.
+Result frames that identify older inputs cannot close a pending steer. A report
+about background tasks that ended with the last process does not close a turn.
 
 ## Progress in an isolated chat
 

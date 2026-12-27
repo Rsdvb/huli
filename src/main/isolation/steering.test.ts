@@ -95,6 +95,19 @@ test('the VM bridge takes messages at the next step without cancelling the tool 
   })
   expect(f.proc.kill).not.toHaveBeenCalled()
 })
+test('a report about ended background tasks is not taken for the reply', async (t) => {
+  const f = await fixture()
+  t.onTestFinished(f.cleanup)
+  const done = f.start()
+  // Claude Code 2.1.358 sends this ahead of the reply when it resumes such a chat.
+  f.result({ result: '', num_turns: 0, origin: { kind: 'task-notification' } })
+  expect(f.proc.stdin.writable).toBe(true)
+  expect(f.proc.kill).not.toHaveBeenCalled()
+  f.result({ result: 'the reply', user_message_uuids: [f.messages[0]!.uuid] })
+  f.proc.emit('close', 0)
+  expect(await done).toMatchObject({ stopReason: 'end_turn' })
+  expect(JSON.stringify(f.send.mock.calls)).toContain('the reply')
+})
 test('only explicit stop aborts a pending steer and no input follows it', async (t) => {
   const f = await fixture()
   t.onTestFinished(f.cleanup)

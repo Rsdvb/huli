@@ -1738,13 +1738,21 @@ export class Bridge {
         }
         if (msg.type === 'result') {
           if (msg.session_id && msg.session_id !== guestID(s)) return fail('隔离引擎会话编号不一致')
+          const ids = [
+            ...(Array.isArray(msg.user_message_uuids) ? msg.user_message_uuids : []),
+            msg.user_message_uuid,
+          ].filter((id) => typeof id === 'string' && id)
+          // A resumed CLI first reports the background tasks that ended with the last
+          // process. That result answers no message. The reply to this turn follows.
+          if (msg.origin?.kind === 'task-notification' && !ids.length) {
+            meter.segment(msg)
+            partial = ''
+            emitted = false
+            return
+          }
           // Match Claude Code's next-step delivery. The CLI can finish the
           // preceding segment while the newly queued input is still unread.
           if (pendingInput.size) {
-            const ids = [
-              ...(Array.isArray(msg.user_message_uuids) ? msg.user_message_uuids : []),
-              msg.user_message_uuid,
-            ].filter((id) => typeof id === 'string' && id)
             const aborted = ['aborted_streaming', 'aborted_tools'].includes(msg.terminal_reason)
             if (!aborted) for (const id of ids) pendingInput.delete(id)
             if (
