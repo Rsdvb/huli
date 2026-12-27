@@ -108,6 +108,7 @@ import {
 import { SessionSignIn, SignIn } from './sign-in'
 import { MovedComposer } from './move/moved-composer'
 import { BotWorkBar } from './bot-work-bar'
+import { SharedBar } from './share/shared-bar'
 import { SubagentBar } from './subagent-bar'
 import { Thread } from './thread'
 import { ThreadWidthGrips } from './thread-width-grips'
@@ -457,7 +458,9 @@ function SessionBody({
     [sessionId],
   )
   const drop = useFileDrop(
-    session && !archived && (!isSubagent || swarmDirect) && !isBotWork ? sessionId : null,
+    session && !archived && (!isSubagent || swarmDirect) && !isBotWork && summary.shared !== 'view'
+      ? sessionId
+      : null,
     status === 'starting',
   )
 
@@ -642,6 +645,7 @@ function SessionBody({
             !archived &&
             (!isSubagent || swarmDirect) &&
             !unreadableWorktree &&
+            summary.shared !== 'view' &&
             !hasCustomComposer
           }
           locked={Boolean(lockedBar)}
@@ -789,6 +793,9 @@ function SessionBody({
                       ) : unreadableWorktree ? (
                         // 工作树元数据损坏不可读时保持只读，避免误落回项目主目录。
                         <WorktreeGoneComposer />
+                      ) : summary.shared === 'view' ? (
+                        // Huli: shared with this guest to read alone.
+                        <SharedBar />
                       ) : session ? (
                         // Its menus and its tray, grown upward, open over the thread above it.
                         <div className="relative z-10 flex min-h-0 flex-col has-aria-expanded:z-20">

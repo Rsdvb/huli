@@ -161,7 +161,8 @@ import { isNonLimitTurnError, limitsHoldingModel } from '@shared/plan-limits'
 import { sessionModel } from '@shared/session-groups'
 import type { PortChannel } from '@shared/port-channel'
 import type { FromPort } from '@shared/port-rpc'
-import type { PortDevice } from '@shared/remote/device'
+import { parseDeviceGuest, type DeviceGuest, type PortDevice } from '@shared/remote/device'
+import type { SessionShare, SharedAccess } from '@shared/remote/guest'
 import type { MemoryProvidersConfig } from '@shared/plugin-memory'
 import { DEFAULT_AGENT_NETWORK } from '@shared/agent-network'
 import { setIsolationRuntime } from './host/isolation'
@@ -750,6 +751,7 @@ import {
   FOLDER_HELD_HARNESSES,
   QUESTION_HARNESSES,
   fromDevice,
+  fromGuest,
   clientScope,
   imagesFor,
   digestsFor,
@@ -998,6 +1000,8 @@ export class AgentHost {
   private readonly deviceAccess: DeviceAccessStore
   /** Huli: which sessions guests of the computer started, and what each port sees of them. */
   readonly guestSessions: GuestSessions
+  /** Huli: the guests of the computer, as main tells them. */
+  private guests: DeviceGuest[] = []
   /** Where each of the owner's devices last left each artifact. */
   private readonly artifactPositions: ArtifactPositionStore
   private readonly fileEncodings: FileEncodingStore
@@ -1701,6 +1705,18 @@ export class AgentHost {
       log,
       starterOf: (sessionId) =>
         this.sessions.sideOf(sessionId) ?? this.sessions.starterOf(sessionId),
+      sideOf: (sessionId) => this.sessions.sideOf(sessionId),
+      isQuestion: (sessionId, requestId) => this.sessions.isQuestion(sessionId, requestId),
+      artifactSession: (id) =>
+        this.artifacts.get(id).then(
+          (found) => this.sessionHere(found.artifact.sessionId),
+          () => null,
+        ),
+      suggestionSession: (id) =>
+        this.workflowSuggestions.view(id).then(
+          (card) => this.sessionHere(card.sessionId),
+          () => null,
+        ),
       changed: (sessions) => options.send({ type: 'host:guest-sessions', sessions }),
       // The summaries sent while the session was nobody's yet reached no guest.
       marked: (sessionId) =>
@@ -3285,6 +3301,9 @@ export class AgentHost {
         list: (projectPath) => this.sessions.toolSessions(projectPath),
         listAll: () => this.sessions.allToolSessions(),
         guestOf: (sessionId) => this.guestSessions.guestOf(sessionId)?.id ?? null,
+        apart: (caller, target) =>
+          this.sessions.turnOrigin(caller) === 'outside' &&
+          this.guestSessions.apart(caller, target),
         lastReply: (sessionId) => this.sessions.lastReply(sessionId),
         rename: (sessionId, title, options) => {
           this.sessions.renameByAgent(sessionId, title, options)
@@ -6936,8 +6955,77 @@ export class AgentHost {
     const running = this.sessions
       .list()
       .filter((s) => s.status === 'running' && this.guestSessions.guestOf(s.id)?.id === guestId)
+    for (const sessionId of this.guestSessions.sharedWith(guestId)) {
+      this.shareSession(sessionId, guestId, null)
+    }
     await Promise.all(running.map((s) => this.sessions.cancel(s.id).catch(() => undefined)))
     return running.length
+  }
+
+  /** Huli: `host:guests`: whom the owner lets use the computer, and so can share a session with. */
+  setGuests(guests: unknown[]): void {
+    this.guests = guests.flatMap((guest) => parseDeviceGuest(guest) ?? [])
+  }
+
+  private sessionHere(sessionId: string): string | null {
+    return this.sessions.has(sessionId) ? sessionId : null
+  }
+
+  /** Huli: each guest of the computer, and what the owner lets it do in the session. */
+  private sessionShares(sessionId: string): SessionShare[] {
+    const shares = this.guestSessions.sharesOf(sessionId)
+    const known = new Set(this.guests.map((guest) => guest.id))
+    return [
+      ...this.guests.map(({ id, name }) => ({
+        id,
+        name,
+        access: shares.find((share) => share.id === id)?.access ?? null,
+      })),
+      ...shares.filter((share) => !known.has(share.id)),
+    ]
+  }
+
+  /**
+   * Huli: shares a session with a guest or takes it back. The summaries of the session and of what
+   * was started from it go out again, so the guest's devices list them, or are told they went.
+   */
+  private shareSession(sessionId: string, guestId: string, access: SharedAccess | null): void {
+    const guest =
+      this.guests.find((each) => each.id === guestId) ??
+      this.guestSessions.sharesOf(sessionId).find((each) => each.id === guestId)
+    if (!guest) {
+      if (access === null) return
+      throw new HostError('not_found', t('hostError.noGuest'))
+    }
+    if (access !== null) {
+      const { origin, parentId } = this.sessions.summary(sessionId)
+      const own = this.guestSessions.guestOf(sessionId) === null
+      if (origin !== 'user' || parentId !== null || !own || this.sessions.sideOf(sessionId)) {
+        throw new HostError('restricted', t('hostError.notShareable'))
+      }
+    }
+    if (!this.guestSessions.share(sessionId, guest, access)) return
+    const reached = this.guestSessions
+      .reach(
+        sessionId,
+        this.sessions.list().map((s) => s.id),
+      )
+      .filter((id) => this.sessions.has(id))
+    for (const id of reached) this.sessions.resendSummary(id)
+    if (access !== null) return
+    const ports = this.hub.guestPorts(guestId)
+    for (const id of reached) {
+      if (this.guestSessions.accessOf(guest, id) !== null) continue
+      for (const port of ports) this.sessions.unwatch(id, port)
+      this.hub.send(ports, { type: 'session.removed', sessionId: id })
+    }
+  }
+
+  /** Huli: whom a message or an answer in a session is from: a guest's is told from the owner's. */
+  private sender(device: PortDevice | null, sessionId: string): FromDevice | undefined {
+    return device && this.guestSessions.isShared(device, sessionId)
+      ? fromGuest(device)
+      : fromDevice(device)
   }
 
   setAccount(accountId: string | null): void {
@@ -12728,14 +12816,19 @@ export class AgentHost {
       },
       'sessions.unwatch': ({ sessionId }, { portId }) => sessions.unwatch(sessionId, portId),
       'sessions.show': ({ sessionIds, focused, opened, reminders }, { portId, device }) => {
-        this.reminders.shown(opened ?? sessionIds, device?.id ?? null, reminders)
-        return sessions.show(sessionIds, portId, focused, opened)
+        // Huli: a guest looking at a session shared with it does not mark it read for the owner.
+        const own = (id: string) => !this.guestSessions.isShared(device, id)
+        const ids = sessionIds.filter(own)
+        const now = opened?.filter(own)
+        this.reminders.shown(now ?? ids, device?.id ?? null, reminders)
+        return sessions.show(ids, portId, focused, now)
       },
       'sessions.prompt': ({ sessionId, content, language, requestId }, { portId, device }) => {
         sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)
-        sessions.dropUnreadMark(sessionId)
-        const send = () => sessions.prompt(sessionId, content, portId, fromDevice(device), language)
+        if (!this.guestSessions.isShared(device, sessionId)) sessions.dropUnreadMark(sessionId)
+        const from = this.sender(device, sessionId)
+        const send = () => sessions.prompt(sessionId, content, portId, from, language)
         const run = () => this.userSends.run(sessionId, send)
         return sessions.sends.onceVoid(sessionId, requestId, run)
       },
@@ -13097,7 +13190,7 @@ export class AgentHost {
                   ...(commentBatch !== undefined ? { commentBatch } : {}),
                 }
               : undefined
-          sessions.dropUnreadMark(sessionId)
+          if (!this.guestSessions.isShared(device, sessionId)) sessions.dropUnreadMark(sessionId)
           return this.userSends.run(sessionId, () => {
             if (commentBatch && artifacts.isCommentBatchStopped(commentBatch.batchId)) {
               return Promise.resolve({ itemId: null })
@@ -13106,7 +13199,7 @@ export class AgentHost {
               sessionId,
               content,
               portId,
-              fromDevice(device),
+              this.sender(device, sessionId),
               comments,
               queueOptions,
             )
@@ -13232,7 +13325,15 @@ export class AgentHost {
       'sessions.setNeverSettle': ({ sessionId, never }) =>
         sessions.setNeverSettle(sessionId, never),
       'sessions.setMuted': ({ sessionId, muted }) => sessions.setMuted(sessionId, muted),
-      'sessions.setSeen': ({ sessionId, at, entry }) => sessions.setSeen(sessionId, { at, entry }),
+      'sessions.setSeen': ({ sessionId, at, entry }, { device }) => {
+        if (this.guestSessions.isShared(device, sessionId)) return
+        return sessions.setSeen(sessionId, { at, entry })
+      },
+      'sessions.shares': ({ sessionId }) => ({ guests: this.sessionShares(sessionId) }),
+      'sessions.share': ({ sessionId, guestId, access }) => {
+        this.shareSession(sessionId, guestId, access)
+        return { guests: this.sessionShares(sessionId) }
+      },
       ...sessionChangeRequests({
         sessions,
         deleted: async (sessionId) => {
@@ -13723,7 +13824,7 @@ export class AgentHost {
           : values
             ? { values }
             : { optionId: optionId!, ...(note === undefined ? {} : { note }) }
-        return this.respondPermission(sessionId, requestId, answer, fromDevice(device))
+        return this.respondPermission(sessionId, requestId, answer, this.sender(device, sessionId))
       },
       // Huli: allow or deny every request a session waits on, oldest first (全部允许).
       'permissions.respondAll': ({ sessionId, requestIds, decision }, { device }) => {

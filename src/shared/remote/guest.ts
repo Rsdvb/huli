@@ -5,6 +5,10 @@
 // Kite Cloud sign-in, plugins, the Marketplace, Bots, routines, sync and the recycle bin stay the
 // owner's. The remote host checks this list before a request leaves it, and the agent host again,
 // so one part that misbehaves cannot widen it.
+//
+// The owner may also share a session of its own with a guest, to read it alone or to send in it
+// too. Such a session stays the owner's: only what the lists below name goes through for it, and
+// everything else is refused, so a method added later is refused until it is listed.
 
 import type { HostAdminMethod } from './host-admin'
 
@@ -200,6 +204,9 @@ const OWNER_METHODS: ReadonlySet<string> = new Set([
   'roles.listEditable',
   'roles.save',
   'roles.delete',
+  // Who a session is shared with is the owner's to see and to say.
+  'sessions.shares',
+  'sessions.share',
 ])
 
 /**
@@ -225,7 +232,13 @@ export function guestRefusesRequest(method: string, params: unknown): boolean {
 }
 
 /** The keys of a request's params that name a session the guest must own. */
-const SESSION_KEYS = ['sessionId', 'parentId', 'sourceSessionId', 'targetSessionId'] as const
+const SESSION_KEYS = [
+  'sessionId',
+  'parentId',
+  'sourceSessionId',
+  'targetSessionId',
+  'grantSessionId',
+] as const
 const SESSION_LIST_KEYS = ['sessionIds'] as const
 
 /**
@@ -250,6 +263,136 @@ export function sessionsNamed(params: unknown): string[] {
   return named
 }
 
+/** How a guest may use a session of the owner's: read it, or send messages in it too. */
+export type SharedAccess = 'view' | 'send'
+
+export function isSharedAccess(value: unknown): value is SharedAccess {
+  return value === 'view' || value === 'send'
+}
+
+/** A guest of the computer and what the owner lets it do in one session; null: not shared. */
+export interface SessionShare {
+  id: string
+  name: string
+  access: SharedAccess | null
+}
+
+/** The methods that name a shared session a guest may call to read it. */
+const SHARED_READS: ReadonlySet<string> = new Set([
+  'sessions.summary',
+  'sessions.open',
+  'sessions.snapshot',
+  'sessions.page',
+  'sessions.pageWindow',
+  'sessions.entry',
+  'sessions.stats',
+  'sessions.requests',
+  'sessions.outline',
+  'sessions.outlineTitles',
+  'sessions.find',
+  'sessions.outputs',
+  'sessions.blob',
+  'sessions.watch',
+  'sessions.unwatch',
+  // These two mark what the owner has read, so the agent host drops a shared session from them.
+  'sessions.show',
+  'sessions.setSeen',
+  'sessions.usages',
+  'sessions.context',
+  'sessions.contextEstimates',
+  'sessions.taskOutput',
+  'sessions.taskLog',
+  'sessions.workflowAgent',
+  'sessions.runningWork',
+  'sessions.branches',
+  'sessions.review',
+  'workflows.suggestions',
+  'workflows.suggestionFile',
+  // Files the thread names, read alone.
+  'files.listFolder',
+  'files.stat',
+  'files.read',
+  'files.agentFolder',
+  'files.readAgentFile',
+  'files.preview',
+  'media.open',
+  'media.authorize',
+])
+
+/** What a guest that may send can call beyond the reads. */
+const SHARED_SENDS: ReadonlySet<string> = new Set([
+  'sessions.prompt',
+  'sessions.queue',
+  'sessions.attachEarly',
+  'sessions.cancel',
+  'sessions.unqueue',
+  'sessions.restoreUnqueued',
+  'sessions.discardUnqueued',
+  'sessions.steer',
+  'sessions.sendNow',
+  // Its agent's questions alone; the agent host refuses an answer to anything else that waits.
+  'permissions.respond',
+])
+
+/** The artifact methods that read one of a shared session's; the rest change it or run its page. */
+const SHARED_ARTIFACT_READS: ReadonlySet<string> = new Set([
+  'artifacts.read',
+  'artifacts.file',
+  'artifacts.content',
+  'artifacts.versions',
+  'artifacts.changes',
+  'artifacts.watch',
+  'artifacts.unwatch',
+  'artifacts.view',
+  'artifacts.position',
+  'artifacts.comments',
+  'artifacts.commentBatches',
+  'artifacts.edits',
+  'artifacts.canvas',
+  'artifacts.embeddedDiagrams',
+  'artifacts.export',
+])
+
+export function sharedReadsArtifact(method: string): boolean {
+  return SHARED_ARTIFACT_READS.has(method)
+}
+
+/** What a message may hold: what the guest wrote and added, never a session, terminal or page. */
+const SHARED_REFS: ReadonlySet<string> = new Set(['image', 'attachment', 'link'])
+
+function sharedContent(content: unknown): boolean {
+  return (
+    Array.isArray(content) &&
+    content.every((part: { type?: unknown; ref?: { kind?: unknown } | null } | null) => {
+      if (part?.type === 'text') return true
+      const kind = part?.type === 'ref' ? part.ref?.kind : null
+      return typeof kind === 'string' && SHARED_REFS.has(kind)
+    })
+  )
+}
+
+/** Whether a request that names a session shared with the guest may go through. */
+export function sharedAllows(access: SharedAccess, method: string, params: unknown): boolean {
+  if (SHARED_READS.has(method)) return true
+  if (access !== 'send' || !SHARED_SENDS.has(method)) return false
+  if (method !== 'sessions.prompt' && method !== 'sessions.queue') return true
+  const { content, commentBatch } = params as { content?: unknown; commentBatch?: unknown }
+  return commentBatch === undefined && sharedContent(content)
+}
+
+/** The events about a shared session its guest hears. */
+const SHARED_EVENTS: ReadonlySet<string> = new Set([
+  'session.summary',
+  'session.patches',
+  'session.removed',
+  'session.viewers',
+  'workflows.suggestion',
+])
+
+export function sharedHears(type: string): boolean {
+  return SHARED_EVENTS.has(type)
+}
+
 /** The session an event to clients is about, or null for one about none. */
 export function eventSession(event: { type: string } & Record<string, unknown>): string | null {
   if (typeof event.sessionId === 'string') return event.sessionId
@@ -267,6 +410,15 @@ export function eventSession(event: { type: string } & Record<string, unknown>):
     typeof batch?.sessionId === 'string'
   ) {
     return batch.sessionId
+  }
+  // A reminder set on a session, or a workflow card in it.
+  const held = (event.type === 'reminder.changed' ? event.reminder : event.suggestion) as
+    { sessionId?: unknown } | undefined
+  if (
+    (event.type === 'reminder.changed' || event.type === 'workflows.suggestion') &&
+    typeof held?.sessionId === 'string'
+  ) {
+    return held.sessionId
   }
   return null
 }

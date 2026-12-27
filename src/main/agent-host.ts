@@ -81,7 +81,7 @@ import type {
 } from '@shared/plugin-sync'
 import type { PluginRecallList } from '@shared/plugin-recalls'
 import type { Platform } from '@shared/platform'
-import type { PortDevice } from '@shared/remote/device'
+import type { DeviceGuest, PortDevice } from '@shared/remote/device'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
 import type { HostSettings } from '@shared/settings'
 import type {
@@ -553,6 +553,8 @@ export function followProjectMoves(
 /** Main's side of the agent host: supervision, ports, and what the host asks main to do. */
 export class AgentHost {
   private readonly host: UtilityHost<MainToHost, HostToMain>
+  /** Huli: the guests of the computer as last pushed, which each start of the host is told. */
+  private guests: DeviceGuest[] = []
   private agentProcesses: ProcessId[] = []
   private readonly busyRequests = new Map<number, (result: BusyQueryResult<BusySession>) => void>()
   private nextBusyId = 1
@@ -691,6 +693,7 @@ export class AgentHost {
             : []),
           { type: 'host:market-account', account: deps.marketAccount() },
           { type: 'host:account', accountId: deps.accountId?.() ?? null },
+          { type: 'host:guests', guests: this.guests },
           { type: 'host:color-mode', mode: deps.colorMode() },
           ...(onBattery === null ? [] : [{ type: 'host:battery' as const, onBattery }]),
           ...(deps.browserTabs
@@ -871,6 +874,12 @@ export class AgentHost {
    * The active Kettu account changed: clears main's artifact content cache immediately so the
    * protocol cannot serve the prior account's files, then updates the agent host.
    */
+  /** Huli: the guests of the computer changed. */
+  pushGuests(guests: DeviceGuest[]): void {
+    this.guests = guests
+    this.host.post({ type: 'host:guests', guests })
+  }
+
   /** Huli: the owner stopped letting a guest use the computer: its running turns stop. */
   stopGuest(guestId: string): void {
     this.host.post({ type: 'host:stop-guest', guestId })

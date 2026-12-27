@@ -3029,6 +3029,22 @@ export class SessionManager {
     return record?.side?.of ?? null
   }
 
+  /**
+   * Huli: whether what waits under `requestId` is a question of the agent's, which a guest that may
+   * send in the session can answer; one answered already too, so it hears that rather than a refusal.
+   */
+  isQuestion(sessionId: string, requestId: string): boolean {
+    const live = this.live.get(sessionId)
+    const pending = live?.permissions.get(requestId)
+    return pending ? Boolean(pending.questions) : live?.answered.has(requestId) === true
+  }
+
+  /** Huli: sends the session's summary again under a new revision, as who sees it changed. */
+  resendSummary(sessionId: string): void {
+    this.lastSummaries.delete(sessionId)
+    this.touch(sessionId)
+  }
+
   /** Whether the session may be one the list on disk holds and that did not read: not a gone one. */
   isUnreadable(sessionId: string): boolean {
     return !this.has(sessionId) && this.deps.file.unreadable?.mayHold(sessionId) === true
@@ -27802,7 +27818,7 @@ export class SessionManager {
     live.userTurn =
       kettu !== true && from === undefined && approval !== true && interSession === undefined
     live.channelTurn = channel !== undefined
-    this.noteTurnOrigin(live, [{ from, channel, approval, kettu, own: live.userTurn }])
+    this.noteTurnOrigin(live, [{ from, channel, approval, kettu, device, own: live.userTurn }])
     if (live.userTurn && live.record.origin === 'routine' && live.routineTurnEnded) {
       live.routineUserTakenOver = true
     }

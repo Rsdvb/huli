@@ -30,12 +30,18 @@ const summary = (id: string): SessionSummary => ({ id }) as SessionSummary
 async function setup(dir = mkdtempSync(path.join(os.tmpdir(), 'kite-guests-'))) {
   dirs.push(dir)
   // `sub` is a subagent of `mine`; `started` was started by `sub`'s agent.
-  const starters: Record<string, string> = { sub: 'mine', started: 'sub' }
+  // `child` is a subagent of the owner's `owners`, and `aside` a side chat of it.
+  const starters: Record<string, string> = { sub: 'mine', started: 'sub', child: 'owners' }
+  const artifacts: Record<string, string> = { a1: 'owners', a2: 'mine', a3: 'private' }
   const told: Record<string, string>[] = []
   const guests = new GuestSessions({
     userDataPath: dir,
     log: () => {},
-    starterOf: (id) => starters[id] ?? null,
+    starterOf: (id) => starters[id] ?? (id === 'aside' ? 'owners' : null),
+    sideOf: (id) => (id === 'aside' ? 'owners' : null),
+    isQuestion: (_, requestId) => requestId === 'question',
+    artifactSession: (id) => Promise.resolve(artifacts[id] ?? null),
+    suggestionSession: (id) => Promise.resolve(id === 'card' ? 'owners' : null),
     changed: (sessions) => told.push(sessions),
   })
   await guests.ready
@@ -471,5 +477,168 @@ describe('Huli: what a guest may not change of the computer', () => {
     ] as const) {
       expect(t.guests.refuses(guestPhone, method, params), method).toBe(false)
     }
+  })
+})
+
+describe('Huli: a session the owner shares with a guest', () => {
+  const content = [{ type: 'text', text: 'hi' }]
+
+  it('reaches what was started from it, not its side chats, and lasts a restart', async () => {
+    const t = await setup()
+    expect(t.guests.share('owners', LABMATE, 'view')).toBe(true)
+    expect(t.guests.share('owners', LABMATE, 'view')).toBe(false)
+    const levels = (guests: GuestSessions) =>
+      ['owners', 'child', 'aside', 'private'].map((id) => guests.accessOf(LABMATE, id))
+    expect(levels(t.guests)).toEqual(['view', 'view', null, null])
+    expect(t.guests.accessOf(OTHER, 'owners')).toBeNull()
+    expect(t.guests.reach('owners', ['owners', 'child', 'aside', 'mine'])).toEqual([
+      'owners',
+      'child',
+    ])
+    // Sharing makes nobody its starter: it stays the owner's.
+    expect(t.guests.guestOf('owners')).toBeNull()
+    expect(t.told).toEqual([])
+    await t.guests.flush()
+    const again = await setup(t.dir)
+    expect(levels(again.guests)).toEqual(['view', 'view', null, null])
+    expect(again.guests.sharedWith(LABMATE.id)).toEqual(['owners'])
+  })
+
+  it('lets a guest read, and send only when it may, and refuses all else by default', async () => {
+    const t = await setup()
+    t.guests.share('owners', LABMATE, 'view')
+    t.guests.share('owners', OTHER, 'send')
+    const allowed = (device: PortDevice, method: string, params: object = {}) =>
+      !t.guests.refuses(device, method, { sessionId: 'owners', ...params })
+    for (const method of ['sessions.open', 'sessions.page', 'sessions.watch', 'media.authorize']) {
+      expect(allowed(guestPhone, method), method).toBe(true)
+      expect(allowed(otherPhone, method), method).toBe(true)
+    }
+    for (const [method, params] of [
+      ['sessions.prompt', { content }],
+      ['sessions.queue', { content }],
+      ['sessions.cancel', {}],
+      ['permissions.respond', { requestId: 'question', answers: [] }],
+    ] as const) {
+      expect(allowed(guestPhone, method, params), method).toBe(false)
+      expect(allowed(otherPhone, method, params), method).toBe(true)
+    }
+    for (const [method, params] of [
+      ['permissions.respond', { requestId: 'tool', optionId: 'allow' }],
+      ['permissions.respondAll', { requestIds: ['question'], decision: 'allow' }],
+      ['sessions.setConfigOption', { optionId: 'mode', value: 'bypass' }],
+      ['sessions.isolationAccess', {}],
+      ['sessions.fork', {}],
+      ['sessions.archive', {}],
+      ['sessions.delete', {}],
+      ['sessions.runCommand', { command: 'ls' }],
+      ['sessions.somethingAddedLater', {}],
+      ['sessions.share', { guestId: OTHER.id, access: 'send' }],
+      ['decisions.answer', {}],
+      ['terminals.revokeAccess', {}],
+      ['sessions.create', { parentId: 'owners' }],
+      ['sessions.queue', { content, commentBatch: {} }],
+      ...(['terminal', 'page', 'device', 'session', 'plugin'] as const).map(
+        (kind) =>
+          ['sessions.prompt', { content: [...content, { type: 'ref', ref: { kind } }] }] as const,
+      ),
+    ] as const) {
+      expect(allowed(otherPhone, method, params), method).toBe(false)
+    }
+    // Both named sessions have to allow it.
+    expect(
+      t.guests.refuses(otherPhone, 'sessions.stats', { sessionIds: ['owners', 'private'] }),
+    ).toBe(true)
+  })
+
+  it('shows the guest the session without the owner’s arrangement of it', async () => {
+    const t = await setup()
+    t.guests.mark('mine', LABMATE)
+    t.guests.share('owners', LABMATE, 'send')
+    const owners = {
+      id: 'owners',
+      pinnedAt: 5,
+      attention: 'unread',
+      manualUnread: true,
+      muted: true,
+      snooze: {},
+      seen: {},
+    } as unknown as SessionSummary
+    const all = [owners, summary('child'), summary('mine'), summary('private')]
+    const forGuest = t.guests.viewResult('sessions.list', all, guestPhone)
+    expect(forGuest).toEqual([
+      { id: 'owners', pinnedAt: null, attention: 'none', shared: 'send' },
+      { id: 'child', pinnedAt: null, shared: 'send' },
+      { id: 'mine' },
+    ])
+    const forOwner = t.guests.viewResult('sessions.list', all, ownerPhone) as SessionSummary[]
+    expect(forOwner[0]).toEqual({ ...owners, sharedWith: [{ ...LABMATE, access: 'send' }] })
+    expect(forOwner[1]!.sharedWith).toBeUndefined()
+    const family = { summary: owners, related: [summary('child'), summary('private')] }
+    const read = t.guests.viewResult('sessions.summary', family, guestPhone) as typeof family
+    expect(read.summary.shared).toBe('send')
+    expect(read.related.map((s) => s.id)).toEqual(['child'])
+
+    const hears = (event: object) => t.guests.viewEvent(event as HostEvent, guestPhone) !== null
+    const batch = { sessionId: 'owners', seq: 1, patches: [] }
+    expect(hears({ type: 'session.patches', batch })).toBe(true)
+    expect(hears({ type: 'session.side', summary: owners })).toBe(false)
+    expect(hears({ type: 'browser.tabs', sessionId: 'owners', tabs: [] })).toBe(false)
+    expect(hears({ type: 'reminder.changed', reminder: { sessionId: 'owners' } })).toBe(false)
+    expect(hears({ type: 'reminder.changed', reminder: { sessionId: 'mine' } })).toBe(true)
+  })
+
+  it('keeps a turn a guest set off to what is shared, also once that is taken back', async () => {
+    const t = await setup()
+    expect(t.guests.apart('owners', 'private')).toBe(false)
+    t.guests.share('owners', LABMATE, 'send')
+    expect(t.guests.apart('owners', 'child')).toBe(false)
+    expect(t.guests.apart('child', 'owners')).toBe(false)
+    expect(t.guests.apart('owners', 'private')).toBe(true)
+    expect(t.guests.apart('private', 'owners')).toBe(false)
+    t.guests.share('owners', LABMATE, null)
+    expect(t.guests.apart('child', 'private')).toBe(true)
+  })
+
+  it('tells a guest of a share taken back, and nothing more of the session', async () => {
+    const t = await setup()
+    t.guests.share('owners', LABMATE, 'send')
+    t.guests.share('owners', LABMATE, null)
+    expect(t.guests.refuses(guestPhone, 'sessions.open', { sessionId: 'owners' })).toBe(true)
+    const removed: HostEvent = { type: 'session.removed', sessionId: 'owners' }
+    expect(t.guests.viewEvent(removed, guestPhone)).toBe(removed)
+    expect(t.guests.viewEvent(removed, otherPhone)).toBeNull()
+    const update: HostEvent = { type: 'session.summary', summary: summary('owners') }
+    expect(t.guests.viewEvent(update, guestPhone)).toBeNull()
+    const delta: SessionListDelta = {
+      revision: 3,
+      full: false,
+      changed: [summary('owners'), summary('child'), summary('private')],
+      removed: [],
+    }
+    expect(t.guests.viewResult('sessions.list', delta, guestPhone)).toMatchObject({
+      changed: [],
+      removed: ['owners', 'child'],
+    })
+    expect(t.guests.viewResult('sessions.list', delta, otherPhone)).toMatchObject({ removed: [] })
+  })
+
+  it('checks an artifact or a workflow card by the session it is of', async () => {
+    const t = await setup()
+    t.guests.mark('mine', LABMATE)
+    t.guests.share('owners', LABMATE, 'send')
+    const refused = (method: string, params: object, device = guestPhone) =>
+      Promise.resolve(t.guests.refusesHeld(device, method, params))
+    expect(await refused('artifacts.read', { id: 'a1' })).toBe(false)
+    expect(await refused('artifacts.rename', { id: 'a1', title: 'x' })).toBe(true)
+    expect(await refused('artifacts.runtime', { artifactId: 'a1' })).toBe(true)
+    expect(await refused('artifacts.rename', { id: 'a2', title: 'x' })).toBe(false)
+    expect(await refused('artifacts.read', { id: 'a3' })).toBe(true)
+    expect(await refused('artifacts.read', { id: 'a1' }, otherPhone)).toBe(true)
+    expect(await refused('workflows.suggestionFile', { id: 'card' })).toBe(false)
+    expect(await refused('workflows.answerSuggestion', { id: 'card', answer: 'decline' })).toBe(
+      true,
+    )
+    expect(t.guests.refusesHeld(ownerPhone, 'artifacts.rename', { id: 'a1' })).toBeNull()
   })
 })

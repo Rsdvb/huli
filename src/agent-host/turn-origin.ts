@@ -7,8 +7,8 @@ import type { SessionRecord } from './storage'
 /**
  * - `owner`: the user's own message in this session, from this computer or a paired device.
  * - `owner_channel`: the user's own message from their paired private chat.
- * - `outside`: someone else's text, from a group chat, a comment or a webhook, or work that a turn
- *   of that kind handed on.
+ * - `outside`: someone else's text, from a group chat, a comment, a webhook or a guest the owner
+ *   shared the session with, or work that a turn of that kind handed on.
  * - `unattended`: anything else, such as a Routine, a Bot's work or another session's message.
  */
 export const TURN_ORIGINS = ['owner', 'owner_channel', 'outside', 'unattended'] as const
@@ -19,7 +19,10 @@ export function isTurnOrigin(value: unknown): value is TurnOrigin {
 }
 
 /** A prompt as its origin is read from it; `own` when the user wrote it in this session. */
-export interface TurnPrompt extends Pick<QueuedPrompt, 'from' | 'channel' | 'approval' | 'kettu'> {
+export interface TurnPrompt extends Pick<
+  QueuedPrompt,
+  'from' | 'channel' | 'approval' | 'kettu' | 'device'
+> {
   own: boolean
 }
 
@@ -122,6 +125,8 @@ export function originOfPrompt(
   // Kettu's prompts to a step carry on its workflow, not a message the user wrote there meanwhile.
   if (record.task?.outside && prompt.kettu) return 'outside'
   if (carriesOn(prompt)) return turnOriginOf(record)
+  // Huli: a guest's message in a session the owner shared with it is not the owner's.
+  if (prompt.device?.guest && prompt.own) return 'outside'
   if (prompt.from === undefined && prompt.own) return 'owner'
   if (holdsOutsideText(record) || (prompt.from && fromOutside(prompt.from))) return 'outside'
   return 'unattended'

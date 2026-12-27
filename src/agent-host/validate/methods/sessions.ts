@@ -1,3 +1,5 @@
+import { GUEST_ID } from '@shared/remote/device'
+import { isSharedAccess } from '@shared/remote/guest'
 import {
   fields,
   isRecord,
@@ -1481,6 +1483,17 @@ export function sessionsValidators(
       sessionId(fields(params))
       if (!isPanelRequest(params)) throw invalidParams('Invalid isolation settings')
       return params
+    },
+    'sessions.shares': session,
+    'sessions.share': (params) => {
+      const o = fields(params)
+      const guestId = string(o, 'guestId', ID_CHARS)
+      if (!GUEST_ID.test(guestId)) throw invalidParams('guestId is no guest')
+      const { access } = o
+      if (access !== null && !isSharedAccess(access)) {
+        throw invalidParams("access must be 'view', 'send' or null")
+      }
+      return { sessionId: sessionId(o), guestId, access }
     },
     'sessions.refreshModels': session,
     'sessions.applyMcp': session,

@@ -34,6 +34,7 @@ import { showNotice } from '../ui/NoticeBar'
 import { copyText } from '../ui/session/feedback'
 import { DeleteSessionDialog } from './DeleteSessionDialog'
 import { RenameDialog } from './RenameDialog'
+import { ShareSheet, canShare } from './ShareSheet'
 import { openUrl } from '../system/openUrl'
 import { BOARD_ICON, BOARD_LABEL, boardStatusOf } from '../board'
 import { planReturns, snoozePresets } from '@shared/session-tidy'
@@ -104,6 +105,7 @@ export function useSessionActions(
   const [target, setTarget] = useState<SessionSummary | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
+  const [sharing, setSharing] = useState<SessionSummary | null>(null)
 
   /** The session's computer's link: another computer's own, else the active one's. */
   const linkOf = (s: SessionSummary): HostLink | null => {
@@ -402,6 +404,29 @@ export function useSessionActions(
     const hint = muteHint(s, muted)
     const prs = sessionPullRequests(s)
     const resume = resumeOf(s)
+    // Huli: one the computer's owner shared with the user here is the owner's to arrange.
+    if (s.shared) {
+      return joinGroups([
+        s.shared === 'send' && running
+          ? [
+              {
+                key: 'stop',
+                label: '停止',
+                icon: 'stop.circle',
+                onPress: () => actions.stop(s),
+              },
+            ]
+          : [],
+        [
+          {
+            key: 'share-md',
+            label: '分享为 Markdown',
+            icon: 'square.and.arrow.up',
+            onPress: () => actions.shareMarkdown(s),
+          },
+        ],
+      ])
+    }
     if (place === 'archive') {
       return joinGroups([
         [
@@ -565,6 +590,16 @@ export function useSessionActions(
         icon: 'square.and.arrow.up',
         onPress: () => actions.shareMarkdown(s),
       },
+      ...(canShare(s)
+        ? [
+            {
+              key: 'share-guests',
+              label: '共享给访客…',
+              icon: 'person.2' as const,
+              onPress: () => afterMenu(() => setSharing(s)),
+            },
+          ]
+        : []),
     ]
     const end: MenuNode[] = [
       ...(extras.select
@@ -596,6 +631,7 @@ export function useSessionActions(
 
   const element = (
     <>
+      <ShareSheet summary={sharing} linkOf={linkOf} onClose={() => setSharing(null)} />
       <RenameDialog
         visible={renaming && target !== null}
         title={target?.title ?? ''}

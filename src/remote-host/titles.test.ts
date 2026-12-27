@@ -39,4 +39,15 @@ describe('SessionTitles', () => {
     expect(titles.get('arch-3')).toBe('Hydrated child')
     expect(titles.get('arch-3-parent')).toBe('Hydrated parent')
   })
+
+  it('Huli: tells a session the owner shared with a guest from the guest’s own', () => {
+    const titles = new SessionTitles()
+    const heard = (summary: object) =>
+      titles.received({ type: 'event', event: { type: 'session.summary', summary } })
+    heard({ id: 'own', title: 'Mine' })
+    heard({ id: 'theirs', title: 'Owner', shared: 'send' })
+    expect(titles.isShared('own')).toBe(false)
+    expect(titles.isShared('theirs')).toBe(true)
+    expect(titles.get('theirs')).toBe('Owner')
+  })
 })

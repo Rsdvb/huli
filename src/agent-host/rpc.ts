@@ -66,6 +66,10 @@ export interface PortHubDeps {
    */
   guests?: {
     refuses(device: PortDevice, method: string, params: unknown): boolean
+    /** Whether the refusal was over a session shared with the guest, which its error says. */
+    refusedShared(device: PortDevice, params: unknown): boolean
+    /** The same check for what names an artifact or a card, whose session is read first. */
+    refusesHeld(device: PortDevice, method: string, params: unknown): Promise<boolean> | null
     viewEvent(event: HostEvent, device: PortDevice | null): HostEvent | null
     viewResult(method: string, result: unknown, device: PortDevice | null): unknown
   }
@@ -509,6 +513,11 @@ export class PortHub {
     }
   }
 
+  /** Huli: the open ports of a guest's devices. */
+  guestPorts(guestId: string): string[] {
+    return [...this.devices].flatMap(([id, device]) => (device.guest?.id === guestId ? [id] : []))
+  }
+
   /** Huli: the event as the owner's windows and devices see it. */
   private ownersView(event: HostEvent): HostEvent {
     return this.deps.guests?.viewEvent(event, null) ?? event
@@ -673,7 +682,13 @@ export class PortHub {
       reply({
         type: 'error',
         id,
-        error: { code: 'forbidden', message: `A paired device may not call "${method}"` },
+        error: {
+          code: 'forbidden',
+          message:
+            this.deps.guests?.refusedShared(device, message.params) === true
+              ? t('hostError.sharedSession')
+              : `A paired device may not call "${method}"`,
+        },
       })
       return
     }
@@ -682,7 +697,18 @@ export class PortHub {
     let ran = arrived
     const run = (): Promise<Outcome> => {
       ran = performance.now()
-      return withOperation(op, () => this.dispatch(method as HostMethod, message.params, ctx)).then(
+      // Huli: what a guest names by an artifact's or a card's id is checked by that one's session.
+      const held = device
+        ? this.deps.guests?.refusesHeld(device, method, message.params)
+        : undefined
+      const dispatch = () => this.dispatch(method as HostMethod, message.params, ctx)
+      const answered = held
+        ? async () => {
+            if (await held) throw new HostError('forbidden', t('hostError.sharedSession'))
+            return dispatch()
+          }
+        : dispatch
+      return withOperation(op, answered).then(
         (result): Outcome => ({ ok: true, result }),
         (error: unknown): Outcome => ({ ok: false, error }),
       )

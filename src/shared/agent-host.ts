@@ -32,6 +32,7 @@ export { backgroundWorkState, isScheduledOnlyBackground, type BackgroundWorkStat
 import type { CommentBatchMessage } from './artifact-comments'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { DeviceGuest } from './remote/device'
+import type { SessionShare, SharedAccess } from './remote/guest'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
   McpTerminalBackup,
@@ -2164,6 +2165,10 @@ export interface SessionSummary {
   // Huli: the guest of the computer who started it, or the session it came from; absent for the
   // owner's.
   guest?: DeviceGuest
+  // Huli: for the owner alone, the guests it is shared with and what each may do; absent for none.
+  sharedWith?: SessionShare[]
+  // Huli: for a guest alone, a session of the owner's shared with it and what it may do there.
+  shared?: SharedAccess
   pinnedAt: number | null // when the user pinned it; a top-level session only
   pinScope?: SessionPinScope // 'project' top of project/No project; omitted/'global' on its computer; 'sidebar' global Pinned
   archivedAt: number | null // when the user archived it; off the sidebar while set
@@ -4851,6 +4856,16 @@ export interface HostContract
     result: void
   }
   'sessions.isolationAccess': import('./isolation-panel').PanelMethod
+  /** Huli: the guests of the computer and what the owner lets each do in this session. */
+  'sessions.shares': { params: { sessionId: string }; result: { guests: SessionShare[] } }
+  /**
+   * Huli: shares a top-level session of the owner's with a guest of the computer, to read alone or
+   * to send in as well, or with null takes that back at once; the owner's windows and devices only.
+   */
+  'sessions.share': {
+    params: { sessionId: string; guestId: string; access: SharedAccess | null }
+    result: { guests: SessionShare[] }
+  }
   'sessions.isolationConnect': import('./isolation-panel').ConnectMethod
   // Lists the models the agent offers now in a session that listed them when it attached.
   'sessions.refreshModels': { params: { sessionId: string }; result: void }
@@ -6494,6 +6509,8 @@ export const HOST_METHODS = [
   'sessions.blob',
   'sessions.setConfigOption',
   'sessions.isolationAccess',
+  'sessions.shares',
+  'sessions.share',
   'sessions.isolationConnect',
   'sessions.refreshModels',
   'sessions.applyMcp',

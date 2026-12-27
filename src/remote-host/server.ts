@@ -2746,11 +2746,13 @@ class DeviceSession {
 
   /**
    * Huli: whether a session is this guest device's: one the agent host told it of, which shows a
-   * guest its own sessions alone, or one the agent host told this host its guest started.
+   * guest its own sessions alone, or one the agent host told this host its guest started. One the
+   * owner shared with it is marked so, and stays the owner's: no terminals or devices of it.
    */
   private guestOwns(sessionId: string): boolean {
     const guest = this.device.guest
     if (!guest) return true
+    if (this.titles.isShared(sessionId)) return false
     return (
       this.titles.get(sessionId) !== undefined ||
       this.server.options.guestSessionOf?.(sessionId) === guest.id

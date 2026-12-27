@@ -12,7 +12,7 @@ const aliases = {
   haiku: 'Claude Haiku',
   fable: 'Claude Fable',
 }
-const levels = { auto: '自动', low: '低', medium: '中', high: '高', xhigh: '特高', max: '最高' }
+const levels = { auto: '自动', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' }
 const presets = (items) =>
   Object.entries(items).map(([value, name]) => ({ value, name: name + '（预设）' }))
 const fallbackModels = presets(aliases)

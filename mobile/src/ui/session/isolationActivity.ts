@@ -1,6 +1,15 @@
 import { ISOLATION_AGENT_ID } from '@shared/isolation'
-import type { ThreadState } from '@shared/thread'
+import type { ThreadState, TurnWaitState } from '@shared/thread'
 import { modelWaitKind, turnWork } from '@shared/turn-phase'
+
+// Says that it goes on by itself, as a dropped connection can take minutes of tries to come back.
+function retryText(wait: TurnWaitState | null | undefined): string {
+  const count = wait?.attempt
+    ? `（第 ${wait.attempt}${wait.maxAttempts ? '/' + wait.maxAttempts : ''} 次）`
+    : ''
+  const why = wait?.error?.startsWith('HTTP') ? '模型服务繁忙' : '网络中断'
+  return why + '，正在自动重试' + count
+}
 
 // Show live work, not invented plan steps, when Claude hasn't given us a list.
 export function isolationActivity(thread: ThreadState | null): string | null {
@@ -13,7 +22,7 @@ export function isolationActivity(thread: ThreadState | null): string | null {
   if (phase === 'waiting_model') {
     const kind = modelWaitKind(session.modelWait)
     return kind === 'retrying'
-      ? '正在重试连接'
+      ? retryText(session.modelWait)
       : kind === 'preparing'
         ? '正在准备请求'
         : '等待模型响应'

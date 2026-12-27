@@ -4600,6 +4600,31 @@ refuses a request that names another session or another's terminal, refuses `ter
 terminals and held devices from lists and events; a session counts as the guest's when the agent
 host told the device of it or told this host a guest started it.
 
+**Sessions the owner shares with a guest.** 共享给访客… in the menu of a top-level session of the
+owner's (desktop and phone) gives each guest nothing, 只能看 (`view`) or 可以发消息 (`send`), and
+takes it back at any time (`sessions.shares`, `sessions.share`, the owner's windows and devices
+alone; main tells the agent host the guests with `host:guests`). The shares are kept by session and
+guest in `state/guest-sessions.json` (`shares`), and reach what was started from the session, not
+its side chats. The session stays the owner's, and everything not listed in `guest.ts` is refused
+for it, so a method or event added later is refused until it is listed there:
+
+- `SHARED_READS`: the thread, its outputs and the files it names. Looking at it marks nothing read
+  for the owner. `SHARED_SENDS`, for `send` alone: messages of text, pictures and attachments (no
+  reference to a session, terminal, page or device), the queue, Stop, and answers to the agent's
+  questions. Approvals, plans, the model, the modes, the isolation, forks and every arrangement of
+  it stay the owner's. What names an artifact or a workflow card by its id is checked by that one's
+  session (`refusesHeld`).
+- The guest gets the summary with `shared` and without the owner's pin, board, snooze, mutes and
+  read marks (`sharedSummary`); the owner gets `sharedWith`. No terminals or devices of it
+  (`SessionTitles.isShared`), and no push notifications yet.
+- A guest's message carries `FromDevice.guest` and the name `<guest> · <device>`, and its turn is
+  `outside` (`turn-origin.ts`), so Kite's own confirmations wait for the owner, and Kite's session
+  tools reach no other session of the owner's from it (`apart`). The agent itself works with the
+  session's own permissions: with full access, a guest that may send can do on this computer what
+  the agent can, which the dialog says.
+- A share taken back stays as `none`: the guest's open devices hear `session.removed` at once, and
+  one that was away hears it in its next list. Removing a guest takes back all its shares.
+
 **What a guest may not do** (`src/shared/remote/guest.ts`, checked by the remote host and again by
 the agent host): the owner's calls beyond sessions past a few reads (settings, pairing, devices,
 sharing, the Kite Cloud sign-in, profiles, updates), and the agent host's settings, themes, sync,
@@ -4630,7 +4655,8 @@ guest the owner did not add, never as the owner). Live Activity aggregates are n
 
 Tests: `cloud/test/computer-guests.test.ts`, `src/remote-host/guests.test.ts`,
 `src/agent-host/guests.test.ts`, `src/main/computer-guests.test.ts`,
-`src/shared/remote/guest.test.ts`, and the guest cases in `src/agent-host/session-tools.test.ts`.
+`src/shared/remote/guest.test.ts`, `src/agent-host/integration/guest-sharing-huli.test.ts`, and the
+guest cases in `src/agent-host/session-tools.test.ts`.
 
 ## Review demo computer
 

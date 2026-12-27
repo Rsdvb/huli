@@ -1385,6 +1385,8 @@ export function isWebhookCallId(value: unknown): value is string {
 export interface FromDevice {
   id: string
   name: string
+  /** Huli: a guest's, in a session the owner shared with it; `name` then starts with the guest's. */
+  guest?: true
 }
 
 /** 会话级费用的来源口径：`reported` 为协议层实报，`estimated` 为按各轮 `turn_end.usage.costUsd` 估算兜底。 */

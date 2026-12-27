@@ -50,6 +50,16 @@ export function fromDevice(device: PortDevice | null): FromDevice | undefined {
   return device ? { id: device.id, name: device.name } : undefined
 }
 
+/** Huli: the same for a guest in a session shared with it, told from the owner by the guest's name. */
+export function fromGuest(device: PortDevice): FromDevice {
+  const guest = device.guest?.name
+  return {
+    id: device.id,
+    name: guest ? `${guest} · ${device.name}` : device.name,
+    guest: true,
+  }
+}
+
 /** The user's own writes to Kettu's memory, from Settings, name no agent or session. */
 export const BY_USER: MemorySource = { agentId: null, sessionId: null }
 

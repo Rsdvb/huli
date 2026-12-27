@@ -122,6 +122,7 @@ import { useGitMenuSync } from '@renderer/features/git/git-menu'
 import { useActionLog, useAppCommands } from './commands'
 import { useSnoozeAsk } from '@renderer/features/sidebar/tidy'
 import { useMcpPanelStore } from '@renderer/features/session/mcp/mcp-panel'
+import { useShareStore } from '@renderer/features/session/share/share'
 import { QuitHint } from './quit-hint'
 import { ZoomHint } from './zoom-hint'
 
@@ -146,6 +147,12 @@ const Onboarding = lazyPart(() => import('@renderer/features/onboarding/onboardi
 const SessionMoveDialog = lazyPart(() =>
   import('@renderer/features/session/move/move-dialog').then((m) => ({
     default: m.SessionMoveDialog,
+  })),
+)
+// Huli: 共享给访客…, loaded once first asked for.
+const SessionShareDialog = lazyPart(() =>
+  import('@renderer/features/session/share/share-dialog').then((m) => ({
+    default: m.SessionShareDialog,
   })),
 )
 // Huli: MCP 服务器…, a session's MCP panel, loaded once first asked for.
@@ -413,6 +420,7 @@ export function App() {
   if (moveAsked && !moveLoaded) setMoveLoaded(true)
   // Huli: so does the MCP panel, once first asked for.
   const mcpLoaded = useMcpPanelStore((s) => s.loaded)
+  const shareLoaded = useShareStore((s) => s.loaded)
   const snoozeAsked = useSnoozeAsk((s) => s.asked)
   // Huli: the new project dialog stays mounted once loaded, so it closes with its own exit.
   const newProjectAsked = useNewProjectStore((s) => s.dialog !== null)
@@ -672,6 +680,11 @@ export function App() {
         {moveLoaded && (
           <PartBoundary>
             <SessionMoveDialog />
+          </PartBoundary>
+        )}
+        {shareLoaded && (
+          <PartBoundary>
+            <SessionShareDialog />
           </PartBoundary>
         )}
         {mcpLoaded && (

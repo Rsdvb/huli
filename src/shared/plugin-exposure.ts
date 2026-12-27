@@ -770,6 +770,8 @@ export const HOST_METHODS_CLOSED = {
     'migration.apply',
   ],
   trust: [
+    'sessions.shares',
+    'sessions.share',
     'sessions.isolationAccess',
     'sessions.isolationConnect',
     'market.people',

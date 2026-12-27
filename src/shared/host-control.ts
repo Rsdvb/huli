@@ -356,6 +356,8 @@ export type MainToHost =
   | { type: 'host:account'; accountId: string | null }
   // Huli: the owner stopped letting a guest use the computer: its sessions' running turns stop.
   | { type: 'host:stop-guest'; guestId: string }
+  // Huli: the guests of the computer, whom a session can be shared with: at each start and change.
+  | { type: 'host:guests'; guests: DeviceGuest[] }
   // Records Kettu account ownership for an unowned local artifact once published to Kettu.
   | { type: 'host:artifact-claim-owner'; id: string; accountId: string }
   // The answer to a host:market-call.

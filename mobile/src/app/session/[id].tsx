@@ -174,6 +174,7 @@ import { PressScale, RoundButton } from '../../ui/session/Press'
 import { Icon } from '../../ui/session/Icon'
 import { StateView } from '../../ui/session/StateView'
 import { StatusLine } from '../../ui/session/StatusLine'
+import { SharedBar } from '../../components/SharedBar'
 import { SubagentBar } from '../../components/SubagentBar'
 import { isolationActivity } from '../../ui/session/isolationActivity'
 import { foldsIntoRun, latestPlan } from '../../ui/session/turns'
@@ -346,6 +347,8 @@ function Session() {
     useCallback((d: HostData) => d.sessions.get(id), [id]),
     sameSummary,
   )
+  // Huli: shared by the computer's owner with the user here, to read alone.
+  const readOnly = summary?.shared === 'view'
   const session = useThreadSelector(view, selectSession)
   const hasThread = useThreadSelector(view, selectHasThread)
   const config = useSessionConfig(id, session)
@@ -1495,9 +1498,10 @@ function Session() {
               onOpenParent={openSession}
             />
           )}
+          {readOnly && <SharedBar bottomInset={insets.bottom} />}
           <Composer
             key={id}
-            hidden={summary?.origin === 'subagent'}
+            hidden={summary?.origin === 'subagent' || readOnly}
             ref={composer}
             draft={id}
             agentName={shownName}

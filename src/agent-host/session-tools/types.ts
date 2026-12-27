@@ -143,6 +143,11 @@ export interface SessionToolsDeps {
    * lists and reaches only the local sessions of its own guest, or the owner's of the owner's.
    */
   guestOf?(sessionId: string): string | null
+  /**
+   * Huli: whether `target` is beyond what the caller's running turn may reach: a guest's message
+   * set it off in a session the owner shared with it, and `target` is none that share reaches.
+   */
+  apart?(caller: string, target: string): boolean
   /** The latest agent message, whole, from memory or the stored thread. */
   lastReply(sessionId: string): Promise<string | null>
   /** `limit` of the session's turns ending before turn `before`, numbered from its first. */

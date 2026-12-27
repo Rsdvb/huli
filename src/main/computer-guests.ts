@@ -73,6 +73,8 @@ export interface ComputerGuestsDeps {
   removeGuestDevices(id: string): Promise<boolean>
   /** The Kite Cloud guests changed: the remote host goes by the new list. */
   changed(): void
+  /** Tells the agent host every guest, whom a session can be shared with. */
+  push?(guests: DeviceGuest[]): void
   /** Stops the running turns of the guest's sessions. */
   stopTurns(guestId: string): void
   log: Logger
@@ -84,6 +86,8 @@ const refused = (error: unknown): boolean =>
 
 export class ComputerGuests {
   private guests: StoredGuest[] = []
+  /** The guests `push` was last told, as JSON. */
+  private told = '[]'
   private readonly file: string
   private loaded: Promise<void> | null = null
   private writes: Promise<void> = Promise.resolve()
@@ -97,11 +101,25 @@ export class ComputerGuests {
     return this.guests.map(({ id, name }) => ({ id, name }))
   }
 
+  /** Tells the agent host of the guests once they changed; the LAN's are known by their devices. */
+  tell(): void {
+    const guests = this.everyGuest()
+    const now = JSON.stringify(guests)
+    if (now === this.told) return
+    this.told = now
+    this.deps.push?.(guests)
+  }
+
+  /** Every guest by id and name, Kite Cloud's and the LAN's, whom a session can be shared with. */
+  everyGuest(): DeviceGuest[] {
+    return this.view().map(({ id, name }) => ({ id, name }))
+  }
+
   load(): Promise<void> {
     this.loaded ??= readJsonFile(this.file).then((read) => {
       if (read.kind === 'unreadable') this.deps.log.warn(`${this.file}: ${read.reason}`)
       this.guests = read.kind === 'ok' ? parseFile(read.value) : []
-      if (this.guests.length > 0) this.deps.changed()
+      if (this.guests.length > 0) this.changed()
     })
     return this.loaded
   }
@@ -139,7 +157,7 @@ export class ComputerGuests {
     if (!this.guests.some((g) => g.id === guest.id)) {
       this.guests.push({ id: guest.id, name: guest.username, addedAt: this.now() })
       await this.save()
-      this.deps.changed()
+      this.changed()
     }
     return { cloud: 'ok', guests: this.view() }
   }
@@ -160,7 +178,7 @@ export class ComputerGuests {
       lan ? Promise.resolve() : this.save(),
       this.deps.removeGuestDevices(id),
     ])
-    if (!lan) this.deps.changed()
+    if (!lan) this.changed()
     const local = saved.status === 'fulfilled' && removed.status === 'fulfilled' && removed.value
     let cloud: ComputerGuestsResult['cloud'] = 'ok'
     let cloudRemoved = lan
@@ -179,6 +197,11 @@ export class ComputerGuests {
   /** A new LAN guest, by the name the owner gives, for a guest pairing code. */
   newLanGuest(name: string): DeviceGuest {
     return { id: `${LAN_GUEST_PREFIX}${randomBytes(12).toString('hex')}`, name }
+  }
+
+  private changed(): void {
+    this.deps.changed()
+    this.tell()
   }
 
   private view(): ComputerGuest[] {

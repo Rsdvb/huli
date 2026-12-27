@@ -66,6 +66,7 @@ export type SessionMenuItem =
   | 'export'
   | 'mcp'
   | 'move'
+  | 'share'
   | 'showInParent'
   | 'detach'
   | 'showInProject'
@@ -163,6 +164,8 @@ export interface SessionMenuContext {
   exportable?: boolean
   /** Huli: this window can move it to another computer, as the desktop app's can. */
   movable?: boolean
+  /** Huli: it can be shared with the computer's guests. */
+  share?: boolean
   /** Huli: this window can follow it in the mini window, as the desktop app's can. */
   mini?: boolean
   /** Its row's badge lists sub-agents, which the menu lists too. */
@@ -193,7 +196,7 @@ export interface SessionMenuContext {
 export function sessionMenuGroups(
   summary: Pick<
     SessionSummary,
-    'status' | 'parentId' | 'origin' | 'pr' | 'prs' | 'archivedAt' | 'muted' | 'derived'
+    'status' | 'parentId' | 'origin' | 'pr' | 'prs' | 'archivedAt' | 'muted' | 'derived' | 'shared'
   > & {
     pinnedAt?: number | null
     pinScope?: SessionPinScope
@@ -217,6 +220,7 @@ export function sessionMenuGroups(
     removeWorktree = false,
     exportable = false,
     movable = false,
+    share = false,
     mini = false,
     subagents = false,
     menuOptions = false,
@@ -241,6 +245,14 @@ export function sessionMenuGroups(
       terminal && hasTerminals ? ['closeTerminals'] : [],
       place === 'more' && leave ? ['leave'] : [],
       running ? ['stop'] : [],
+    ].filter((group) => group.length > 0) as SessionMenuItem[][]
+  }
+  // Huli: one the computer's owner shared with this guest is the owner's to arrange.
+  if (summary.shared) {
+    return [
+      ['copyMenu'],
+      place === 'more' && leave ? ['leave'] : [],
+      running && summary.shared === 'send' ? ['stop'] : [],
     ].filter((group) => group.length > 0) as SessionMenuItem[][]
   }
   // Bot work sessions: `bot_private` stays watch-only; `project` allows collaborative editing
@@ -397,6 +409,7 @@ export function sessionMenuGroups(
         ...(subagents ? (['subagents'] as const) : []),
         ...(worktreeItems.length > 0 ? (['worktreeMenu'] as const) : []),
         'copyMenu',
+        ...(share ? (['share'] as const) : []),
         ...(topLevel ? (['move'] as const) : []),
         ...restartItem,
       ],
@@ -445,7 +458,12 @@ export function sessionMenuGroups(
             'mini',
             'resumeInTerminal',
           ],
-          ['copyMenu', ...(topLevel ? (['move'] as const) : []), ...restartItem],
+          [
+            'copyMenu',
+            ...(share ? (['share'] as const) : []),
+            ...(topLevel ? (['move'] as const) : []),
+            ...restartItem,
+          ],
           ending,
         ]
       : [

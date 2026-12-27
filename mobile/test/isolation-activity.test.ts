@@ -117,7 +117,9 @@ test('idle, other agents, approvals, model waits and background work stay distin
   expect(status({ agentId: 'claude-code' as SessionView['agentId'] })).toBeNull()
   expect(status({ status: 'ready' })).toBeNull()
   expect(status({ status: 'awaiting_permission' })).toBe('等待确认')
-  expect(status({ modelWait: { attempt: 2 } as SessionView['modelWait'] })).toBe('正在重试连接')
+  expect(status({ modelWait: { attempt: 2 } as SessionView['modelWait'] })).toBe(
+    '网络中断，正在自动重试（第 2 次）',
+  )
   expect(
     status({
       background: [{ status: 'running', progress: '核对第 2 份' }] as SessionView['background'],

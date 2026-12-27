@@ -856,6 +856,22 @@ export const SessionRow = memo(function SessionRow({
           {t('row.guest', { name: summary.guest.name })}
         </span>
       )}
+      {/* Huli: the owner shared it with guests, or it is one shared with the user here. */}
+      {(summary.sharedWith || summary.shared) && (
+        <span
+          data-share-mark=""
+          title={
+            summary.sharedWith
+              ? t('row.sharedWithTitle', {
+                  names: summary.sharedWith.map((guest) => guest.name).join(t('row.nameJoin')),
+                })
+              : t(summary.shared === 'view' ? 'row.sharedViewTitle' : 'row.sharedSendTitle')
+          }
+          className="max-w-24 shrink-0 truncate rounded-sm bg-(--bg-subtle) px-1 text-caption text-tertiary"
+        >
+          {t(summary.shared === 'view' ? 'row.sharedView' : 'row.shared')}
+        </span>
+      )}
       {worktreeMark}
       {pullsMark}
       {showIssue && <IssueBadge issue={summary.issue!} onEnter={() => setCardOpen(false)} />}

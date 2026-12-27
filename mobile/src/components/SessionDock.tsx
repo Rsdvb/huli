@@ -425,7 +425,9 @@ export function ModelChip(props: {
   anchor: RefObject<ViewHandle | null>
 }) {
   const { c } = useSessionTokens()
-  const label = props.pending ?? props.model ?? ''
+  // Huli: an isolated VM's stand-ins say so in the menu; the chip has no room for it.
+  const plain = (name: string | null) => name?.replace('（预设）', '') ?? null
+  const label = props.pending ?? plain(props.model) ?? ''
   return (
     <View ref={props.anchor} collapsable={false} style={styles.chipOuter}>
       <PressScale
@@ -449,7 +451,7 @@ export function ModelChip(props: {
           ) : props.effort ? (
             <Text style={{ color: c.textSecondary, fontWeight: '400' }}>
               {label ? ' · ' : ''}
-              {props.effort}
+              {plain(props.effort)}
             </Text>
           ) : null}
         </Text>

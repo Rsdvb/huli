@@ -28,6 +28,7 @@ import {
   PlugSocketIcon,
   RefreshIcon,
   RepeatIcon,
+  UserMultipleIcon,
   SidebarBottomIcon,
   SidebarRightIcon,
   SlidersHorizontalIcon,
@@ -222,6 +223,7 @@ import { BoardStatusMenu } from '@renderer/features/task-board/status'
 import { canExport } from '@renderer/features/session/export/export'
 import { askMove, canMove } from '@renderer/features/session/move/move'
 import { askMcpPanel } from '@renderer/features/session/mcp/mcp-panel'
+import { askShare, canShare } from '@renderer/features/session/share/share'
 import {
   refreshSessionTerminals,
   requestCloseAllTerminals,
@@ -1026,6 +1028,13 @@ export function SessionMenuItems({
             {t('row.move')}
           </DropdownMenuItem>
         )
+      case 'share':
+        return (
+          <DropdownMenuItem key={name} {...props} onClick={() => askShare(summary)}>
+            <MenuGlyph icon={UserMultipleIcon} />
+            {t('row.share')}
+          </DropdownMenuItem>
+        )
       case 'showInParent':
         return (
           <DropdownMenuItem
@@ -1203,6 +1212,7 @@ export function SessionMenuItems({
     removeWorktree: canRemoveWorktree(summary),
     exportable: canExport(),
     movable: canMove() && !summary.scratch && summary.origin !== 'subagent',
+    share: canShare(summary),
     mini: local && window.kettu.mini !== undefined,
     subagents: listed.length > 0,
     menuOptions: menuOptions.length > 0,

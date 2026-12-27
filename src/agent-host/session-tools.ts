@@ -792,10 +792,14 @@ export class SessionTools {
     }
   }
 
-  /** Huli: whether the caller and the session are the same guest's, or both the owner's. */
+  /**
+   * Huli: whether the caller and the session are the same guest's, or both the owner's; from a turn
+   * a guest set off in a session shared with it, only what that share reaches.
+   */
   private sameGuest(caller: Caller, sessionId: string): boolean {
     const guestOf = this.deps.guestOf
     if (!guestOf || caller.external) return true
+    if (this.deps.apart?.(caller.sessionId, sessionId)) return false
     return guestOf(sessionId) === guestOf(caller.sessionId)
   }
 

@@ -6,15 +6,22 @@ const MAX_TITLES = 10_000
 /** `sessions.list` requests waiting for their answer; more are not read. */
 const MAX_LISTS = 16
 
-type Summary = { id?: unknown; title?: unknown }
+type Summary = { id?: unknown; title?: unknown; shared?: unknown }
 
 export class SessionTitles {
   private readonly titles = new Map<string, string | null>()
+  /** Huli: the owner's sessions shared with the guest whose device this is, which are not its own. */
+  private readonly shared = new Set<string>()
   private readonly lists = new Set<number>()
 
   /** The session's title as last told, null while it has none, undefined when never told. */
   get(sessionId: unknown): string | null | undefined {
     return typeof sessionId === 'string' ? this.titles.get(sessionId) : undefined
+  }
+
+  /** Huli: whether the session is the owner's, shared with the guest whose device this is. */
+  isShared(sessionId: string): boolean {
+    return this.shared.has(sessionId)
   }
 
   /** A request from the device: list and summary answers are read for their titles. */
@@ -79,8 +86,11 @@ export class SessionTitles {
   }
 
   private keep(summary: Summary | undefined): void {
-    const { id, title } = summary ?? {}
-    if (typeof id !== 'string' || (title !== null && typeof title !== 'string')) return
+    const { id, title, shared } = summary ?? {}
+    if (typeof id !== 'string') return
+    if (shared === undefined) this.shared.delete(id)
+    else this.shared.add(id)
+    if (title !== null && typeof title !== 'string') return
     this.titles.delete(id)
     this.titles.set(id, title)
     if (this.titles.size > MAX_TITLES) this.titles.delete(this.titles.keys().next().value!)

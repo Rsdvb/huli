@@ -96,7 +96,6 @@ export default function NewSession() {
   const envAnchor = useRef<ViewHandle>(null)
   const modeAnchor = useRef<ViewHandle>(null)
   const modelAnchor = useRef<ViewHandle>(null)
-  const effortAnchor = useRef<ViewHandle>(null)
   const folderAnchor = useRef<ViewHandle>(null)
   const options = useAgentOptions(link, state.kind === 'connected')
 
@@ -479,10 +478,6 @@ export default function NewSession() {
         return attachPages.slash
       case 'mode':
         return modePage(control)
-      case 'effort': {
-        const page = effort && optionPage(control, effort.option.id)
-        return page ? { ...page, title: '思考档位' } : null
-      }
       case 'model':
         return (
           modelPage(control, {
@@ -798,50 +793,29 @@ export default function NewSession() {
               </NativeMenu>
             }
             right={
-              agent ? (
-                <>
-                  <View style={styles.modelMenu}>
-                    <NativeMenu source={{ root: 'model', pages }} align="trailing">
-                      <ModelChip
-                        agentId={agent.id}
-                        harness={agent.harnessId}
-                        model={model?.name ?? agent.name}
-                        effort={null}
-                        busy={false}
-                        disabled={false}
-                        anchor={modelAnchor}
-                        onPress={() =>
-                          menu.open('model', modelAnchor, {
-                            placement: 'above',
-                            align: 'end',
-                            width: 340,
-                          })
-                        }
-                      />
-                    </NativeMenu>
-                  </View>
-                  {effort && (
-                    <View ref={effortAnchor} collapsable={false} style={styles.effortMenu}>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={'思考档位，' + effort.name}
-                        onPress={() =>
-                          menu.open('effort', effortAnchor, { placement: 'above', align: 'end' })
-                        }
-                        style={({ pressed }) => [
-                          styles.effortButton,
-                          { opacity: pressed ? 0.55 : 1 },
-                        ]}
-                      >
-                        <Icon icon={G.thought} size={16} color={c.textSecondary} />
-                        <Text style={[styles.effortName, { color: c.text }]} numberOfLines={1}>
-                          {effort.name}
-                        </Text>
-                        <Icon icon={G.upDown} size={10} color={c.textTertiary} />
-                      </Pressable>
-                    </View>
-                  )}
-                </>
+              // Huli: the model's menu sets its effort too. Before a VM is chosen there is no
+              // model to show, only stand-ins.
+              agent && (!isolated || choice) ? (
+                <View style={styles.modelMenu}>
+                  <NativeMenu source={{ root: 'model', pages }} align="trailing">
+                    <ModelChip
+                      agentId={agent.id}
+                      harness={agent.harnessId}
+                      model={model?.name ?? agent.name}
+                      effort={effort?.name ?? null}
+                      busy={false}
+                      disabled={false}
+                      anchor={modelAnchor}
+                      onPress={() =>
+                        menu.open('model', modelAnchor, {
+                          placement: 'above',
+                          align: 'end',
+                          width: 340,
+                        })
+                      }
+                    />
+                  </NativeMenu>
+                </View>
               ) : null
             }
             footer={
@@ -895,15 +869,6 @@ const sameRecent = (a: ReturnType<typeof selectRecent>, b: ReturnType<typeof sel
 
 const styles = StyleSheet.create({
   modelMenu: { minWidth: 0, flexShrink: 1, alignItems: 'flex-end', justifyContent: 'center' },
-  effortMenu: { maxWidth: '46%', justifyContent: 'center' },
-  effortButton: {
-    height: 44,
-    paddingHorizontal: 5,
-    gap: 4,
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  effortName: { fontSize: 14, fontWeight: '600', flexShrink: 1 },
   content: { paddingHorizontal: 22, paddingTop: 12, paddingBottom: 24 },
   hello: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   greeting: { fontSize: 24, lineHeight: 30, fontWeight: '700' },

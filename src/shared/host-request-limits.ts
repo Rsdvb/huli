@@ -411,6 +411,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.settle': HOST_MS,
   'sessions.setNeverSettle': HOST_MS,
   'sessions.setMuted': HOST_MS,
+  'sessions.shares': HOST_MS,
+  'sessions.share': HOST_MS,
   'sessions.setSeen': HOST_MS,
   'sessions.archive': AGENT_MS,
   'sessions.archiveCompletedSubsessions': AGENT_MS,

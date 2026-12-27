@@ -6662,6 +6662,7 @@ describe('Huli: a guest’s sessions and the owner’s', () => {
   function guestTools() {
     const sessions = [
       { ...session('owner-1', null), status: 'idle' as const },
+      { ...session('owner-2', null), status: 'idle' as const },
       { ...session('guest-1', null), status: 'idle' as const },
       { ...session('guest-2', null), status: 'idle' as const },
     ]
@@ -6672,6 +6673,8 @@ describe('Huli: a guest’s sessions and the owner’s', () => {
       list: () => sessions,
       listAll: () => sessions,
       guestOf: (id: string) => guests[id] ?? null,
+      // `owner-2` is shared with a guest, whose message set off its turn.
+      apart: (caller: string, target: string) => caller === 'owner-2' && target !== 'owner-2',
       lastReply: async () => null,
       name: () => 'Agent',
       send,
@@ -6692,6 +6695,10 @@ describe('Huli: a guest’s sessions and the owner’s', () => {
       await t.tools.call({ sessionId: 'owner-1', project: '/repo' }, 'list_sessions', {}),
     )
     expect(asOwner).not.toContain('guest-1')
+    const shared = listed(
+      await t.tools.call({ sessionId: 'owner-2', project: '/repo' }, 'list_sessions', {}),
+    )
+    expect(shared).not.toContain('owner-1')
   })
 
   it('reaches no session of the other side', async () => {
@@ -6699,6 +6706,7 @@ describe('Huli: a guest’s sessions and the owner’s', () => {
     for (const [from, to] of [
       ['guest-1', 'owner-1'],
       ['owner-1', 'guest-2'],
+      ['owner-2', 'owner-1'],
     ] as const) {
       const sent = await t.tools.call({ sessionId: from, project: '/repo' }, 'send_message', {
         id: to,

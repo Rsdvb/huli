@@ -369,6 +369,17 @@ export const SessionRow = memo(function SessionRow(props: {
               </Text>
             </View>
           ) : null}
+          {/* Huli: shared with the computer's guests, or by its owner with the user here. */}
+          {s.shared || s.sharedWith ? (
+            <View style={styles.mark}>
+              <Text
+                style={[typeScale.footnote, styles.markName, { color: c.textTertiary }]}
+                numberOfLines={1}
+              >
+                {s.shared === 'view' ? '共享 · 只能看' : '已共享'}
+              </Text>
+            </View>
+          ) : null}
           {/* Huli: its column on the user's task board, quiet beside what Kite marks itself. */}
           {board ? (
             <View style={styles.mark} accessibilityLabel={`看板：${BOARD_LABEL[board]}`}>

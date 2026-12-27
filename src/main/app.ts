@@ -2178,6 +2178,7 @@ async function start(): Promise<void> {
   const remoteChanged = (): void => {
     const status = remoteStatus()
     broadcast('remote:changed', status)
+    computerGuests.tell()
     tray.setRemote(status)
     hostAdmin?.remoteChanged(status)
     remoteOffers.refresh()
@@ -2503,6 +2504,7 @@ async function start(): Promise<void> {
     devices: () => remoteHost.devices,
     removeGuestDevices: (id) => remoteHost.removeGuestDevices(id),
     changed: () => remoteHost.guestsChanged(),
+    push: (guests) => agentHost.pushGuests(guests),
     stopTurns: (guestId) => agentHost.stopGuest(guestId),
     log: remoteLog,
   })
