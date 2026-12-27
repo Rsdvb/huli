@@ -218,15 +218,7 @@ import {
   PLAN_TOOLS,
   type PlanToolsDeps,
 } from '../plan-tool'
-import {
-  isSuggestToolName,
-  SUGGEST_MARKER_PROMPT,
-  SUGGEST_PROMPT,
-  SUGGEST_TOOL,
-  SUGGEST_TOOLS,
-  SuggestTools,
-  type SuggestToolsDeps,
-} from '../next-message'
+import { SUGGEST_MARKER_PROMPT } from '../next-message'
 import { DEFAULT_REPORT_TIMEOUT_MS } from '../workflow/engine'
 import {
   GET_TASK_TOOL,
@@ -327,7 +319,6 @@ const SERVICE_TOOLS: Tool[] = [
 const INFRA_TOOLS: ReadonlySet<string> = new Set([
   GUIDE_TOOL,
   ...SKILL_TOOL_NAMES,
-  SUGGEST_TOOL,
   FILE_ACCESS_TOOL,
 ])
 
@@ -404,7 +395,6 @@ const ASKING_TOOLS: ReadonlySet<string> = new Set([
 const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   ...ASKING_TOOLS,
   PLAN_TOOL,
-  SUGGEST_TOOL,
   REPORT_TOOL,
   ...GENUI_TOOL_NAMES,
   ...DECISION_TOOL_NAMES,
@@ -541,11 +531,6 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   report: ReportToolsDeps
   /** Huli: where the notify tool raises its notes; without it every call fails. */
   notify?: NotifyToolsDeps
-  /**
-   * Where the next-message tool keeps a turn's suggestion, which only the sessions that suggest by
-   * it are listed; without it none is.
-   */
-  suggest?: SuggestToolsDeps
   /** Kettu's memory behind the memory tools, listed only while it is on; without it none. */
   memory?: MemoryToolsDeps
   /** Whether the agent's session `id` is a subagent that runs under a session of its own. */
@@ -637,14 +622,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   }
 }
 
-/** How a session receives next-message suggestions: via MCP tool, hidden marker, or none. */
-export type ServiceSuggestMode = boolean | 'none' | 'tool' | 'marker'
-
-function normalizeSuggestMode(mode: ServiceSuggestMode): 'none' | 'tool' | 'marker' {
-  if (mode === true || mode === 'tool') return 'tool'
-  if (mode === 'marker') return 'marker'
-  return 'none'
-}
+/** How a session gives next-message suggestions: a hidden line ending its reply, or not. */
+export type ServiceSuggestMode = 'none' | 'marker'
 
 type Grant = SessionGrant | FolderGrant
 
@@ -703,7 +682,6 @@ function entry(
   token: string,
   prompt: string,
   plan = true,
-  suggestMode: 'none' | 'tool' | 'marker' = 'none',
   tiered = false,
   toolsRevision = 0,
   isDisabled?: (name: string) => boolean,
@@ -724,7 +702,6 @@ function entry(
       // Kettu 内置安全只读及自带内部确认卡的工具：在所有模式下自动放行，不重复弹出 Agent 权限卡。
       autoAllow: [
         ...(plan ? [PLAN_TOOL] : []),
-        ...(suggestMode === 'marker' ? [] : [SUGGEST_TOOL]),
         ...ARTIFACT_READ_TOOLS,
         ...DATA_READ_TOOLS,
         ...TERMINAL_READ_TOOLS,
@@ -832,7 +809,6 @@ export class ArtifactService {
   private readonly planTools: PlanTools
   private readonly reportTools: ReportTools
   private readonly notifyTools: NotifyTools
-  private readonly suggestTools: SuggestTools | null
   private readonly memoryTools: MemoryTools | null
   private readonly browserTools: BrowserTools
   private readonly deviceTools: DeviceTools | null
@@ -879,7 +855,6 @@ export class ArtifactService {
     this.planTools = new PlanTools(deps.plan)
     this.reportTools = new ReportTools(deps.report)
     this.notifyTools = new NotifyTools(deps.notify ?? { notify: () => 'none' })
-    this.suggestTools = deps.suggest ? new SuggestTools(deps.suggest) : null
     this.memoryTools = deps.memory ? new MemoryTools(deps.memory) : null
     this.workflowTools = deps.workflow ? new WorkflowTools(deps.workflow) : null
     this.skillTools = deps.skills ? new SkillTools(deps.skills) : null
@@ -1568,7 +1543,7 @@ export class ArtifactService {
   guidePrompt(
     skills: boolean,
     listing: ToolListing = 'all',
-    suggests: ServiceSuggestMode = false,
+    suggests: ServiceSuggestMode = 'none',
     plan = true,
     sessionId?: string,
   ): string {
@@ -1601,10 +1576,7 @@ export class ArtifactService {
     // set_plan 的描述不再携带规则，所以凡是列出它的会话都在这里收到完整的 plan 规则（plan 组或 set_plan 关闭时同步省略）。
     const planActive = plan && !this.isToolDisabledForSession(PLAN_TOOL, resolvedSessionId)
     const withPlan = planActive ? `${text}\n\n${PLAN_PROMPT}` : text
-    const mode = normalizeSuggestMode(suggests)
-    if (mode === 'tool') return this.suggestTools ? `${withPlan}\n\n${SUGGEST_PROMPT}` : withPlan
-    if (mode === 'marker') return `${withPlan}\n\n${SUGGEST_MARKER_PROMPT}`
-    return withPlan
+    return suggests === 'marker' ? `${withPlan}\n\n${SUGGEST_MARKER_PROMPT}` : withPlan
   }
 
   /**
@@ -1820,8 +1792,6 @@ export class ArtifactService {
       ...guide,
       ...(skills ? SKILL_TOOLS : []),
       ...serviceTools,
-      // Without a session, as for the Marketplace's page, while some agent may get it.
-      ...(this.suggestTools && (grant ? grant.suggests : true) ? SUGGEST_TOOLS : []),
       ...memoryTools,
       ...(this.marketOn ? MARKET_TOOLS : []),
       ...(this.deps.extensions ? EXTENSION_TOOLS : []),
@@ -1922,15 +1892,15 @@ export class ArtifactService {
    * What an attach of the session passes in `mcpServers`: the service with the session's token,
    * made at its first attach and kept while it stays in memory, since Codex ignores new servers
    * when it resumes a session it still holds open. Empty while the service is not running.
-   * `listing` says how the tools are listed (see `ToolListing`); `suggests` selects tool, marker,
-   * or disabled next-message suggestions; `plan` controls whether Kettu's `set_plan` tool and
+   * `listing` says how the tools are listed (see `ToolListing`); `suggests` whether its replies
+   * end in a next-message suggestion; `plan` controls whether Kettu's `set_plan` tool and
    * prompt are exposed; `skills`, that the agent loads Kettu's skills, shortens the instructions.
    */
   servers(
     sessionId: string,
     project: string,
     listing: ToolListing = 'all',
-    suggests: ServiceSuggestMode = false,
+    suggests: ServiceSuggestMode = 'none',
     plan = true,
     skills = false,
     geminiSchema = false,
@@ -1962,11 +1932,9 @@ export class ArtifactService {
     skills: boolean,
     geminiSchema = false,
   ): McpServer[] {
-    const mode = normalizeSuggestMode(suggests)
     grant.gateway = listing === 'core'
     grant.tiered = listing === 'tiered'
     grant.skills = skills
-    grant.suggests = mode === 'tool'
     grant.plan = plan
     grant.geminiSchema = geminiSchema
     if ('sessionId' in grant) grant.memoryEmpty ??= this.memoryListsNothing(grant)
@@ -1989,9 +1957,8 @@ export class ArtifactService {
     return entry(
       serverUrl,
       grant.token,
-      this.guidePrompt(skills, listing, mode, effectivePlan, grantSessionId ?? undefined),
+      this.guidePrompt(skills, listing, suggests, effectivePlan, grantSessionId ?? undefined),
       effectivePlan,
-      mode,
       hasTieredHeld,
       revision,
       (name) =>
@@ -2072,7 +2039,6 @@ export class ArtifactService {
         gateway: false,
         tiered: false,
         skills: false,
-        suggests: false,
         plan: true,
         geminiSchema: false,
         servers: new Set(),
@@ -2095,7 +2061,7 @@ export class ArtifactService {
     folder: string,
     sessionId: string,
     listing: ToolListing = 'all',
-    suggests: ServiceSuggestMode = false,
+    suggests: ServiceSuggestMode = 'none',
     plan = true,
     skills = false,
     geminiSchema = false,
@@ -2137,7 +2103,6 @@ export class ArtifactService {
         gateway: false,
         tiered: false,
         skills: false,
-        suggests: false,
         plan: true,
         geminiSchema: false,
         servers: new Set(),
@@ -3382,9 +3347,6 @@ export class ArtifactService {
           `${PLAN_TOOL} failed: ${(error as Error).message}`,
         )
       }
-    }
-    if (this.suggestTools && isSuggestToolName(name)) {
-      return this.suggestTools.call(caller, name, input)
     }
     if (isReportToolName(name)) {
       try {

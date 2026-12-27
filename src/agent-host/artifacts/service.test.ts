@@ -17,7 +17,7 @@ import { isThreadEntry } from '@shared/thread'
 import type { MarketTools } from '../marketplace/publish-tools'
 import { FEATURE_IDS, FEATURES, type FeatureDef } from '@shared/features'
 import type { PluginTools } from '../plugin-runtime/tools'
-import { SUGGEST_MARKER_PROMPT, SUGGEST_PROMPT, SUGGEST_TOOL } from '../next-message'
+import { SUGGEST_MARKER_PROMPT } from '../next-message'
 import { PLAN_PROMPT, PLAN_TOOL } from '../plan-tool'
 import {
   CORE_TOOLS,
@@ -67,8 +67,6 @@ describe('the servers a session attaches with', () => {
     const process = { closed: new Promise<void>(() => {}) } as AgentProcess
     const expected = [
       'set_plan',
-      // It only keeps a line for the composer of the calling session.
-      'suggest_next_message',
       'read_artifact',
       'list_artifacts',
       'list_artifact_versions',
@@ -274,14 +272,14 @@ describe('the servers a session attaches with', () => {
 
 /**
  * What the service answers a request of an agent's, as a session's token reaches it; `gateway` for
- * an agent given the short list, `suggests` for one that suggests the next message by the tool.
+ * an agent given the short list, `suggests` for one that suggests the next message in its reply.
  */
 async function answer<T>(
   service: ArtifactService,
   method: string,
   params: unknown,
   gateway: boolean | ToolListing = false,
-  suggests: ServiceSuggestMode = false,
+  suggests: ServiceSuggestMode = 'none',
   plan = true,
 ): Promise<{ result?: T; error?: { message: string } }> {
   const listing = gateway === true ? 'core' : gateway === false ? 'all' : gateway
@@ -310,7 +308,6 @@ async function viaGateway(service: ArtifactService, args: unknown): Promise<Call
     'tools/call',
     { name: GATEWAY_TOOL, arguments: args },
     true,
-    true,
   )
   if (!body.result) throw new Error(body.error?.message ?? 'No result')
   return body.result
@@ -326,8 +323,7 @@ const INITIALIZE = {
 }
 
 /**
- * A service with memory, the Marketplace, computer use, workflow suggestions and next-message
- * suggestions on.
+ * A service with memory, the Marketplace, computer use and workflow suggestions on.
  */
 async function everythingOn(
   sessions: object = {},
@@ -337,7 +333,6 @@ async function everythingOn(
   const deps = {
     log: () => {},
     plan: {},
-    suggest: { note: () => true },
     sessions,
     memory: { service: { enabled: true } },
     market: { on: true },
@@ -369,14 +364,14 @@ describe('what an agent reads before it searches its tools', () => {
   // Claude Code and Codex put a server's prompt into their own instructions.
   it("is Kettu's guide and the plan paragraph in the server's prompt", async () => {
     const service = await everythingOn()
-    const [folderServer] = service.servers('s1', '/repo', 'all', false, true, true)
+    const [folderServer] = service.servers('s1', '/repo', 'all', 'none', true, true)
     const folderPrompt = folderServer?.type === 'http' ? folderServer.prompt : undefined
-    expect(folderPrompt).toBe(service.guidePrompt(true, 'all', false, true, 's1'))
+    expect(folderPrompt).toBe(service.guidePrompt(true, 'all', 'none', true, 's1'))
     expect(folderPrompt?.endsWith(`\n\n${PLAN_PROMPT}`)).toBe(true)
 
-    const [guideServer] = service.servers('s2', '/repo', 'all', false, true, false)
+    const [guideServer] = service.servers('s2', '/repo', 'all', 'none', true, false)
     const guideServerPrompt = guideServer?.type === 'http' ? guideServer.prompt : undefined
-    expect(guideServerPrompt).toBe(service.guidePrompt(false, 'all', false, true, 's2'))
+    expect(guideServerPrompt).toBe(service.guidePrompt(false, 'all', 'none', true, 's2'))
     expect(guideServerPrompt).toContain(GUIDE_TOOL)
     expect(guideServerPrompt).not.toContain('kettu-* skills')
   })
@@ -387,7 +382,7 @@ describe('what an agent reads before it searches its tools', () => {
     for (const listing of ['all', 'core', 'tiered'] as const) {
       for (const skills of [true, false]) {
         expect(service.guidePrompt(skills, listing)).toContain(PLAN_PROMPT)
-        expect(service.guidePrompt(skills, listing, false, false)).not.toContain(PLAN_PROMPT)
+        expect(service.guidePrompt(skills, listing, 'none', false)).not.toContain(PLAN_PROMPT)
       }
     }
     const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
@@ -636,7 +631,7 @@ describe('the memory tools of a session whose memory starts empty', () => {
   it('exposes matching directToolsForSession for deferred hosts and keeps it stable across the grant (#5390)', async () => {
     let empty = true
     const service = await withMemory(async () => empty)
-    service.servers('pi-s1', '/repo', 'all', false, true, true)
+    service.servers('pi-s1', '/repo', 'all', 'none', true, true)
     const firstDirect = await service.directToolsForSession('pi-s1')
     expect(firstDirect).toEqual(expect.arrayContaining(['set_plan', 'create_artifact', 'remember']))
     for (const name of [
@@ -655,7 +650,7 @@ describe('the memory tools of a session whose memory starts empty', () => {
     expect(await service.directToolsForSession('pi-s1')).toEqual(firstDirect)
 
     // A fresh session with non-empty memory includes ENTRY_MEMORY_TOOLS in directTools.
-    service.servers('pi-s2', '/repo', 'all', false, true, true)
+    service.servers('pi-s2', '/repo', 'all', 'none', true, true)
     const nonEmptyDirect = await service.directToolsForSession('pi-s2')
     expect(nonEmptyDirect).toEqual(
       expect.arrayContaining(['set_plan', 'create_artifact', 'remember', ...ENTRY_TOOLS]),
@@ -663,61 +658,13 @@ describe('the memory tools of a session whose memory starts empty', () => {
 
     // Bot sessions keep ENTRY_MEMORY_TOOLS preloaded even when listsNothing returns true.
     const botService = await withMemory(async () => true, { origin: 'bot_work' })
-    botService.servers('pi-bot', '/repo', 'all', false, true, true)
+    botService.servers('pi-bot', '/repo', 'all', 'none', true, true)
     expect(await botService.directToolsForSession('pi-bot')).toEqual(
       expect.arrayContaining(['remember', ...ENTRY_TOOLS]),
     )
 
     // Unknown session returns undefined so deferred hosts can safely fall back.
     expect(await service.directToolsForSession('missing-session')).toBeUndefined()
-  })
-})
-
-// Only an agent that cannot fork its session suggests by the tool, so no other is asked to call it.
-describe('the next-message tool', () => {
-  async function suggesting(note: (sessionId: string, message: string) => boolean) {
-    const deps = { log: () => {}, plan: {}, suggest: { note }, sessions: {} }
-    const service = new ArtifactService(deps as unknown as ArtifactServiceDeps)
-    services.push(service)
-    await service.start()
-    return service
-  }
-
-  it('is listed and asked for only in a session that suggests by it', async () => {
-    const service = await suggesting(() => true)
-    for (const suggests of [false, true]) {
-      const { result } = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, false, suggests)
-      expect(result!.tools.some((tool) => tool.name === SUGGEST_TOOL)).toBe(suggests)
-      const [server] = service.servers('s1', '/repo', 'all', suggests)
-      const prompt = server?.type === 'http' ? (server.prompt ?? '') : ''
-      expect(prompt.includes(SUGGEST_PROMPT)).toBe(suggests)
-      expect(service.guidePrompt(false, 'all', suggests).includes(SUGGEST_PROMPT)).toBe(suggests)
-    }
-  })
-
-  it('keeps one line for the calling session and refuses anything else', async () => {
-    const noted: [string, string][] = []
-    const service = await suggesting((sessionId, message) => {
-      noted.push([sessionId, message])
-      return true
-    })
-    const call = async (args: unknown) => {
-      const params = { name: SUGGEST_TOOL, arguments: args }
-      return (await answer<CallToolResult>(service, 'tools/call', params, false, true)).result!
-    }
-    expect((await call({ message: '  Run the tests too ' })).isError).toBeFalsy()
-    expect(noted).toEqual([['s1', 'Run the tests too']])
-    for (const args of [
-      {},
-      { message: '' },
-      { message: 'one\ntwo' },
-      { message: 'x'.repeat(301) },
-      { message: 'ok', extra: true },
-      { message: 42 },
-    ]) {
-      expect((await call(args)).isError).toBe(true)
-    }
-    expect(noted).toHaveLength(1)
   })
 })
 
@@ -928,7 +875,6 @@ describe('an agent given the tiered list', () => {
     const deps = {
       log: () => {},
       plan: {},
-      suggest: { note: () => true },
       sessions: {
         info: (id: string) => ({ id, origin, startedBy: null, agentId: 'opencode' }),
       },
@@ -949,7 +895,7 @@ describe('an agent given the tiered list', () => {
   }
 
   const listed = async (service: ArtifactService) =>
-    (await answer<{ tools: Tool[] }>(service, 'tools/list', {}, 'tiered', true)).result!.tools
+    (await answer<{ tools: Tool[] }>(service, 'tools/list', {}, 'tiered')).result!.tools
 
   const viaTiered = async (service: ArtifactService, args: unknown) =>
     (
@@ -958,7 +904,6 @@ describe('an agent given the tiered list', () => {
         'tools/call',
         { name: GATEWAY_TOOL, arguments: args },
         'tiered',
-        true,
       )
     ).result!
 
@@ -996,7 +941,7 @@ describe('an agent given the tiered list', () => {
   it('lets only a tiered entry run the gateway without the agent asking', async () => {
     const service = await tieredOn()
     const allowed = (listing: ToolListing) => {
-      const [server] = service.servers('s1', '/repo', listing, true)
+      const [server] = service.servers('s1', '/repo', listing)
       return server?.type === 'http' ? (server.autoAllow ?? []) : []
     }
     expect(allowed('tiered')).toContain(GATEWAY_TOOL)
@@ -1023,7 +968,6 @@ describe('an agent given the tiered list', () => {
             'tools/call',
             { name: 'read_kettu_guide', arguments: { topic } },
             'tiered',
-            true,
           )
         ).result!,
       )
@@ -1035,7 +979,7 @@ describe('an agent given the tiered list', () => {
 
   it('tells the agent where the held tools are', async () => {
     const service = await tieredOn()
-    const [server] = service.servers('s1', '/repo', 'tiered', true)
+    const [server] = service.servers('s1', '/repo', 'tiered')
     expect(server?.type === 'http' ? server.prompt : '').toContain(GATEWAY_TOOL)
     expect(service.guidePrompt(false, 'tiered')).toContain(GATEWAY_TOOL)
     expect(service.guidePrompt(false, 'all')).not.toContain(GATEWAY_TOOL)
@@ -1046,7 +990,7 @@ describe('an agent given the tiered list', () => {
 describe('an agent that drops tools past a budget of its own', () => {
   it('is listed the core tools and the gateway, within 16800 bytes, the gateway the smallest', async () => {
     const service = await everythingOn()
-    const { result } = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true, true)
+    const { result } = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true)
     const tools = result!.tools
     expect(tools.map((tool) => tool.name).sort()).toEqual([...CORE_TOOLS, GATEWAY_TOOL].sort())
     const size = (tool: Tool) => JSON.stringify(declared(tool)).length
@@ -1061,7 +1005,6 @@ describe('an agent that drops tools past a budget of its own', () => {
     const deps = {
       log: () => {},
       plan: {},
-      suggest: { note: () => true },
       sessions: {
         info: (id: string) => ({ id, origin: 'task', startedBy: null, agentId: 'antigravity' }),
       },
@@ -1076,7 +1019,7 @@ describe('an agent that drops tools past a budget of its own', () => {
     const service = new ArtifactService(deps)
     services.push(service)
     await service.start()
-    const { result } = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true, false)
+    const { result } = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true)
     const tools = result!.tools
     const names = tools.map((tool) => tool.name)
     for (const name of STEP_CORE_TOOLS) expect(names).toContain(name)
@@ -1093,7 +1036,7 @@ describe('an agent that drops tools past a budget of its own', () => {
 
   it("leaves every other agent's list as it is", async () => {
     const service = await everythingOn()
-    const { result } = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, false, true)
+    const { result } = await answer<{ tools: Tool[] }>(service, 'tools/list', {})
     const names = result!.tools.map((tool) => tool.name)
     expect(names).not.toContain(GATEWAY_TOOL)
     expect(names).toEqual(service.toolSummaries().map((tool) => tool.name))
@@ -1496,7 +1439,6 @@ describe('per-grant built-in plan and hidden-marker suggestions (#3185)', () => 
       )
       const names = result!.tools.map((tool) => tool.name)
       expect(names).not.toContain(PLAN_TOOL)
-      expect(names).not.toContain(SUGGEST_TOOL)
 
       const init = await answer<{ instructions?: string }>(
         service,
@@ -1512,19 +1454,16 @@ describe('per-grant built-in plan and hidden-marker suggestions (#3185)', () => 
       expect(server?.type).toBe('http')
       if (server?.type === 'http') {
         expect(server.prompt).not.toContain(PLAN_PROMPT)
-        expect(server.prompt).not.toContain(SUGGEST_PROMPT)
         expect(server.prompt).toContain(SUGGEST_MARKER_PROMPT)
         expect(server.autoAllow).not.toContain(PLAN_TOOL)
-        expect(server.autoAllow).not.toContain(SUGGEST_TOOL)
       }
 
       const guide = service.guidePrompt(false, gateway, 'marker', false)
       expect(guide).not.toContain(PLAN_PROMPT)
-      expect(guide).not.toContain(SUGGEST_PROMPT)
       expect(guide).toContain(SUGGEST_MARKER_PROMPT)
     }
 
-    // Gateway rejects set_plan and suggest_next_message lookups and omits them from topic tools.
+    // Gateway rejects set_plan lookups and omits it from topic tools.
     const gatedPlan = await answer<CallToolResult>(
       service,
       'tools/call',
@@ -1544,29 +1483,24 @@ describe('per-grant built-in plan and hidden-marker suggestions (#3185)', () => 
       false,
     )
     expect(texts(sessionsGuide.result!)).not.toContain(`### ${PLAN_TOOL}`)
-    expect(texts(sessionsGuide.result!)).not.toContain(`### ${SUGGEST_TOOL}`)
 
-    // Marketplace tool summary list (where grant is omitted) still lists both tools.
+    // Marketplace tool summary list (where grant is omitted) still lists it.
     const summaryNames = service.toolSummaries().map((tool) => tool.name)
     expect(summaryNames).toContain(PLAN_TOOL)
-    expect(summaryNames).toContain(SUGGEST_TOOL)
   })
 
-  it('keeps set_plan and PLAN_PROMPT when plan is enabled and switches between marker, tool, and none', async () => {
+  it('keeps set_plan and PLAN_PROMPT when plan is enabled and asks for no marker while suggestions are off', async () => {
     const service = await everythingOn()
-    const legacy = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true, 'tool', true)
-    const legacyNames = legacy.result!.tools.map((tool) => tool.name)
-    expect(legacyNames).toContain(PLAN_TOOL)
-    expect(legacyNames).toContain(SUGGEST_TOOL)
+    const planned = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true, 'none', true)
+    const plannedNames = planned.result!.tools.map((tool) => tool.name)
+    expect(plannedNames).toContain(PLAN_TOOL)
 
-    const legacyGuide = service.guidePrompt(false, 'core', 'tool', true)
-    expect(legacyGuide).toContain(PLAN_PROMPT)
-    expect(legacyGuide).toContain(SUGGEST_PROMPT)
-    expect(legacyGuide).not.toContain(SUGGEST_MARKER_PROMPT)
+    const plannedGuide = service.guidePrompt(false, 'core', 'none', true)
+    expect(plannedGuide).toContain(PLAN_PROMPT)
+    expect(plannedGuide).not.toContain(SUGGEST_MARKER_PROMPT)
 
     const offGuide = service.guidePrompt(false, 'core', 'none', false)
     expect(offGuide).not.toContain(PLAN_PROMPT)
-    expect(offGuide).not.toContain(SUGGEST_PROMPT)
     expect(offGuide).not.toContain(SUGGEST_MARKER_PROMPT)
   })
 })
@@ -1615,7 +1549,7 @@ describe('structuredContent text fallback through call_kettu_tool', () => {
     services.push(service)
     await service.start()
 
-    const [server] = service.servers('s1', '/repo', 'core', false, true)
+    const [server] = service.servers('s1', '/repo', 'core', 'none', true)
     service.routerAccess('s1', '/repo', null)!.gate(['srv-1'])
     if (!server || server.type !== 'http') throw new Error('Expected HTTP server')
     const call = async (args: Record<string, unknown>) => {
@@ -1915,7 +1849,7 @@ describe('MCP tool exposure by session role', () => {
     await service.start()
 
     const inspectSession = async (sessionId: string, listing: 'all' | 'core' = 'all') => {
-      const [server] = service.servers(sessionId, '/scratch/session', listing, false, true, true)
+      const [server] = service.servers(sessionId, '/scratch/session', listing, 'none', true, true)
       if (!server || server.type !== 'http') throw new Error('Expected HTTP server')
       if (listing === 'core') {
         service.routerAccess(sessionId, '/scratch/session', null)?.gate(['srv-1'])
@@ -2316,7 +2250,7 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
       Object.fromEntries(srv.headers.map((h) => [h.name, h.value]))
 
     // 1. 同目录先挂载普通会话 user-1：tools/list 不含 report_step，且无修订头。
-    const [userSrv] = service.folderServers(proc, '/repo', 'user-1', 'tiered', false, true, true)
+    const [userSrv] = service.folderServers(proc, '/repo', 'user-1', 'tiered', 'none', true, true)
     if (!userSrv || userSrv.type !== 'http') throw new Error('Expected HTTP server')
     expect(headersOf(userSrv)['X-Kettu-Tools-Revision']).toBeUndefined()
 
@@ -2337,7 +2271,7 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
       expect(beforeNames).not.toContain('pick_step_agents')
 
       // 2. 同目录启动工作流步骤会话 step-1：复用同一 Authorization token，但递增修订头并推送 tools/list_changed。
-      const [stepSrv] = service.folderServers(proc, '/repo', 'step-1', 'tiered', false, true, true)
+      const [stepSrv] = service.folderServers(proc, '/repo', 'step-1', 'tiered', 'none', true, true)
       if (!stepSrv || stepSrv.type !== 'http') throw new Error('Expected HTTP server')
       expect(headersOf(stepSrv).Authorization).toBe(headersOf(userSrv).Authorization)
       expect(headersOf(stepSrv)['X-Kettu-Tools-Revision']).toBe('1')
@@ -2463,7 +2397,7 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
         '/repo',
         'step-1',
         'tiered',
-        false,
+        'none',
         true,
         true,
       )
@@ -2510,8 +2444,8 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
     await service.start()
 
     const proc: AgentProcess = { closed: new Promise<void>(() => {}) }
-    service.folderServers(proc, '/repo', 'user-1', 'core', false, true, false)
-    const [stepSrv] = service.folderServers(proc, '/repo', 'step-1', 'core', false, true, false)
+    service.folderServers(proc, '/repo', 'user-1', 'core', 'none', true, false)
+    const [stepSrv] = service.folderServers(proc, '/repo', 'step-1', 'core', 'none', true, false)
     service.routerAccess('step-1', '/repo', proc)!.gate(['srv-ext'])
     if (!stepSrv || stepSrv.type !== 'http') throw new Error('Expected HTTP server')
     const headers = Object.fromEntries(stepSrv.headers.map((h) => [h.name, h.value]))
@@ -2672,7 +2606,6 @@ describe('内置 MCP 能力组与单工具裁剪及运行时保护 (#4472)', () 
     const deps = {
       log: () => {},
       plan: {},
-      suggest: { note: () => true },
       sessions: {},
       memory: { service: { enabled: true } },
       market: { on: true },
@@ -2725,7 +2658,7 @@ describe('内置 MCP 能力组与单工具裁剪及运行时保护 (#4472)', () 
     expect(createSummary?.bytes).toBeLessThan(Buffer.byteLength(JSON.stringify(createTool), 'utf8'))
 
     // 3. 系统提示词与 autoAllow 同步移除被禁用的能力与 PLAN_PROMPT
-    const [server] = service.servers('s1', '/repo', 'all', false, true, true)
+    const [server] = service.servers('s1', '/repo', 'all', 'none', true, true)
     expect(server?.type).toBe('http')
     if (server?.type === 'http') {
       expect(server.prompt).not.toContain(PLAN_PROMPT)
@@ -3077,7 +3010,7 @@ describe('browser_upload_file 工具目录、首屏预算、强制审批卡与�
     expect(uploadSummary?.core).toBeUndefined()
 
     // 确认首屏上下文预算（gateway <= 16,800 B；Claude Code alwaysLoad <= 6,300 字符）持续守住。
-    const gateway = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true, true)
+    const gateway = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true)
     const gatewayTools = gateway.result!.tools
     expect(gatewayTools.map((t) => t.name)).not.toContain('browser_upload_file')
     const gatewayBytes = gatewayTools.reduce(
@@ -3434,7 +3367,7 @@ describe('on-demand browser verification guidance (#7489)', () => {
     const service = await everythingOn()
 
     for (const skills of [true, false]) {
-      const prompt = service.guidePrompt(skills, 'all', false, true)
+      const prompt = service.guidePrompt(skills, 'all', 'none', true)
       expect(prompt).toContain('visible UI rendering or user interaction')
       expect(prompt).toContain('browser_navigate')
       expect(prompt).toContain('AGENTS.md')
@@ -3908,7 +3841,7 @@ describe('Gemini FunctionDeclaration inputSchema projection (#6548)', () => {
     listing: ToolListing,
     geminiSchema: boolean,
   ): Promise<Tool[]> {
-    const [server] = service.servers(sessionId, '/repo', listing, false, true, false, geminiSchema)
+    const [server] = service.servers(sessionId, '/repo', listing, 'none', true, false, geminiSchema)
     if (!server || server.type !== 'http') throw new Error('Expected HTTP server')
     const response = await fetch(server.url, {
       method: 'POST',
@@ -3963,7 +3896,6 @@ describe('Gemini FunctionDeclaration inputSchema projection (#6548)', () => {
       log: () => {},
       appVersion: '0.1.77',
       plan: {},
-      suggest: { note: () => true },
       sessions: {
         info: (id: string) => ({ id, origin: 'task', startedBy: null, agentId: 'antigravity' }),
       },
@@ -3992,7 +3924,7 @@ describe('Gemini FunctionDeclaration inputSchema projection (#6548)', () => {
     expect(stepBytes).toBeLessThanOrEqual(16_800)
 
     // On-demand gateway tool docs (`call_kettu_tool` without arguments) keep canonical JSON Schema.
-    const [gwServer] = service.servers('s-gemini-core', '/repo', 'core', false, true, false, true)
+    const [gwServer] = service.servers('s-gemini-core', '/repo', 'core', 'none', true, false, true)
     if (!gwServer || gwServer.type !== 'http') throw new Error('Expected HTTP server')
     const describedRes = await fetch(gwServer.url, {
       method: 'POST',
@@ -4029,7 +3961,6 @@ describe('Gemini FunctionDeclaration inputSchema projection (#6548)', () => {
       log: () => {},
       appVersion: '0.1.77',
       plan: {},
-      suggest: { note: () => true },
       sessions: {},
       memory: { service: { enabled: true } },
       market: { on: true },
@@ -4097,7 +4028,6 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
     const deps = {
       log: () => {},
       plan: {},
-      suggest: { note: () => true },
       sessions: { info: () => ({ id: 's1', origin: 'user', startedBy: null }) },
       memory: { service: { enabled: true } },
       market: { on: true },
@@ -4125,7 +4055,7 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
     expect(service.memoryAccessFor('agy-1')).toBeNull()
 
     // 2. Codex (skills=true, tiered)：server.prompt、initialize instructions 与 tools/list 均只含 genui/plan
-    const [codexServer] = service.servers('codex-1', '/repo', 'tiered', false, true, true)
+    const [codexServer] = service.servers('codex-1', '/repo', 'tiered', 'none', true, true)
     expect(codexServer?.type).toBe('http')
     if (codexServer?.type !== 'http') throw new Error('Expected HTTP server')
     expect(codexServer.prompt).toContain('kettu-genui')
@@ -4275,7 +4205,7 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
     services.push(service)
     await service.start()
 
-    const [server] = service.servers('child-1', '/repo', 'core', false, true, false)
+    const [server] = service.servers('child-1', '/repo', 'core', 'none', true, false)
     expect(server?.type).toBe('http')
     if (server?.type !== 'http') throw new Error('Expected HTTP server')
     expect(server.autoAllow).not.toContain(GUIDE_TOOL)
@@ -4354,7 +4284,7 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
     expect(enumTopics).not.toContain('runtime')
     expect(enumTopics).toContain('browser')
 
-    const nonSkillGuide = service.guidePrompt(false, 'all', false, true)
+    const nonSkillGuide = service.guidePrompt(false, 'all', 'none', true)
     expect(nonSkillGuide).not.toContain('terminals')
     expect(nonSkillGuide).not.toContain('(artifacts)')
 
@@ -4443,7 +4373,7 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
     expect(regularTools.some((tool) => tool.name === 'remember')).toBe(false)
     expect(regularTools.some((tool) => tool.name === 'list_memories')).toBe(false)
     expect(service.memoryAccessFor('user-1')).toBeNull()
-    expect(service.guidePrompt(false, 'core', false, true, 'user-1')).not.toContain(
+    expect(service.guidePrompt(false, 'core', 'none', true, 'user-1')).not.toContain(
       'or your memory names',
     )
     const regularInit = await rpcFor<{ instructions?: string }>('user-1', 'initialize', INITIALIZE)
@@ -4470,7 +4400,9 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
         update: true,
         forget: true,
       })
-      expect(service.guidePrompt(false, 'core', false, true, sid)).toContain('or your memory names')
+      expect(service.guidePrompt(false, 'core', 'none', true, sid)).toContain(
+        'or your memory names',
+      )
       const botInit = await rpcFor<{ instructions?: string }>(sid, 'initialize', INITIALIZE)
       expect(botInit.instructions).toContain('Memory:')
       const [botServer] = service.servers(sid, '/repo')
@@ -4486,7 +4418,7 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
     const botToolsOff = await listFor('bot-main-1')
     expect(botToolsOff.some((tool) => tool.name === 'remember')).toBe(false)
     expect(service.memoryAccessFor('bot-main-1')).toBeNull()
-    expect(service.guidePrompt(false, 'core', false, true, 'bot-main-1')).not.toContain(
+    expect(service.guidePrompt(false, 'core', 'none', true, 'bot-main-1')).not.toContain(
       'or your memory names',
     )
     const botInitOff = await rpcFor<{ instructions?: string }>(
@@ -4564,7 +4496,7 @@ it('limits the Cage SDK to local window tools and independent browser routes acr
   } as unknown as ArtifactServiceDeps)
   services.push(service)
   await service.start()
-  const entry = service.servers('cage-local', '/repo', 'all', false, false, false, false, true)
+  const entry = service.servers('cage-local', '/repo', 'all', 'none', false, false, false, true)
   expect(entry[0]?.secret).toBe(true)
   const headers = mcpServers(entry)
   const post = localEndpoint(headers)!
@@ -4668,7 +4600,7 @@ it('gives the Cage SDK every local tool only while the whole computer is granted
   } as unknown as ArtifactServiceDeps)
   services.push(service)
   await service.start()
-  const servers = service.servers('cage-full', '/repo', 'all', false, false, false, false, true)
+  const servers = service.servers('cage-full', '/repo', 'all', 'none', false, false, false, true)
   const post = localEndpoint(mcpServers(servers))!
   const abort = new AbortController()
   const clone = '0123456789'
@@ -4746,7 +4678,7 @@ it('cancels the pending Cage browser approval when the SDK disconnects', async (
   } as unknown as ArtifactServiceDeps)
   services.push(service)
   await service.start()
-  const servers = service.servers('stop-cage', '/repo', 'all', false, false, false, false, true)
+  const servers = service.servers('stop-cage', '/repo', 'all', 'none', false, false, false, true)
   const controller = new AbortController()
   const endpoint = localEndpoint(mcpServers(servers))!
   const call = endpoint(

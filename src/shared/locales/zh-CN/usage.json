@@ -321,7 +321,7 @@
     "empty": {
       "title": "还没有用订阅登录的 Agent",
       "description": "用 Claude、ChatGPT 或 Google 的订阅登录后，这里会显示每个账号 5 小时和 7 天的窗口还剩多少、什么时候重置。用 API key 的 Agent 按量计费，没有套餐额度，在用量统计里看。",
-      "openSettings": "打开设置 › Agents"
+      "openSettings": "打开设置 › 智能体"
     },
     "footer": {
       "withUnreported_other": "{{name}} 不报告套餐额度；用 API key 或自定义服务商的 Agent 没有套餐，只在用量统计里。",

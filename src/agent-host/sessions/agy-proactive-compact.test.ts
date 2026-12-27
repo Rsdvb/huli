@@ -51,7 +51,6 @@ interface FakeAgentOptions {
   supportsCompact?: boolean
   hasContext?: boolean
   promptSuggestions?: boolean
-  otherAgentSuggestions?: boolean
   allowsKettuTools?: boolean
   mode?: string
   readContext?: (sessionId: string) => Promise<ContextBreakdown | null>
@@ -384,7 +383,6 @@ function setupHarness(options: FakeAgentOptions) {
         startModes: {},
         sessionTitles: false,
         promptSuggestions: options.promptSuggestions === true,
-        ...(options.otherAgentSuggestions ? { otherAgentSuggestions: true } : {}),
         startedSessions: { working: 5, reports: 10, unarchived: null },
       }) as never,
   })
@@ -1071,123 +1069,6 @@ describe('Antigravity host-side idle-boundary proactive /compact (#7339)', () =>
     await vi.waitFor(async () => {
       expect(h.sessions.markerSuggestionCounts).toEqual({ hit: 1, miss: 1, malformed: 0 })
       expect((await h.sessions.snapshot(created.id)).session.suggestion).toBeNull()
-    })
-  })
-
-  it('preserves tool-route turn suggestion during proactive /compact, including legacy sessions (#8549)', async () => {
-    // Case A: explicitly pinned tool route (`suggestRoute: 'tool'`), /compact stays in flight.
-    const compactGate = deferred<PromptResult>()
-    let compactTarget: SessionTarget | undefined
-    const pinnedSuggestion = 'Run the full regression suite'
-    let pinnedSessionId = ''
-
-    const pinned = setupHarness({
-      agentId: 'antigravity',
-      version: '1.5.18',
-      commands: [{ name: 'compact', description: 'Compact conversation history' }],
-      promptSuggestions: true,
-      otherAgentSuggestions: true,
-      allowsKettuTools: true,
-      onPrompt: async ({ text, target }) => {
-        if (text === '/compact') {
-          compactTarget = target
-          return compactGate.promise
-        }
-        expect(pinned.sessions.noteSuggestion(pinnedSessionId, pinnedSuggestion)).toBe(true)
-        emitReply(target, 'Tool-route answer')
-        emitUsage(target, 860_000, 1_000_000)
-        return { stopReason: 'end_turn', tokens: null, models: [] }
-      },
-    })
-
-    const seededPinned: SessionRecord = {
-      id: 'agy-tool-pinned',
-      agentId: 'antigravity',
-      acpSessionId: 'acp-pinned-tool',
-      projectPath: repo,
-      title: 'Pinned tool route',
-      createdAt: 1,
-      updatedAt: 1,
-      lastViewedAt: 1,
-      parentId: null,
-      origin: 'user',
-      description: null,
-      branch: null,
-      suggestRoute: 'tool',
-    }
-    pinnedSessionId = seededPinned.id
-    pinned.file.save({ version: 1, sessions: [seededPinned] })
-    await pinned.file.flush()
-    await pinned.sessions.load()
-    pinned.sessions.watch(pinnedSessionId, 'port-tool')
-
-    await pinned.sessions.prompt(pinnedSessionId, [{ type: 'text', text: 'pinned turn' }])
-    await vi.waitFor(() => {
-      expect(pinned.sentPrompts).toEqual(['pinned turn', '/compact'])
-    })
-    await vi.waitFor(async () => {
-      expect((await pinned.sessions.snapshot(pinnedSessionId)).session.suggestion?.text).toBe(
-        pinnedSuggestion,
-      )
-    })
-
-    emitCompactionCompleted(compactTarget, 1_000_000)
-    compactGate.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
-
-    await vi.waitFor(async () => {
-      const snap = await pinned.sessions.open(pinnedSessionId)
-      expect(snap.entries.filter((entry) => entry.kind === 'compaction')).toHaveLength(1)
-      expect(snap.session.suggestion?.text).toBe(pinnedSuggestion)
-    })
-
-    // Case B: legacy Antigravity session without `suggestRoute` whose tool route comes from
-    // `memorySentTo === acpSessionId`, even when `/compact` synchronously completes and clears it.
-    const legacySuggestion = 'Check deployment logs next'
-    let legacySessionId = ''
-    const legacy = setupHarness({
-      agentId: 'antigravity',
-      version: '1.5.18',
-      commands: [{ name: 'compact', description: 'Compact conversation history' }],
-      promptSuggestions: true,
-      otherAgentSuggestions: true,
-      allowsKettuTools: true,
-      onPrompt: async ({ text, target }) => {
-        if (text === '/compact') {
-          emitCompactionCompleted(target, 1_000_000)
-          return { stopReason: 'end_turn', tokens: null, models: [] }
-        }
-        expect(legacy.sessions.noteSuggestion(legacySessionId, legacySuggestion)).toBe(true)
-        emitReply(target, 'Legacy tool-route answer')
-        emitUsage(target, 870_000, 1_000_000)
-        return { stopReason: 'end_turn', tokens: null, models: [] }
-      },
-    })
-
-    const seededLegacy: SessionRecord = {
-      id: 'agy-tool-legacy',
-      agentId: 'antigravity',
-      acpSessionId: 'acp-legacy-tool',
-      projectPath: repo,
-      title: 'Legacy tool route',
-      createdAt: 1,
-      updatedAt: 1,
-      lastViewedAt: 1,
-      parentId: null,
-      origin: 'user',
-      description: null,
-      branch: null,
-      memorySentTo: 'acp-legacy-tool',
-    }
-    legacySessionId = seededLegacy.id
-    legacy.file.save({ version: 1, sessions: [seededLegacy] })
-    await legacy.file.flush()
-    await legacy.sessions.load()
-
-    await legacy.sessions.prompt(legacySessionId, [{ type: 'text', text: 'legacy turn' }])
-    await vi.waitFor(async () => {
-      const snap = await legacy.sessions.open(legacySessionId)
-      expect(snap.entries.filter((entry) => entry.kind === 'compaction')).toHaveLength(1)
-      expect(snap.session.suggestion?.text).toBe(legacySuggestion)
     })
   })
 

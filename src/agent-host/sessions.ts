@@ -47,7 +47,6 @@ import {
 } from '@shared/effort'
 import { isSpeedOption, modelHasNoSpeeds } from '@shared/speed-option'
 import { isBotRoutineTitle } from '@shared/prompt-headers'
-import { decideForkSuggestion, FORK_SUGGESTION_CONTEXT_LIMIT } from '@shared/prompt-suggestions'
 import {
   autoArchiveRefusalMessage,
   checkAutoArchivePolicy,
@@ -581,8 +580,6 @@ import {
   type SessionOptions,
   type SessionSetup,
   type SessionTarget,
-  type SideAnswer,
-  type SideAnswerEvents,
   type SideQuestionOverrides,
   type SideTurnSteerHandle,
 } from './connection'
@@ -799,17 +796,11 @@ import { SideChatQueue, answersForOthers } from './side-chat'
 import {
   agySuggestMode,
   codexSuggestMode,
-  echoesInternalPrompt,
   planModeOn,
   SUGGEST_MARKER_PROMPT,
-  SUGGEST_QUESTION,
-  SUGGEST_TIMEOUT_MS,
   suggestionRoute,
-  suggestionText,
-  suggestsWith,
-  type AgySuggestMode,
-  type CodexSuggestMode,
   type SuggestionRoute,
+  type SuggestMode,
 } from './next-message'
 import type { MarkerSuggestStatus } from './next-message-marker'
 import { usesBuiltInPlan } from './plan-tool'
@@ -1128,7 +1119,6 @@ import {
   sameContextBreakdown,
   sumModelTokens,
   turnCacheSample,
-  suggestCacheHitRatio,
 } from './sessions/usage-values'
 import { isPastRequest } from './sessions/past-requests'
 import { patchFlushPolicy } from './sessions/patch-flush'
@@ -1569,8 +1559,6 @@ export class SessionManager {
   private readonly sideQueues = new SideChatQueue()
   /** Huli: the reviews running beside their sessions, stopped through their controllers. */
   private readonly reviewRuns = new Map<string, AbortController>()
-  /** The forks asked for a session's next-message suggestion, one at a time. */
-  private readonly suggestRuns = new Map<string, AbortController>()
   /** Content-free counters for hidden-marker next-message suggestions. */
   private readonly markerSuggestCounts: Record<MarkerSuggestStatus, number> = {
     hit: 0,
@@ -10808,20 +10796,6 @@ export class SessionManager {
       }
     }
     const background = live.thread.session.waitingBackground === true
-    if (!('suggestionSkippedReason' in next) && live.thread.session.suggestionSkippedReason) {
-      const clearForSuggestion = 'suggestion' in next
-      const clearForUsage =
-        live.thread.session.suggestionSkippedReason === 'context_limit' &&
-        'usage' in next &&
-        (!next.usage ||
-          next.usage.pending === true ||
-          next.usage.used < FORK_SUGGESTION_CONTEXT_LIMIT)
-      const clearForPlanMode =
-        'config' in next && Array.isArray(next.config) && planModeOn(next.config)
-      if (clearForSuggestion || clearForUsage || clearForPlanMode) {
-        next = { ...next, suggestionSkippedReason: null }
-      }
-    }
     const nextModel = next.config && !live.record.provider ? modelOf(next.config) : null
     let worksWithChanged = nextModel !== null && nextModel !== live.record.model
     if (
@@ -12203,7 +12177,6 @@ export class SessionManager {
       skippedClaudeHooks: false,
       commandsObserved: false,
       commandsGeneration: this.skillGenOf(record.agentId),
-      unreadSuggestTurnId: null,
       codexLastCompletedModel: null,
     }
     // The renderer retires old epochs. Never reuse one after going live again.
@@ -12337,8 +12310,7 @@ export class SessionManager {
     const botContext = frozen ? frozen.botContext : await this.botMainContextFor(sessionId, record)
     const suggestMode = this.suggestModeFor(record, runtime, freshPrefix)
     const planTool = this.usesPlanTool(record, runtime)
-    const agySuggestRoute = this.pinnedAgySuggestRoute(record, runtime, freshPrefix)
-    const codexSuggestRoute = this.pinnedCodexSuggestRoute(record, freshPrefix)
+    const suggestRoute = this.pinnedSuggestMode(record, runtime, freshPrefix)
     const append = runtime?.connection.systemPromptAppend
       ? frozen && frozen.systemPromptAppend !== undefined
         ? frozen.systemPromptAppend
@@ -12366,7 +12338,7 @@ export class SessionManager {
       ? []
       : record.agentId === ISOLATION_AGENT_ID
         ? runtime?.kettu
-          ? (this.deps.mcp?.servers(sessionId, record, runtime.connection, false, false) ?? [])
+          ? (this.deps.mcp?.servers(sessionId, record, runtime.connection, 'none', false) ?? [])
           : []
         : [
             ...own,
@@ -12517,8 +12489,7 @@ export class SessionManager {
       // A container's agent reaches no file of the computer's, nor Kettu's MCP tools.
       ...(this.deps.envFiles && !contained ? { envFile: this.deps.envFiles.of(sessionId) } : {}),
       ...(folders.length > 0 ? { folders } : {}),
-      ...(agySuggestRoute !== undefined ? { agySuggestRoute } : {}),
-      ...(codexSuggestRoute !== undefined ? { codexSuggestRoute } : {}),
+      ...(suggestRoute !== undefined ? { suggestRoute } : {}),
       ...(harness === 'codex' &&
       !reached &&
       suggestMode === 'marker' &&
@@ -13519,47 +13490,26 @@ export class SessionManager {
   }
 
   /**
-   * The Antigravity suggestion mode for `record`: uses the route pinned at creation, falls back to
-   * `'tool'` for legacy sessions that already received instructions before route persistence, and
-   * reads `KETTU_AGY_SUGGEST` for fresh sessions.
+   * The Antigravity or Codex suggestion mode for `record`: the one pinned at creation. A session
+   * started before that, or by a way since removed, keeps the instructions it began with, so its
+   * prompt cache holds, and gives no suggestion; a fresh one reads the environment.
    */
-  private resolvedAgySuggestMode(record: SessionRecord, freshPrefix = false): AgySuggestMode {
-    if (
-      record.suggestRoute === 'marker' ||
-      record.suggestRoute === 'tool' ||
-      record.suggestRoute === 'off'
-    ) {
-      return record.suggestRoute
-    }
-    if (
-      !freshPrefix &&
-      record.acpSessionId !== '' &&
-      (record.systemPromptSentTo === record.acpSessionId ||
-        record.memorySentTo === record.acpSessionId)
-    ) {
-      return 'tool'
-    }
-    return agySuggestMode()
+  private resolvedSuggestMode(record: SessionRecord, freshPrefix = false): SuggestMode {
+    const pinned = record.suggestRoute
+    if (pinned === 'marker' || pinned === 'off') return pinned
+    if (!freshPrefix && pinned !== undefined) return 'off'
+    if (!freshPrefix && this.startedUnpinned(record)) return 'off'
+    return harnessOf(record.agentId) === 'codex' ? codexSuggestMode() : agySuggestMode()
   }
 
-  /**
-   * The Codex suggestion mode for `record`: uses the route pinned at creation, falls back to
-   * `'fork'` for legacy sessions that already started before route persistence so resuming them
-   * keeps `developerInstructions` stable for prompt caching, and reads `KETTU_CODEX_SUGGEST` for
-   * fresh sessions.
-   */
-  private resolvedCodexSuggestMode(record: SessionRecord, freshPrefix = false): CodexSuggestMode {
-    if (
-      record.suggestRoute === 'marker' ||
-      record.suggestRoute === 'fork' ||
-      record.suggestRoute === 'off'
-    ) {
-      return record.suggestRoute
-    }
-    if (!freshPrefix && record.acpSessionId !== '') {
-      return 'fork'
-    }
-    return codexSuggestMode()
+  /** Whether the session got its instructions before its suggestion route was kept with it. */
+  private startedUnpinned(record: SessionRecord): boolean {
+    if (record.acpSessionId === '') return false
+    if (harnessOf(record.agentId) === 'codex') return true
+    return (
+      record.systemPromptSentTo === record.acpSessionId ||
+      record.memorySentTo === record.acpSessionId
+    )
   }
 
   /**
@@ -13591,45 +13541,21 @@ export class SessionManager {
     void connection.setPromptSuggestionsPaused(live.record.acpSessionId, paused)
   }
 
-  /** The Antigravity suggestion route to persist when `session/new` creates this session. */
-  private pinnedAgySuggestRoute(
+  /** The suggestion mode to persist when `session/new` creates this Antigravity or Codex session. */
+  private pinnedSuggestMode(
     record: SessionRecord,
     runtime: AgentRuntime | null | undefined,
     freshPrefix = false,
-  ): AgySuggestMode | undefined {
-    if (harnessOf(record.agentId) !== 'antigravity' || record.origin === 'subagent') {
+  ): SuggestMode | undefined {
+    const harness = harnessOf(record.agentId)
+    if ((harness !== 'antigravity' && harness !== 'codex') || record.origin === 'subagent') {
       return undefined
     }
-    if (
-      record.suggestRoute === 'marker' ||
-      record.suggestRoute === 'tool' ||
-      record.suggestRoute === 'off'
-    ) {
+    if (record.suggestRoute === 'marker' || record.suggestRoute === 'off') {
       return record.suggestRoute
     }
-    if (this.wantsPromptSuggestions(record)) return this.resolvedAgySuggestMode(record, freshPrefix)
-    return runtime?.connection.systemPromptAppend ? 'off' : undefined
-  }
-
-  /** The Codex suggestion route to persist when `session/new` creates this session. */
-  private pinnedCodexSuggestRoute(
-    record: SessionRecord,
-    freshPrefix = false,
-  ): CodexSuggestMode | undefined {
-    if (harnessOf(record.agentId) !== 'codex' || record.origin === 'subagent') {
-      return undefined
-    }
-    if (
-      record.suggestRoute === 'marker' ||
-      record.suggestRoute === 'fork' ||
-      record.suggestRoute === 'off'
-    ) {
-      return record.suggestRoute
-    }
-    if (this.wantsPromptSuggestions(record)) {
-      return this.resolvedCodexSuggestMode(record, freshPrefix)
-    }
-    return 'off'
+    if (this.wantsPromptSuggestions(record)) return this.resolvedSuggestMode(record, freshPrefix)
+    return harness === 'codex' || runtime?.connection.systemPromptAppend ? 'off' : undefined
   }
 
   /** How the session's agent suggests the next message; null when it gives none. */
@@ -13639,44 +13565,15 @@ export class SessionManager {
     freshPrefix = false,
   ): SuggestionRoute | null {
     if (!runtime || record.origin === 'subagent') return null
-    const harness = harnessOf(record.agentId)
-    if (harness === 'antigravity') {
-      return suggestionRoute(
-        record.agentId,
-        runtime.init.capabilities,
-        runtime.connection.allowsKettuTools === true,
-        this.resolvedAgySuggestMode(record, freshPrefix),
-      )
-    }
-    if (harness === 'codex') {
-      return suggestionRoute(
-        record.agentId,
-        runtime.init.capabilities,
-        runtime.connection.allowsKettuTools === true,
-        undefined,
-        this.resolvedCodexSuggestMode(record, freshPrefix),
-      )
-    }
-    return suggestionRoute(
-      record.agentId,
-      runtime.init.capabilities,
-      runtime.connection.allowsKettuTools === true,
-    )
+    return suggestionRoute(record.agentId, this.resolvedSuggestMode(record, freshPrefix))
   }
 
-  private suggestsOn(route: SuggestionRoute): boolean {
-    return suggestsWith(route, this.deps.settings())
-  }
-
-  /**
-   * How the session's MCP server and guide should ask for next-message suggestions; Huli: the
-   * tool also waits for the second switch, the marker only for the main one (`suggestsOn`).
-   */
+  /** Whether the session's guide asks for a next-message suggestion at the end of each reply. */
   private suggestModeFor(
     record: SessionRecord,
     runtime: AgentRuntime | null | undefined,
     freshPrefix = false,
-  ): 'none' | 'tool' | 'marker' {
+  ): 'none' | 'marker' {
     if (
       !freshPrefix &&
       harnessOf(record.agentId) === 'codex' &&
@@ -13686,9 +13583,7 @@ export class SessionManager {
       return 'marker'
     }
     if (!this.wantsPromptSuggestions(record)) return 'none'
-    const route = this.suggestionRouteOf(record, runtime, freshPrefix)
-    if (route !== 'tool' && route !== 'marker') return 'none'
-    return this.suggestsOn(route) ? route : 'none'
+    return this.suggestionRouteOf(record, runtime, freshPrefix) === 'marker' ? 'marker' : 'none'
   }
 
   private async libraryServers(
@@ -13853,7 +13748,6 @@ export class SessionManager {
   private dropLive(live: Live, options?: { unload?: boolean }): void {
     this.dirtyBotContextSessions.delete(live.id)
     this.staleBotTargetReconciles.delete(live.id)
-    this.stopSuggesting(live.id)
     // 兜底结算并清理任何残留的 Bot 目标授权卡片与定时器，防止绕过 closeOne 的路径遗留未决状态。
     this.botTargets.reconcileBotTargetAccess(live, {
       force: 'ended',
@@ -15351,23 +15245,6 @@ export class SessionManager {
         live.unloadTimer = null
       }
       this.refreshContext(live)
-      if (
-        live.unreadSuggestTurnId !== null &&
-        !live.turn &&
-        !live.closing &&
-        this.wantsPromptSuggestions(live.record) &&
-        !planModeOn(live.thread.session.config)
-      ) {
-        const pendingTurnId = live.unreadSuggestTurnId
-        live.unreadSuggestTurnId = null
-        if (
-          this.suggestionRouteOf(live.record, this.deps.agents.runtime(live.record.agentId)) ===
-            'codex' &&
-          !this.nearPlanLimit(live)
-        ) {
-          void this.suggestBySample(live, pendingTurnId || null)
-        }
-      }
     } else {
       this.scheduleSubagentUnload(live)
     }
@@ -26772,17 +26649,11 @@ export class SessionManager {
     )
     const harness = harnessOf(record.agentId)
     if (
-      harness === 'antigravity' &&
+      (harness === 'antigravity' || harness === 'codex') &&
       record.origin !== 'subagent' &&
-      attach.agySuggestRoute !== undefined
+      attach.suggestRoute !== undefined
     ) {
-      record.suggestRoute = attach.agySuggestRoute
-    } else if (
-      harness === 'codex' &&
-      record.origin !== 'subagent' &&
-      attach.codexSuggestRoute !== undefined
-    ) {
-      record.suggestRoute = attach.codexSuggestRoute
+      record.suggestRoute = attach.suggestRoute
     }
   }
 
@@ -28821,7 +28692,6 @@ export class SessionManager {
               },
             },
       ])
-      this.stopSuggesting(live.id)
       live.historyGeneration++
       live.scope = newTurnScope()
       live.lastCacheSample = null
@@ -29981,7 +29851,6 @@ export class SessionManager {
       }
       if (portId !== undefined) live.queuedBy.set(item.id, portId)
       if (language !== undefined) live.queuedLanguages.set(item.id, language)
-      this.stopSuggesting(live.id)
       const clearedInterrupted = this.clearInterrupted(live.id, { save: false, touch: false })
       // Keep user-initiated messages ahead of any legacy completion reports already in queue.
       const insertAt =
@@ -29993,7 +29862,6 @@ export class SessionManager {
       this.update(live, {
         queue: nextQueue,
         ...(live.thread.session.suggestion ? { suggestion: null } : {}),
-        ...(live.thread.session.suggestionSkippedReason ? { suggestionSkippedReason: null } : {}),
         ...(clearedInterrupted ? { interrupted: null } : {}),
       })
       this.persist(live)
@@ -30167,7 +30035,6 @@ export class SessionManager {
           outcome: 'Continued in session',
         })
       }
-      this.stopSuggesting(live.id)
       this.update(live, {
         waitingBackground: false,
         modelWait: null,
@@ -30175,7 +30042,6 @@ export class SessionManager {
         turnStartUsed: knownUsed(live.thread.session.usage),
         updatedAt: now,
         ...(live.thread.session.suggestion ? { suggestion: null } : {}),
-        ...(live.thread.session.suggestionSkippedReason ? { suggestionSkippedReason: null } : {}),
       })
       if (live.turn && !live.turn.ended) {
         this.noteModelActivity(live, live.turn, { deferTouch: true })
@@ -30751,12 +30617,10 @@ export class SessionManager {
           }
         }
         const rest = queue.filter((i) => i.id !== itemId)
-        this.stopSuggesting(live.id)
         this.update(live, {
           queue: rest,
           ...(rest.length === 0 ? { queuePaused: false } : {}),
           ...(live.thread.session.suggestion ? { suggestion: null } : {}),
-          ...(live.thread.session.suggestionSkippedReason ? { suggestionSkippedReason: null } : {}),
           ...(fromWaiting
             ? {
                 waitingBackground: false,
@@ -31087,9 +30951,7 @@ export class SessionManager {
       retryNoticeId,
       hadOutput: false,
       ends: [],
-      suggestion: null,
       markerSuggestion: null,
-      providerTurnId: null,
       cacheCheck: {
         knownExpiredBeforeSend,
         knownTtlBeforeSend: prevExpiry?.ttl ?? null,
@@ -31108,7 +30970,6 @@ export class SessionManager {
     if (live.proactiveCompact) this.cancelProactiveCompact(live)
     live.planProgressDirty = true
     live.cutNoticeId = null
-    this.stopSuggesting(live.id)
     live.sender =
       portId === null ? null : { portId, device: this.deps.portDevice?.(portId) ?? null }
     if (live.sender !== null) {
@@ -31195,7 +31056,6 @@ export class SessionManager {
     }
     const { stopReason, tokens, models, refusal } = effect.result
     turn.markerSuggestion = effect.result.markerSuggestion ?? null
-    turn.providerTurnId = effect.result.turnId ?? null
     this.endTurn(live, turn, stopReason, tokens, models, refusal)
   }
 
@@ -33506,7 +33366,6 @@ export class SessionManager {
           return
         }
         turn.markerSuggestion = result.markerSuggestion ?? null
-        turn.providerTurnId = result.turnId ?? null
         if (!live.record.provider) {
           this.deps.agents.signedIn(live.record.agentId, { verified: true })
         }
@@ -34084,7 +33943,6 @@ export class SessionManager {
     const connection = live.connection
     const acpSessionId = live.record.acpSessionId
     if (!connection || connection.isClosed || acpSessionId === '') return
-    this.stopSuggesting(live.id)
     const failedCompactions = (): string[] =>
       live.thread.order.filter((id) => {
         const entry = live.thread.byId[id]
@@ -34308,14 +34166,12 @@ export class SessionManager {
       live.turn.autoCompact = {}
     }
     live.interruptibleWaits.clear()
-    this.stopSuggesting(live.id)
     this.update(live, {
       waitingBackground: false,
       turnStartedAt: now,
       turnStartUsed: knownUsed(live.thread.session.usage),
       updatedAt: now,
       ...(live.thread.session.suggestion ? { suggestion: null } : {}),
-      ...(live.thread.session.suggestionSkippedReason ? { suggestionSkippedReason: null } : {}),
     })
     this.persist(live)
     this.touch(live.id)
@@ -36765,13 +36621,12 @@ export class SessionManager {
       // assistant reply context is available without racing or spawning redundant hidden sessions.
       this.maybeWriteTitle(live, { afterTurn: true })
     }
-    const suggestionDone = this.suggestNext(live, turn, stopReason, { localOnly: true })
+    this.suggestNext(live, turn, stopReason)
     this.checkpoint(live)
     if (harnessOf(live.record.agentId) === 'antigravity') {
       startedProactiveCompact = this.maybeStartProactiveAgyAutoCompact(live)
     }
     if (!startedProactiveCompact) {
-      if (!suggestionDone) this.suggestNext(live, turn, stopReason)
       this.refreshContext(live, 0, true)
     }
   }
@@ -38585,7 +38440,6 @@ export class SessionManager {
       if (nextUsage) live.usageVersion++
       live.lastBreakdown = null
       live.contextRevision++
-      this.stopSuggesting(live.id)
       this.deps.agentInbox?.resolveOpenForSessions?.([live.id], {
         kinds: ['report', 'failed'],
         label: 'Handled in session',
@@ -38600,7 +38454,6 @@ export class SessionManager {
         rewound: { turns: live.record.rewound.turns },
         ...(nextUsage ? { usage: nextUsage } : {}),
         ...(live.thread.session.suggestion ? { suggestion: null } : {}),
-        ...(live.thread.session.suggestionSkippedReason ? { suggestionSkippedReason: null } : {}),
         context: undefined,
         error: null,
         updatedAt: this.now(),
@@ -39309,7 +39162,6 @@ export class SessionManager {
       live.agyAutoCompact = createAgyAutoCompactState()
       live.lastBreakdown = null
       live.failure = null
-      this.stopSuggesting(live.id)
       this.update(live, {
         status: 'ready',
         error: null,
@@ -39981,24 +39833,6 @@ export class SessionManager {
 
   // Next-message suggestions.
 
-  /**
-   * The next-message tool's call: kept for when the running turn ends normally; false when the
-   * session gives no suggestion by the tool now.
-   */
-  noteSuggestion(sessionId: string, message: string): boolean {
-    const live = this.live.get(sessionId)
-    if (!live?.turn || !this.deps.settings().promptSuggestions || echoesInternalPrompt(message)) {
-      return false
-    }
-    const runtime = this.deps.agents.runtime(live.record.agentId)
-    if (this.suggestionRouteOf(live.record, runtime) !== 'tool' || !this.suggestsOn('tool')) {
-      return false
-    }
-    live.turn.suggestion = message
-    return true
-  }
-
-  /** Content-free counters for hidden-marker suggestion outcomes. */
   get markerSuggestionCounts(): Readonly<Record<MarkerSuggestStatus, number>> {
     return { ...this.markerSuggestCounts }
   }
@@ -40013,75 +39847,16 @@ export class SessionManager {
     )
   }
 
-  /**
-   * Gives the next-message suggestion once a turn ended normally, for an agent without prompt
-   * suggestions of its own: the one its tool or hidden marker kept, or one asked of a fork.
-   * When `localOnly` is set, only publishes already-captured local suggestions (`tool` / `marker`)
-   * without issuing any extra agent request, returning `true` when no request route remains.
-   */
-  private suggestNext(
-    live: Live,
-    turn: Turn,
-    stopReason: StopReason,
-    options: { localOnly?: boolean } = {},
-  ): boolean {
+  /** Gives the next-message suggestion a normally ended turn's reply carried in its hidden line. */
+  private suggestNext(live: Live, turn: Turn, stopReason: StopReason): void {
     // A queued message that went on is the next one already.
-    if (this.stopped || stopReason !== 'end_turn' || live.turn || live.closing) return true
-    if (!this.wantsPromptSuggestions(live.record) || planModeOn(live.thread.session.config)) {
-      return true
-    }
-    const route = this.suggestionRouteOf(live.record, this.deps.agents.runtime(live.record.agentId))
-    if (route === null || route === 'claude' || !this.suggestsOn(route)) return true
-    if (route === 'tool') {
-      if (turn.suggestion !== null) this.offerSuggestion(live, turn.suggestion)
-      return true
-    }
-    if (route === 'marker') {
-      const outcome = turn.markerSuggestion
-      if (outcome) {
-        this.recordMarkerSuggestMetric(live, outcome.status)
-        if (outcome.text !== null) this.offerSuggestion(live, outcome.text)
-      }
-      return true
-    }
-    if (options.localOnly) return false
-    // Routes below issue an extra request on the session connection, so skip them while an
-    // idle-boundary proactive `/compact` is in flight.
-    if (live.proactiveCompact) return true
-    const backgroundBotWakeup =
-      live.record.origin === 'bot_main' &&
-      (turn.byAgent || this.isBotWakeupTurn(live, turn)) &&
-      !this.inFront(live.id)
-    const hidden = (this.shown.size > 0 && !this.inFront(live.id)) || backgroundBotWakeup
-    if (route === 'codex') {
-      if (!live.connection?.sampleNextMessage || this.nearPlanLimit(live)) return true
-      if (hidden) {
-        // Defer native Codex `thread/sample` until a reader shows this session while idle.
-        live.unreadSuggestTurnId = turn.providerTurnId ?? ''
-        return true
-      }
-      live.unreadSuggestTurnId = null
-      void this.suggestBySample(live, turn.providerTurnId)
-      return true
-    }
-    // A fork is a request of its own, which a plan near its limit, a background session, or a
-    // long-context session (>= 80k tokens) should skip to avoid disproportionate token spend.
-    const contextUsed = live.thread.session.usage?.used ?? 0
-    if (route === 'fork' && !hidden) {
-      const decision = decideForkSuggestion({
-        contextUsed,
-        nearPlanLimit: this.nearPlanLimit(live),
-      })
-      if (decision === 'run') {
-        if (live.thread.session.suggestionSkippedReason) {
-          this.update(live, { suggestionSkippedReason: null })
-        }
-        void this.suggestByFork(live)
-      } else if (decision === 'context_limit') {
-        this.update(live, { suggestion: null, suggestionSkippedReason: 'context_limit' })
-      }
-    }
-    return true
+    if (this.stopped || stopReason !== 'end_turn' || live.turn || live.closing) return
+    if (!this.wantsPromptSuggestions(live.record) || planModeOn(live.thread.session.config)) return
+    const runtime = this.deps.agents.runtime(live.record.agentId)
+    const outcome = turn.markerSuggestion
+    if (!outcome || this.suggestionRouteOf(live.record, runtime) !== 'marker') return
+    this.recordMarkerSuggestMetric(live, outcome.status)
+    if (outcome.text !== null) this.offerSuggestion(live, outcome.text)
   }
 
   /**
@@ -40110,160 +39885,6 @@ export class SessionManager {
         !limit.extraUsage &&
         limitLevel(limit) === 'bad' &&
         (limit.resetsAt === null || limit.resetsAt > now),
-    )
-  }
-
-  /** Samples a next-message suggestion natively (e.g. Codex `thread/sample`) without forking. */
-  private async suggestBySample(live: Live, expectedTurnId: string | null): Promise<void> {
-    this.stopSuggesting(live.id)
-    if (
-      this.stopped ||
-      live.closing ||
-      live.turn ||
-      live.proactiveCompact ||
-      !live.connection?.sampleNextMessage ||
-      this.live.get(live.id) !== live
-    ) {
-      return
-    }
-    const runtime = this.deps.agents.runtime(live.record.agentId)
-    if (!runtime || runtime.connection !== live.connection || runtime.connection.isClosed) return
-    const controller = new AbortController()
-    this.suggestRuns.set(live.id, controller)
-    const contextUsed = live.thread.session.usage?.used ?? 0
-    const startedAt = performance.now()
-    try {
-      const result = await live.connection.sampleNextMessage(
-        live.record.acpSessionId,
-        SUGGEST_QUESTION,
-        AbortSignal.any([controller.signal, AbortSignal.timeout(SUGGEST_TIMEOUT_MS)]),
-        expectedTurnId,
-      )
-      const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
-      const text = result?.text ? suggestionText(result.text) : null
-      if (result) {
-        this.recordSuggestUsage(
-          live,
-          {
-            text: result.text ?? '',
-            synthetic: false,
-            tokens: result.tokens ?? null,
-            model: result.model ?? null,
-            durationMs,
-            coldStartMs: 0,
-          },
-          { route: 'codex', contextUsed, produced: text !== null },
-        )
-      }
-      if (controller.signal.aborted || live.turn || this.live.get(live.id) !== live) return
-      if (text && this.suggestsOn('codex')) this.offerSuggestion(live, text)
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        this.deps.diagnostics.log(
-          'info',
-          `No next-message suggestion from a sample of ${live.id}: ${logText(error)}`,
-        )
-      }
-    } finally {
-      if (this.suggestRuns.get(live.id) === controller) this.suggestRuns.delete(live.id)
-    }
-  }
-
-  /** Asks a fork of the session, the way its side questions go, what the user sends next. */
-  private async suggestByFork(live: Live): Promise<void> {
-    this.stopSuggesting(live.id)
-    // A background suggestion never attaches a closed session or wakes a stopped agent.
-    if (
-      this.stopped ||
-      live.closing ||
-      live.turn ||
-      live.proactiveCompact ||
-      !live.connection ||
-      this.live.get(live.id) !== live
-    ) {
-      return
-    }
-    const runtime = this.deps.agents.runtime(live.record.agentId)
-    if (!runtime || runtime.connection !== live.connection || runtime.connection.isClosed) return
-    const controller = new AbortController()
-    this.suggestRuns.set(live.id, controller)
-    const contextUsed = live.thread.session.usage?.used ?? 0
-    const ask = { question: SUGGEST_QUESTION, history: [] }
-    const events: SideAnswerEvents = { text: () => {}, step: () => {} }
-    try {
-      const result = await this.sideQuestions.sideFork(live, ask, events, controller.signal, {
-        attach: false,
-        runtime,
-        timeoutMs: SUGGEST_TIMEOUT_MS,
-        logLevel: 'info',
-        hidden: 'suggest',
-        minimizeEffort: true,
-      })
-      const text = result.synthetic ? null : suggestionText(result.text)
-      this.recordSuggestUsage(live, result, {
-        route: 'fork',
-        contextUsed,
-        produced: text !== null,
-      })
-      if (controller.signal.aborted || live.turn || this.live.get(live.id) !== live) return
-      if (text && this.suggestsOn('fork')) this.offerSuggestion(live, text)
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        this.deps.diagnostics.log(
-          'info',
-          `No next-message suggestion from a fork of ${live.id}: ${logText(error)}`,
-        )
-      }
-    } finally {
-      if (this.suggestRuns.get(live.id) === controller) this.suggestRuns.delete(live.id)
-    }
-  }
-
-  private recordSuggestUsage(
-    live: Live,
-    result: SideAnswer,
-    meta?: { route: 'fork' | 'codex'; contextUsed?: number; produced?: boolean },
-  ): void {
-    const tokens = result.tokens ?? null
-    const model = result.model ?? result.models?.[0]?.model ?? null
-    if (meta) {
-      const contextUsed = meta.contextUsed ?? live.thread.session.usage?.used ?? 0
-      const cacheHitRatio = suggestCacheHitRatio(tokens)
-      this.deps.diagnostics.log('info', 'Next-message suggestion usage', {
-        sessionId: live.id,
-        agentId: live.record.agentId,
-        route: meta.route,
-        model,
-        contextUsed,
-        produced: meta.produced ?? (!result.synthetic && suggestionText(result.text) !== null),
-        durationMs: result.durationMs ?? null,
-        coldStartMs: result.coldStartMs ?? null,
-        forkOpenMs: result.forkOpenMs ?? null,
-        collectDurationMs: result.collectDurationMs ?? null,
-        inputTokens: tokens?.input ?? null,
-        outputTokens: tokens?.output ?? null,
-        thoughtTokens: tokens?.thought ?? null,
-        cacheReadTokens: tokens?.cacheRead ?? null,
-        cacheWriteTokens: tokens?.cacheWrite ?? null,
-        totalTokens: tokens?.total ?? null,
-        cacheHitRatio,
-      })
-    }
-    if (!tokens || !this.deps.usage) return
-    const models =
-      result.models && result.models.length > 0 ? result.models : model ? [{ model, tokens }] : []
-    this.deps.usage.record(
-      recordRows({
-        sessionId: live.id,
-        acpSessionId: result.sessionId ?? live.record.acpSessionId,
-        agentId: live.record.agentId,
-        project: live.record.projectPath,
-        turnEntryId: `suggest-${randomUUID()}`,
-        at: this.now(),
-        tokens,
-        models,
-        model,
-      }),
     )
   }
 
@@ -40488,17 +40109,6 @@ export class SessionManager {
         entries: [],
       })
       .catch(() => {})
-  }
-
-  /** Stops the fork asked for the session's suggestion; true when one was running. */
-  private stopSuggesting(sessionId: string): boolean {
-    const live = this.live.get(sessionId)
-    if (live) live.unreadSuggestTurnId = null
-    const run = this.suggestRuns.get(sessionId)
-    if (!run) return false
-    this.suggestRuns.delete(sessionId)
-    run.abort()
-    return true
   }
 
   /**
@@ -46564,10 +46174,8 @@ export class SessionManager {
         this.armSilentStall(live, live.turn, undefined, { resetRetries: true })
       }
     }
-    this.stopSuggesting(live.id)
     this.update(live, {
       ...(live.thread.session.suggestion ? { suggestion: null } : {}),
-      ...(live.thread.session.suggestionSkippedReason ? { suggestionSkippedReason: null } : {}),
       ...(fromWaiting
         ? {
             waitingBackground: false,
@@ -51930,8 +51538,6 @@ export class SessionManager {
     for (const run of this.sideRuns.values()) run.controller.abort()
     this.sideRuns.clear()
     this.sideQueues.clearAll()
-    for (const run of this.suggestRuns.values()) run.abort()
-    this.suggestRuns.clear()
     if (this.followTimer) clearInterval(this.followTimer)
     this.followTimer = null
     this.followIntervalMs = null

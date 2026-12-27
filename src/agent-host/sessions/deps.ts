@@ -289,8 +289,8 @@ export interface SessionEvents {
 /** The artifacts service and the Marketplace's servers, as the sessions pass them to their agents. */
 export interface SessionMcp {
   /**
-   * What an attach of the session through `connection` passes in `mcpServers`; `suggests` selects
-   * tool, marker, or disabled next-message suggestions, and `plan` controls whether Kettu's
+   * What an attach of the session through `connection` passes in `mcpServers`; `suggests` says
+   * whether replies end in a next-message suggestion, and `plan` controls whether Kettu's
    * `set_plan` tool and prompt are exposed.
    */
   servers(
@@ -347,8 +347,8 @@ export interface SessionMcp {
   turnEnded(sessionId: string): void
   /**
    * The paragraph on where Kettu's tools are and when to use them, for an agent that takes it
-   * ahead of its prompt rather than in instructions of its own; `suggests` selects tool, marker,
-   * or disabled next-message suggestions, and `plan` controls whether `PLAN_PROMPT` is included.
+   * ahead of its prompt rather than in instructions of its own; `suggests` says whether replies
+   * end in a next-message suggestion, and `plan` controls whether `PLAN_PROMPT` is included.
    */
   guide(
     agentId: AgentId,

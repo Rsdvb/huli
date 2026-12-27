@@ -326,7 +326,7 @@
     },
     "promptSuggestions": {
       "name": "Suggest the next message",
-      "description": "After a turn, the empty message box shows what you might say next; Tab fills it in. Claude Code makes its own from its prompt cache, and Antigravity writes one at the end of its reply; other agents need the option below.",
+      "description": "After a turn, the empty message box shows what you might say next; press Tab to use it. Works with Claude Code, Codex and Antigravity: Claude Code uses its own suggestions from the prompt cache, and the other two add one at the end of their reply, with no extra request. A Codex or Antigravity session from long ago needs a new session for it.",
       "keywords": "suggestion predict next message prompt tab autocomplete composer"
     },
     "strictPermissions": {
@@ -438,7 +438,7 @@
     "autoExpandDepth": {
       "name": "Expansion depth",
       "description": "How far auto-expanded steps open: the step list, card details, or full output and diffs.",
-      "descriptionDisabled": "Turn on auto-expand in General to choose how far steps open.",
+      "descriptionDisabled": "Turn on auto-expand in Conversation to choose how far steps open.",
       "keywords": "expand depth detail full clamp output diff group steps",
       "groups": "Step list",
       "details": "Details",
@@ -446,7 +446,7 @@
     },
     "autoCollapseAfterTurn": {
       "name": "Auto-collapse intermediate steps after turn",
-      "description": "Steps still expand by the auto-expand rules in General while running. Once a turn finishes, intermediate thinking, progress notes, tool calls and step groups collapse into one summary row above the final reply.",
+      "description": "Steps still expand by the auto-expand rules in Conversation while running. Once a turn finishes, intermediate thinking, progress notes, tool calls and step groups collapse into one summary row above the final reply.",
       "keywords": "auto collapse intermediate steps after turn finished fold summary final reply thinking progress notes narration tools groups"
     },
     "webLinkPreviews": {
@@ -540,11 +540,6 @@
       "off": "Never",
       "after_one": "After {{count}} minute",
       "after_other": "After {{count}} minutes"
-    },
-    "otherAgentSuggestions": {
-      "name": "Also for Codex and other agents (one more request per turn)",
-      "description": "Codex and other agents make no suggestions of their own, so after every turn the agent is asked once more: each turn uses one more request of your plan. Claude Code's and Antigravity's suggestions follow only the switch above.",
-      "keywords": "suggestion next message codex other agents extra request quota plan limit usage cost"
     },
     "keepAwake": {
       "name": "Keep the computer awake while agents work",
@@ -862,7 +857,7 @@
         "titleMac": "Menu bar icon is hidden",
         "titleWindows": "Notification area icon is hidden",
         "titleLinux": "System tray icon is hidden",
-        "description": "Turned off in Settings › General. Show it again to customize its style and color.",
+        "description": "The icon is turned off. Show it again to customize its style and color.",
         "show": "Show again"
       }
     },
@@ -4211,7 +4206,7 @@
     "add": {
       "button": "Add computer…",
       "title": "Add computer",
-      "hint": "In Kettu on that host, open Settings › Remote control › Add device, or run <code>kettu pair</code> on a Linux server, and paste the link it shows here, or enter an 8-character code made there (<code>kettu pair --code</code>).",
+      "hint": "In Kettu on that host, open Settings › Remote & computers › Add device, or run <code>kettu pair</code> on a Linux server, and paste the link it shows here, or enter an 8-character code made there (<code>kettu pair --code</code>).",
       "label": "Pairing link or 8-character code",
       "placeholder": "Pairing link, 8-character code or user@host",
       "add": "Add",
@@ -4243,7 +4238,7 @@
       "updated": "Updated {{name}}",
       "updatedBody": "{{name}} was already paired. Its relay and addresses have been updated and it is connected again.",
       "nameLabel": "Name shown on {{name}}",
-      "nameHint": "Shown in {{name}}’s Settings › Remote control › Devices.",
+      "nameHint": "Shown in {{name}}’s Settings › Remote & computers › Devices.",
       "done": "Done",
       "tabs": {
         "label": "How to connect",
@@ -4293,7 +4288,7 @@
           "via": "via {{jump}}",
           "pick": "Add {{alias}}",
           "added": "Added",
-          "openHost": "Open {{alias}} in Settings › Computers",
+          "openHost": "Open {{alias}} in Settings › Remote & computers",
           "waiting": "Waiting",
           "addCount": "Add {{count}}"
         },
@@ -4346,7 +4341,7 @@
           "failed": "Could not list WSL distributions: {{detail}}",
           "pick": "Add {{distro}}",
           "added": "Added",
-          "openHost": "Open {{distro}} in Settings › Computers",
+          "openHost": "Open {{distro}} in Settings › Remote & computers",
           "waiting": "Waiting",
           "addCount": "Add {{count}}",
           "linkedExisting": "Linked to existing host “{{name}}” with all projects and sessions preserved."
@@ -4399,7 +4394,7 @@
       "updateRelay": {
         "button": "Update relay…",
         "title": "Update {{name}}’s relay",
-        "hint": "In Kettu on {{name}}, open Settings › Remote control › Add device, or run <code>kettu pair</code> on it, and paste the link here. This updates {{name}}’s relay and addresses without removing it.",
+        "hint": "In Kettu on {{name}}, open Settings › Remote & computers › Add device, or run <code>kettu pair</code> on it, and paste the link here. This updates {{name}}’s relay and addresses without removing it.",
         "submit": "Update"
       },
       "sshTarget": "SSH address",
@@ -4613,7 +4608,7 @@
         "addedOtherAccount": "Added, signed in to another account",
         "addedOtherAccountHint": "It is signed in to another Kettu account now, so it is not in the list above. Sign in to this account on it to bring it back.",
         "remoteOff": "Remote access off",
-        "remoteOffHint": "Remote access is off on it, it is hidden from this account’s devices, or it uses only a self-hosted relay. Check its Settings › Remote control.",
+        "remoteOffHint": "Remote access is off on it, it is hidden from this account’s devices, or it uses only a self-hosted relay. Check its Settings › Remote & computers.",
         "lastSeen": "Last seen {{ago}}"
       },
       "refresh": "Refresh",
@@ -4653,7 +4648,7 @@
       "connectAllLabel": "Connect to all {{count}} computers",
       "reverse": "Also let {{name}} use this computer",
       "reverseAdded": "{{name}} can use this computer too.",
-      "reverseFailed": "Could not let {{name}} use this computer. You can still add it in Settings › Computers.",
+      "reverseFailed": "Could not let {{name}} use this computer. You can still add it in Settings › Remote & computers.",
       "reverseUnsupported": "{{name}} runs Kettu without a window, so it cannot use other computers.",
       "pairAll": {
         "title": "Connect to {{count}} computers",
@@ -4826,8 +4821,8 @@
       "noteDaemonWebAdminGeneric": "Web management is enabled on this host: you can configure relays, toggle discovery, and add devices here. Direct connections, removing other devices, and resetting remote access still require the host itself.",
       "noteDaemonWebLocked": "Read-only on the web by default. Run kettu web-admin on (or set KETTU_WEB_REMOTE_ADMIN=1) on {{host}} to manage relays, discovery, and device pairing here.",
       "noteDaemonWebLockedGeneric": "Read-only on the web by default. Run kettu web-admin on (or set KETTU_WEB_REMOTE_ADMIN=1) on this host to manage relays, discovery, and device pairing here.",
-      "devicesNote": "To add or remove other devices, open Settings › Remote control on {{host}}.",
-      "devicesNoteGeneric": "To add or remove other devices, open Settings › Remote control on that computer.",
+      "devicesNote": "To add or remove other devices, open Settings › Remote & computers on {{host}}.",
+      "devicesNoteGeneric": "To add or remove other devices, open Settings › Remote & computers on that computer.",
       "devicesNoteDaemon": "To add or remove other devices, run kettu pair or manage devices on {{host}}.",
       "devicesNoteDaemonGeneric": "To add or remove other devices, run kettu pair or manage devices on that host.",
       "devicesNoteDaemonPairable": "You can pair new devices to {{host}} here. To remove other devices, use the kettu CLI on {{host}}.",
@@ -4850,8 +4845,8 @@
       "relayWebGeneric": "Read-only on the web by default. Run these commands on this host to manage relays, or authorize web management:",
       "relayDaemon": "Relay settings can only be changed on {{host}}. Run these commands in its terminal:",
       "relayDaemonGeneric": "Relay settings can only be changed on this host. Run these commands in its terminal:",
-      "relayDesktop": "Relay settings stay read-only for desktop hosts. Open Settings › Remote control on {{host}} to change them.",
-      "relayDesktopGeneric": "Relay settings stay read-only for desktop hosts. Open Settings › Remote control on that computer to change them.",
+      "relayDesktop": "Relay settings stay read-only for desktop hosts. Open Settings › Remote & computers on {{host}} to change them.",
+      "relayDesktopGeneric": "Relay settings stay read-only for desktop hosts. Open Settings › Remote & computers on that computer to change them.",
       "pairWeb": "Adding devices from the web is not authorized yet. Run kettu pair on {{host}}, or authorize web management:",
       "pairWebGeneric": "Adding devices from the web is not authorized yet. Run kettu pair on this host, or authorize web management:",
       "pairDaemon": "Run kettu pair in the terminal on {{host}} to add a new device:",
@@ -5070,7 +5065,7 @@
       "title": "Add device",
       "titleFor": "Add device to {{host}}",
       "scan": "Scan this code with Kettu on an iPhone, iPad, Android phone, or HarmonyOS device.",
-      "otherComputer": "Or paste the link, or enter an 8-character code, in the app or Settings › Computers › Add computer.",
+      "otherComputer": "Or paste the link, or enter an 8-character code, in the app or Settings › Remote & computers › Add computer.",
       "shortCodeLabel": "8-character pairing code {{code}}",
       "copyCode": "Copy code",
       "shortCodeMake": "Get an 8-character code",
@@ -5139,7 +5134,7 @@
       "expiresIn": "Expires in {{time}}",
       "ownRelay": "It goes through {{host}}: the code carries your relay, so the device needs no account and nothing set up.",
       "browserHintOwnRelay": "Or open the link in a browser on any network: your relay serves the web client.",
-      "browserUnavailable": "Browser pairing over cleartext LAN HTTP is off by default. Enable a relay for encrypted HTTPS browser access, or turn on “LAN HTTP web client” under Settings › Remote control › Direct connections on a trusted private network or VPN.",
+      "browserUnavailable": "Browser pairing over cleartext LAN HTTP is off by default. Enable a relay for encrypted HTTPS browser access, or turn on “LAN HTTP web client” under Settings › Remote & computers › Direct connections on a trusted private network or VPN.",
       "ownRelaysMany": "Pairing also includes your {{count}} enabled self-hosted relays."
     },
     "device": {
@@ -5224,7 +5219,7 @@
     "other": {
       "offBody": "Every device disconnects at once, this computer too. It connects again only once remote access is turned on again on {{host}}.",
       "resetBody": "This computer is one of them, so it has to be added to {{host}} again.",
-      "portBody": "This computer reaches {{host}} at the old port too, so it may disconnect; if it does not connect again, change the address on {{host}}’s page in Settings › Computers."
+      "portBody": "This computer reaches {{host}} at the old port too, so it may disconnect; if it does not connect again, change the address on {{host}}’s page in Settings › Remote & computers."
     },
     "groups": {
       "permissions": "Permissions",
@@ -5296,7 +5291,7 @@
         "name": "Use Kettu relay",
         "description": "Run by Kettu using your Kettu account. Works alongside your own relay with automatic fastest-path switching.",
         "description_web": "Run by Kettu using your Kettu account on {{host}}. Works alongside your own relay automatically.",
-        "descriptionLocal": "Unavailable in Local mode. Turn on Kettu services in General to use cloud relays."
+        "descriptionLocal": "Unavailable in Local mode. Turn on Kettu services in Account to use cloud relays."
       },
       "choice": {
         "kettu": {
@@ -5442,7 +5437,7 @@
         "communityName": "Sponsor Relay Pool",
         "communityShort": "Sponsor Pool",
         "communityDesc": "Free for signed-in accounts, no quality guarantee · Does not carry Remote Desktop video",
-        "communityLocal": "Unavailable in Local mode. Turn on Kettu services in General to use cloud relays.",
+        "communityLocal": "Unavailable in Local mode. Turn on Kettu services in Account to use cloud relays.",
         "communitySignedOut": "Sign in to your Kettu account to use the Sponsor Relay Pool.",
         "proBadge": "Guaranteed",
         "freeBadge": "Free",
@@ -5802,10 +5797,10 @@
         "confirm": "Disconnect",
         "reconnect": "Reconnect",
         "deviceTitle": "Disconnect “{{name}}”?",
-        "deviceBody": "All of its connections to this computer end now. It stays paired, so it can connect again after about 30 seconds, and an open app does so on its own. To keep it out for good, remove it in Settings › Remote control.",
+        "deviceBody": "All of its connections to this computer end now. It stays paired, so it can connect again after about 30 seconds, and an open app does so on its own. To keep it out for good, remove it in Settings › Remote & computers.",
         "computerTitle": "Disconnect from {{name}}?",
-        "computerBody": "This computer stays disconnected from {{name}} until you reconnect it here or restart Kettu. Work already running on {{name}} goes on. To remove it for good, go to Settings › Computers.",
-        "computerAlso": "Its own connection to this computer ends too, and can come back after about 30 seconds. To keep it out for good, remove it in Settings › Remote control.",
+        "computerBody": "This computer stays disconnected from {{name}} until you reconnect it here or restart Kettu. Work already running on {{name}} goes on. To remove it for good, go to Settings › Remote & computers.",
+        "computerAlso": "Its own connection to this computer ends too, and can come back after about 30 seconds. To keep it out for good, remove it in Settings › Remote & computers.",
         "self": "You are using this one now, so it cannot be disconnected here.",
         "elsewhere": "Only {{name}} itself can disconnect this device.",
         "old": "Only {{name}} itself can disconnect this device, once Kettu there is updated to {{version}} or later.",
@@ -6111,15 +6106,15 @@
       },
       "global": {
         "name": "Global memory backend",
-        "description": "Overrides the storage backend for global user memory; set to null to inherit the default."
+        "description": "Overrides the storage backend for global user memory; follows the default unless set."
       },
       "project": {
         "name": "Project memory backend",
-        "description": "Overrides the storage backend for project memory; set to null to inherit the default."
+        "description": "Overrides the storage backend for project memory; follows the default unless set."
       },
       "bot": {
         "name": "Bot memory backend",
-        "description": "Overrides the storage backend for Bot memory; set to null to inherit the default."
+        "description": "Overrides the storage backend for Bot memory; follows the default unless set."
       }
     },
     "degraded": {
@@ -8351,13 +8346,6 @@
     "computerUse": {
       "name": "Computer use",
       "description": "Agents operate apps on this computer. It has its own switch on the Computer use page.",
-      "on": "On",
-      "off": "Off",
-      "open": "Open"
-    },
-    "promptSuggestions": {
-      "name": "Next-message suggestions",
-      "description": "After a turn, the empty message box offers what you might say next. Its switch is in General.",
       "on": "On",
       "off": "Off",
       "open": "Open"

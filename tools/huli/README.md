@@ -3200,8 +3200,8 @@ feature already loaded leaves memory at the next launch).
 | 会话的 MCP 服务器 (`mcpPanel`)         | the More menu's and the phone's MCP 服务器, the notices' link to it; `sessions.mcp`, `sessions.mcpAct`, `sessions.mcpLogin`             |
 
 Computer use (电脑操控) already has its own switch (`computerUse.enabled`), so the page links to it
-rather than repeating it, and so it does to Kettu's next-message suggestions (建议下一条消息,
-`general.promptSuggestions`, a row of General). These stay on for good, as Kite's core: sessions, the terminal, the
+rather than repeating it. Next-message suggestions (建议下一条消息, `general.promptSuggestions`) have
+their one row in Conversation and none here. These stay on for good, as Kite's core: sessions, the terminal, the
 browser, Git, the Marketplace (it holds the workflow library, the only page for installed MCP
 servers and skills and the Kettu MCP switch, and the code that hands agents Kite's own skills) and
 artifacts (Kite's MCP server is the artifacts service itself, and workflow steps hand in their
@@ -3660,8 +3660,8 @@ And as the 2026-11-25 merge settled it:
 - Next-message suggestions (#2412) are Kite's engine (`claude/connection.ts` `suggested`, the
   `PromptSuggestion` with its id, the ghost in the composer, the phone's chip); Kettu's effect,
   `SessionOptions.suggestions` and its editor facet are left out, and so are its tests of them.
-  Its General row and catalog entry are the one switch (`general.promptSuggestions`); Kite's row
-  on Claude Code's page is gone, and Settings › Features links to it.
+  Its Conversation row and catalog entry are the one switch (`general.promptSuggestions`); Kite's
+  row on Claude Code's page is gone.
 - Plan limits are Kettu's cards (#2483) with its Used/Left switch; Kite's pace tick sits on each
   card's bar, and another provider's account shows no plan chip.
 - Kettu plugins (#2466) are taken whole. Kettu removed Claude Code and Codex plugins from the
@@ -3682,13 +3682,12 @@ And as the 2026-11-25 merge settled it:
 
 And as the 2026-11-26 merge settled it:
 
-- Next-message suggestions for every agent (#2533): Kettu's routes (`next-message.ts`: Codex's
-  ephemeral fork, a fork agy makes and removes, or the `suggest_next_message` tool) come in, and
-  fill Kite's `PromptSuggestion` (`offerSuggestion` in `sessions.ts`: one cleaned line, an id);
-  Claude Code's are Kite's engine as before (`claude` route). A fork is a request of its own on the
-  user's plan, skipped near a plan limit. Every route but Claude Code's also waits for a second
-  switch under the main one, `general.otherAgentSuggestions` (也为 Codex 等其他 Agent 生成), off by
-  default (`suggestsWith` in `next-message.ts`); the main switch alone still runs Claude Code's.
+- Next-message suggestions beyond Claude Code (#2533) fill Kite's `PromptSuggestion`
+  (`offerSuggestion` in `sessions.ts`: one cleaned line, an id). Only routes that send no request of
+  their own stay (2026-12-27): Claude Code's own engine, and the hidden line that ends a Codex or
+  Antigravity reply (`next-message.ts`). Kettu's forks, Codex's `thread/sample` and the
+  `suggest_next_message` tool are out, and with them `general.otherAgentSuggestions`; other agents
+  give no suggestion. A session pinned to one of those routes gets none until its context is new.
 - Work that runs on after a turn (#2645) is Kettu's line, dots and row status (`stillRunning`);
   Kite's board, background tasks and the away host's status stay, and the concise thread never
   hides the line. Its dots are Kite's stepped Web Animations, not CSS animations.
@@ -3834,8 +3833,7 @@ And as the 2026-11-29 merge settled it:
   promise for the keepalive's accounting, at high priority.
 - Antigravity's limits are never read (#3053), so `READ_ANTIGRAVITY_LIMITS` and Kite's one-press
   refresh went. Its marker suggestions (#3191), a line at the end of its reply that costs no
-  request of its own, follow the main switch alone, as Claude Code's do (`suggestsWith`); every
-  other route still waits for `general.otherAgentSuggestions`.
+  request of its own, follow the one switch, as Claude Code's do.
 - Release notes (#3147, #3200) read the repository's own releases (`Rsdvb/huli`) when the dialog
   opens, else the channel's signed manifest; `safeReleaseHtmlUrl` takes that repository. Kettu's
   updater tests of them are left out: they need Kettu's sources.
@@ -4133,9 +4131,9 @@ And as the 2026-12-12 merge (Kettu v0.1.62 to v0.1.65) settled it:
   section is 远程与电脑, and Kettu's `hosts:<id>` items land on a computer's page. Kettu's
   continue-after-limit row stays out. Storage is Kettu's scan and safe cleanup (#4900) with Kite's
   data folder parts as its own row (`advanced.storage-parts`, 数据文件夹内容).
-- Next-message suggestions: Codex now asks Codex's own `thread/sample` (0.164+) instead of a fork,
-  still behind `general.otherAgentSuggestions`, and Kite's test of the Codex fork went. A Codex
-  credits balance is labelled Balance.
+- A Codex credits balance is labelled Balance.
+- A sidebar menu item with a line under its name carries `data-reason` (`sidebar-menu.css`), so the
+  line wraps; no item there has a fixed height.
 - Sidebar: Kettu's project groups, project pins, Projects and Bots subsections, drafted rows first
   and Locate (`reveal-session.ts`) come in beside Kite's folders, parked groups and drag manager;
   `split/sidebar-reorder.ts` stays out. Kite's host title button went: Open, Clone and New empty

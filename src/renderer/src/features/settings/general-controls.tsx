@@ -173,7 +173,6 @@ export function GeneralSwitch({
     | 'autoArchiveFinishedSessions'
     | 'autoArchiveFinishedBotWork'
     | 'promptSuggestions'
-    | 'otherAgentSuggestions'
     | 'keepAwake'
     | 'lowerAgentPriority'
     | 'strictPermissions'

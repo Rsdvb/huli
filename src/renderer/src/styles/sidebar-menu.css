@@ -26,16 +26,17 @@
     [data-slot$='checkbox-item'],
     [data-slot$='radio-item']
   ):not([data-kc]) {
+  /* No fixed height: an item with a line under its name grows instead of covering the next one. */
   min-height: calc(30px * var(--ui-scale));
-  height: calc(30px * var(--ui-scale));
+  height: auto;
   gap: 10px;
   padding-block: 0;
   border-radius: 8px;
   white-space: nowrap;
 }
-/* An item that says why it is disabled, on lines of its own under the name. */
-[data-menu-look='kettu'] [data-slot$='menu-item'][data-reason]:not([data-kc]) {
-  height: auto;
+/* An item with more under its name, such as why it is disabled or what it does. */
+[data-menu-look='kettu']
+  :is([data-slot$='menu-item'], [data-slot$='radio-item'])[data-reason]:not([data-kc]) {
   padding-block: 6px;
   white-space: normal;
 }
@@ -59,7 +60,8 @@
   opacity: 0.7;
 }
 [data-menu-look='kettu'] [data-slot$='menu-label'] {
-  height: calc(26px * var(--ui-scale));
+  min-height: calc(26px * var(--ui-scale));
+  height: auto;
   padding-top: 2px;
   font-weight: 400;
   color: var(--shell-faint);

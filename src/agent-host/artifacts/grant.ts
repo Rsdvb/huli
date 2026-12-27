@@ -17,8 +17,6 @@ export interface SessionGrant {
   tiered: boolean
   /** Its agent loads Kettu's skills, which say what the server's instructions would. */
   skills: boolean
-  /** Lists the next-message tool, for an agent that suggests by it. */
-  suggests: boolean
   /** Lists Kettu's `set_plan` tool; false for agents that update plans via a built-in tool. */
   plan: boolean
   /** Projects tool inputSchemas to Gemini FunctionDeclaration format on `tools/list`. */
@@ -52,7 +50,6 @@ export interface FolderGrant {
   gateway: boolean
   tiered: boolean
   skills: boolean
-  suggests: boolean
   plan: boolean
   geminiSchema: boolean
   servers: Set<string>

@@ -1,13 +1,10 @@
-// The next-message suggestion for agents without one of their own: which way each agent gives one,
-// the question a fork of the session is asked, and the tool an agent that cannot fork calls once
-// its reply is written. The host shows a turn's suggestion only once the turn ends normally.
+// The next-message suggestion for agents without one of their own: Codex and Antigravity end each
+// reply with a hidden line that the host takes out. Huli: every other way asked the model again each
+// turn, so an agent that gives no such line gives no suggestion. The host shows a turn's suggestion
+// only once the turn ends normally.
 
-import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { harnessOf } from '@shared/agents'
 import type { AgentId, ConfigOption } from '@shared/thread'
-import { removesHiddenSessions } from './acp/hidden-sessions'
-import type { Caller } from './artifacts/tools'
-import { SERVICE_NAME } from './service-name'
 import {
   HIDDEN_INSTRUCTIONS,
   NATIVE_SIDE_BOUNDARY,
@@ -15,88 +12,41 @@ import {
   SIDE_TURN_REMINDER,
 } from './side-chat'
 
+/** The tool sessions of earlier versions called; their stored calls still show no row. */
 export const SUGGEST_TOOL = 'suggest_next_message'
-/** Environment variable overriding Antigravity's next-message suggestion route (`marker` | `tool` | `off`). */
+/** Environment variable overriding Antigravity's next-message suggestion route (`marker` | `off`). */
 export const AGY_SUGGEST_ENV = 'KETTU_AGY_SUGGEST'
-/** Environment variable overriding Codex's next-message suggestion route (`marker` | `fork` | `off`). */
+/** Environment variable overriding Codex's next-message suggestion route (`marker` | `off`). */
 export const CODEX_SUGGEST_ENV = 'KETTU_CODEX_SUGGEST'
 /** A suggestion's characters at most: the composer shows one line of it. */
 export const SUGGESTION_CHARS = 300
-/** How long a fork may take to suggest before it is given up. */
-export const SUGGEST_TIMEOUT_MS = 60_000
 
-/** Antigravity's configurable next-message suggestion mode. */
-export type AgySuggestMode = 'marker' | 'tool' | 'off'
+/** Whether an agent that suggests in its reply is asked to. */
+export type SuggestMode = 'marker' | 'off'
 
-/** Codex's configurable next-message suggestion mode. */
-export type CodexSuggestMode = 'marker' | 'fork' | 'off'
+/** How an agent suggests: Claude Code's own prompt suggestions, or a hidden line ending its reply. */
+export type SuggestionRoute = 'claude' | 'marker'
 
-/**
- * How an agent suggests: Claude Code's own prompt suggestions, Codex's post-turn sample/fork route
- * (`KETTU_CODEX_SUGGEST=fork`), a fork the agent makes and Kettu removes, a hidden reply-tail HTML
- * comment marker, or the MCP tool; null when it gives none.
- */
-export type SuggestionRoute = 'claude' | 'codex' | 'fork' | 'tool' | 'marker'
+function suggestMode(raw: string | undefined): SuggestMode {
+  return raw?.trim().toLowerCase() === 'off' ? 'off' : 'marker'
+}
 
 /** Resolves Antigravity's suggestion mode from `KETTU_AGY_SUGGEST` (`marker` by default). */
-export function agySuggestMode(
-  raw: string | undefined = process.env[AGY_SUGGEST_ENV],
-): AgySuggestMode {
-  const value = raw?.trim().toLowerCase()
-  if (value === 'tool') return 'tool'
-  if (value === 'off') return 'off'
-  return 'marker'
+export function agySuggestMode(raw: string | undefined = process.env[AGY_SUGGEST_ENV]) {
+  return suggestMode(raw)
 }
 
 /** Resolves Codex's suggestion mode from `KETTU_CODEX_SUGGEST` (`marker` by default). */
-export function codexSuggestMode(
-  raw: string | undefined = process.env[CODEX_SUGGEST_ENV],
-): CodexSuggestMode {
-  const value = raw?.trim().toLowerCase()
-  if (value === 'fork' || value === 'sample' || value === 'codex') return 'fork'
-  if (value === 'off') return 'off'
-  return 'marker'
+export function codexSuggestMode(raw: string | undefined = process.env[CODEX_SUGGEST_ENV]) {
+  return suggestMode(raw)
 }
 
-/**
- * The way the agent suggests, from what it can do: `allowsKettuTools`, its connection runs the
- * tools Kettu allows at start without asking, since a tool that asked would put a permission card
- * on every turn.
- */
-export function suggestionRoute(
-  agentId: AgentId,
-  capabilities: { forkSession: boolean } | null,
-  allowsKettuTools: boolean,
-  agyMode: AgySuggestMode = agySuggestMode(),
-  codexMode: CodexSuggestMode = codexSuggestMode(),
-): SuggestionRoute | null {
+/** The way the agent suggests; null for one that gives no suggestion. */
+export function suggestionRoute(agentId: AgentId, mode: SuggestMode): SuggestionRoute | null {
   const harness = harnessOf(agentId)
   if (harness === 'claude-code') return 'claude'
-  if (harness === 'codex') {
-    if (codexMode === 'off') return null
-    if (codexMode === 'fork') return 'codex'
-    return 'marker'
-  }
-  if (harness === 'antigravity') {
-    if (agyMode === 'off') return null
-    if (agyMode === 'tool') return allowsKettuTools ? 'tool' : null
-    return 'marker'
-  }
-  if (removesHiddenSessions(harness) && capabilities?.forkSession) return 'fork'
-  return allowsKettuTools ? 'tool' : null
-}
-
-/**
- * Huli: whether suggestions given this way are on. Claude Code's own and Antigravity's marker, a
- * line at the end of its reply, follow the main switch alone; every other way costs a request of
- * the user's plan each turn, so it takes the second switch too.
- */
-export function suggestsWith(
-  route: SuggestionRoute | null,
-  settings: { promptSuggestions: boolean; otherAgentSuggestions?: boolean },
-): boolean {
-  if (route === null || !settings.promptSuggestions) return false
-  return route === 'claude' || route === 'marker' || settings.otherAgentSuggestions === true
+  if (harness !== 'codex' && harness !== 'antigravity') return null
+  return mode === 'marker' ? 'marker' : null
 }
 
 /** Whether the session is in plan mode, where no suggestion is given, as Claude Code gives none. */
@@ -107,24 +57,9 @@ export function planModeOn(config: readonly ConfigOption[]): boolean {
   )
 }
 
-/** What a fork of the session is asked, as a side question. */
-export const SUGGEST_QUESTION =
-  'Write the message the user is most likely to send next in this session, exactly as they ' +
-  'would type it to you: one short line in the language they write in, with no quotes, label or ' +
-  'explanation. Use no tool. If nothing likely comes next, answer NONE.'
-
-/**
- * The sentence the agents that suggest by the tool get after the paragraph on Kettu's tools. Asked
- * for after the reply, agy 1.5.16 wrote its whole reply again once the call returned.
- */
-export const SUGGEST_PROMPT =
-  `In every turn, call \`${SUGGEST_TOOL}\` of the \`${SERVICE_NAME}\` MCP server right before ` +
-  'your final reply, with the message the user is most likely to send after reading it, in ' +
-  "the user's language."
-
 /**
  * The instruction given to agents that emit the next-message suggestion as a hidden trailing HTML
- * comment instead of making an extra MCP tool call.
+ * comment.
  */
 export const SUGGEST_MARKER_PROMPT =
   'At the very end of your final reply in each turn, append a single trailing line ' +
@@ -134,34 +69,6 @@ export const SUGGEST_MARKER_PROMPT =
   'such as four backticks, when quoting Markdown that contains code blocks). ' +
   'Omit it if nothing likely comes next. ' +
   'Subagents must not emit it.'
-
-export const SUGGEST_TOOLS: Tool[] = [
-  {
-    name: SUGGEST_TOOL,
-    title: 'Suggest next message',
-    description:
-      "Shows the user's likely next message in the empty composer once the turn ends. Call it in " +
-      'every turn, right before your final reply. Subagents must not call it.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        message: {
-          type: 'string',
-          minLength: 1,
-          maxLength: SUGGESTION_CHARS,
-          description: "One short line in the user's language, as they would type it.",
-        },
-      },
-      required: ['message'],
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-  },
-]
-
-export function isSuggestToolName(name: string): boolean {
-  return name === SUGGEST_TOOL
-}
 
 const PROMPT_ECHO_PREFIX_LEN = 40
 
@@ -174,8 +81,6 @@ const INTERNAL_PROMPT_PREFIXES: readonly string[] = [
   ...HIDDEN_INSTRUCTIONS.split('\n'),
   SIDE_TURN_REMINDER,
   NATIVE_SIDE_BOUNDARY,
-  SUGGEST_QUESTION,
-  SUGGEST_PROMPT,
   SUGGEST_MARKER_PROMPT,
 ]
   .map((line) => normalizePromptText(line).slice(0, PROMPT_ECHO_PREFIX_LEN))
@@ -209,54 +114,4 @@ export function suggestionText(answer: string): string | null {
   if (quoted) text = quoted[2]!.trim()
   if (text === '' || /^none\.?$/i.test(text) || echoesInternalPrompt(text)) return null
   return [...text].slice(0, SUGGESTION_CHARS).join('')
-}
-
-export interface SuggestToolsDeps {
-  /**
-   * Keeps the message for when the caller's running turn ends; false when the session gives no
-   * suggestion now: the setting is off, its agent suggests another way, or no turn runs.
-   */
-  note(sessionId: string, message: string): boolean
-}
-
-/** Serves the tool for the sessions that suggest by it. */
-export class SuggestTools {
-  constructor(private readonly deps: SuggestToolsDeps) {}
-
-  call(caller: Caller, name: string, input: unknown): CallToolResult {
-    if (name !== SUGGEST_TOOL) throw new Error(`Unknown tool ${name}`)
-    if (caller.subagent) return failure('Only the main agent suggests the next message.')
-    const message = messageOf(input)
-    if (message === null) {
-      return failure(
-        `message must be one line of 1 to ${SUGGESTION_CHARS} characters: the user's likely next message.`,
-      )
-    }
-    if (!this.deps.note(caller.sessionId, message)) {
-      return { content: [{ type: 'text', text: 'Not needed in this session.' }] }
-    }
-    return { content: [{ type: 'text', text: 'Noted: it shows once the turn ends.' }] }
-  }
-}
-
-function messageOf(input: unknown): string | null {
-  if (typeof input !== 'object' || input === null || Array.isArray(input)) return null
-  const keys = Object.keys(input)
-  if (keys.length !== 1 || keys[0] !== 'message') return null
-  const { message } = input as { message: unknown }
-  if (typeof message !== 'string') return null
-  const text = message.trim()
-  if (
-    text === '' ||
-    text.includes('\n') ||
-    [...text].length > SUGGESTION_CHARS ||
-    echoesInternalPrompt(text)
-  ) {
-    return null
-  }
-  return text
-}
-
-function failure(text: string): CallToolResult {
-  return { content: [{ type: 'text', text }], isError: true }
 }

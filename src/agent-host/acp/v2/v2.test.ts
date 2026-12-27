@@ -30,7 +30,6 @@ import {
   type PermissionRequest,
   type SessionTarget,
 } from '../../connection'
-import { SUGGEST_QUESTION } from '../../next-message'
 import { forkPrompt } from '../../side-chat'
 import {
   newTurnScope,
@@ -751,13 +750,13 @@ describe('ACP v2 connection end-to-end', () => {
     expect(typeof cancelLog?.data?.promptExitMs).toBe('number')
     expect(typeof cancelLog?.data?.postResponseMs).toBe('number')
 
-    // 10. Hidden fork suggestion prompt returns a clean suggestion instead of echoing instructions.
+    // 10. A hidden fork's side question gets an answer instead of an echo of its instructions.
     const forked = await conn.forkSession(opened.sessionId, '/repo', { hidden: 'side' })
     const collected = await conn.collect(
       forked.sessionId,
-      forkPrompt({ question: SUGGEST_QUESTION, history: [] }),
+      forkPrompt({ question: 'What changed?', history: [] }),
     )
-    expect(collected).toEqual(['Run the tests to verify the fix'])
+    expect(collected).toEqual(['Side answer: What changed?'])
     await conn.removeHidden(forked.sessionId, () => {})
 
     await conn.closeSession(opened.sessionId)

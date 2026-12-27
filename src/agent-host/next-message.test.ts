@@ -1,5 +1,5 @@
-// Huli: the next-message suggestions of agents without their own cost a request of the user's plan
-// each turn, so they wait for their own switch; Claude Code's own follow the main switch alone.
+// Huli: Codex and Antigravity suggest in a hidden line of their reply and Claude Code by itself; no
+// agent is asked again for a suggestion.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigOption } from '@shared/thread'
@@ -10,18 +10,13 @@ import {
   echoesInternalPrompt,
   planModeOn,
   SUGGEST_MARKER_PROMPT,
-  SUGGEST_PROMPT,
-  SUGGEST_QUESTION,
   SUGGESTION_CHARS,
-  SuggestTools,
   suggestionRoute,
   suggestionText,
-  suggestsWith,
 } from './next-message'
 import { AgySuggestionStripper, stripSuggestionMarker } from './next-message-marker'
 import { usesBuiltInPlan } from './plan-tool'
 import { forkPrompt, hiddenPrompt, SIDE_INSTRUCTIONS } from './side-chat'
-import { FakeAppServer, turn } from './testing/fake-app-server'
 import { startTestHost, testSettings, type TestHost, type TestPort } from './testing/harness'
 
 const hosts: TestHost[] = []
@@ -33,37 +28,28 @@ afterEach(async () => {
 })
 
 describe('the way an agent suggests', () => {
-  it('keeps Claude Code on its own suggestions, whatever it could do else', () => {
-    for (const id of ['claude-code', 'claude-code~work'] as const) {
-      expect(suggestionRoute(id, { forkSession: true }, true)).toBe('claude')
+  it('takes only the ways that send no request of their own', () => {
+    for (const mode of ['marker', 'off'] as const) {
+      expect(suggestionRoute('claude-code', mode)).toBe('claude')
+      expect(suggestionRoute('claude-code~work', mode)).toBe('claude')
+      for (const id of ['fake-agent', 'opencode', 'pi'] as const) {
+        expect(suggestionRoute(id, mode)).toBeNull()
+      }
     }
-    expect(suggestionRoute('codex', { forkSession: true }, false)).toBe('marker')
-    expect(suggestionRoute('codex', { forkSession: true }, false, undefined, 'fork')).toBe('codex')
-    expect(suggestionRoute('fake-agent', { forkSession: true }, false)).toBe('fork')
-    expect(suggestionRoute('fake-agent', { forkSession: false }, true)).toBe('tool')
+    for (const id of ['codex', 'antigravity', 'antigravity~work'] as const) {
+      expect(suggestionRoute(id, 'marker')).toBe('marker')
+      expect(suggestionRoute(id, 'off')).toBeNull()
+    }
   })
 
-  it('is on for Claude Code and the marker with the main switch, for the others only with both', () => {
-    const off = { promptSuggestions: true, otherAgentSuggestions: false }
-    const on = { promptSuggestions: true, otherAgentSuggestions: true }
-    // Neither costs a request of its own: Claude Code's are its own, agy's marker ends its reply.
-    for (const route of ['claude', 'marker'] as const) {
-      expect(suggestsWith(route, off)).toBe(true)
-      expect(suggestsWith(route, on)).toBe(true)
-      // A host whose parent is older than the second switch has none.
-      expect(suggestsWith(route, { promptSuggestions: true })).toBe(true)
+  it('reads its mode from the environment, a way since removed being the default', () => {
+    for (const read of [agySuggestMode, codexSuggestMode]) {
+      for (const raw of [undefined, '', 'marker', ' MARKER ', 'tool', 'fork', 'unexpected']) {
+        expect(read(raw)).toBe('marker')
+      }
+      expect(read('off')).toBe('off')
+      expect(read(' OFF ')).toBe('off')
     }
-    for (const route of ['codex', 'fork', 'tool'] as const) {
-      expect(suggestsWith(route, off)).toBe(false)
-      expect(suggestsWith(route, { promptSuggestions: true })).toBe(false)
-      expect(suggestsWith(route, on)).toBe(true)
-    }
-    for (const route of ['claude', 'codex', 'fork', 'tool', 'marker', null] as const) {
-      expect(suggestsWith(route, { promptSuggestions: false, otherAgentSuggestions: true })).toBe(
-        false,
-      )
-    }
-    expect(suggestsWith(null, on)).toBe(false)
   })
 })
 
@@ -78,11 +64,9 @@ async function prompt(window: TestPort, id: string, text: string): Promise<void>
 }
 
 describe('a fake agent that forks its sessions', () => {
-  async function session(otherAgentSuggestions: boolean) {
+  async function session() {
     const forks = vi.spyOn(AcpConnection.prototype, 'forkSession')
-    const host = await startTestHost({
-      settings: { ...testSettings(['fake-agent']), otherAgentSuggestions },
-    })
+    const host = await startTestHost({ settings: testSettings(['fake-agent']) })
     hosts.push(host)
     const window = host.connect()
     const { id } = await window.request('sessions.create', {
@@ -94,79 +78,12 @@ describe('a fake agent that forks its sessions', () => {
     return { forks, window, id }
   }
 
-  it('asks no fork for a suggestion while the second switch is off', async () => {
-    const { forks, window, id } = await session(false)
+  it('asks no fork for a suggestion', async () => {
+    const { forks, window, id } = await session()
     await prompt(window, id, 'first')
     // A fork asked after the first turn would have been opened by the end of the second.
     await prompt(window, id, 'second')
     expect(forks).not.toHaveBeenCalled()
-    expect(window.thread(id).session.suggestion ?? null).toBeNull()
-  })
-
-  it('asks a fork once a turn ends while it is on', async () => {
-    const { forks, window, id } = await session(true)
-    await prompt(window, id, 'first')
-    await window.until(() => forks.mock.calls.length === 1)
-  })
-})
-
-describe('Codex', () => {
-  async function session(otherAgentSuggestions: boolean) {
-    const server = new FakeAppServer()
-    // Every turn answers at once, a suggestion's in its fork as the session's own.
-    server.on('turn/start', (params, self) => {
-      const threadId = params.threadId as string
-      const turnId = self.nextTurnId()
-      const input = params.input as { text?: string }[]
-      const text = input.at(-1)?.text ?? ''
-      // A suggestion that echoes the question is dropped as one (`echoesInternalPrompt`).
-      const answer = text.includes(SUGGEST_QUESTION) ? 'Run the tests' : `re: ${text}`
-      const reply = { type: 'agentMessage', id: `msg-${turnId}`, text: answer } as const
-      setTimeout(() => {
-        self.notify('item/completed', {
-          threadId,
-          turnId,
-          item: { ...reply, phase: 'final_answer' },
-        })
-        self.notify('turn/completed', { threadId, turn: turn(turnId, 'completed') })
-      }, 0)
-      return { turn: turn(turnId) }
-    })
-    const host = await startTestHost({
-      fakeAppServer: server,
-      settings: { ...testSettings(['fake-agent', 'codex']), otherAgentSuggestions },
-    })
-    hosts.push(host)
-    // Stub after startTestHost()'s isolateEnv() snapshot so isolateEnv neither wipes the flag
-    // before sessions.create nor restores it back into process.env in onTestFinished().
-    vi.stubEnv('KETTU_CODEX_SUGGEST', 'fork')
-    const window = host.connect()
-    const { id } = await window.request('sessions.create', {
-      agentId: 'codex',
-      projectPath: host.project,
-    })
-    await window.open(id)
-    await window.untilStatus(id, 'ready')
-    return { server, window, id }
-  }
-
-  const asked = (server: FakeAppServer): number =>
-    server
-      .sent('turn/start')
-      .filter((params) =>
-        (params.input as { text?: string }[]).some((input) =>
-          input.text?.includes(SUGGEST_QUESTION),
-        ),
-      ).length
-
-  it('forks no thread for a suggestion while the second switch is off', async () => {
-    const { server, window, id } = await session(false)
-    await prompt(window, id, 'first')
-    // A fork asked once the turn ended would be opened before the fork of a side question after it.
-    await window.request('sessions.sideAsk', { sessionId: id, question: 'Why?' })
-    await window.until(() => window.thread(id).session.sideChat?.entries[0]?.status === 'answered')
-    expect(server.sent('thread/fork')).toHaveLength(1)
-    expect(asked(server)).toBe(0)
     expect(window.thread(id).session.suggestion ?? null).toBeNull()
   })
 })
@@ -202,35 +119,6 @@ describe('usesBuiltInPlan', () => {
     expect(usesBuiltInPlan('codex', '2.0.0')).toBe(false)
     expect(usesBuiltInPlan('opencode', '1.5.18')).toBe(false)
     expect(usesBuiltInPlan('pi', '1.5.18')).toBe(false)
-  })
-})
-
-describe('Antigravity suggestion route and KETTU_AGY_SUGGEST override', () => {
-  it('parses KETTU_AGY_SUGGEST with marker as default', () => {
-    expect(agySuggestMode(undefined)).toBe('marker')
-    expect(agySuggestMode('')).toBe('marker')
-    expect(agySuggestMode('marker')).toBe('marker')
-    expect(agySuggestMode(' MARKER ')).toBe('marker')
-    expect(agySuggestMode('unexpected')).toBe('marker')
-    expect(agySuggestMode('tool')).toBe('tool')
-    expect(agySuggestMode(' TOOL ')).toBe('tool')
-    expect(agySuggestMode('off')).toBe('off')
-    expect(agySuggestMode(' OFF ')).toBe('off')
-  })
-
-  it('routes Antigravity via marker, legacy tool, or off without affecting other harnesses', () => {
-    expect(suggestionRoute('antigravity', null, true, 'marker')).toBe('marker')
-    expect(suggestionRoute('antigravity~work', null, true, 'marker')).toBe('marker')
-    expect(suggestionRoute('antigravity', null, false, 'marker')).toBe('marker')
-    expect(suggestionRoute('antigravity', null, true, 'tool')).toBe('tool')
-    expect(suggestionRoute('antigravity', null, false, 'tool')).toBeNull()
-    expect(suggestionRoute('antigravity', null, true, 'off')).toBeNull()
-
-    expect(suggestionRoute('claude-code', null, true, 'off')).toBe('claude')
-    expect(suggestionRoute('codex', null, true, 'off')).toBe('marker')
-    expect(suggestionRoute('codex', null, true, 'off', 'fork')).toBe('codex')
-    expect(suggestionRoute('opencode', { forkSession: true }, false, 'off')).toBe('fork')
-    expect(suggestionRoute('pi', { forkSession: false }, true, 'off')).toBe('tool')
   })
 })
 
@@ -564,8 +452,8 @@ describe('AgySuggestionStripper', () => {
 describe('suggestionText prompt-echo guard', () => {
   it('rejects echoed side-chat and suggestion instruction text while keeping real suggestions', () => {
     const firstSideLine = SIDE_INSTRUCTIONS.split('\n')[0]!
-    const fork = forkPrompt({ question: SUGGEST_QUESTION, history: [] })
-    const hidden = hiddenPrompt(null, { question: SUGGEST_QUESTION, history: [] })
+    const fork = forkPrompt({ question: 'What changed?', history: [] })
+    const hidden = hiddenPrompt(null, { question: 'What changed?', history: [] })
 
     expect(suggestionText(`> ${firstSideLine}\n\nI traced the flaky login test.`)).toBeNull()
     expect(suggestionText(`Echo v2: ${firstSideLine}`)).toBeNull()
@@ -577,8 +465,6 @@ describe('suggestionText prompt-echo guard', () => {
         '> The session may still be running. Nothing above is yours to run or finish again; a step shown as interrupted is still running there.',
       ),
     ).toBeNull()
-    expect(suggestionText(`> ${SUGGEST_QUESTION}`)).toBeNull()
-    expect(suggestionText(SUGGEST_PROMPT)).toBeNull()
     expect(suggestionText(SUGGEST_MARKER_PROMPT)).toBeNull()
     expect(suggestionText('Side question:\nRun tests')).toBeNull()
 
@@ -590,65 +476,13 @@ describe('suggestionText prompt-echo guard', () => {
       'Open a side conversation about the login test',
     )
 
-    // Tool and marker routes also reject echoed side-chat instructions.
-    const noted: string[] = []
-    const tools = new SuggestTools({
-      note: (_sessionId, message) => {
-        noted.push(message)
-        return true
-      },
-    })
-    const toolResult = tools.call(
-      { sessionId: 's1', project: '/repo', subagent: false },
-      'suggest_next_message',
-      { message: firstSideLine },
-    )
-    expect(toolResult.isError).toBe(true)
-    expect(noted).toEqual([])
+    // The marker route also rejects echoed side-chat instructions.
     expect(stripSuggestionMarker(`Done.\n<!--kettu-next: ${firstSideLine}-->`)).toEqual({
       text: 'Done.',
       suggestion: null,
       status: 'malformed',
     })
   })
-})
-
-describe('fake-agent next-message suggestion and side chat', () => {
-  it('produces a real follow-up suggestion instead of echoing side-chat instructions', async () => {
-    // Huli: a fork's suggestion waits for the second switch.
-    const host = await startTestHost({
-      settings: { ...testSettings(['fake-agent']), otherAgentSuggestions: true },
-    })
-    hosts.push(host)
-    const window = host.connect()
-    const { id } = await window.request('sessions.create', {
-      agentId: 'fake-agent',
-      projectPath: host.project,
-      prompt: [{ type: 'text', text: 'Fix the flaky login test' }],
-    })
-    await window.open(id)
-    await window.untilEntry(id, (entry) => entry.kind === 'turn_end')
-    await window.untilStatus(id, 'ready')
-    await window.until(() => window.thread(id).session.suggestion != null)
-
-    // Huli: a suggestion carries its id beside its text.
-    const suggestion = window.thread(id).session.suggestion?.text
-    expect(suggestion).toBe('Run the tests to verify the fix')
-    expect(suggestion).not.toContain('You are in a side conversation')
-
-    // Asking a side question answers the question cleanly without polluting the composer suggestion.
-    await window.request('sessions.sideAsk', {
-      sessionId: id,
-      question: 'Why did the login test flake?',
-    })
-    await window.until(
-      () => window.thread(id).session.sideChat?.entries.at(-1)?.status === 'answered',
-    )
-    const entry = window.thread(id).session.sideChat?.entries.at(-1)
-    expect(entry?.answer).not.toContain('You are in a side conversation')
-    expect(entry?.answer).toContain('Why did the login test flake?')
-    expect(window.thread(id).session.suggestion?.text).toBe('Run the tests to verify the fix')
-  }, 30_000)
 })
 
 function modeConfig(value: string): ConfigOption[] {
@@ -720,29 +554,7 @@ describe('next-message suggestion prompt and plan-mode gating (#5562)', () => {
     expect(planModeOn([])).toBe(false)
   })
 
-  it('routes Antigravity and Codex to marker mode by default, supports env fallbacks, and filters internal prompt echoes', () => {
-    expect(agySuggestMode(undefined)).toBe('marker')
-    expect(agySuggestMode('tool')).toBe('tool')
-    expect(agySuggestMode('off')).toBe('off')
-
-    expect(codexSuggestMode(undefined)).toBe('marker')
-    expect(codexSuggestMode('marker')).toBe('marker')
-    expect(codexSuggestMode('fork')).toBe('fork')
-    expect(codexSuggestMode('sample')).toBe('fork')
-    expect(codexSuggestMode('codex')).toBe('fork')
-    expect(codexSuggestMode('off')).toBe('off')
-    expect(codexSuggestMode('unexpected')).toBe('marker')
-
-    expect(suggestionRoute('antigravity', null, true, 'marker')).toBe('marker')
-    expect(suggestionRoute('antigravity', null, true, 'tool')).toBe('tool')
-    expect(suggestionRoute('antigravity', null, true, 'off')).toBeNull()
-
-    expect(suggestionRoute('codex', { forkSession: true }, false, 'marker', 'marker')).toBe(
-      'marker',
-    )
-    expect(suggestionRoute('codex', { forkSession: true }, false, 'marker', 'fork')).toBe('codex')
-    expect(suggestionRoute('codex', { forkSession: true }, false, 'marker', 'off')).toBeNull()
-
+  it('filters internal prompt echoes', () => {
     expect(echoesInternalPrompt(SUGGEST_MARKER_PROMPT)).toBe(true)
     expect(suggestionText(SUGGEST_MARKER_PROMPT)).toBeNull()
     expect(suggestionText('Run the unit tests now')).toBe('Run the unit tests now')

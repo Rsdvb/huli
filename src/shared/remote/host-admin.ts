@@ -121,7 +121,6 @@ export const HOST_SETTING_KEYS = {
     'sessionTitles',
     'claudeRuns',
     'promptSuggestions',
-    'otherAgentSuggestions',
     'continueAfterLimit',
     'autoResumeAfterUpdate',
     'autoSwitchAccountOnLimit',
@@ -231,7 +230,6 @@ export interface HostSettingsPart {
     | 'sessionTitles'
     | 'claudeRuns'
     | 'promptSuggestions'
-    | 'otherAgentSuggestions'
     | 'continueAfterLimit'
     | 'agentPasswords'
     | 'lightModel'

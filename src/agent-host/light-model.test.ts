@@ -505,7 +505,7 @@ describe('formatHiddenLightTargetError', () => {
           pinnedUnavailableReason,
           pinnedUnsupported,
         ]) {
-          expect(text).toContain('Settings › General › Model for lightweight tasks')
+          expect(text).toContain('Settings › Agents › Model for lightweight tasks')
         }
         expect(pinnedUnavailable).toContain('Claude Code')
         expect(pinnedUnavailableReason).toContain('Claude Code')
@@ -543,7 +543,7 @@ describe('formatHiddenLightTargetError', () => {
           pinnedUnavailableReason,
           pinnedUnsupported,
         ]) {
-          expect(text).toContain('设置 › 通用 › 轻量任务的模型')
+          expect(text).toContain('设置 › 智能体 › 轻量任务的模型')
         }
         expect(pinnedUnavailableReason).toContain('Claude Code')
         expect(pinnedUnavailableReason).toContain('claude.cmd 不经 Shell 无法运行')

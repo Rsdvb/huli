@@ -325,7 +325,7 @@
     },
     "promptSuggestions": {
       "name": "建议下一条消息",
-      "description": "一轮结束后，空着的输入框显示你接下来可能要说的话，按 Tab 填入。Claude Code 用它自己的建议，借用提示词缓存；Antigravity 在回复末尾顺带写一条；其他 Agent 要打开下面那项。",
+      "description": "一轮结束后，空着的输入框显示你接下来可能要说的话，按 Tab 填入。支持 Claude Code、Codex 和 Antigravity：Claude Code 用它自己的建议，借用提示词缓存；另外两个在回复末尾顺带写一条，不会多发一次请求。很早以前开的 Codex 或 Antigravity 会话，要新开一个才有。",
       "keywords": "建议 预测 下一条 消息 补全 输入框 suggestion predict next prompt tab autocomplete"
     },
     "strictPermissions": {
@@ -437,7 +437,7 @@
     "autoExpandDepth": {
       "name": "自动展开程度",
       "description": "自动展开时打开到哪一层：仅展开分组列表、展开步骤详情，或连同长输出与 diff 完整展开。",
-      "descriptionDisabled": "在「通用」里开启默认展开后，可选择展开程度。",
+      "descriptionDisabled": "先在「对话」里打开「工具调用默认展开」，才能选展开程度。",
       "keywords": "展开程度 粒度 分组 详情 完整 全文 输出 diff depth full details",
       "groups": "仅分组",
       "details": "步骤详情",
@@ -445,7 +445,7 @@
     },
     "autoCollapseAfterTurn": {
       "name": "回合完成后自动折叠中间步骤",
-      "description": "执行过程中仍按「通用」里的展开规则实时展开；本轮结束后自动将中间思考、过程说明、工具调用与分组收起为一条摘要，仅保留最终回复。",
+      "description": "执行过程中仍按「对话」里的展开规则实时展开；本轮结束后自动将中间思考、过程说明、工具调用与分组收起为一条摘要，仅保留最终回复。",
       "keywords": "自动折叠 回合 完成 中间步骤 思考 过程说明 进展汇报 中间回复 工具 分组 摘要 收起 auto collapse turn steps progress narration"
     },
     "webLinkPreviews": {
@@ -538,11 +538,6 @@
       "keywords": "卡住 卡死 没有输出 超时 重试 stuck stall",
       "off": "不提醒",
       "after_other": "{{count}} 分钟后"
-    },
-    "otherAgentSuggestions": {
-      "name": "也为 Codex 等其他 Agent 生成（每轮多用一次额度）",
-      "description": "Codex 和其他 Agent 没有自己的建议，每轮结束后要再问它一次，所以每轮会多用一次你套餐的额度。Claude Code 和 Antigravity 的建议只看上面的开关。",
-      "keywords": "建议 下一条 消息 其他 额度 请求 用量 套餐 suggestion next message codex other agents request quota usage cost"
     },
     "keepAwake": {
       "name": "Agent 干活时不让电脑睡眠",
@@ -857,7 +852,7 @@
         "titleMac": "菜单栏图标已隐藏",
         "titleWindows": "通知区域图标已隐藏",
         "titleLinux": "系统托盘图标已隐藏",
-        "description": "你在「设置 › 通用」中关闭了显示，开启后可在此调整样式与颜色。",
+        "description": "图标已关闭显示，开启后可在此调整样式与颜色。",
         "show": "重新显示"
       }
     },
@@ -4159,7 +4154,7 @@
     "add": {
       "button": "添加电脑…",
       "title": "添加电脑",
-      "hint": "在那台电脑的 Kettu 里打开 设置 › 远程控制 › 添加设备，或在 Linux 服务器上运行 <code>kettu pair</code>，把显示的链接粘贴到这里，也可以填在那边生成的 8 位配对码（<code>kettu pair --code</code>）。",
+      "hint": "在那台电脑的 Kettu 里打开 设置 › 远程与电脑 › 添加设备，或在 Linux 服务器上运行 <code>kettu pair</code>，把显示的链接粘贴到这里，也可以填在那边生成的 8 位配对码（<code>kettu pair --code</code>）。",
       "label": "配对链接或 8 位配对码",
       "placeholder": "配对链接、8 位码或 user@host",
       "add": "添加",
@@ -4294,7 +4289,7 @@
           "failed": "读取 WSL 发行版失败：{{detail}}",
           "pick": "添加 {{distro}}",
           "added": "已添加",
-          "openHost": "在 设置 › 电脑 里打开 {{distro}}",
+          "openHost": "在 设置 › 远程与电脑 里打开 {{distro}}",
           "waiting": "等待中",
           "addCount": "添加 {{count}} 个",
           "linkedExisting": "已关联至已有主机「{{name}}」，保留全部原有项目与会话。"
@@ -4347,7 +4342,7 @@
       "updateRelay": {
         "button": "更新中继…",
         "title": "更新 {{name}} 的中继",
-        "hint": "在 {{name}} 的 Kettu 里打开 设置 › 远程控制 › 添加设备，或在上面运行 <code>kettu pair</code>，把显示的链接粘贴到这里。这会更新 {{name}} 的中继和地址，不用先移除。",
+        "hint": "在 {{name}} 的 Kettu 里打开 设置 › 远程与电脑 › 添加设备，或在上面运行 <code>kettu pair</code>，把显示的链接粘贴到这里。这会更新 {{name}} 的中继和地址，不用先移除。",
         "submit": "更新"
       },
       "sshTarget": "SSH 地址",
@@ -4560,7 +4555,7 @@
         "addedOtherAccount": "已添加，登录的是其他账号",
         "addedOtherAccountHint": "它现在登录的是另一个 Kettu 账号，所以不在上面的列表里。在那台电脑上登录这个账号后就会回来。",
         "remoteOff": "未开启远程访问",
-        "remoteOffHint": "这台电脑可能未打开远程访问、未开启账号发现，或仅使用了自建中继。请在那台电脑的设置 › 远程控制里检查。",
+        "remoteOffHint": "这台电脑可能未打开远程访问、未开启账号发现，或仅使用了自建中继。请在那台电脑的设置 › 远程与电脑里检查。",
         "lastSeen": "上次在线 {{ago}}"
       },
       "refresh": "刷新",
@@ -4600,7 +4595,7 @@
       "connectAllLabel": "连接全部 {{count}} 台电脑",
       "reverse": "也让 {{name}} 用这台电脑",
       "reverseAdded": "{{name}} 也能用这台电脑了。",
-      "reverseFailed": "没能让 {{name}} 用这台电脑。还想这样的话，在设置 › 电脑里添加它。",
+      "reverseFailed": "没能让 {{name}} 用这台电脑。还想这样的话，在设置 › 远程与电脑里添加它。",
       "reverseUnsupported": "{{name}} 上的 Kettu 没有窗口，用不了别的电脑。",
       "pairAll": {
         "title": "连接 {{count}} 台电脑",
@@ -4770,8 +4765,8 @@
       "noteDaemonWebAdminGeneric": "已授权通过网页端管理该主机的中继、设备发现开关和添加设备；直连端口、移除其他设备和重置远程访问仍需在主机本机操作。",
       "noteDaemonWebLocked": "网页端默认保持安全只读。在 {{host}} 上运行 kettu web-admin on（或设置环境变量 KETTU_WEB_REMOTE_ADMIN=1）后，即可直接在这里管理中继、设备发现与添加设备。",
       "noteDaemonWebLockedGeneric": "网页端默认保持安全只读。在该主机上运行 kettu web-admin on（或设置环境变量 KETTU_WEB_REMOTE_ADMIN=1）后，即可直接在这里管理中继、设备发现与添加设备。",
-      "devicesNote": "要添加或移除其他设备，请在 {{host}} 上打开 设置 › 远程控制。",
-      "devicesNoteGeneric": "要添加或移除其他设备，请在那台电脑上打开 设置 › 远程控制。",
+      "devicesNote": "要添加或移除其他设备，请在 {{host}} 上打开 设置 › 远程与电脑。",
+      "devicesNoteGeneric": "要添加或移除其他设备，请在那台电脑上打开 设置 › 远程与电脑。",
       "devicesNoteDaemon": "要添加或移除其他设备，请在 {{host}} 上运行 kettu pair 或直接管理设备。",
       "devicesNoteDaemonGeneric": "要添加或移除其他设备，请在该主机上运行 kettu pair 或直接管理设备。",
       "devicesNoteDaemonPairable": "你可以直接在这里为 {{host}} 配对新设备；要移除其他设备，请在 {{host}} 上使用 kettu 命令行。",
@@ -4794,8 +4789,8 @@
       "relayWebGeneric": "网页端默认保持安全只读。可在该主机终端执行以下命令配置中继，或授权网页端直接管理：",
       "relayDaemon": "中继配置需在 {{host}} 本机终端更改，可复制以下命令：",
       "relayDaemonGeneric": "中继配置需在该主机本机终端更改，可复制以下命令：",
-      "relayDesktop": "桌面主机的中继配置保持安全只读，请在 {{host}} 桌面端打开「设置 › 远程控制」修改。",
-      "relayDesktopGeneric": "桌面主机的中继配置保持安全只读，请在该桌面端打开「设置 › 远程控制」修改。",
+      "relayDesktop": "桌面主机的中继配置保持安全只读，请在 {{host}} 桌面端打开「设置 › 远程与电脑」修改。",
+      "relayDesktopGeneric": "桌面主机的中继配置保持安全只读，请在该桌面端打开「设置 › 远程与电脑」修改。",
       "pairWeb": "当前未授权网页端添加设备。可在 {{host}} 终端运行 kettu pair 配对，或先授权网页端管理：",
       "pairWebGeneric": "当前未授权网页端添加设备。可在该主机终端运行 kettu pair 配对，或先授权网页端管理：",
       "pairDaemon": "请在 {{host}} 终端运行 kettu pair 添加新设备：",
@@ -5006,7 +5001,7 @@
       "title": "添加设备",
       "titleFor": "为 {{host}} 添加设备",
       "scan": "用 iPhone、iPad、Android 手机或鸿蒙设备上的 Kettu 扫这个码。",
-      "otherComputer": "也可以在手机 App 或另一台电脑的 设置 › 电脑 › 添加电脑 中粘贴链接或输入 8 位配对码。",
+      "otherComputer": "也可以在手机 App 或另一台电脑的 设置 › 远程与电脑 › 添加电脑 中粘贴链接或输入 8 位配对码。",
       "shortCodeLabel": "8 位短配对码 {{code}}",
       "copyCode": "复制短码",
       "shortCodeMake": "生成 8 位配对码",
@@ -5075,7 +5070,7 @@
       "expiresIn": "{{time}} 后过期",
       "ownRelay": "经 {{host}} 连接：配对码里带着你的中继，设备不用登录账号，也不用设置什么。",
       "browserHintOwnRelay": "也可以在任何网络的浏览器里打开链接：网页版由你的中继提供。",
-      "browserUnavailable": "默认关闭明文局域网 HTTP 浏览器配对。建议开启中继以通过加密的 HTTPS 使用网页端，或在可信局域网/VPN 下前往 设置 › 远程控制 › 直连 开启“局域网 HTTP 网页端”。",
+      "browserUnavailable": "默认关闭明文局域网 HTTP 浏览器配对。建议开启中继以通过加密的 HTTPS 使用网页端，或在可信局域网/VPN 下前往 设置 › 远程与电脑 › 直连 开启“局域网 HTTP 网页端”。",
       "ownRelaysMany": "配对链接也会包含当前启用的 {{count}} 个自建中继。"
     },
     "device": {
@@ -5232,7 +5227,7 @@
         "name": "使用 Kettu 中继",
         "description": "由 Kettu 运行，使用你的 Kettu 账号；与自建中继同时开启时会自动择优切换。",
         "description_web": "由 Kettu 运行，使用 {{host}} 登录的 Kettu 账号；可与自建中继同时开启自动择优。",
-        "descriptionLocal": "本地模式下不可用。在「通用」里开启 Kettu 云服务后才能使用云中继。"
+        "descriptionLocal": "本地模式下不可用。在「账号」里开启 Kettu 云服务后才能使用云中继。"
       },
       "choice": {
         "kettu": {
@@ -5368,7 +5363,7 @@
         "communityName": "赞助中继池",
         "communityShort": "赞助池",
         "communityDesc": "登录账号免费使用，不保证连接品质 · 不承载远程桌面视频流",
-        "communityLocal": "本地模式下不可用。可在「通用」中重新开启 Kettu 云服务。",
+        "communityLocal": "本地模式下不可用。可在「账号」中重新开启 Kettu 云服务。",
         "communitySignedOut": "登录 Kettu 账号后即可使用赞助中继池。",
         "proBadge": "品质保障",
         "freeBadge": "免费",
@@ -5702,10 +5697,10 @@
         "confirm": "断开",
         "reconnect": "重新连接",
         "deviceTitle": "断开「{{name}}」？",
-        "deviceBody": "它和这台电脑的所有连接会马上断开。配对还在，大约 30 秒后可以再连上，开着的 App 会自己连回来。要彻底不让它连，请在 设置 › 远程控制 里移除它。",
+        "deviceBody": "它和这台电脑的所有连接会马上断开。配对还在，大约 30 秒后可以再连上，开着的 App 会自己连回来。要彻底不让它连，请在 设置 › 远程与电脑 里移除它。",
         "computerTitle": "断开和 {{name}} 的连接？",
-        "computerBody": "这台电脑会一直和 {{name}} 断开，直到你在这里重新连接，或重启 Kettu。{{name}} 上已经在跑的工作会继续。要彻底移除，请到 设置 › 电脑。",
-        "computerAlso": "它连到这台电脑的连接也会断开，大约 30 秒后可以再连上。要彻底不让它连，请在 设置 › 远程控制 里移除它。",
+        "computerBody": "这台电脑会一直和 {{name}} 断开，直到你在这里重新连接，或重启 Kettu。{{name}} 上已经在跑的工作会继续。要彻底移除，请到 设置 › 远程与电脑。",
+        "computerAlso": "它连到这台电脑的连接也会断开，大约 30 秒后可以再连上。要彻底不让它连，请在 设置 › 远程与电脑 里移除它。",
         "self": "你正在用这一台，不能在这里断开。",
         "elsewhere": "只有在 {{name}} 上才能断开这台设备。",
         "old": "只有在 {{name}} 上才能断开这台设备，而且那边的 Kettu 要先更新到 {{version}} 或更高版本。",
@@ -6005,15 +6000,15 @@
       },
       "global": {
         "name": "全局记忆后端",
-        "description": "单独覆盖全局用户记忆的存储后端；设为 null 跟随默认。"
+        "description": "单独覆盖全局用户记忆的存储后端；不单独设置就跟随默认。"
       },
       "project": {
         "name": "项目记忆后端",
-        "description": "单独覆盖项目记忆的存储后端；设为 null 跟随默认。"
+        "description": "单独覆盖项目记忆的存储后端；不单独设置就跟随默认。"
       },
       "bot": {
         "name": "Bot 记忆后端",
-        "description": "单独覆盖 Bot 记忆的存储后端；设为 null 跟随默认。"
+        "description": "单独覆盖 Bot 记忆的存储后端；不单独设置就跟随默认。"
       }
     },
     "degraded": {
@@ -8179,13 +8174,6 @@
     "computerUse": {
       "name": "电脑操控",
       "description": "让 Agent 操作这台电脑上的应用。它在「电脑操控」页里单独开关。",
-      "on": "已打开",
-      "off": "已关闭",
-      "open": "打开"
-    },
-    "promptSuggestions": {
-      "name": "建议下一条消息",
-      "description": "一轮结束后，空着的输入框给出你接下来可能要说的话。它的开关在「通用」里。",
       "on": "已打开",
       "off": "已关闭",
       "open": "打开"

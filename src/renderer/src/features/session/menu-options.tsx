@@ -62,7 +62,12 @@ function MenuOption({ sessionId, option }: { sessionId: string; option: ConfigOp
               {index > 0 && <DropdownMenuSeparator />}
               {group.name && <DropdownMenuLabel>{group.name}</DropdownMenuLabel>}
               {group.choices.map((choice) => (
-                <DropdownMenuRadioItem key={choice.value} value={choice.value} closeOnClick>
+                <DropdownMenuRadioItem
+                  key={choice.value}
+                  value={choice.value}
+                  closeOnClick
+                  data-reason={choice.description ? '' : undefined}
+                >
                   <span className="flex min-w-0 flex-col">
                     <span className="truncate">{choice.name}</span>
                     {choice.description && (

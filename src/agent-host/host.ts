@@ -3022,7 +3022,6 @@ export class AgentHost {
       sessionOf: (process, id) => this.sessions.sessionOf(process, id),
       subagentCall: (process, id) => this.sessions.isSubagentCall(process, id),
       plan: { set: (sessionId, items) => this.sessions.planSet(sessionId, items) },
-      suggest: { note: (sessionId, message) => this.sessions.noteSuggestion(sessionId, message) },
       report: { add: (sessionId, draft) => this.sessions.reportDrafted(sessionId, draft) },
       notify: { notify: (sessionId, note) => this.sessions.noteToUser(sessionId, note) },
       memory: {

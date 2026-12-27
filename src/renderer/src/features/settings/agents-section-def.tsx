@@ -2,7 +2,6 @@ import { useEntry } from '@renderer/lib/features'
 import { useAutoApproveRows } from './auto-approve'
 import { useTrafficRows } from './traffic-rows'
 import { useSandboxRows } from './sandbox'
-import { OtherAgentSuggestions } from './kite-controls'
 // Settings, Agents and their harnesses as data.
 
 import { useMemo, useState } from 'react'
@@ -100,12 +99,6 @@ export function useAgentsSection(): SectionDef {
         render: () => (
           <GeneralSwitch field="continueAfterLimit" label={t('general.continueAfterLimit.name')} />
         ),
-      },
-      {
-        id: 'other-agent-suggestions',
-        setting: 'general.other-agent-suggestions',
-        group: sessions,
-        render: () => <OtherAgentSuggestions label={t('general.otherAgentSuggestions.name')} />,
       },
       {
         id: 'strict-permissions',

@@ -122,7 +122,6 @@ export function demoSettings(config: DemoConfig): unknown {
       defaultAgent: DEMO_AGENT_ID,
       sessionTitles: false,
       promptSuggestions: false,
-      otherAgentSuggestions: false,
       continueAfterLimit: false,
       agentPasswords: false,
       keepAwake: false,

@@ -49,7 +49,6 @@ import {
   type PromptResult,
   type RewindPoint,
   type RewoundSession,
-  type SampleNextMessageResult,
   type SessionOptions,
   type SessionSetup,
   type SessionTarget,
@@ -930,14 +929,10 @@ interface ThreadRecord {
    * rejects mutating MCP tool calls unless `approvalPolicy` falls back to `'on-request'`.
    */
   sandboxConstrained: boolean
-  /** Latest turn id that finished with `status: 'completed'`, cleared once another turn begins. */
-  lastCompletedTurnId: string | null
   /** True when the thread runs on a custom/third-party model provider rather than official OpenAI. */
   customProvider: boolean
   /** Model provider key reported by Codex for this thread (for example `'openai'` or `'kettu_<id>'`). */
   modelProvider: string | null
-  /** Count of in-flight `thread/sample` requests on this thread. */
-  sampling: number
   /** Tunable effort levels from a third-party provider model when absent from Codex's catalog. */
   customEffortLevels?: readonly string[]
   /**
@@ -948,16 +943,6 @@ interface ThreadRecord {
   followConfigPolicy: boolean
   /** Latest resolved permission policy reported by Codex for this thread. */
   nativePolicy: Pick<ThreadSettings, 'approvalPolicy' | 'approvalsReviewer' | 'sandbox'> | null
-}
-
-/** Wire response of Codex 0.164+ `thread/sample`. */
-interface ThreadSampleResponse {
-  responseId: string
-  sourceTurnId: string
-  text?: string | null
-  inputTokens?: number | null
-  cachedInputTokens?: number | null
-  outputTokens?: number | null
 }
 
 function threadRecord(
@@ -997,10 +982,8 @@ function threadRecord(
     activeTurnSandbox: null,
     deferredModeSync: false,
     sandboxConstrained: false,
-    lastCompletedTurnId: null,
     customProvider: false,
     modelProvider: null,
-    sampling: 0,
     followConfigPolicy: false,
     nativePolicy: null,
   }
@@ -1226,7 +1209,6 @@ export class CodexConnection implements AgentConnection {
   /** Whether app-server accepts `modelProviders` on `thread/list`; cleared if an older server rejects it. */
   private threadListModelProviders = true
   /** Set once this Codex process refuses `thread/sample` (< 0.164), skipping further prediction samples. */
-  private threadSampleUnsupported = false
   /** Set once this Codex process refuses `thread/name/set`, skipping further title sync calls. */
   private threadNameSetUnsupported = false
   /** Thread names recently pushed by Kettu via `renameSession`, to ignore Codex's immediate echo. */
@@ -3383,102 +3365,6 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
-  /**
-   * Samples a next-message suggestion via Codex 0.164+ native `thread/sample` without forking the
-   * thread or mutating its prompt prefix. Older servers lacking `thread/sample` degrade silently.
-   */
-  async sampleNextMessage(
-    sessionId: string,
-    prompt: string,
-    signal: AbortSignal,
-    expectedTurnId?: string | null,
-  ): Promise<SampleNextMessageResult | null> {
-    if (this.threadSampleUnsupported || this.isClosed || signal.aborted) return null
-    const record = this.threads.get(sessionId)
-    if (!record || record.hidden || record.running || record.prompting || record.agentTurnId)
-      return null
-    const turnId = expectedTurnId ?? record.lastCompletedTurnId
-    if (!turnId) return null
-    if (
-      expectedTurnId &&
-      record.lastCompletedTurnId &&
-      record.lastCompletedTurnId !== expectedTurnId
-    ) {
-      return null
-    }
-    let requestId: RequestId | null = null
-    const cancelRemote = (): void => {
-      if (requestId !== null && !this.isClosed) {
-        void this.rpc.request('thread/sample/cancel', { requestId }).catch(() => {})
-      }
-    }
-    const pending = this.rpc.request<ThreadSampleResponse>(
-      'thread/sample',
-      {
-        threadId: sessionId,
-        expectedTurnId: turnId,
-        prompt,
-        effort: 'low',
-        threadSource: 'composer_predictions',
-        turnTrigger: 'composer_predictions',
-        responsesapiClientMetadata: { generation_trigger: 'composer_prediction' },
-      },
-      (id) => {
-        requestId = id
-      },
-    )
-    // Suppress unhandled rejection if abort wins the race before the RPC settles.
-    pending.catch(() => {})
-    let onAbort: (() => void) | null = null
-    record.sampling++
-    try {
-      const response = await Promise.race([
-        pending,
-        new Promise<never>((_, reject) => {
-          onAbort = () => {
-            cancelRemote()
-            reject(signal.reason ?? new Error('Aborted'))
-          }
-          if (signal.aborted) onAbort()
-          else signal.addEventListener('abort', onAbort, { once: true })
-        }),
-      ])
-      if (signal.aborted || record.running || record.prompting) return null
-      const inputTokens = typeof response.inputTokens === 'number' ? response.inputTokens : null
-      const cachedInputTokens =
-        typeof response.cachedInputTokens === 'number' ? response.cachedInputTokens : 0
-      const outputTokens = typeof response.outputTokens === 'number' ? response.outputTokens : null
-      const tokens: TokenTotals | null =
-        inputTokens !== null && outputTokens !== null
-          ? {
-              total: inputTokens + outputTokens,
-              input: Math.max(0, inputTokens - cachedInputTokens),
-              output: outputTokens,
-              thought: null,
-              cacheRead: cachedInputTokens > 0 ? cachedInputTokens : null,
-              cacheWrite: null,
-            }
-          : null
-      return {
-        text: typeof response.text === 'string' ? response.text : null,
-        sourceTurnId: response.sourceTurnId,
-        tokens,
-        model: record.settings.model || null,
-      }
-    } catch (error) {
-      if (signal.aborted) return null
-      const mapped = this.toError(error)
-      if (isUnsupportedRpcError(mapped)) {
-        this.threadSampleUnsupported = true
-        return null
-      }
-      throw mapped
-    } finally {
-      record.sampling = Math.max(0, record.sampling - 1)
-      if (onAbort) signal.removeEventListener('abort', onAbort)
-    }
-  }
-
   async closeSession(sessionId: string): Promise<void> {
     await this.call('thread/unsubscribe', { threadId: sessionId })
     this.windows.closed(sessionId)
@@ -4451,12 +4337,7 @@ export class CodexConnection implements AgentConnection {
   }
 
   private hasActiveTurn(record: ThreadRecord): boolean {
-    return (
-      record.running !== null ||
-      record.prompting !== null ||
-      record.agentTurnId !== null ||
-      record.sampling > 0
-    )
+    return record.running !== null || record.prompting !== null || record.agentTurnId !== null
   }
 
   /**
@@ -4536,7 +4417,6 @@ export class CodexConnection implements AgentConnection {
       this.resetCodexSuggestion(threadId)
     }
     record.running = { id: turn.id, usage: null, error: null }
-    record.lastCompletedTurnId = null
     record.plan = null
     this.clearPlanProposeTimer(record)
     const prompting = record.prompting
@@ -4687,7 +4567,6 @@ export class CodexConnection implements AgentConnection {
     const running = record.running?.id === turn.id ? record.running : null
     record.running = null
     record.activeTurnSandbox = null
-    record.lastCompletedTurnId = turn.status === 'completed' && turn.id ? turn.id : null
     if (record.deferredModeSync) {
       record.deferredModeSync = false
       if (!this.isClosed && !record.hidden && record.settings.mode === 'agent-full-access') {
@@ -5224,7 +5103,6 @@ export class CodexConnection implements AgentConnection {
     record: ThreadRecord,
     start: (prompting: Prompting) => Promise<string | null>,
   ): Promise<PromptResult> {
-    record.lastCompletedTurnId = null
     if (record.running === null) this.resetCodexSuggestion(record.id)
     const done = new Promise<PromptResult>((resolve, reject) => {
       record.prompting = {

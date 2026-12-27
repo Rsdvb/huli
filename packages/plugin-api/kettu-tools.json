@@ -682,10 +682,6 @@
       "group": "sessions",
       "permission": "sessions.control"
     },
-    "suggest_next_message": {
-      "group": "sessions",
-      "closed": "it only does something for the agent of a session, in its own turn or conversation"
-    },
     "suggest_workflow": {
       "group": "workflows",
       "closed": "it only does something for the agent of a session, in its own turn or conversation"

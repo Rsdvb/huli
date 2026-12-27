@@ -10,19 +10,9 @@ import {
   WEBHOOK_PORT_MAX,
   WEBHOOK_PORT_MIN,
 } from '@shared/routines'
-import { DEFAULT_SETTINGS } from '@shared/settings'
-import { useHostScope } from '@renderer/stores/host-scope'
-import { GeneralSwitch } from './general-controls'
 import { ControlError, SetInput, SettingSelect, SettingSwitch } from './controls'
 import { useSettings } from './use-settings'
 import { useApply } from './use-apply'
-
-export function OtherAgentSuggestions({ label }: { label: string }) {
-  const main = useHostScope().useSettingsStore(
-    (s) => s.settings.general.promptSuggestions ?? DEFAULT_SETTINGS.general.promptSuggestions,
-  )
-  return <GeneralSwitch field="otherAgentSuggestions" label={label} disabled={!main} />
-}
 
 export function SidebarQuickAllow({ label }: { label: string }) {
   const checked = useSettings().appearance.sidebarQuickAllow

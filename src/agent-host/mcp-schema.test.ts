@@ -21,7 +21,6 @@ import {
   toGeminiCompatibleTool,
 } from './mcp-schema'
 import { MEMORY_TOOLS, memoryToolsFor } from './memory/tools'
-import { SUGGEST_TOOLS } from './next-message'
 import { PLAN_TOOLS } from './plan-tool'
 import { REPORT_TOOLS } from './report-tool'
 import { ROUTINE_TOOLS } from './routines/tools'
@@ -162,7 +161,6 @@ function fullCatalog(): Tool[] {
     ...FILE_ACCESS_TOOLS,
     ...PLAN_TOOLS,
     ...REPORT_TOOLS,
-    ...SUGGEST_TOOLS,
     GATEWAY,
     GATEWAY_WITH_SERVERS,
     FIND,

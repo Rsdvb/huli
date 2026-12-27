@@ -323,9 +323,7 @@ export interface SettingsFile {
     // By Claude Code agent; an agent without an entry runs with no fallback and no budget.
     // Replaced whole.
     claudeRuns: Partial<Record<AgentId, ClaudeRunSettings>>
-    promptSuggestions: boolean // Claude Code's sessions predict the next prompt for the composer
-    // Huli: other agents' suggestions too, each a request of the user's plan; off by default.
-    otherAgentSuggestions: boolean
+    promptSuggestions: boolean // sessions predict the next prompt for the composer
     continueAfterLimit: boolean // a session carries on when the window that stopped it resets
     /** Automatically resume interrupted sessions after an app update restart (on by default). */
     autoResumeAfterUpdate: boolean
@@ -1469,7 +1467,6 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     claudeTestEntrypointLabel: 'huli-test',
     claudeRuns: {},
     promptSuggestions: true,
-    otherAgentSuggestions: false,
     continueAfterLimit: true,
     autoResumeAfterUpdate: true,
     autoSwitchAccountOnLimit: false,
@@ -1905,10 +1902,7 @@ export interface HostSettings {
   sessionTitles: boolean // write a title for a session its agent leaves untitled
   claudeTestEntrypoint: string | null
   claudeRuns: SettingsFile['general']['claudeRuns']
-  promptSuggestions: boolean // Claude Code's sessions predict the user's next prompt
-  // Huli: agents other than Claude Code suggest too, with a request of their own each turn;
-  // absent from a parent older than it, which gives them none.
-  otherAgentSuggestions?: boolean
+  promptSuggestions: boolean // sessions predict the user's next prompt
   continueAfterLimit: boolean // carry a session on when the window that stopped it resets
   /** Automatically resume interrupted sessions after an app update restart; omitted/true means enabled. */
   autoResumeAfterUpdate?: boolean

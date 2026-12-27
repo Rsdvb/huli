@@ -5513,7 +5513,7 @@ describe('agent-given session titles', () => {
     })
     noAgentSessions.rename(s1.id, '保留原标题')
     await expect(noAgentSessions.regenerateTitle(s1.id, 'zh-CN')).rejects.toThrow(
-      /Settings › General › Model for lightweight tasks/,
+      /Settings › Agents › Model for lightweight tasks/,
     )
     expect(noAgentSessions.summary(s1.id).title).toBe('保留原标题')
     await noAgentSessions.flush()
@@ -5789,7 +5789,7 @@ describe('agent-given session titles', () => {
     })
     noFallbackSessions.rename(sFail.id, '原始标题')
     await expect(noFallbackSessions.regenerateTitle(sFail.id, 'en')).rejects.toThrow(
-      /Settings › General › Model for lightweight tasks.*claude\.cmd cannot be run without a shell/,
+      /Settings › Agents › Model for lightweight tasks.*claude\.cmd cannot be run without a shell/,
     )
     expect(noFallbackSessions.summary(sFail.id).title).toBe('原始标题')
     await noFallbackSessions.flush()
@@ -14450,11 +14450,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       {
         agents,
         mcp,
-        // Huli: the tool route also waits for the second switch.
-        settings: {
-          promptSuggestions: options.promptSuggestions ?? true,
-          otherAgentSuggestions: true,
-        },
+        settings: { promptSuggestions: options.promptSuggestions ?? true },
         diagnostics: diag,
       },
     )
@@ -14504,36 +14500,36 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     expect(claude.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'none', plan: true })
   })
 
-  it('honors KETTU_AGY_SUGGEST=marker|tool|off and pins the chosen route on the session record across resumes', async () => {
+  it('pins the chosen route on the session record across resumes', async () => {
     const repo = path.join(dir, 'repo-env')
     await mkdir(repo, { recursive: true })
 
-    // KETTU_AGY_SUGGEST=tool pins 'tool' on session/new.
-    process.env.KETTU_AGY_SUGGEST = 'tool'
-    const toolRun = agyHarness({ version: '1.5.18' })
-    await toolRun.sessions.load()
-    const toolSession = await toolRun.sessions.create({ agentId: 'antigravity', projectPath: repo })
+    delete process.env.KETTU_AGY_SUGGEST
+    const pinned = agyHarness({ version: '1.5.18' })
+    await pinned.sessions.load()
+    const session = await pinned.sessions.create({ agentId: 'antigravity', projectPath: repo })
     await waitFor(async () =>
-      expect((await toolRun.sessions.snapshot(toolSession.id)).session.status).toBe('ready'),
+      expect((await pinned.sessions.snapshot(session.id)).session.status).toBe('ready'),
     )
-    expect(toolRun.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'tool', plan: false })
-    await toolRun.file.flush()
-    const savedTool = (await toolRun.file.load()).sessions.find(
-      (item) => item.id === toolSession.id,
-    )
-    expect(savedTool?.suggestRoute).toBe('tool')
+    await pinned.file.flush()
+    const saved = (await pinned.file.load()).sessions.find((item) => item.id === session.id)
+    expect(saved?.suggestRoute).toBe('marker')
 
-    // Changing KETTU_AGY_SUGGEST to 'marker' and resuming the existing 'tool' session keeps 'tool'.
-    process.env.KETTU_AGY_SUGGEST = 'marker'
-    await (
-      toolRun.sessions as unknown as {
-        closeAll(records: SessionRecord[], keep: boolean): Promise<void>
-      }
-    ).closeAll([savedTool!], true)
-    toolRun.mcpCalls.length = 0
-    await toolRun.sessions.queue(toolSession.id, [{ type: 'text', text: 'Continue' }])
-    await waitFor(() => expect(toolRun.mcpCalls.length).toBeGreaterThanOrEqual(1))
-    expect(toolRun.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'tool', plan: false })
+    const resume = async () => {
+      await (
+        pinned.sessions as unknown as {
+          closeAll(records: SessionRecord[], keep: boolean): Promise<void>
+        }
+      ).closeAll([saved!], true)
+      pinned.mcpCalls.length = 0
+      await pinned.sessions.queue(session.id, [{ type: 'text', text: 'Continue' }])
+      await waitFor(() => expect(pinned.mcpCalls.length).toBeGreaterThanOrEqual(1))
+    }
+
+    // Turning suggestions off by the environment keeps an open conversation's instructions.
+    process.env.KETTU_AGY_SUGGEST = 'off'
+    await resume()
+    expect(pinned.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'marker', plan: false })
 
     // KETTU_AGY_SUGGEST=off pins 'off' and requests no suggestions.
     process.env.KETTU_AGY_SUGGEST = 'off'
@@ -14993,633 +14989,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     ).toBe('marker')
   })
 
-  it('defers Codex next-message sampling on background bot_work wakeups in bot_main until shown in front (#5497)', async () => {
-    process.env.KETTU_CODEX_SUGGEST = 'fork'
-    const ws = path.join(dir, 'bot-codex-bg')
-    await mkdir(ws, { recursive: true })
-    const samples: (string | null | undefined)[] = []
-    const connection = {
-      isClosed: false,
-      register: () => {},
-      unregister: () => {},
-      reopen: () => {},
-      async newSession() {
-        return { sessionId: 'codex-bot-1', config: [] }
-      },
-      async resumeSession(id: string) {
-        return { sessionId: id, config: [] }
-      },
-      async prompt() {
-        return { stopReason: 'end_turn' as const, turnId: 'turn-bg-1' }
-      },
-      async sampleNextMessage(
-        _sid: string,
-        _q: string,
-        _sig: AbortSignal,
-        expected?: string | null,
-      ) {
-        samples.push(expected)
-        return { text: 'Review the report details' }
-      },
-      async cancel() {},
-      async setConfigOption() {
-        return []
-      },
-    }
-    const runtime = {
-      agentId: 'codex' as const,
-      kettu: false,
-      init: {
-        version: '1.0.0',
-        capabilities: {
-          loadSession: false,
-          resumeSession: true,
-          forkSession: false,
-          listSessions: false,
-          mcpHttp: true,
-          steering: true,
-          images: false,
-          promptSuggestions: false,
-          nativeSuggestions: true,
-        },
-      },
-      connection,
-    }
-    const agents = {
-      has: () => true,
-      isDisabled: () => false,
-      assertEnabled: () => {},
-      name: () => 'Codex',
-      runningConfig: () => null,
-      sessionsChanged: () => {},
-      restoreConfig: (_id: string, config: unknown[]) => config,
-      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
-      whileOpening: (_id: string, p: Promise<unknown>) => p,
-      signedIn: () => {},
-      offersFullAccess: () => true,
-      hasContext: () => false,
-      refreshLimits: async () => {},
-      runtime: () => runtime,
-      ensureReady: async () => runtime,
-    }
-    const { sessions } = manager(
-      {},
-      { agents, settings: { promptSuggestions: true, otherAgentSuggestions: true } },
-    )
-    await sessions.load()
-
-    const { sessionId: botMainId } = await sessions.createBotMainSession({
-      bot: {
-        id: 'bot-codex',
-        name: 'Codex Bot',
-        handle: 'cbot',
-        description: '',
-        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
-        agentId: 'codex',
-        model: null,
-        effort: null,
-        grants: [],
-        limits: {
-          maxConcurrent: null,
-          maxDaily: null,
-          timeLimitMinutes: null,
-          maxUnattendedRounds: null,
-        },
-        paused: false,
-        mainSessionId: null,
-        createdAt: 1,
-        updatedAt: 1,
-      },
-      workspaceDir: ws,
-      workspaceScoped: false,
-      title: 'Codex Bot Chat',
-      mode: 'default',
-    })
-
-    // Background bot_work wakeup turn (byAgent: true) while session is not in front -> deferred (0 requests).
-    await sessions.queue(
-      botMainId,
-      [{ type: 'text', text: '[Bot work report — 1 item finished]' }],
-      undefined,
-      undefined,
-      undefined,
-      {
-        kettu: true,
-        from: {
-          sessionId: 'work-99',
-          title: 'Build check',
-          ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: 100 },
-        },
-      },
-    )
-    await vi.waitFor(async () =>
-      expect((await sessions.snapshot(botMainId)).session.status).toBe('ready'),
-    )
-    await new Promise((r) => setTimeout(r, 40))
-    expect(samples).toHaveLength(0)
-
-    // Once the user brings the Bot chat to the front, the deferred suggestion samples on demand.
-    sessions.show([botMainId], 'win-1')
-    await vi.waitFor(() => expect(samples).toEqual(['turn-bg-1']))
-    await vi.waitFor(async () =>
-      expect((await sessions.snapshot(botMainId)).session.suggestion?.text).toBe(
-        'Review the report details',
-      ),
-    )
-  })
-
-  it('drops echoed side-chat instruction text from fork suggestion routes', async () => {
-    const repo = path.join(dir, 'repo-side-echo')
-    await mkdir(repo, { recursive: true })
-    let collectedPrompt = ''
-    let removedFork = false
-    const connection = {
-      isClosed: false,
-      closed: new Promise<void>(() => {}),
-      hiddenSessions: true,
-      register: () => {},
-      unregister: () => {},
-      reopen: () => {},
-      newSession: async () => ({ sessionId: 'acp-main', config: [] }),
-      forkSession: async () => ({ sessionId: 'acp-fork', config: [] }),
-      collect: async (_sessionId: string, prompt: string) => {
-        collectedPrompt = prompt
-        // Simulates an agent that quotes the first line of the fork prompt (side-chat instructions).
-        return [`> ${prompt.split('\n')[0]}\n\nHere is a full reply.`]
-      },
-      removeHidden: async () => {
-        removedFork = true
-      },
-      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
-      cancel: async () => {},
-      closeSession: async () => {},
-    }
-    const runtime = {
-      agentId: 'opencode' as const,
-      kettu: true,
-      init: {
-        version: '1.0.0',
-        capabilities: {
-          forkSession: true,
-          deleteSession: true,
-          closeSession: true,
-          prompt: { image: false, audio: false, embeddedContext: false },
-        },
-      },
-      connection,
-    }
-    const agents = {
-      has: () => true,
-      name: () => 'OpenCode',
-      isDisabled: () => false,
-      signedIn: () => {},
-      authRequired: () => {},
-      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
-      hasContext: () => false,
-      refreshLimits: async () => {},
-      runtime: () => runtime,
-      ensureReady: async () => runtime,
-    }
-    const { sessions } = manager(
-      {},
-      { agents, settings: { promptSuggestions: true, otherAgentSuggestions: true } },
-    )
-    await sessions.load()
-    const created = await sessions.create({
-      agentId: 'opencode',
-      projectPath: repo,
-      prompt: [{ type: 'text', text: 'Check the tests' }],
-    })
-    await waitFor(() => expect(removedFork).toBe(true))
-    expect(collectedPrompt).toContain('You are in a side conversation, not the main thread.')
-    expect((await sessions.snapshot(created.id)).session.suggestion ?? null).toBeNull()
-  })
-
-  it('degrades silently and logs only when a suggestion fork fails or times out, while keeping real fork errors intact', async () => {
-    const repo = path.join(dir, 'repo-silent-suggest-fork')
-    await mkdir(repo, { recursive: true })
-    const diagnostics = new Diagnostics()
-    const attentions: Array<{ sessionId: string; kind: string; title: string; body: string }> = []
-    const authRequired = vi.fn()
-    const ensureReady = vi.fn()
-    const resumeSession = vi.fn(async () => ({ config: [] }))
-    const forkSignals: Array<AbortSignal | undefined> = []
-    let forkMode: 'timeout' | 'auth' | 'hang' | 'real-fail' = 'timeout'
-    const releaseHungFork = {
-      resolve: null as ((value: { sessionId: string; config: never[] }) => void) | null,
-    }
-
-    const connection = {
-      isClosed: false,
-      closed: new Promise<void>(() => {}),
-      hiddenSessions: true,
-      register: () => {},
-      unregister: () => {},
-      reopen: () => {},
-      newSession: async () => ({ sessionId: 'pi-main', config: [] }),
-      resumeSession,
-      forkSession: vi.fn(async (_sessionId: string, _cwd: string, options?: SessionOptions) => {
-        forkSignals.push(options?.signal)
-        if (forkMode === 'timeout') {
-          throw new AgentRequestError('agent_error', 'pi did not answer get_state within 60 s')
-        }
-        if (forkMode === 'auth') {
-          throw new AgentRequestError('auth_required', 'Sign in required')
-        }
-        if (forkMode === 'real-fail') {
-          throw new AgentRequestError('agent_error', 'pi did not answer get_state within 60 s')
-        }
-        return new Promise<{ sessionId: string; config: never[] }>((resolve) => {
-          releaseHungFork.resolve = resolve
-        })
-      }),
-      collect: async () => ['unused'],
-      removeHidden: vi.fn(async () => {}),
-      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
-      cancel: async () => {},
-      closeSession: async () => {},
-    }
-    const runtime = {
-      agentId: 'pi' as const,
-      kettu: true,
-      init: {
-        version: '1.6.1',
-        capabilities: {
-          forkSession: true,
-          resumeSession: true,
-          deleteSession: true,
-          closeSession: true,
-          prompt: { image: false, audio: false, embeddedContext: false },
-        },
-      },
-      connection,
-    }
-    ensureReady.mockResolvedValue(runtime)
-    const agents = {
-      has: () => true,
-      name: () => 'Pi',
-      isDisabled: () => false,
-      signedIn: () => {},
-      authRequired,
-      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
-      hasContext: () => false,
-      refreshLimits: async () => {},
-      runtime: () => runtime,
-      ensureReady,
-    }
-    const { sessions } = manager(
-      {},
-      {
-        agents,
-        diagnostics,
-        settings: { promptSuggestions: true, otherAgentSuggestions: true },
-        events: {
-          attention: (sessionId, kind, title, body) => {
-            attentions.push({ sessionId, kind, title, body })
-          },
-        },
-      },
-    )
-    await sessions.load()
-
-    // 1. Suggestion fork get_state timeout logs at info only, with zero error notices or state corruption.
-    const created = await sessions.create({
-      agentId: 'pi',
-      projectPath: repo,
-      prompt: [{ type: 'text', text: 'Run checks' }],
-    })
-    await waitFor(() =>
-      expect(
-        diagnostics
-          .logEntries()
-          .some(
-            (entry) =>
-              entry.level === 'info' &&
-              entry.message.includes(`No next-message suggestion from a fork of ${created.id}`) &&
-              entry.message.includes('get_state'),
-          ),
-      ).toBe(true),
-    )
-    const snapAfterTimeout = await sessions.snapshot(created.id)
-    expect(snapAfterTimeout.session.status).toBe('ready')
-    expect(snapAfterTimeout.session.error).toBeNull()
-    expect(snapAfterTimeout.session.suggestion ?? null).toBeNull()
-    expect(snapAfterTimeout.entries.filter((e) => e.kind === 'notice')).toEqual([])
-    expect(attentions.filter((a) => a.kind === 'error')).toEqual([])
-    expect(authRequired).not.toHaveBeenCalled()
-    expect(resumeSession).not.toHaveBeenCalled()
-    // ensureReady was only called for session create, not for background suggestByFork.
-    const ensureReadyAfterCreate = ensureReady.mock.calls.length
-
-    // 2. Suggestion fork auth_required error also degrades silently without marking agent auth_required.
-    forkMode = 'auth'
-    await sessions.prompt(created.id, [{ type: 'text', text: 'Second turn' }])
-    await waitFor(() =>
-      expect(
-        diagnostics
-          .logEntries()
-          .some((entry) => entry.level === 'info' && entry.message.includes('Sign in required')),
-      ).toBe(true),
-    )
-    expect(authRequired).not.toHaveBeenCalled()
-    expect(ensureReady.mock.calls.length).toBe(ensureReadyAfterCreate)
-    expect((await sessions.snapshot(created.id)).session.status).toBe('ready')
-    expect((await sessions.snapshot(created.id)).session.error).toBeNull()
-    expect(
-      (await sessions.snapshot(created.id)).entries.filter((e) => e.kind === 'notice'),
-    ).toEqual([])
-    expect(attentions.filter((a) => a.kind === 'error')).toEqual([])
-
-    // 3. Sending a new prompt while a suggestion fork is booting aborts its signal immediately with no log noise.
-    forkMode = 'hang'
-    const logCountBeforeHang = diagnostics.logEntries().length
-    await sessions.prompt(created.id, [{ type: 'text', text: 'Third turn' }])
-    await waitFor(() => expect(forkSignals).toHaveLength(3))
-    const hungSignal = forkSignals[2]
-    expect(hungSignal?.aborted).toBe(false)
-    forkMode = 'timeout'
-    await sessions.prompt(created.id, [{ type: 'text', text: 'Fourth turn interrupts hung fork' }])
-    expect(hungSignal?.aborted).toBe(true)
-    // Late resolution of the cancelled fork is cleaned up silently.
-    releaseHungFork.resolve?.({ sessionId: 'late-suggest-fork', config: [] })
-    await waitFor(() =>
-      expect(connection.removeHidden).toHaveBeenCalledWith(
-        'late-suggest-fork',
-        expect.any(Function),
-      ),
-    )
-    expect(
-      diagnostics
-        .logEntries()
-        .slice(logCountBeforeHang)
-        .every((e) => e.level === 'info'),
-    ).toBe(true)
-    expect(
-      (await sessions.snapshot(created.id)).entries.filter((e) => e.kind === 'notice'),
-    ).toEqual([])
-    expect(attentions.filter((a) => a.kind === 'error')).toEqual([])
-
-    // 4. Real user-initiated fork errors still reject cleanly.
-    forkMode = 'real-fail'
-    await expect(sessions.fork(created.id)).rejects.toThrow(
-      /pi did not answer get_state within 60 s/,
-    )
-  })
-
-  it('requests lightweight suggestion forks for Codex and Pi without mutating parent session config', async () => {
-    process.env.KETTU_CODEX_SUGGEST = 'fork'
-    const repo = path.join(dir, 'repo-lightweight-suggest-fork')
-    await mkdir(repo, { recursive: true })
-
-    // 1. Codex: suggestByFork calls sideQuestion with lightweight: true and keeps parent config intact.
-    const codexSideQuestions: Array<{
-      sessionId: string
-      ask: { question: string; lightweight?: boolean }
-    }> = []
-    const codexParentConfig: ConfigOption[] = [
-      {
-        id: 'model',
-        name: 'Model',
-        category: 'model',
-        type: 'select',
-        value: 'gpt-6.3-ultra',
-        choices: [{ value: 'gpt-6.3-ultra', name: '6.3 Ultra' }],
-      },
-      {
-        id: 'reasoning_effort',
-        name: 'Reasoning effort',
-        category: 'thought_level',
-        type: 'select',
-        value: 'high',
-        choices: [
-          { value: 'minimal', name: 'Minimal' },
-          { value: 'low', name: 'Low' },
-          { value: 'high', name: 'High' },
-        ],
-      },
-      {
-        id: 'service-tier',
-        name: 'Speed',
-        category: 'model_config',
-        type: 'select',
-        value: 'ultrafast',
-        choices: [
-          { value: 'default', name: 'Standard' },
-          { value: 'priority', name: 'Fast' },
-          { value: 'ultrafast', name: 'Ultrafast' },
-        ],
-      },
-    ]
-    const codexSetConfig = vi.fn(async () => codexParentConfig)
-    const codexSampleCalls: Array<{
-      sessionId: string
-      expectedTurnId: string | null | undefined
-    }> = []
-    let codexTurnSeq = 0
-    const codexConnection = {
-      isClosed: false,
-      closed: new Promise<void>(() => {}),
-      hiddenSessions: true,
-      register: () => {},
-      unregister: () => {},
-      reopen: () => {},
-      newSession: async () => ({ sessionId: 'codex-main', config: codexParentConfig }),
-      resumeSession: async () => ({ config: codexParentConfig }),
-      setConfigOption: codexSetConfig,
-      sideQuestion: vi.fn(
-        async (sessionId: string, ask: { question: string; lightweight?: boolean }) => {
-          codexSideQuestions.push({ sessionId, ask })
-          return { text: 'Should not use fork', synthetic: false }
-        },
-      ),
-      sampleNextMessage: vi.fn(
-        async (
-          sessionId: string,
-          _prompt: string,
-          _signal: AbortSignal,
-          expectedTurnId?: string | null,
-        ) => {
-          codexSampleCalls.push({ sessionId, expectedTurnId })
-          return { text: 'Run pnpm typecheck', sourceTurnId: expectedTurnId ?? 'turn-1' }
-        },
-      ),
-      prompt: async () => {
-        codexTurnSeq += 1
-        return {
-          stopReason: 'end_turn' as StopReason,
-          tokens: null,
-          models: [],
-          turnId: `codex-turn-${codexTurnSeq}`,
-        }
-      },
-      cancel: async () => {},
-      closeSession: async () => {},
-    }
-    const codexRuntime = {
-      agentId: 'codex' as const,
-      kettu: true,
-      init: {
-        version: '0.166.0',
-        capabilities: {
-          forkSession: true,
-          resumeSession: true,
-          deleteSession: true,
-          closeSession: true,
-          prompt: { image: false, audio: false, embeddedContext: false },
-        },
-      },
-      connection: codexConnection,
-    }
-
-    // 2. Pi: suggestByFork opens a hidden 'suggest' fork, lowers thought_level on the fork only, and leaves parent untouched.
-    const piParentConfig: ConfigOption[] = [
-      {
-        id: 'model',
-        name: 'Model',
-        category: 'model',
-        type: 'select',
-        value: 'anthropic/claude-sonnet',
-        choices: [{ value: 'anthropic/claude-sonnet', name: 'anthropic/claude-sonnet' }],
-      },
-      {
-        id: 'thought_level',
-        name: 'Thinking',
-        category: 'thought_level',
-        type: 'select',
-        value: 'high',
-        choices: [
-          { value: 'off', name: 'Thinking: off' },
-          { value: 'low', name: 'Thinking: low' },
-          { value: 'high', name: 'Thinking: high' },
-        ],
-      },
-    ]
-    const piForkCalls: Array<{ sessionId: string; options: SessionOptions | undefined }> = []
-    const piSetConfigCalls: Array<{
-      sessionId: string
-      optionId: string
-      value: string | boolean
-    }> = []
-    const piConnection = {
-      isClosed: false,
-      closed: new Promise<void>(() => {}),
-      hiddenSessions: true,
-      register: () => {},
-      unregister: () => {},
-      reopen: () => {},
-      newSession: async () => ({ sessionId: 'pi-main', config: piParentConfig }),
-      resumeSession: async () => ({ config: piParentConfig }),
-      forkSession: vi.fn(async (sessionId: string, _cwd: string, options?: SessionOptions) => {
-        piForkCalls.push({ sessionId, options })
-        return { sessionId: 'pi-suggest-fork', config: piParentConfig }
-      }),
-      setConfigOption: vi.fn(
-        async (sessionId: string, optionId: string, value: string | boolean) => {
-          piSetConfigCalls.push({ sessionId, optionId, value })
-          return piParentConfig
-        },
-      ),
-      collect: vi.fn(async () => ['Inspect the git diff']),
-      removeHidden: vi.fn(async () => {}),
-      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
-      cancel: async () => {},
-      closeSession: async () => {},
-    }
-    const piRuntime = {
-      agentId: 'pi' as const,
-      kettu: true,
-      init: {
-        version: '1.8.0',
-        capabilities: {
-          forkSession: true,
-          resumeSession: true,
-          deleteSession: true,
-          closeSession: true,
-          prompt: { image: false, audio: false, embeddedContext: false },
-        },
-      },
-      connection: piConnection,
-    }
-
-    const runtimes = { codex: codexRuntime, pi: piRuntime } as const
-    const agents = {
-      has: (id: string) => id === 'codex' || id === 'pi',
-      name: (id: string) => (id === 'codex' ? 'Codex' : 'Pi'),
-      isDisabled: () => false,
-      signedIn: () => {},
-      authRequired: vi.fn(),
-      status: (id: 'codex' | 'pi') => ({
-        capabilities: runtimes[id].init.capabilities,
-        limits: [],
-      }),
-      hasContext: () => false,
-      refreshLimits: async () => {},
-      runtime: (id: 'codex' | 'pi') => runtimes[id],
-      ensureReady: vi.fn(async (id: 'codex' | 'pi') => runtimes[id]),
-    }
-    // Huli: every route but Claude Code's and the marker waits for the second switch.
-    const { sessions } = manager(
-      {},
-      { agents, settings: { promptSuggestions: true, otherAgentSuggestions: true } },
-    )
-    await sessions.load()
-
-    const codexSession = await sessions.create({
-      agentId: 'codex',
-      projectPath: repo,
-      prompt: [{ type: 'text', text: 'Ship feature' }],
-    })
-    await vi.waitFor(async () => {
-      expect((await sessions.snapshot(codexSession.id)).session.suggestion?.text).toBe(
-        'Run pnpm typecheck',
-      )
-    })
-    expect(codexSideQuestions).toHaveLength(0)
-    expect(codexSampleCalls).toEqual([{ sessionId: 'codex-main', expectedTurnId: 'codex-turn-1' }])
-    expect(codexSetConfig).not.toHaveBeenCalled()
-    const codexSnap = await sessions.snapshot(codexSession.id)
-    expect(codexSnap.session.config.find((o) => o.id === 'reasoning_effort')?.value).toBe('high')
-    expect(codexSnap.session.config.find((o) => o.id === 'service-tier')?.value).toBe('ultrafast')
-
-    const piSession = await sessions.create({
-      agentId: 'pi',
-      projectPath: repo,
-      prompt: [{ type: 'text', text: 'Review changes' }],
-    })
-    await vi.waitFor(async () => {
-      expect((await sessions.snapshot(piSession.id)).session.suggestion?.text).toBe(
-        'Inspect the git diff',
-      )
-    })
-    expect(piForkCalls).toHaveLength(1)
-    expect(piForkCalls[0]).toMatchObject({
-      sessionId: 'pi-main',
-      options: { hidden: 'suggest' },
-    })
-    expect(piSetConfigCalls).toEqual([
-      { sessionId: 'pi-suggest-fork', optionId: 'thought_level', value: 'off' },
-    ])
-    expect(piConnection.removeHidden).toHaveBeenCalledWith('pi-suggest-fork', expect.any(Function))
-    const piSnap = await sessions.snapshot(piSession.id)
-    expect(piSnap.session.config.find((o) => o.id === 'thought_level')?.value).toBe('high')
-
-    // Backgrounded Codex session defers thread/sample until a reader returns to view while idle.
-    sessions.show([piSession.id], 'win-1')
-    await sessions.prompt(codexSession.id, [{ type: 'text', text: 'Second Codex turn' }])
-    await vi.waitFor(async () =>
-      expect((await sessions.snapshot(codexSession.id)).session.status).toBe('ready'),
-    )
-    expect(codexSampleCalls).toHaveLength(1)
-    sessions.show([codexSession.id], 'win-1')
-    await vi.waitFor(() => {
-      expect(codexSampleCalls).toEqual([
-        { sessionId: 'codex-main', expectedTurnId: 'codex-turn-1' },
-        { sessionId: 'codex-main', expectedTurnId: 'codex-turn-2' },
-      ])
-    })
-  })
-
-  it('defaults Codex to zero-extra-request marker suggestions, pins route across resumes, honors KETTU_CODEX_SUGGEST=fork|off, suppresses collaboration plan mode, and sanitizes persisted threads (#7560)', async () => {
+  it('defaults Codex to zero-extra-request marker suggestions, pins route across resumes, honors KETTU_CODEX_SUGGEST=off, suppresses collaboration plan mode, and sanitizes persisted threads (#7560)', async () => {
     delete process.env.KETTU_CODEX_SUGGEST
     const repo = path.join(dir, 'repo-codex-marker')
     await mkdir(repo, { recursive: true })
@@ -15629,7 +14999,6 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
         kettuMcp?: boolean
         collaborationMode?: 'default' | 'plan'
         promptSuggestions?: boolean
-        otherAgentSuggestions?: boolean
         failResume?: () => boolean
         promptResults?: Array<{
           stopReason?: StopReason
@@ -15643,8 +15012,6 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       const mcpCalls: Array<{ kind: 'servers' | 'guide'; suggests: unknown; plan: unknown }> = []
       const newSessionOptions: SessionOptions[] = []
       const resumeSessionOptions: SessionOptions[] = []
-      const sampleCalls: Array<{ sessionId: string; expectedTurnId: string | null | undefined }> =
-        []
       const diagLogs: string[] = []
       let nextThread = 0
       let promptIndex = 0
@@ -15694,17 +15061,6 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
           return { config: buildConfig() }
         },
         closeSession: async () => {},
-        sampleNextMessage: vi.fn(
-          async (
-            sessionId: string,
-            _prompt: string,
-            _signal: AbortSignal,
-            expectedTurnId?: string | null,
-          ) => {
-            sampleCalls.push({ sessionId, expectedTurnId })
-            return { text: 'Sample fallback suggestion', sourceTurnId: expectedTurnId ?? 't-1' }
-          },
-        ),
         prompt: async () => {
           const current = promptIndex++
           const next = options.promptResults?.[current] ?? {}
@@ -15789,7 +15145,6 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       }
       const hostSettings = {
         promptSuggestions: options.promptSuggestions ?? true,
-        otherAgentSuggestions: options.otherAgentSuggestions ?? false,
       }
       const { sessions, file } = manager(
         {},
@@ -15807,7 +15162,6 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
         mcpCalls,
         newSessionOptions,
         resumeSessionOptions,
-        sampleCalls,
         diagLogs,
         hostSettings,
         promptCount: () => promptIndex,
@@ -15819,7 +15173,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       }
     }
 
-    // 1. Default route uses marker with zero sampleNextMessage calls, pins 'marker', and logs content-free metrics.
+    // 1. Default route uses marker with no request of its own, pins 'marker', and logs content-free metrics.
     const secretSuggestion = 'Deploy codex-secret-pipeline now'
     const markerRun = codexHarness({
       promptResults: [
@@ -15840,16 +15194,14 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       ),
     )
     expect(markerRun.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'marker', plan: true })
-    expect(markerRun.newSessionOptions[0]?.codexSuggestRoute).toBe('marker')
+    expect(markerRun.newSessionOptions[0]?.suggestRoute).toBe('marker')
     expect(markerRun.newSessionOptions[0]?.suggestMarkerPrompt).toBeUndefined()
-    expect(markerRun.sampleCalls).toHaveLength(0)
     expect(markerRun.sessions.markerSuggestionCounts).toEqual({ hit: 1, miss: 0, malformed: 0 })
 
-    // Missing marker silently leaves suggestion empty without falling back to sampleNextMessage.
+    // Missing marker silently leaves suggestion empty.
     await markerRun.sessions.queue(created.id, [{ type: 'text', text: 'Second turn' }])
     await vi.waitFor(() => expect(markerRun.sessions.markerSuggestionCounts.miss).toBe(1))
     expect((await markerRun.sessions.snapshot(created.id)).session.suggestion).toBeNull()
-    expect(markerRun.sampleCalls).toHaveLength(0)
 
     // Malformed marker silently leaves suggestion empty.
     await markerRun.sessions.queue(created.id, [{ type: 'text', text: 'Third turn' }])
@@ -15861,9 +15213,9 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     const savedMarker = (await markerRun.file.load()).sessions.find((s) => s.id === created.id)
     expect(savedMarker?.suggestRoute).toBe('marker')
 
-    // Changing KETTU_CODEX_SUGGEST=fork and toggling promptSuggestions off before resume still keeps
+    // Changing KETTU_CODEX_SUGGEST=off and toggling promptSuggestions off before resume still keeps
     // marker developerInstructions stable (no cache bust) while suppressing suggestion delivery.
-    process.env.KETTU_CODEX_SUGGEST = 'fork'
+    process.env.KETTU_CODEX_SUGGEST = 'off'
     markerRun.hostSettings.promptSuggestions = false
     await (
       markerRun.sessions as unknown as {
@@ -15874,7 +15226,6 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     await markerRun.sessions.queue(created.id, [{ type: 'text', text: 'Resume turn' }])
     await vi.waitFor(() => expect(markerRun.mcpCalls.length).toBeGreaterThanOrEqual(1))
     expect(markerRun.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'marker', plan: true })
-    expect(markerRun.sampleCalls).toHaveLength(0)
 
     // 2. When Kettu MCP is off for Codex, standalone suggestMarkerPrompt is passed directly.
     delete process.env.KETTU_CODEX_SUGGEST
@@ -15897,28 +15248,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       '<!--kettu-next: MESSAGE-->',
     )
 
-    // 3. KETTU_CODEX_SUGGEST=fork pins 'fork', omits marker prompt, and falls back to sampleNextMessage.
-    process.env.KETTU_CODEX_SUGGEST = 'fork'
-    const forkRun = codexHarness({ otherAgentSuggestions: true })
-    await forkRun.sessions.load()
-    const forkSession = await forkRun.sessions.create({
-      agentId: 'codex',
-      projectPath: repo,
-      prompt: [{ type: 'text', text: 'Use fork fallback' }],
-    })
-    await vi.waitFor(async () =>
-      expect((await forkRun.sessions.snapshot(forkSession.id)).session.suggestion?.text).toBe(
-        'Sample fallback suggestion',
-      ),
-    )
-    expect(forkRun.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'none', plan: true })
-    expect(forkRun.sampleCalls).toEqual([{ sessionId: 'codex-thr-1', expectedTurnId: 'turn-1' }])
-    await forkRun.file.flush()
-    expect(
-      (await forkRun.file.load()).sessions.find((s) => s.id === forkSession.id)?.suggestRoute,
-    ).toBe('fork')
-
-    // 4. KETTU_CODEX_SUGGEST=off pins 'off' and disables suggestions completely.
+    // 3. KETTU_CODEX_SUGGEST=off pins 'off' and disables suggestions completely.
     process.env.KETTU_CODEX_SUGGEST = 'off'
     const offRun = codexHarness({
       promptResults: [{ markerSuggestion: { text: 'Ignored when off', status: 'hit' } }],
@@ -15935,13 +15265,12 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     )
     expect(offRun.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'none', plan: true })
     expect((await offRun.sessions.snapshot(offSession.id)).session.suggestion).toBeNull()
-    expect(offRun.sampleCalls).toHaveLength(0)
     await offRun.file.flush()
     expect(
       (await offRun.file.load()).sessions.find((s) => s.id === offSession.id)?.suggestRoute,
     ).toBe('off')
 
-    // 5. Codex collaboration plan mode suppresses marker suggestions and metrics.
+    // 4. Codex collaboration plan mode suppresses marker suggestions and metrics.
     delete process.env.KETTU_CODEX_SUGGEST
     const planRun = codexHarness({
       collaborationMode: 'plan',
@@ -15960,7 +15289,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     expect((await planRun.sessions.snapshot(planSession.id)).session.suggestion).toBeNull()
     expect(planRun.sessions.markerSuggestionCounts).toEqual({ hit: 0, miss: 0, malformed: 0 })
 
-    // 6. Legacy Codex session without suggestRoute keeps 'fork' on resume (no cache bust) and
+    // 5. A Codex session from before the marker gets no suggestion on resume (no cache bust) and
     //    upgrades to 'marker' when renewed with a fresh thread; persisted stray markers are stripped.
     let shouldFailResume = false
     const legacyHead = { agentId: 'codex' as const, acpSessionId: 'codex-legacy-1' }
@@ -16001,7 +15330,6 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       close: async () => {},
     }
     const legacyRun = codexHarness({
-      otherAgentSuggestions: true,
       failResume: () => shouldFailResume,
       threads: legacyThreads,
       preSeed: [
@@ -16031,7 +15359,11 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     })
 
     await legacyRun.sessions.prompt('legacy-codex', [{ type: 'text', text: 'Resume legacy' }])
-    await vi.waitFor(() => expect(legacyRun.sampleCalls).toHaveLength(1))
+    await vi.waitFor(() => expect(legacyRun.promptCount()).toBe(1))
+    await vi.waitFor(async () =>
+      expect((await legacyRun.sessions.snapshot('legacy-codex')).session.status).toBe('ready'),
+    )
+    expect((await legacyRun.sessions.snapshot('legacy-codex')).session.suggestion).toBeNull()
     expect(legacyRun.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'none', plan: true })
 
     await legacyRun.sessions.flush()
@@ -16054,329 +15386,6 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     expect(
       (await renewedRun.file.load()).sessions.find((s) => s.id === 'legacy-codex')?.suggestRoute,
     ).toBe('marker')
-  })
-
-  it('records Pi fork suggestion token usage and logs content-free cache/timing diagnostics (#5296)', async () => {
-    const repo = path.join(dir, 'repo-pi-fork-suggest-observability')
-    await mkdir(repo, { recursive: true })
-    const diagnostics = new Diagnostics()
-    const recordedRows: unknown[] = []
-    const usage = {
-      record: vi.fn((rows: readonly unknown[]) => {
-        recordedRows.push(...rows)
-      }),
-      syncAgents: vi.fn(async () => {}),
-    }
-    const secretSuggestion = 'Inspect private-token-9921 diff'
-    const forkTokens = {
-      total: 4224,
-      input: 200,
-      output: 24,
-      thought: 10,
-      cacheRead: 3600,
-      cacheWrite: 400,
-    }
-    const piConfig: ConfigOption[] = [
-      {
-        id: 'model',
-        name: 'Model',
-        category: 'model',
-        type: 'select',
-        value: 'anthropic/claude-sonnet-4-5',
-        choices: [{ value: 'anthropic/claude-sonnet-4-5', name: 'anthropic/claude-sonnet-4-5' }],
-      },
-      {
-        id: 'thought_level',
-        name: 'Thinking',
-        category: 'thought_level',
-        type: 'select',
-        value: 'high',
-        choices: [
-          { value: 'off', name: 'off' },
-          { value: 'low', name: 'low' },
-          { value: 'high', name: 'high' },
-        ],
-      },
-    ]
-    let target: SessionTarget | null = null
-    const piConnection = {
-      isClosed: false,
-      closed: new Promise<void>(() => {}),
-      hiddenSessions: true,
-      register: (_acpId: string, next: SessionTarget) => {
-        target = next
-      },
-      unregister: () => {
-        target = null
-      },
-      reopen: () => {},
-      newSession: async () => ({ sessionId: 'pi-obs-main', config: piConfig }),
-      resumeSession: async () => ({ config: piConfig }),
-      forkSession: vi.fn(async () => ({ sessionId: 'pi-obs-fork', config: piConfig })),
-      setConfigOption: vi.fn(async () => piConfig),
-      collect: vi.fn(async () => [secretSuggestion]),
-      collectWithUsage: vi.fn(async () => ({
-        texts: [secretSuggestion],
-        tokens: forkTokens,
-        model: 'anthropic/claude-sonnet-4-5',
-        models: [{ model: 'anthropic/claude-sonnet-4-5', tokens: forkTokens }],
-        durationMs: 310,
-        coldStartMs: 145,
-      })),
-      removeHidden: vi.fn(async () => {}),
-      prompt: async () => {
-        target?.apply({
-          patches: [
-            {
-              op: 'session.update',
-              changes: { usage: { used: 12_500, size: 200_000, cost: null, tokens: null } },
-            },
-          ],
-          effects: [],
-        })
-        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
-      },
-      cancel: async () => {},
-      closeSession: async () => {},
-    }
-    const piRuntime = {
-      agentId: 'pi' as const,
-      kettu: true,
-      init: {
-        version: '1.8.0',
-        capabilities: {
-          forkSession: true,
-          resumeSession: true,
-          deleteSession: true,
-          closeSession: true,
-          prompt: { image: false, audio: false, embeddedContext: false },
-        },
-      },
-      connection: piConnection,
-    }
-    const agents = {
-      has: (id: string) => id === 'pi',
-      name: () => 'Pi',
-      isDisabled: () => false,
-      signedIn: () => {},
-      authRequired: vi.fn(),
-      status: () => ({ capabilities: piRuntime.init.capabilities, limits: [] }),
-      hasContext: () => false,
-      refreshLimits: async () => {},
-      runtime: () => piRuntime,
-      ensureReady: vi.fn(async () => piRuntime),
-    }
-    const { sessions } = manager(
-      {},
-      {
-        agents,
-        diagnostics,
-        usage,
-        settings: { promptSuggestions: true, otherAgentSuggestions: true },
-      },
-    )
-    await sessions.load()
-
-    const created = await sessions.create({
-      agentId: 'pi',
-      projectPath: repo,
-      prompt: [{ type: 'text', text: 'Check usage observability' }],
-    })
-    await vi.waitFor(async () => {
-      expect((await sessions.snapshot(created.id)).session.suggestion?.text).toBe(secretSuggestion)
-    })
-
-    // Usage row recorded with full token breakdown (input, output, cacheRead, cacheWrite) and model.
-    expect(piConnection.collectWithUsage).toHaveBeenCalledTimes(1)
-    expect(piConnection.collect).not.toHaveBeenCalled()
-    expect(recordedRows).toHaveLength(1)
-    expect(recordedRows[0]).toMatchObject({
-      agentId: 'pi',
-      // The session that used it, so its own log is not counted beside this row.
-      sessionId: 'pi-obs-fork',
-      input: 200,
-      output: 24,
-      cacheRead: 3600,
-      cacheWrite: 400,
-      turn: 1,
-    })
-    expect((recordedRows[0] as { key: string }).key).toMatch(
-      new RegExp(`^ob:${created.id}:suggest-`),
-    )
-    expect((recordedRows[0] as { model: string }).model).toContain('claude-sonnet-4-5')
-
-    // Structured diagnostics log records route, contextUsed, cacheHitRatio (3600 / 4200 = 0.8571),
-    // coldStartMs, and durationMs without ever logging the suggestion text.
-    const logEntry = diagnostics
-      .logEntries()
-      .find((entry) => entry.message === 'Next-message suggestion usage')
-    expect(logEntry).toBeDefined()
-    expect(logEntry?.level).toBe('info')
-    expect(logEntry?.data).toMatchObject({
-      sessionId: created.id,
-      agentId: 'pi',
-      route: 'fork',
-      model: 'anthropic/claude-sonnet-4-5',
-      contextUsed: 12_500,
-      produced: true,
-      coldStartMs: 145,
-      collectDurationMs: 310,
-      inputTokens: 200,
-      outputTokens: 24,
-      thoughtTokens: 10,
-      cacheReadTokens: 3600,
-      cacheWriteTokens: 400,
-      totalTokens: 4224,
-      cacheHitRatio: 0.8571,
-    })
-    expect(typeof logEntry?.data?.durationMs).toBe('number')
-    expect(typeof logEntry?.data?.forkOpenMs).toBe('number')
-    expect(JSON.stringify(diagnostics.logEntries())).not.toContain('private-token-9921')
-  })
-
-  it('reports suggestionSkippedReason at >= 80k tokens for fork suggestions and clears after context drops (#5295)', async () => {
-    const repo = path.join(dir, 'repo-pi-fork-suggest-80k')
-    await mkdir(repo, { recursive: true })
-    const piConfig: ConfigOption[] = [
-      {
-        id: 'model',
-        name: 'Model',
-        category: 'model',
-        type: 'select',
-        value: 'anthropic/claude-sonnet-4-5',
-        choices: [{ value: 'anthropic/claude-sonnet-4-5', name: 'anthropic/claude-sonnet-4-5' }],
-      },
-    ]
-    const targets = new Map<string, SessionTarget>()
-    let nextUsed = 79_999
-    let createdCount = 0
-    const piConnection = {
-      isClosed: false,
-      closed: new Promise<void>(() => {}),
-      hiddenSessions: true,
-      register: (acpId: string, next: SessionTarget) => {
-        targets.set(acpId, next)
-      },
-      unregister: (acpId: string) => {
-        targets.delete(acpId)
-      },
-      reopen: () => {},
-      newSession: async () => ({ sessionId: `pi-80k-${++createdCount}`, config: piConfig }),
-      resumeSession: async () => ({ config: piConfig }),
-      forkSession: vi.fn(async () => ({ sessionId: 'pi-80k-fork', config: piConfig })),
-      setConfigOption: vi.fn(async () => piConfig),
-      collect: vi.fn(async () => ['Run targeted tests']),
-      removeHidden: vi.fn(async () => {}),
-      prompt: async (acpSessionId: string) => {
-        targets.get(acpSessionId)?.apply({
-          patches: [
-            {
-              op: 'session.update',
-              changes: { usage: { used: nextUsed, size: 272_000, cost: null, tokens: null } },
-            },
-          ],
-          effects: [],
-        })
-        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
-      },
-      cancel: async () => {},
-      closeSession: async () => {},
-    }
-    const piRuntime = {
-      agentId: 'pi' as const,
-      kettu: true,
-      init: {
-        version: '1.8.0',
-        capabilities: {
-          forkSession: true,
-          resumeSession: true,
-          deleteSession: true,
-          closeSession: true,
-          prompt: { image: false, audio: false, embeddedContext: false },
-        },
-      },
-      connection: piConnection,
-    }
-    const agents = {
-      has: (id: string) => id === 'pi',
-      name: () => 'Pi',
-      isDisabled: () => false,
-      signedIn: () => {},
-      authRequired: vi.fn(),
-      status: () => ({ capabilities: piRuntime.init.capabilities, limits: [] }),
-      hasContext: () => false,
-      refreshLimits: async () => {},
-      runtime: () => piRuntime,
-      ensureReady: vi.fn(async () => piRuntime),
-    }
-
-    const hostSettings = { promptSuggestions: true, otherAgentSuggestions: true }
-    const { sessions } = manager({}, { agents, settings: hostSettings })
-    await sessions.load()
-
-    // 1. 79,999 tokens: still allows fork suggestion and sets no skip reason.
-    nextUsed = 79_999
-    const session = await sessions.create({
-      agentId: 'pi',
-      projectPath: repo,
-      prompt: [{ type: 'text', text: 'Turn under limit' }],
-    })
-    await vi.waitFor(async () => {
-      expect((await sessions.snapshot(session.id)).session.suggestion?.text).toBe(
-        'Run targeted tests',
-      )
-    })
-    expect((await sessions.snapshot(session.id)).session.suggestionSkippedReason ?? null).toBeNull()
-    expect(piConnection.forkSession).toHaveBeenCalledTimes(1)
-
-    // 2. 80,000 tokens: skips fork suggestion and reports context_limit.
-    nextUsed = 80_000
-    await sessions.prompt(session.id, [{ type: 'text', text: 'Turn at 80k limit' }])
-    await vi.waitFor(async () => {
-      const snap = await sessions.snapshot(session.id)
-      expect(snap.session.status).toBe('ready')
-      expect(snap.session.suggestionSkippedReason).toBe('context_limit')
-    })
-    expect((await sessions.snapshot(session.id)).session.suggestion).toBeNull()
-    expect(piConnection.forkSession).toHaveBeenCalledTimes(1)
-
-    // 3. After context drops below 80k (e.g. compaction), next eligible turn runs fork again and clears skip reason.
-    nextUsed = 24_000
-    await sessions.prompt(session.id, [{ type: 'text', text: 'Turn after compact' }])
-    await vi.waitFor(async () => {
-      expect((await sessions.snapshot(session.id)).session.suggestion?.text).toBe(
-        'Run targeted tests',
-      )
-    })
-    expect((await sessions.snapshot(session.id)).session.suggestionSkippedReason).toBeNull()
-    expect(piConnection.forkSession).toHaveBeenCalledTimes(2)
-
-    // 4. Disabled setting or backgrounded session at >= 80k must not report context_limit.
-    nextUsed = 94_000
-    hostSettings.promptSuggestions = false
-    await sessions.prompt(session.id, [{ type: 'text', text: 'Turn with feature off' }])
-    await vi.waitFor(async () => {
-      expect((await sessions.snapshot(session.id)).session.status).toBe('ready')
-    })
-    expect((await sessions.snapshot(session.id)).session.suggestionSkippedReason).toBeNull()
-    expect(piConnection.forkSession).toHaveBeenCalledTimes(2)
-
-    hostSettings.promptSuggestions = true
-    const other = await sessions.create({
-      agentId: 'pi',
-      projectPath: repo,
-      prompt: [{ type: 'text', text: 'Foreground session' }],
-    })
-    await vi.waitFor(async () => {
-      expect((await sessions.snapshot(other.id)).session.status).toBe('ready')
-    })
-    sessions.show([other.id], 'win-1')
-    await sessions.prompt(session.id, [{ type: 'text', text: 'Background turn over 80k' }])
-    await vi.waitFor(async () => {
-      expect((await sessions.snapshot(session.id)).session.status).toBe('ready')
-    })
-    expect((await sessions.snapshot(session.id)).session.suggestionSkippedReason).toBeNull()
-    expect(piConnection.forkSession).toHaveBeenCalledTimes(2)
   })
 
   it('exposes confirmed effective reasoning effort on SessionSummary and clears it for non-reasoning models (#5447)', async () => {

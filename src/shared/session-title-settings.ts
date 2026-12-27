@@ -10,7 +10,6 @@ export const AGENT_SESSION_ROW_ORDER = [
   'localize-upstream-titles',
   // Kite's supervisor owns resume-after-limit in General.
   'prompt-suggestions',
-  'other-agent-suggestions',
   'strict-permissions',
   'agent-passwords',
   'light-model',

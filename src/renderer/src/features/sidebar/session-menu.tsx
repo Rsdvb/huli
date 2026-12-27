@@ -573,6 +573,7 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
+            data-reason=""
             className="h-auto items-start py-1.5"
             onClick={() =>
               void muteSession(id, !summary.muted).catch((e: unknown) => toast(errorMessage(e)))

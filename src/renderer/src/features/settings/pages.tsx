@@ -426,7 +426,6 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
               ...take(conversation, ['restore-prompt-on-cancel', 'restore-attachments-on-cancel']),
               ...take(general, ['new-session-list']),
               ...take(conversation, ['indicators', 'prompt-suggestions']),
-              ...take(agents, ['other-agent-suggestions']),
             ])
           : []),
         ...under(display, [

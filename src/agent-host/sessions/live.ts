@@ -221,12 +221,8 @@ export interface Turn {
   hadOutput: boolean
   /** Told once it has ended, as an edit from a message waits for the turn it stops. */
   ends: (() => void)[]
-  /** The next message the agent's tool suggested in the turn, shown once it ends normally. */
-  suggestion: string | null
   /** Next-message suggestion outcome extracted from a hidden reply-tail marker. */
   markerSuggestion: { text: string | null; status: MarkerSuggestStatus } | null
-  /** Provider turn id reported when the turn finished (e.g. Codex turn id for `thread/sample`). */
-  providerTurnId: string | null
   /** Codex model active when this turn dispatched its prompt, for compaction recovery tracking. */
   codexModel?: string | null
   /** Snapshot and observed events for post-turn prompt cache hit-drop evaluation. */
@@ -813,8 +809,6 @@ export interface Live {
   commandsObserved: boolean
   /** Skill/library generation captured when this session attached its commands. */
   commandsGeneration: number
-  /** Finished provider turn id awaiting a deferred native sample once this session returns to view. */
-  unreadSuggestTurnId: string | null
   /** Latest Codex model confirmed by a completed turn or resumed thread on this live session. */
   codexLastCompletedModel: string | null
 }

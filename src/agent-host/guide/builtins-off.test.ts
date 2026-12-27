@@ -26,7 +26,6 @@ async function hostWith(
   const service = new ArtifactService({
     log: () => {},
     plan: {},
-    suggest: { note: () => true },
     sessions: { info: () => ({ origin, startedBy: null }) },
     memory: { service: { enabled: true } },
     market: { on: true },
@@ -45,7 +44,7 @@ async function hostWith(
 }
 
 async function instructionsOf(service: ArtifactService): Promise<string | undefined> {
-  const [server] = service.servers('s1', '/repo', 'all', 'tool')
+  const [server] = service.servers('s1', '/repo', 'all', 'marker')
   if (server?.type !== 'http') throw new Error('expected an HTTP server')
   const response = await fetch(server.url, {
     method: 'POST',
@@ -73,7 +72,7 @@ describe('what an agent is told with every built-in tool off', () => {
     const service = await hostWith(KETTU_BUILTIN_GROUPS)
     for (const listing of ['all', 'core', 'tiered'] as const) {
       for (const skills of [true, false]) {
-        for (const suggests of ['none', 'tool', 'marker'] as const) {
+        for (const suggests of ['none', 'marker'] as const) {
           for (const plan of [true, false]) {
             const [server] = service.servers('s1', '/repo', listing, suggests, plan, skills)
             expect(server?.type === 'http' ? server.prompt : null).toBe(HINT)

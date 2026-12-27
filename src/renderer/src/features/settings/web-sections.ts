@@ -18,7 +18,7 @@ const LEFT_OUT: Partial<Record<SectionDef['id'], readonly string[] | 'all'>> = {
   backup: 'all',
   // Huli: and so are the feature switches, which the desktop app's window and computer follow;
   // More options keeps the General rows it holds.
-  features: [...FEATURE_IDS, 'prompt-suggestions', 'computer-use', 'computer-elevated'],
+  features: [...FEATURE_IDS, 'computer-use', 'computer-elevated'],
   // Kettu's cloud is switched on the computer itself; Huli: only the hosted client signs in.
   account: isHosted ? ['cloud', 'marketplace-catalog', 'other-connections'] : 'all',
   general: ['always-on-top', 'confirm-quit', 'background', 'close-window', 'open-at-login'],

@@ -357,7 +357,6 @@ Tabs, terminals, simulators, control of the desktop and SSH connections the scri
 | `set_plan`                   | it only does something for the agent of a session, in its own turn or conversation |
 | `set_session_visibility`     | it only does something for the agent of a session, in its own turn or conversation |
 | `ssh_request_access`         | it is the user’s own answer to whether something may happen                        |
-| `suggest_next_message`       | it only does something for the agent of a session, in its own turn or conversation |
 | `suggest_workflow`           | it only does something for the agent of a session, in its own turn or conversation |
 | `unregister_project`         | it only does something for the agent of a session, in its own turn or conversation |
 

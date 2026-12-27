@@ -160,16 +160,6 @@ export function turnCacheSample(
   return null
 }
 
-/** Computes prompt cache hit ratio (`cacheRead / totalInput`) when cache telemetry is reported. */
-export function suggestCacheHitRatio(tokens: TokenTotals | null | undefined): number | null {
-  if (!tokens || (tokens.cacheRead === null && tokens.cacheWrite === null)) return null
-  const cacheRead = tokens.cacheRead ?? 0
-  const cacheWrite = tokens.cacheWrite ?? 0
-  const totalInput = tokens.input + cacheRead + cacheWrite
-  if (totalInput <= 0) return null
-  return Number((cacheRead / totalInput).toFixed(4))
-}
-
 /** Compares two context breakdowns excluding `observedAt` so identical stale reads are recognized. */
 export function sameContextBreakdown(a: ContextBreakdown, b: ContextBreakdown): boolean {
   if (

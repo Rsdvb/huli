@@ -675,18 +675,6 @@ const ENTRIES = {
     access: 'change',
     ...flag('general', 'promptSuggestions', (file) => file.general.promptSuggestions),
   },
-  // Huli: the suggestions of agents without their own, which cost a request of the plan each turn.
-  'general.other-agent-suggestions': {
-    section: 'conversation',
-    row: 'other-agent-suggestions',
-    group: 'agents.groups.sessions',
-    name: 'general.otherAgentSuggestions.name',
-    description: 'general.otherAgentSuggestions.description',
-    keywords: 'general.otherAgentSuggestions.keywords',
-    part: 'host',
-    access: 'change',
-    ...flag('general', 'otherAgentSuggestions', (file) => file.general.otherAgentSuggestions),
-  },
   'general.strict-permissions': {
     section: 'permissions',
     row: 'strict-permissions',
@@ -4923,17 +4911,6 @@ const ENTRIES = {
     name: 'features.computerUse.name',
     description: 'features.computerUse.description',
     keywords: 'features.keywords',
-    part: 'desktop',
-    kind: 'action',
-  },
-  // Huli: Kettu's next-message suggestions keep their switch in General; this row leads there.
-  'features.prompt-suggestions': {
-    section: 'features',
-    row: 'prompt-suggestions',
-    group: 'features.groups.work',
-    name: 'features.promptSuggestions.name',
-    description: 'features.promptSuggestions.description',
-    keywords: 'general.promptSuggestions.keywords',
     part: 'desktop',
     kind: 'action',
   },
