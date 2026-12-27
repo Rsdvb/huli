@@ -91,6 +91,7 @@ import {
   hasToolContent,
   isStopReason,
   mergeConfig,
+  previewContext,
   type MapperOutput,
 } from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'
@@ -119,7 +120,8 @@ import {
   WAIT_EXIT_META,
   type AgySessionCleaner,
 } from '../agy-clean'
-import { agySkillCommandNames, readAgyMcpConfig, scanAgySkillsOnDisk } from '../agy-context'
+import { readAgyMcpState } from '../../sessions/mcp-bridge-fallback'
+import { agySkillCommandNames, scanAgySkillsOnDisk } from '../agy-context'
 import {
   AGY_FORK_MIN_VERSION,
   acpDeclaresForkAtMessage,
@@ -135,7 +137,11 @@ import {
 } from '../agy-media-budget'
 import { agyStore, agyStoreFile, agyStoreFileInGeminiDir } from '../agy-subagents'
 import { AgyStreamRetryWatcher, type ModelRetryEffect } from '../agy-stream-retry'
-import { AgySystemMessageStripper, stripAgySystemMessage } from '../agy-system-message'
+import {
+  AgySystemMessageStripper,
+  reportAgyStrippedTurn,
+  stripAgySystemMessage,
+} from '../agy-system-message'
 import {
   fromAgy,
   mcpServerNames,
@@ -218,6 +224,7 @@ import {
   mapV2AuthMethod,
   mapV2Commands,
   mapV2Config,
+  mapV2PermissionOptions,
   mapV2PermissionRequest,
   mapV2SessionUpdate,
   mapV2TokenTotals,
@@ -703,6 +710,7 @@ export class AcpV2Connection implements AgentConnection {
   private readonly agyMcpServers = new Map<string, readonly string[]>()
   /** Servers seen in agy's own configuration, kept once seen since a running agy keeps them. */
   private readonly agyConfigServers = new Set<string>()
+  kettuMcpDisabled = false
   /** Skill names discovered on disk per agy working directory, to tag skills as stackable. */
   private readonly agySkillNames = new Map<
     string,
@@ -896,21 +904,22 @@ export class AcpV2Connection implements AgentConnection {
               )
             : titledMcpTool(unwrappedTool, unwrappedTool.title)
         }
-        const mapped = mapV2PermissionRequest(permissionParams, context, {
-          sessionId: ctx.params.sessionId,
-          terminals: this.terminals,
-          echoedUserMessages: run.echoedUserMessages,
-        })
         if (ctx.signal.aborted || context.cancelling) {
           return { outcome: { outcome: 'cancelled' as const } }
         }
         if (this.isSessionFullAccess(ctx.params.sessionId, target)) {
+          const mappedOptions = mapV2PermissionOptions(permissionParams.options)
           const allowOption =
-            mapped.options.find((option) => option.kind === 'allow_once') ??
-            mapped.options.find((option) => option.kind === 'allow_always')
+            mappedOptions.find((option) => option.kind === 'allow_once') ??
+            mappedOptions.find((option) => option.kind === 'allow_always')
           if (allowOption) {
             // Respect PLUG-7: permission plugins may still deny before auto-allowing.
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+              const mapped = mapV2PermissionRequest(permissionParams, previewContext(context), {
+                sessionId: ctx.params.sessionId,
+                terminals: this.terminals,
+                echoedUserMessages: run.echoedUserMessages,
+              })
               const denied = await target.checkPermissionPlugin(
                 {
                   toolCallId: mapped.toolCallId,
@@ -940,6 +949,11 @@ export class AcpV2Connection implements AgentConnection {
             return { outcome: { outcome: 'selected' as const, optionId: allowOption.id } }
           }
         }
+        const mapped = mapV2PermissionRequest(permissionParams, context, {
+          sessionId: ctx.params.sessionId,
+          terminals: this.terminals,
+          echoedUserMessages: run.echoedUserMessages,
+        })
         let answer: PermissionAnswer
         try {
           answer = await target.requestPermission(
@@ -1389,6 +1403,9 @@ export class AcpV2Connection implements AgentConnection {
     if (text === '') return
     const run = this.runOf(sessionId)
     const baseContext = target.context()
+    if (!baseContext.replaying) {
+      this.agySystemStrippers.get(sessionId)?.stripper.noteVisibleText(text)
+    }
     const context =
       baseContext.platform !== undefined || this.hooks.platform === undefined
         ? baseContext
@@ -1412,6 +1429,7 @@ export class AcpV2Connection implements AgentConnection {
     if (!state) return
     const messageId = state.messageId
     const text = state.stripper.flushBoundary()
+    state.stripper.commitMessageStats()
     state.messageId = null
     if (text !== '' && target) this.emitStrippedAgyText(sessionId, target, text, messageId)
   }
@@ -1426,12 +1444,11 @@ export class AcpV2Connection implements AgentConnection {
     if (!state) return
     const messageId = state.messageId
     const text = state.stripper.finish(mode)
-    const removed = state.stripper.takeRemovedTurns()
-    if (removed > 0) {
-      this.hooks.log('info', 'agy made-up user turns removed', { sessionId, count: removed })
-    }
     state.messageId = null
     if (text !== '' && target) this.emitStrippedAgyText(sessionId, target, text, messageId)
+    reportAgyStrippedTurn(state.stripper, mode, sessionId, target, this.hooks.log, {
+      afterAgent: false,
+    })
   }
 
   private deliverToTarget(
@@ -1456,10 +1473,16 @@ export class AcpV2Connection implements AgentConnection {
             run.agyTurnNotice = null
           }
           if (clean === '') return
+          if (!target.context().replaying) state.stripper.noteVisibleText(clean)
           effectiveUpdate = {
             ...update,
             content: { ...update.content, text: clean },
           }
+        }
+      } else if (SessionUpdate.isAgentMessageChunk(update)) {
+        this.flushAgySystemBoundary(sessionId, target)
+        if (!target.context().replaying) {
+          this.agySystemStripperOf(sessionId).stripper.noteVisibleOutput()
         }
       } else if (SessionUpdate.isAgentMessage(update)) {
         const existingState = this.agySystemStrippers.get(sessionId)
@@ -1468,6 +1491,7 @@ export class AcpV2Connection implements AgentConnection {
             this.flushAgySystemBoundary(sessionId, target)
           } else if (update.content !== undefined) {
             existingState.stripper.reset()
+            existingState.stripper.discardMessageStats()
             existingState.messageId = null
           } else {
             this.flushAgySystemBoundary(sessionId, target)
@@ -1487,13 +1511,18 @@ export class AcpV2Connection implements AgentConnection {
               const clean = state.stripper.push(block.text)
               if (clean !== '') {
                 emittedAnyText = true
+                if (!target.context().replaying) state.stripper.noteVisibleText(clean)
                 blocks.push({ ...block, text: clean })
               }
             } else {
               hasNonText = true
+              if (!target.context().replaying) state.stripper.noteVisibleOutput()
               // Held text belongs before this block, not at the end of the message.
               const held = state.stripper.flushBoundary()
-              if (held !== '') blocks.push({ type: 'text', text: held })
+              if (held !== '') {
+                if (!target.context().replaying) state.stripper.noteVisibleText(held)
+                blocks.push({ type: 'text', text: held })
+              }
               blocks.push(block)
             }
           }
@@ -1740,6 +1769,13 @@ export class AcpV2Connection implements AgentConnection {
       } else if (!run.agentTurnActive && !this.collectors.has(sessionId)) {
         run.agentTurnActive = true
         run.agentTurnStartedAt = Date.now()
+        if (this.agy) {
+          const state = this.agySystemStrippers.get(sessionId)
+          if (state) {
+            state.stripper.beginTurn()
+            state.messageId = null
+          }
+        }
         this.targets.get(sessionId)?.apply({
           patches: [],
           effects: [{ kind: 'agentTurn', phase: 'started' }],
@@ -2727,9 +2763,12 @@ export class AcpV2Connection implements AgentConnection {
   }
 
   /** Adds the servers agy's own configuration declares, which it runs beside Kettu's. */
-  private async readAgyConfigServers(): Promise<void> {
-    const servers = await readAgyMcpConfig(this.hooks.home ?? os.homedir())
-    for (const server of servers) this.agyConfigServers.add(server.name)
+  private async readAgyConfigServers(): Promise<boolean> {
+    return (this.kettuMcpDisabled = await readAgyMcpState(this.hooks, this.agyConfigServers))
+  }
+
+  refreshKettuMcpDisabled(): Promise<boolean> {
+    return this.agy ? this.readAgyConfigServers() : Promise.resolve(false)
   }
 
   private rememberAgyMcpServers(sessionId: string, options: SessionOptions): void {
@@ -3503,7 +3542,7 @@ export class AcpV2Connection implements AgentConnection {
     } else if (this.agy) {
       const state = this.agySystemStrippers.get(sessionId)
       if (state) {
-        state.stripper.reset()
+        state.stripper.beginTurn()
         state.messageId = null
       }
     }

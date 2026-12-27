@@ -1,3 +1,4 @@
+import { CURSOR_OPTIONS_FRESHNESS } from '../agent-manager/options-freshness'
 import type { AgentDefinition } from '../catalog'
 
 export const CURSOR: AgentDefinition = {
@@ -19,4 +20,5 @@ export const CURSOR: AgentDefinition = {
   // Huli: `cursor-agent`, its own UI, as its CLI reference starts it; no source ties the ids it
   // resumes to its ACP sessions', so none resumes there.
   terminal: { args: [] },
+  optionsFreshness: CURSOR_OPTIONS_FRESHNESS,
 }

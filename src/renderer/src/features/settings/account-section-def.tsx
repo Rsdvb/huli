@@ -15,7 +15,6 @@ import {
   AccountNote,
   AccountRow,
   DeviceUsage,
-  PlanName,
   PointsBalance,
   StorageUsage,
   SubscriptionState,
@@ -28,6 +27,7 @@ import {
   SidebarEnd,
   SyncLogs,
   TokenUnitChoice,
+  TurnUsageDisplayChoice,
 } from './usage-section'
 import { group } from './section-group'
 
@@ -52,14 +52,6 @@ export function useAccountSection(): SectionDef {
   ]
   const plan = signedIn?.plan
   const usage = signedIn?.usage
-  if (plan) {
-    rows.push({
-      id: 'plan',
-      setting: 'account.plan',
-      group: card,
-      render: () => <PlanName plan={plan} />,
-    })
-  }
   if (plan && usage) {
     rows.push(
       {
@@ -187,6 +179,12 @@ export function useUsageSection(): SectionDef {
       setting: 'usage.token-unit',
       group: display,
       render: () => <TokenUnitChoice />,
+    },
+    {
+      id: 'turn-display',
+      setting: 'usage.turn-display',
+      group: display,
+      render: () => <TurnUsageDisplayChoice />,
     },
     {
       id: 'clear-record',

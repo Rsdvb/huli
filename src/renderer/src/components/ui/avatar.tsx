@@ -142,7 +142,7 @@ function AvatarGroupCount({ className, ...props }: React.ComponentProps<'div'>) 
     <div
       data-slot="avatar-group-count"
       className={cn(
-        'relative flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-sm text-muted-foreground ring-2 ring-background [--avatar-icon:--spacing(4)] [&>svg]:size-(--avatar-icon) [[data-slot=avatar-group]:has([data-size=lg])_&]:size-10 [[data-slot=avatar-group]:has([data-size=lg])_&]:[--avatar-icon:--spacing(5)] [[data-slot=avatar-group]:has([data-size=sm])_&]:size-6 [[data-slot=avatar-group]:has([data-size=sm])_&]:[--avatar-icon:--spacing(3)]',
+        'relative flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-sm text-muted-foreground ring-2 ring-background in-[[data-slot=avatar-group]:has([data-size=lg])]:size-10 in-[[data-slot=avatar-group]:has([data-size=sm])]:size-6 [--count-glyph:calc(var(--spacing)*4)] in-[[data-slot=avatar-group]:has([data-size=lg])]:[--count-glyph:calc(var(--spacing)*5)] in-[[data-slot=avatar-group]:has([data-size=sm])]:[--count-glyph:calc(var(--spacing)*3)] [&>svg]:size-(--count-glyph)',
         className,
       )}
       {...props}

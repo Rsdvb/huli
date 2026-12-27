@@ -65,6 +65,7 @@ import type { ArtifactSummary } from '@shared/artifacts'
 import type { BotView } from '@shared/bots'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { parentOf } from '@renderer/features/session/new-session/host-folders'
+import { useSideChat } from '@renderer/features/side-window/side-context'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { draftAttachments } from '@renderer/stores/attachments'
@@ -191,6 +192,7 @@ import { useBoxText, type PromptBoxState } from './use-prompt-box'
 import { SessionMentionItem } from './session-mention-item'
 import { newSessionPanel } from '@renderer/stores/view'
 import { useSelectableArtifacts, type SelectableArtifactsNote } from './use-selectable-artifacts'
+import { usePanelProjectOwner } from '@renderer/stores/panel-owner'
 
 const HostFilePickerDialog = lazySoon(() =>
   import('./host-file-picker-dialog').then((module) => ({ default: module.HostFilePickerDialog })),
@@ -483,6 +485,7 @@ export const PromptBox = memo(function PromptBox({
   onKeyDown: (event: KeyboardEvent, state?: { popoverOpen: boolean }) => void
 }) {
   const { t } = useTranslation('composer')
+  const inSide = useSideChat() !== null
   const {
     draft,
     projectPath,
@@ -985,12 +988,14 @@ export const PromptBox = memo(function PromptBox({
     projectSessionRows.length,
     browseSessionsEntry,
   ])
+  const projectOwner = usePanelProjectOwner(box.sidePanel)
   const files = useMentionList(
     draft,
     projectPath,
     shown && !sessionBrowseMode && !artifactBrowseMode ? mention!.query : null,
     fileBrowseMode,
     browseFolder,
+    projectOwner,
   )
   const browseFiles = firstScreen && canBrowseFiles && mention?.query === ''
   // The same choice as the `+` menu's Attach artifact.
@@ -2078,7 +2083,7 @@ export const PromptBox = memo(function PromptBox({
         data-prompt-bot={activeBotId ?? undefined}
         data-prompt-host={hostId ?? undefined}
       >
-        <ResizeGrip editor={editor} />
+        {!inSide && <ResizeGrip editor={editor} />}
         {top}
         <DelegateRecipientChip
           draft={draft}

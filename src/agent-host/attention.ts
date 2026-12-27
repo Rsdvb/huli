@@ -6,12 +6,15 @@ import { commandOf, filesOf, howShown } from '@shared/asked-text'
 import { MAX_BODY } from '@shared/attention'
 import { clippedParts, type RequestParts } from '@shared/attention-parts'
 import { diffHunkStats } from '@shared/diff-hunks'
+import { isExternalStarter } from '@shared/external-mcp'
 import type { AttentionQuestion, AttentionRequest } from '@shared/host-control'
 import { mcpCallOf } from '@shared/mcp-call'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import { plainLine } from '@shared/plain-line'
+import { isPluginStarter } from '@shared/plugins'
 import { splitRecommended } from '@shared/recommended'
 import type { LiveQuickOptions } from '@shared/remote/push'
+import type { HostSettings } from '@shared/settings'
 import { textWidth } from '@shared/text-width'
 import { cutText } from '@shared/whole-text'
 import {
@@ -26,7 +29,9 @@ import {
   type ThreadState,
   type ToolEntry,
 } from '@shared/thread'
+import { withoutReplyCards } from '@shared/reply-cards'
 import { t } from './i18n'
+import type { SessionManager } from './sessions'
 
 /** The most choices a notification offers as buttons, and the longest label each may have. */
 const QUESTION_CHOICES = 4
@@ -395,13 +400,14 @@ function* finishedTurn(thread: ThreadState): Generator<ThreadEntry> {
 export function replySummary(thread: ThreadState): string | null {
   for (const entry of finishedTurn(thread)) {
     if (entry.kind !== 'agent' || !entry.markdown.trim()) continue
-    const paragraphs = entry.markdown
+    const paragraphs = withoutReplyCards(entry.markdown)
       .replace(/```[\s\S]*?(```|$)/g, '')
       .split(/\n\s*\n/)
       .map((part) => part.trim())
       .filter((part) => part !== '')
     // A heading names the reply; the paragraph under it says what happened.
-    const paragraph = paragraphs.find((part) => !/^#{1,6}\s/.test(part)) ?? paragraphs[0] ?? ''
+    const paragraph =
+      paragraphs.find((part) => !/^(?:#{1,6}\s|\|)/.test(part)) ?? paragraphs[0] ?? ''
     const text = plainLine(paragraph)
     return text || null
   }
@@ -490,4 +496,48 @@ export function shouldSuppressBotWorkAttention(
   notifyBotWork: boolean,
 ): boolean {
   return isBotWork && (kind === 'turn-ended' || kind === 'error') && !notifyBotWork
+}
+
+/**
+ * Whether how a session's turn ended stays with the session whose agent started it, which gets
+ * the report and answers the user, unless they opted in via `notifications.subSessions`. Requests
+ * always notify, as only the user can answer them. A sub-session the user opened is their own, and
+ * one a plugin, the CLI or an external MCP client started has no session here to report to.
+ */
+export function shouldSuppressSubSessionAttention(
+  kind: Parameters<typeof shouldSuppressBotWorkAttention>[0],
+  origin: SessionView['origin'] | null,
+  startedBy: string | null,
+  notifySubSessions: boolean,
+): boolean {
+  if (kind === 'permission' || notifySubSessions) return false
+  if (origin === 'subagent') return true
+  return (
+    origin === 'user' &&
+    startedBy !== null &&
+    !isPluginStarter(startedBy) &&
+    !isExternalStarter(startedBy)
+  )
+}
+
+/** Whether the user's settings keep the end of this Bot work or sub-session from notifying. */
+export function endStaysQuiet(
+  kind: Parameters<typeof shouldSuppressBotWorkAttention>[0],
+  sessions: Pick<SessionManager, 'isBotWork' | 'botRefOf' | 'sessionOrigin' | 'sessionInfo'>,
+  sessionId: string,
+  settings: Pick<HostSettings, 'botWorkNotifications' | 'subSessionNotifications'>,
+): boolean {
+  // The side chat's icon in its session shows that it has answered.
+  const info = sessions.sessionInfo(sessionId)
+  if (kind === 'turn-ended' && info?.sideOf) return true
+  const isBotWork = sessions.isBotWork(sessionId) || sessions.botRefOf(sessionId)?.role === 'work'
+  return (
+    shouldSuppressBotWorkAttention(kind, isBotWork, settings.botWorkNotifications === true) ||
+    shouldSuppressSubSessionAttention(
+      kind,
+      sessions.sessionOrigin(sessionId),
+      info?.startedBy ?? null,
+      settings.subSessionNotifications === true,
+    )
+  )
 }

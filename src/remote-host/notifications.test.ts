@@ -1,6 +1,13 @@
+import { randomBytes } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_CHOICES, type NotificationChoices } from '@shared/remote/push'
-import { parseAttention, parseProgress } from './notifications'
+import { currentPrimitives } from '@shared/remote/primitives'
+import { DEFAULT_CHOICES, parsePushRequest, type NotificationChoices } from '@shared/remote/push'
+import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
+import { DeviceStore } from './devices'
+import { DeviceNotifications, parseAttention, parseProgress } from './notifications'
 import { Notifier, type PushJob } from './notifier'
 
 describe('parseProgress', () => {
@@ -176,5 +183,115 @@ describe('a plan limit on the devices', () => {
     away.notifier.attention(attention)
     vi.advanceTimersByTime(10)
     expect(away.sent).toEqual([])
+  })
+})
+
+describe('the end of an activity while the host has no access token', () => {
+  const UPDATE = 'c3'.repeat(32)
+  const dirs: string[] = []
+
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
+  async function setup() {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kite-notifications-'))
+    dirs.push(dir)
+    const devices = await DeviceStore.load(dir, () => {})
+    const key = await importRelayKey(await newRelaySeed())
+    const deviceKey = await currentPrimitives().generateKeyPair(false)
+    const { id } = (await devices.add({
+      publicKey: Buffer.from(deviceKey.publicKey).toString('base64'),
+      name: 'iPhone',
+      kind: 'ios',
+      platform: 'ios',
+      model: 'iPhone 17 Pro',
+    }))!
+    const t = {
+      token: 'access-token' as string | null,
+      account: 'account-1' as string | null,
+      events: [] as string[],
+    }
+    const notifications = new DeviceNotifications({
+      devices,
+      key,
+      hostId: await relayHostId(key.publicKey),
+      url: 'https://push.example.test',
+      hostName: () => 'Studio',
+      token: () => t.token,
+      account: () => t.account,
+      showing: () => false,
+      foreground: () => false,
+      tell: () => {},
+      storeKey: randomBytes(32),
+      log: () => {},
+      fetch: async (_, init) => {
+        const { push } = parsePushRequest(init!.body as string)!
+        if (push.type === 'liveactivity') t.events.push(push.event)
+        return Response.json({ ok: true })
+      },
+      mergeMs: 5,
+    })
+    const target = (update: string) => ({
+      apns: { token: 'a1'.repeat(32), environment: 'production' as const },
+      activity: { start: 'b2'.repeat(32), update },
+    })
+    // The activity the host starts, whose token the device then hands over.
+    await notifications.update(id, { target: target('99'.repeat(32)) })
+    notifications.setWaiting({ s1: ['r1'] })
+    await expect.poll(() => t.events).toEqual(['start'])
+    await notifications.update(id, { target: target(UPDATE) })
+    const kept = () => devices.push(id)?.target?.activity?.update
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 30))
+    await settle()
+    return { t, notifications, kept, settle }
+  }
+
+  it('keeps its token until the end goes, once the host is signed in again', async () => {
+    const { t, notifications, kept, settle } = await setup()
+    t.token = null
+    notifications.setWaiting({})
+    await settle()
+    expect(kept()).toBe(UPDATE)
+    expect(t.events).toEqual(['start'])
+    t.token = 'access-token-2'
+    notifications.tokenChanged()
+    await expect.poll(() => t.events).toEqual(['start', 'end'])
+    await expect.poll(kept).toBeUndefined()
+    // The next request starts another.
+    notifications.setWaiting({ s1: ['r2'] })
+    await expect.poll(() => t.events).toEqual(['start', 'end', 'start'])
+    notifications.stop()
+  })
+
+  it('goes on with the activity when a request waits again before the end went', async () => {
+    const { t, notifications, kept, settle } = await setup()
+    t.token = null
+    notifications.setWaiting({})
+    await settle()
+    notifications.setWaiting({ s1: ['r2'] })
+    await settle()
+    t.token = 'access-token-2'
+    notifications.tokenChanged()
+    notifications.setWaiting({ s1: ['r2'], s2: ['r3'] })
+    await expect.poll(() => t.events).toEqual(['start', 'update'])
+    expect(kept()).toBe(UPDATE)
+    notifications.stop()
+  })
+
+  it('lets the end and its token go when the user signs out', async () => {
+    const { t, notifications, kept, settle } = await setup()
+    t.token = null
+    notifications.setWaiting({})
+    await settle()
+    t.account = null
+    notifications.accountChanged()
+    await expect.poll(kept).toBeUndefined()
+    t.account = 'account-2'
+    t.token = 'access-token-2'
+    notifications.tokenChanged()
+    await settle()
+    expect(t.events).toEqual(['start'])
+    notifications.stop()
   })
 })

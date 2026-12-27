@@ -3,10 +3,11 @@
 // commands it builds here from checked arguments, the agent's words after `--`, where
 // agent-device reads no flag.
 
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFile, readFile, rename, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { stripVTControlCharacters } from 'node:util'
 import { deleteEnv, getEnv, type Env } from '../agent-host/find-command'
 import {
   MAX_DEVICE_RECORDING_MS,
@@ -47,6 +48,7 @@ import {
 
 const COMMAND_TIMEOUT_MS = 180_000
 const PROBE_TIMEOUT_MS = 120_000
+const ABORT_KILL_GRACE_MS = 2_000
 const SESSION_CLOSE_TIMEOUT_MS = 2_000
 const DAEMON_STOP_TIMEOUT_MS = 4_000
 const DAEMON_REAP_WAIT_MS = 1_500
@@ -145,6 +147,10 @@ export interface AgentActionsOptions {
   idleDaemonMs?: number
   /** Injectable CLI runner for deterministic unit tests. */
   execCli?: (args: string[], signal: AbortSignal, env: Env, timeoutMs: number) => Promise<Output>
+  /** Injectable process spawner for CLI abort/exit lifecycle unit tests. */
+  spawnCli?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
+  /** Grace period between SIGTERM and SIGKILL when aborting a CLI child process. */
+  abortKillGraceMs?: number
   /** Injectable daemon state-file PID reader for unit tests. */
   readDaemonPid?: (stateDir: string) => Promise<number | null>
   /** Injectable fallback daemon reaper for unit tests. */
@@ -155,6 +161,98 @@ export interface AgentActionsOptions {
     rawPng: Buffer,
     signal: AbortSignal,
   ) => Promise<CompressedDeviceScreenshot>
+  /** Injectable UTF-8 log file reader for cross-platform unit tests. */
+  readLogFile?: (filePath: string) => Promise<string>
+}
+
+interface ParsedLogsPath {
+  file: string | null
+  active: boolean | null
+  failureMessage: string | null
+  structured: boolean
+}
+
+const POSIX_LOG_PATH_RE = /(?:^|[\s"'=:])(\/[^\r\n"'`]*?\.log)(?=$|[\s"'`)\],;])/i
+const WIN_DRIVE_LOG_PATH_RE = /(?:^|[\s"'=:])([A-Za-z]:[\\/][^\r\n"'`]*?\.log)(?=$|[\s"'`)\],;])/i
+const WIN_UNC_LOG_PATH_RE = /(?:^|[\s"'=:])(\\\\[^\r\n"'`]*?\.log)(?=$|[\s"'`)\],;])/i
+
+function nonEmptyTrimmed(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+/** Parses `agent-device logs path` output (JSON first, then space/Windows-aware plain text). */
+function parseLogsPathOutput(stdout: string): ParsedLogsPath {
+  const cleaned = stripVTControlCharacters(stdout).trim()
+  if (cleaned.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(cleaned) as Record<string, unknown>
+      const data =
+        parsed.data && typeof parsed.data === 'object'
+          ? (parsed.data as Record<string, unknown>)
+          : parsed
+      return {
+        file: nonEmptyTrimmed(data.path),
+        active: typeof data.active === 'boolean' ? data.active : null,
+        failureMessage: nonEmptyTrimmed(data.failureMessage) ?? nonEmptyTrimmed(data.failureReason),
+        structured: true,
+      }
+    } catch {
+      // Fall through to plain-text path extraction.
+    }
+  }
+  for (const line of cleaned.split(/\r?\n/)) {
+    const match =
+      WIN_DRIVE_LOG_PATH_RE.exec(line) ??
+      WIN_UNC_LOG_PATH_RE.exec(line) ??
+      POSIX_LOG_PATH_RE.exec(line)
+    if (match?.[1]) {
+      return { file: match[1].trim(), active: null, failureMessage: null, structured: false }
+    }
+  }
+  return { file: null, active: null, failureMessage: null, structured: false }
+}
+
+/** Strips user-specific paths from log error text before returning or logging it. */
+function redactLogPaths(text: string, dataDir: string, extraPaths: readonly string[] = []): string {
+  let out = text
+  const targets = [...extraPaths, dataDir]
+    .filter((entry) => entry.length > 0)
+    .sort((a, b) => b.length - a.length)
+  for (const target of targets) {
+    out = out.split(target).join('<path>')
+    const alt = target.includes('\\') ? target.replace(/\\/g, '/') : target.replace(/\//g, '\\')
+    if (alt !== target) out = out.split(alt).join('<path>')
+  }
+  out = out.replace(/[A-Za-z]:[\\/][^\r\n"'`]*?\.log/gi, '<log-file>')
+  out = out.replace(/\\\\[^\r\n"'`]*?\.log/gi, '<log-file>')
+  out = out.replace(/\/[^\r\n"'`]*?\.log/gi, '<log-file>')
+  return out.trim()
+}
+
+/** Formats an fs readFile error without leaking Node's embedded filesystem path. */
+function formatLogReadReason(error: unknown, dataDir: string, file: string): string {
+  const code = (error as NodeJS.ErrnoException | null)?.code
+  switch (code) {
+    case 'EACCES':
+    case 'EPERM':
+      return 'permission denied'
+    case 'EISDIR':
+      return 'log path points to a directory'
+    case 'ENOENT':
+      return 'log file not found'
+    case 'EBUSY':
+      return 'log file is busy'
+    case 'ENOTDIR':
+      return 'invalid log directory path'
+    default:
+      if (typeof code === 'string' && code.length > 0) return `filesystem error (${code})`
+      return (
+        redactLogPaths(error instanceof Error ? error.message : String(error), dataDir, [file]) ||
+        'unknown read error'
+      )
+  }
 }
 
 export interface ReapDaemonDeps {
@@ -350,6 +448,8 @@ export function buildAgentDeviceEnv(input: AgentDeviceEnvInput): Env {
 export class AgentActions {
   /** The sessions agent-device has open, so the first action on a device opens one. */
   private readonly opened = new Map<string, { sessionId: string; device: FoundDevice }>()
+  /** Sessions where `logs start` has already been invoked so missing files do not loop forever. */
+  private readonly logsStarted = new Set<string>()
   private readonly idleDaemonMs: number
   private readonly readDaemonPid: (stateDir: string) => Promise<number | null>
   private readonly reapDaemon: (stateDir: string) => Promise<boolean>
@@ -358,6 +458,8 @@ export class AgentActions {
     rawPng: Buffer,
     signal: AbortSignal,
   ) => Promise<CompressedDeviceScreenshot>
+  /** Huli: the log's last lines, read from its end so a long log is never read whole. */
+  private readonly tailLog: typeof tailLines
   private inFlight = 0
   private daemonUsed = false
   private disposed = false
@@ -391,6 +493,13 @@ export class AgentActions {
       options.compressScreenshot ??
       ((filePath, rawPng, signal) =>
         compressDeviceScreenshotFile(filePath, rawPng, { platform: this.platform, signal }))
+    const { readLogFile } = options
+    this.tailLog = readLogFile
+      ? async (filePath, count) => {
+          const lines = (await readLogFile(filePath)).split('\n')
+          return { lines: lines.slice(-count), truncated: lines.length > count }
+        }
+      : tailLines
   }
 
   /**
@@ -827,24 +936,74 @@ export class AgentActions {
       device,
       true,
     )
-    const info = parsed(out)
-    const file = typeof info?.path === 'string' ? info.path : null
-    const tail = file
-      ? await tailLines(file, action.lines).catch(() => ({
-          lines: [] as string[],
-          truncated: false,
-        }))
-      : { lines: [] as string[], truncated: false }
+    const info = parseLogsPathOutput(out.stdout)
+    const file = out.code === 0 ? info.file : null
+    const alreadyStarted = info.active === true || this.logsStarted.has(session)
+    let tail = { lines: [] as string[], truncated: false }
     const notes: string[] = []
     let capture = 'active'
-    if (info?.active !== true) {
+    // Huli: what went wrong with the log is the call's error, but a note beside lines or crash
+    // reports that can still be answered.
+    const failed = (error: ActionError): void => {
+      capture = 'failed'
+      if (tail.lines.length === 0 && !action.crashes) throw error
+      notes.push(error.message)
+    }
+    const unreadable = (reason: string): void => {
+      this.log(`Could not read device logs: ${reason}`)
+      failed(new ActionError('logs', `Could not read device logs: ${reason}.`))
+    }
+    const reported = info.failureMessage
+      ? redactLogPaths(info.failureMessage, this.dataDir, file ? [file] : [])
+      : null
+    let start = false
+    if (out.code !== 0) {
+      const detail =
+        redactLogPaths((out.stderr || out.stdout).trim(), this.dataDir) || 'command failed'
+      failed(new ActionError('logs', `Could not get device log path: ${detail}`))
+    } else if (file) {
+      try {
+        tail = await this.tailLog(file, action.lines)
+        // Huli: lines of a capture that ended are answered, and a new capture starts.
+        start = info.active === false || (tail.lines.length === 0 && !alreadyStarted)
+        if (tail.lines.length === 0 && alreadyStarted && reported) {
+          start = false
+          unreadable(reported)
+        }
+      } catch (error) {
+        if (error instanceof ActionError) throw error
+        if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+          unreadable(formatLogReadReason(error, this.dataDir, file))
+        } else if (alreadyStarted) {
+          unreadable(reported ?? 'log file was not created even though log capture was started')
+        } else {
+          start = true
+        }
+      }
+    } else if (alreadyStarted || (!info.structured && out.stdout.trim().length > 0)) {
+      unreadable(reported ?? 'could not determine the device log file path')
+    } else {
+      start = true
+    }
+    if (start) {
       const started = await this.cli(['logs', 'start', '--session', session], signal, device, true)
-      capture = started.code === 0 ? 'started' : 'failed'
-      notes.push(
-        started.code === 0
-          ? 'Log capture started for the app open in this session. Read the logs again after the app has run.'
-          : (await this.failure(started, device)).message,
-      )
+      if (started.code === 0) {
+        this.logsStarted.add(session)
+        capture = 'started'
+        notes.push(
+          'Log capture started for the app open in this session. Read the logs again after the app has run.',
+        )
+      } else {
+        const failure = await this.failure(started, device)
+        const detail = redactLogPaths(failure.message, this.dataDir, file ? [file] : [])
+        failed(
+          new ActionError(
+            failure.code,
+            `Could not start device log capture: ${detail || 'command failed'}`,
+            failure.problem,
+          ),
+        )
+      }
     }
     let crashes: CrashReport[] = []
     let since: number | null = null
@@ -1394,7 +1553,10 @@ export class AgentActions {
   }
 
   private async closeEntries(entries: [string, FoundDevice][]): Promise<void> {
-    for (const [session] of entries) this.opened.delete(session)
+    for (const [session] of entries) {
+      this.opened.delete(session)
+      this.logsStarted.delete(session)
+    }
     this.inFlight += 1
     try {
       await Promise.allSettled(
@@ -1542,12 +1704,14 @@ export class AgentActions {
     allowFailure = false,
     timeoutMs = COMMAND_TIMEOUT_MS,
   ): Promise<Output> {
+    if (signal.aborted) throw new ActionError('stopped', 'The user stopped the agent')
     const base = await this.env()
     const tools = await this.tools()
     const iosTeamId =
       device.platform === 'ios' && device.kind === 'physical'
         ? await findDevelopmentTeam(base)
         : null
+    if (signal.aborted) throw new ActionError('stopped', 'The user stopped the agent')
     const env = buildAgentDeviceEnv({
       base,
       dataDir: this.dataDir,
@@ -1558,7 +1722,9 @@ export class AgentActions {
     const out = await this.execCli(args, signal, env, timeoutMs)
     if (signal.aborted) throw new ActionError('stopped', 'The user stopped the agent')
     if (out.code !== 0) {
-      this.log(`agent-device ${args[0]} failed: ${(out.stderr || out.stdout).slice(0, 500)}`)
+      const snippet = (out.stderr || out.stdout).slice(0, 500)
+      const safeSnippet = args[0] === 'logs' ? redactLogPaths(snippet, this.dataDir) : snippet
+      this.log(`agent-device ${args[0]} failed: ${safeSnippet}`)
       if (!allowFailure) throw await this.failure(out, device)
     }
     return out
@@ -1570,35 +1736,60 @@ export class AgentActions {
     env: Env,
     timeoutMs: number,
   ): Promise<Output> {
+    if (signal.aborted) return Promise.resolve({ code: null, stdout: '', stderr: '' })
     if (this.options.execCli) return this.options.execCli(args, signal, env, timeoutMs)
     const node = nodeCommand(env as NodeJS.ProcessEnv, { platform: this.platform })
+    const spawnProcess = this.options.spawnCli ?? spawn
+    const killGraceMs = this.options.abortKillGraceMs ?? ABORT_KILL_GRACE_MS
     return new Promise<Output>((resolve, reject) => {
-      const child = spawn(node.file, [cli(), ...args], {
+      const child = spawnProcess(node.file, [cli(), ...args], {
         env: node.env,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       })
       let stdout = ''
       let stderr = ''
+      let killTimer: ReturnType<typeof setTimeout> | null = null
       child.stdout!.on('data', (chunk: Buffer) => {
         if (stdout.length < MAX_OUTPUT) stdout += chunk.toString()
       })
       child.stderr!.on('data', (chunk: Buffer) => {
         if (stderr.length < MAX_OUTPUT) stderr += chunk.toString()
       })
-      const timer = setTimeout(() => child.kill('SIGTERM'), timeoutMs)
-      const abort = (): void => {
-        child.kill('SIGTERM')
+      const terminate = (): void => {
+        if (typeof child.exitCode === 'number' || typeof child.signalCode === 'string') return
+        try {
+          child.kill('SIGTERM')
+        } catch {
+          return
+        }
+        if (killTimer) return
+        killTimer = setTimeout(() => {
+          if (typeof child.exitCode === 'number' || typeof child.signalCode === 'string') return
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // Child already exited.
+          }
+        }, killGraceMs)
+        killTimer.unref?.()
       }
-      signal.addEventListener('abort', abort, { once: true })
-      child.once('error', (error) => {
+      const cleanup = (): void => {
         clearTimeout(timer)
-        signal.removeEventListener('abort', abort)
+        if (killTimer) {
+          clearTimeout(killTimer)
+          killTimer = null
+        }
+        signal.removeEventListener('abort', terminate)
+      }
+      const timer = setTimeout(terminate, timeoutMs)
+      signal.addEventListener('abort', terminate, { once: true })
+      child.once('error', (error) => {
+        cleanup()
         reject(error)
       })
       child.once('exit', (code) => {
-        clearTimeout(timer)
-        signal.removeEventListener('abort', abort)
+        cleanup()
         resolve({ code, stdout, stderr })
       })
     })

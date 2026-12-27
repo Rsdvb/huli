@@ -3481,8 +3481,8 @@ that install; its official ones may also be in KettuAI/plugins, and the two are 
   (hooks) or changed; one that carries nothing keeps Install off. Nothing runs before the user
   installs it. A plugin installed at a commit never auto-updates; installing it again from the tab
   replaces it.
-- Add › A plugin from GitHub first asks `market.pluginLink`: a link to a marketplace lists its
-  plugins in the dialog, one to pick. A folder that is a skill or a marketplace says so instead of
+- Add › A plugin from GitHub is Kettu's dialog since 2026-12-27 and takes one plugin's link; a
+  marketplace's plugins are picked in the directory, 24 a page. A folder that is a skill or a marketplace says so instead of
   failing with invalid_params (the owner's failed Add on 11-26 was most likely a skill folder).
 - The phone's Marketplace has no plugin pages since the 11-25 merge; it still lists none.
 
@@ -3580,7 +3580,8 @@ conflict, someone on a branch:
 - The thread database: Kite's schema 10 is `MEDIA`, so each of Kettu's migrations takes the next
   number up, and `SCHEMA_VERSION` with them (Kettu's 10–15 are Kite's 11–16: `ORIGINS`,
   `SET_ASIDE`, `ARTIFACT_SEEN`, `TOKENS_APART`, `ARTIFACT_OWNER`, `ARTIFACT_COMMENT_SENT`; Kettu's
-  16 is Kite's 17, `AUTOFIX_WATCHES`; Kettu's 17 is Kite's 18, `MAINTENANCE_STATE`), and so does a
+  16 is Kite's 17, `AUTOFIX_WATCHES`; Kettu's 17 is Kite's 18, `MAINTENANCE_STATE`; Kettu's 18 and
+  19, the comment batches, are Kite's 19 and 20), and so does a
   test that builds a database at the version before one (`schemaAt(16)` for `AUTOFIX_WATCHES`,
   `schemaAt(17)` for `MAINTENANCE_STATE`). Never renumber a migration an installed Kite has run.
 - The usage database: Kite's schema 4 is the image columns (`addImageColumns`), so a usage migration
@@ -3769,7 +3770,7 @@ And as the 2026-11-28 merge settled it:
   (`record.folders`). The wire keeps Kite's `Project.folders` (the further folders, with name and
   state, which phones and older hosts read) plus Kettu's `missingFolders`; `projectFolders()` in
   `stores/projects.ts` gives Kettu's code its primary-first list. The project menu has Kettu's Edit
-  and Kite's Folders; adding a folder another project holds is refused.
+  and Kite's Folders; a folder may be in several projects (2026-12-27, as Kettu has it).
 - Archived projects (#2895) sit beside the recycle bin, which Remove still uses.
 - Codex speeds (#2769, #2822) are Kettu's `serviceTier`, replacing Kite's tiers (a stored tier of
   Kite's menu still reads); its config warnings (#2914) are Kettu's labeled notices, which replace
@@ -4201,7 +4202,8 @@ which merged cleanly) settled it:
     settings search leave it out, and its sidebar entry stays hidden. P2P data lanes (WebRTC,
     `node-datachannel`) use only the relay's own `regions?.stun()` (never hardcoded Kettu STUN
     servers) and remain blocked for guests and demo devices (`remote-host/server.ts`). Themes come from the
-    community Marketplace alone, so Discover has no Themes filter (Installed keeps it). Kite Cloud's token reaches no
+    community Marketplace alone, so Discover has no Themes filter (Installed keeps it), nor one for
+    reply cards. Kite Cloud's token reaches no
     Kettu service: the daemon's new Marketplace and theme calls go through `runPublicMarketCall`.
 - The `kettu.sh` count: 221 lines (236 unescaped), 112 outside tests. The new ones are the providers
   manifest, the partner presets' four links, the partner programme's, a comment in `web-data-lane.ts` and Kettu's tests, which
@@ -4325,6 +4327,46 @@ And as the 2026-12-18 merge (Kettu v0.1.78 to v0.1.83, `40236dba9`) settled it:
 - Thread database 18, usage database 8 (no migrations). Outside tests the `kettu.sh` count grew by
   7 lines (`122` total): two `hrouter` partner links, two `COMMUNITY_PUBLISHING`-gated publish
   URLs, two unused `sourceMetaMirror` locale strings, and one `window.kettu.shell` call.
+
+And as the 2026-12-27 merge (Kettu v0.1.108 to v0.1.110, `99d56daa6`) settled it:
+
+- Databases: thread database 20 (the comment batches, two migrations), usage database unchanged. An
+  older Kite refuses the upgraded thread database, so going back needs the backup from before.
+- Side chats are Kettu's side sessions in a side window (`shared/side-sessions.ts`); phones still
+  ask `sessions.sideAsk`. A side chat is no listed session: its summary goes out as `session.side`.
+- Guests: `session.side` and `artifacts.commentBatch` name their session for `eventSession`, so a
+  guest hears its own alone, and a side chat belongs to the guest of the session it is of
+  (`SessionManager.sideOf`); `sideKeep` and `sideApart` note the new session as the guest's. The
+  `cards.*` writes, an agent's gateway (`agents.gatewayModels`, `refreshGateway`,
+  `updateGateway`), `projects.pinGroup` and the pinned orders are refused; `cards.list` and
+  `cards.page` stay, since they draw a guest's own replies. Nothing new is on the demo list.
+- Kettu's services: the migration helper (`kettu-migrate`) comes from GitHub alone (`useMirror`
+  false; it is signed either way). The tips dialog's sponsor link sits behind the community
+  Marketplace, which is off. Outside tests the `kettu.sh` count grew by those two lines (158).
+- Left out: Kettu's followed Live Activity (`follow-activity.ts`, `agent-host/live-activity.ts`),
+  the Dock tile plug-in, `syncClientName` and the suggestions that ask a model again. The native
+  plugin check still runs once a launch (`intervalMs: null`).
+- `main/onboarding-network-gate.ts` replaces `guardKettuFetch`'s call sites in `app.ts`; until the
+  first run's mode is chosen nothing reaches a service. Kettu's tests of its own servers went.
+- Sidebar: Kettu's Pinned section with Kite's host headings (`pinsUnderHostHeadings`,
+  `usePinsByHost`), folders and parked groups. Projects have Kettu's settings page. Settings ›
+  Conversation belongs to the computer shown.
+- A folder in several projects: a session takes the sandbox, folders and auto-approval of the
+  project it was started in (`projectOwner`), not of the first that holds its folder.
+- Diffs are Kettu's rewritten preview with Kite's line comments. Side by side has no + on hover (pick
+  lines by their numbers), a file whose hunks pass 1 MB takes no comments, and an unsaved comment is
+  lost on switching from unified to side by side.
+- Formulas: `maths.ts` has Kettu's parser and Kite's open-formula handling while a reply streams
+  (`replyMath` with `open`, `liveRemarkPlugins`).
+- Marketplace: Kettu's pages, with Kite's Sync entry, reload buttons, GitHub plugin directory and
+  the recycle bin behind a workflow's removal.
+- Plan limits: a monotonic read that has `responseAt` is taken as it is, so usage may fall after a
+  plan's upgrade. Hidden sessions no longer hold back stopping an account's old processes.
+- Remote: an SSH computer that is not `on_launch` and has no task at work goes on standby and wakes
+  when asked (`createOnDemandHostWaker`). A delayed push still sends its `end`, for 8 hours at most.
+- Reply cards (Kettu's `cards.*`) draw on the desktop; the phone shows them as a code block.
+- macOS: `process-control.node` is built by `tools/install/device-helpers.mjs`, which the release
+  runs. Privacy prompts and the Windows helpers' descriptions say Kite.
 
 ### Kettu's public Marketplace (社区市场)
 

@@ -1,7 +1,7 @@
 // New Bot: a page in the main area, as New session is. Identity, role and resources; entries
 // and webhooks are added in its settings once the Bot exists.
 
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   Edit02Icon,
@@ -32,6 +32,8 @@ import {
   type BotLimits,
   type BotSyncMode,
 } from '@shared/bots'
+import type { ExternalProvider } from '@shared/external-bots'
+import { resolveCreateCompletion } from '@shared/form-draft-match'
 import { roleSummary } from '@shared/bot-role-summary'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -54,6 +56,7 @@ import { i18n } from '@renderer/lib/i18n'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import {
+  dropFormDraftIfMatching,
   keepFormDraft,
   newBotDraftKey,
   readFormDraft,
@@ -79,6 +82,7 @@ import { BotAvatar } from './bot-avatar'
 import { BotDescriptionField } from './bot-description-field'
 import { BotSettingsStyles } from './bot-settings-styles'
 import { mergeGrants, useBotAgentChoices, useBotTargets, useSshServers } from './bot-page-model'
+import { ExternalConnectPage, NewBotKind } from './external/connect-page'
 import { AddGrantRow, GrantRow, GrantsCard } from './grant-rows'
 import './bot-pages.css'
 
@@ -170,12 +174,7 @@ function notifyAvatarUploadFailure(
   showFailure(initialError, false)
 }
 
-export default function NewBotPage({
-  example,
-  prefill = null,
-  hostId: home = null,
-  groupName = null,
-}: {
+interface NewBotFormProps {
   example?: BotExampleId | null
   /** Draft fields filled in when opened from "Edit first" on a create_bot proposal card. */
   prefill?: BotPrefillDraft | null
@@ -183,14 +182,39 @@ export default function NewBotPage({
   hostId?: string | null
   /** The sidebar group the new Bot goes into, on whichever host it is made. */
   groupName?: string | null
-}) {
+}
+
+/** New Bot, or connecting an account at another service in its place. */
+export default function NewBotPage({
+  connect = null,
+  ...form
+}: {
+  connect?: 'choose' | ExternalProvider | null
+} & NewBotFormProps) {
+  if (!connect) return <NewBotForm {...form} />
+  return (
+    <ExternalConnectPage
+      step={connect}
+      hostId={form.hostId ?? null}
+      groupName={form.groupName ?? null}
+    />
+  )
+}
+
+function NewBotForm({
+  example,
+  prefill = null,
+  hostId: home = null,
+  groupName = null,
+}: NewBotFormProps) {
   const { t } = useTranslation('bots')
   const createBot = useBotsStore((s) => s.create)
   const uploadAvatar = useBotsStore((s) => s.uploadAvatar)
   const applyPackAvatar = useBotsStore((s) => s.applyPackAvatar)
   const botsById = useBotsStore((s) => s.byId)
   const botHomes = useBotsStore((s) => s.homes)
-  const targets = useBotTargets(home)
+  const targetsQuery = useBotTargets(home)
+  const { targets } = targetsQuery
   const servers = useSshServers(home)
   const agents = useBotAgentChoices(home)
   const pairedHosts = useOtherHosts()
@@ -249,6 +273,7 @@ export default function NewBotPage({
   } | null>(null)
   const handleHintId = useId()
   const handleInputRef = useRef<HTMLInputElement>(null)
+  const mountedRef = useRef(true)
   const savingRef = useRef(false)
   const createFlowRef = useRef<BotCreateFlowState>(INITIAL_BOT_CREATE_FLOW_STATE)
   // New session's default agent on the home host, on its own model, until the user picks another.
@@ -272,6 +297,16 @@ export default function NewBotPage({
     newLevel,
     picked,
   }
+  const latestValuesRef = useRef(values)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  useLayoutEffect(() => {
+    latestValuesRef.current = values
+  })
   const discardDraft = useFormDraft(draftKey, home, values)
   const pickedDisabled = useAgentsStore((s) =>
     picked ? agentsOn(s, home).byId[picked.agentId]?.disabled === true : false,
@@ -389,6 +424,7 @@ export default function NewBotPage({
 
   const create = async () => {
     if (problem || saving || savingRef.current || !choice) return
+    const submittedDraft = values
     savingRef.current = true
     setSaving(true)
     const pendingAvatar: BotAvatarUploadPayload | null = upload
@@ -428,10 +464,10 @@ export default function NewBotPage({
         answerProposal,
         uploadAvatar: (botId, payload) => uploadAvatar(botId, payload.mimeType, payload.dataBase64),
       })
-      createFlowRef.current = outcome.state
       if (outcome.kind === 'create_failed') {
+        createFlowRef.current = outcome.state
         const { message, descriptor } = formatBotHostError(outcome.error, shownHandle)
-        if (descriptor?.field === 'handle') {
+        if (mountedRef.current && descriptor?.field === 'handle') {
           setServerHandleError({ hostId: home, handle: shownHandle, message })
           handleInputRef.current?.focus()
           handleInputRef.current?.select()
@@ -439,7 +475,8 @@ export default function NewBotPage({
         toast(message, undefined, { tone: 'warning' })
         return
       }
-      discardDraft()
+      // Reset flow state once creation succeeds so a stayed-on form edited to a new Bot creates anew.
+      createFlowRef.current = INITIAL_BOT_CREATE_FLOW_STATE
       if (pendingPack && avatar.kind === 'pack') {
         await applyPackAvatar(
           outcome.bot.id,
@@ -450,13 +487,34 @@ export default function NewBotPage({
         ).catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
       }
       if (groupName) fileNewBot(home, outcome.bot, groupName)
-      openBot(outcome.bot.id, { replace: true })
+      const completion = resolveCreateCompletion({
+        mounted: mountedRef.current,
+        submitted: submittedDraft,
+        current: latestValuesRef.current,
+        storedDraft: readFormDraft<NewBotDraft>(draftKey),
+      })
+      if (completion.navigate) {
+        discardDraft()
+        openBot(outcome.bot.id, { replace: true })
+      } else {
+        if (completion.clearStoredDraft) {
+          dropFormDraftIfMatching(draftKey, submittedDraft)
+        }
+        toast(
+          t('create.createdToast', { name: outcome.bot.name }),
+          {
+            label: t('create.openCreated'),
+            onClick: () => openBot(outcome.bot.id),
+          },
+          { tone: 'success' },
+        )
+      }
       if (outcome.kind === 'avatar_failed' && pendingAvatar) {
         notifyAvatarUploadFailure(outcome.state, pendingAvatar, home, answerProposal, outcome.error)
       }
     } finally {
       savingRef.current = false
-      setSaving(false)
+      if (mountedRef.current) setSaving(false)
     }
   }
 
@@ -473,6 +531,20 @@ export default function NewBotPage({
           }}
         >
           <div className="kbn__eyebrow">{t('create.eyebrow')}</div>
+          {!prefill && (
+            <NewBotKind
+              value="own"
+              onChange={(kind) => {
+                if (kind !== 'external') return
+                openBotEditor(null, {
+                  replace: true,
+                  hostId: home,
+                  connect: 'choose',
+                  ...(groupName ? { groupName } : {}),
+                })
+              }}
+            />
+          )}
 
           <div className="kbn-ident">
             <span className="ui-as-anchor">
@@ -742,6 +814,7 @@ export default function NewBotPage({
                 home={home}
                 grants={grants}
                 targets={targets}
+                targetsQuery={targetsQuery}
                 servers={servers}
                 kind="projects"
                 level={newLevel}

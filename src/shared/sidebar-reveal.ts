@@ -13,6 +13,7 @@ import {
   compareSortableSidebarRows,
   isGloballyPinned,
   isProjectPinned,
+  isSidebarPinned,
   latestActivityOf,
   type SortableSidebarRow,
 } from './session-pin'
@@ -239,7 +240,7 @@ function listedTasksForProject(
   return Object.values(tasks).filter(
     (task) =>
       task.archivedAt == null &&
-      !task.pinnedAt &&
+      !isGloballyPinned(task) &&
       pathBelongsToProject(task.projectPath, project, allProjects),
   )
 }
@@ -251,7 +252,7 @@ function visiblePinnedTasks(
   hostOfPath: (path: string) => string | null,
 ): TaskSummary[] {
   return Object.values(tasks).filter((task) => {
-    if (task.archivedAt != null || !task.pinnedAt) return false
+    if (task.archivedAt != null || !isGloballyPinned(task)) return false
     if (hosts != null && !hosts.includes(hostOfPath(task.projectPath))) return false
     return !isTaskInArchivedProject(task, projects)
   })
@@ -314,7 +315,7 @@ function resolveRevealContext(input: SidebarRevealInput): ResolvedRevealContext 
     if (hosts != null && !hosts.includes(hostId)) return { ok: false, reason: 'host-filtered' }
     const project = findProjectForPath(projects, task.projectPath)
     if (project && isProjectArchived(project)) return { ok: false, reason: 'archived-project' }
-    if (task.pinnedAt == null && !project) return { ok: false, reason: 'unlisted' }
+    if (!isGloballyPinned(task) && !project) return { ok: false, reason: 'unlisted' }
     return {
       ok: true,
       kind: 'task-step',
@@ -361,7 +362,7 @@ function resolveRevealContext(input: SidebarRevealInput): ResolvedRevealContext 
     if (hosts != null && !hosts.includes(hostId)) return { ok: false, reason: 'host-filtered' }
     const project = findProjectForPath(projects, task.projectPath)
     if (project && isProjectArchived(project)) return { ok: false, reason: 'archived-project' }
-    if (task.pinnedAt == null && !project) return { ok: false, reason: 'unlisted' }
+    if (!isGloballyPinned(task) && !project) return { ok: false, reason: 'unlisted' }
     return {
       ok: true,
       kind: 'task-step',
@@ -616,7 +617,7 @@ function projectRevealRows(params: {
     }
     rows.push({
       id: task.id,
-      projectPinned: false,
+      projectPinned: isProjectPinned(task),
       pinnedAt: task.pinnedAt ?? 0,
       updatedAt: Math.max(task.updatedAt, origin ? latestAt(origin) : 0),
       createdAt: task.createdAt,
@@ -879,20 +880,29 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
   const openHost = (hostId: string | null) => {
     if (hasHostHeadings) pushUnique(expandCollapsedKeys, getHostGroup(hostId))
   }
-  // With host headings and per-host pins, pins live under their host heading; otherwise under Pinned.
-  const openPins = (hostId: string | null) => {
-    pushUnique(expandCollapsedKeys, pinsUnderHost ? getHostGroup(hostId) : pinnedGroup)
+  // Sidebar-wide pins (and every pin without a computer layer) live under Pinned; on-computer pins
+  // in By computer live under their host heading.
+  const openPins = (hostId: string | null, sidebarPin: boolean) => {
+    pushUnique(
+      expandCollapsedKeys,
+      sidebarPin || !pinsUnderHost ? pinnedGroup : getHostGroup(hostId),
+    )
   }
 
   const expandProjectFolder = (project: Project, hostId: string | null) => {
     if (project.pinnedAt != null) {
-      openPins(hostId)
+      openPins(hostId, project.pinScope === 'sidebar')
     } else {
-      openHost(hostId)
-      if (project.groupId) {
-        const groups = projectGroups[getNoProjectKey(hostId)] ?? []
-        if (groups.some((group) => group.id === project.groupId)) {
-          pushUnique(expandCollapsedKeys, projectGroupCollapseKey(hostId, project.groupId))
+      const group = project.groupId
+        ? (projectGroups[getNoProjectKey(hostId)] ?? []).find((g) => g.id === project.groupId)
+        : undefined
+      if (group?.pinnedAt != null) {
+        pushUnique(expandCollapsedKeys, pinnedGroup)
+        pushUnique(expandCollapsedKeys, projectGroupCollapseKey(hostId, group.id))
+      } else {
+        openHost(hostId)
+        if (group) {
+          pushUnique(expandCollapsedKeys, projectGroupCollapseKey(hostId, group.id))
         }
       }
     }
@@ -902,8 +912,8 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
   switch (resolved.kind) {
     case 'task-step': {
       pushUnique(expandParentIds, resolved.task.id)
-      if (resolved.task.pinnedAt != null) {
-        openPins(resolved.hostId)
+      if (isGloballyPinned(resolved.task)) {
+        openPins(resolved.hostId, isSidebarPinned(resolved.task))
       } else if (resolved.project) {
         expandProjectFolder(resolved.project, resolved.hostId)
         if (
@@ -930,7 +940,7 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
       break
     }
     case 'pinned-session': {
-      openPins(resolved.hostId)
+      openPins(resolved.hostId, isSidebarPinned(resolved.rootSession))
       if (resolved.adoptingTask) pushUnique(expandParentIds, resolved.adoptingTask.id)
       for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
       break
@@ -938,7 +948,7 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
     case 'scratch-session': {
       const noProject = noProjects[getNoProjectKey(resolved.hostId)]
       const groupKey = getNoProjectGroup(resolved.hostId)
-      if (noProject?.pinnedAt != null) openPins(resolved.hostId)
+      if (noProject?.pinnedAt != null) openPins(resolved.hostId, noProject.pinScope === 'sidebar')
       else openHost(resolved.hostId)
       pushUnique(expandCollapsedKeys, groupKey)
       for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)

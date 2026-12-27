@@ -147,10 +147,7 @@ function SettingsSectionsHost({
   ) {
     return (
       <SettingsLayout
-        all={[
-          [client.general, client.appearance, client.conversation, client.shortcuts],
-          [client.about],
-        ]}
+        all={[[client.general, client.appearance, client.shortcuts], [client.about]]}
         scope={scope}
         titleId={titleId}
       />

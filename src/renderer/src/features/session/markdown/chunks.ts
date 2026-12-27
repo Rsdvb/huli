@@ -1,5 +1,6 @@
 import { fenceBareMathIncremental } from '@shared/markdown-bare-tex'
 import { maskTableMathPipesIncremental } from '@shared/markdown-table-math'
+import { joinCodeNotes, mayHoldReplyCards } from '@shared/reply-cards'
 import { fenceInlineSvgFrom, SVG_START, type SvgState } from './inline-svg'
 import { BRACKET_START, fenceBracketMathFrom, type BracketState } from './maths'
 import { chunkBlocks, referencesFor, type References } from './references'
@@ -73,7 +74,9 @@ function prepare(
   withState: boolean,
   validateBareTex?: (tex: string) => boolean,
 ): { text: string; rewrites: Rewrites; open: boolean; needsValidator: boolean } {
-  const svg = fenceInlineSvgFrom(text, live, from.svg, withState)
+  // The notes of a code card come as a table after its block, and belong into it.
+  const joined = mayHoldReplyCards(text) ? joinCodeNotes(text) : text
+  const svg = fenceInlineSvgFrom(joined, live, from.svg, withState)
   const math = fenceBracketMathFrom(svg.text, live, from.math, withState)
   const bare = fenceBareMathIncremental(math.text, live, undefined, false, validateBareTex)
   const table = maskTableMathPipesIncremental(bare.output, live)

@@ -5,16 +5,19 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import {
   activeProjects,
   findProjectForPath,
+  findProjectForSession,
   isFolderMissing,
   projectFolders,
 } from '@renderer/stores/projects'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import type { PaneView } from './layout'
 
 /**
  * The project a New session pane starts in: its own, else the one selected, else the first on the
  * host chosen; none for No project. A host chosen before a project limits it to that host's.
  * Archived projects are excluded so new sessions default to active projects.
- * Matches both primary paths and additional source folders.
+ * Matches both primary paths and additional source folders, one several projects have being the
+ * project's it was chosen in.
  */
 export function newSessionProject(
   view: Extract<PaneView, { kind: 'new' }>,
@@ -27,7 +30,11 @@ export function newSessionProject(
   const host = view.hostId === undefined ? (target ? hostOfPath(target) : null) : view.hostId
   for (const path of [view.projectPath, selected]) {
     if (!path || hostOfPath(path) !== host) continue
-    const p = findProjectForPath(listed, path)
+    const chosenIn = path === view.projectPath ? view.projectOwner : undefined
+    const p = findProjectForSession(listed, {
+      projectPath: path,
+      ...(chosenIn && { projectOwner: chosenIn }),
+    })
     if (p && !isFolderMissing(p, path)) return p
   }
   const fallback = personalFolder(listed, host)
@@ -50,6 +57,21 @@ export function newSessionFolder(
       return candidate
   }
   return project.path
+}
+
+/** The project to name with a folder a session starts in, when it is an extra folder of it. */
+export function chosenProjectOwner(project: Project | null, folder: string | null): string | null {
+  return project && folder && folder !== project.path ? project.path : null
+}
+
+/** The project of a folder New session takes over from its draft, or else the session on show. */
+export function keptProjectOwner(
+  draft: { projectPath: string | null; projectOwner?: string } | null,
+  main: { kind: string; sessionId?: string },
+  folder: string | null,
+): string | undefined {
+  const from = draft ?? useSessionsStore.getState().byId[main.sessionId ?? '']
+  return from?.projectPath === folder ? from?.projectOwner : undefined
 }
 
 /** Draft key matching what `NewSessionView` uses for a New session pane. */

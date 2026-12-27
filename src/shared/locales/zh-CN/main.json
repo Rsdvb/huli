@@ -26,6 +26,7 @@
     "hide": "隐藏 {{name}}",
     "hideOthers": "隐藏其他",
     "showAll": "全部显示",
+    "restart": "重启 {{name}}",
     "quit": "退出 {{name}}",
     "file": "文件",
     "openProject": "打开项目…",
@@ -59,6 +60,21 @@
     "back": "后退",
     "forward": "前进",
     "showAllHistory": "显示所有历史记录",
+    "git": "Git",
+    "gitCommit": "提交…",
+    "gitCommitAndPush": "提交并推送…",
+    "gitFetch": "抓取",
+    "gitPull": "拉取",
+    "gitPullCount_other": "拉取 {{count}} 个提交",
+    "gitPush": "推送",
+    "gitPushCount_other": "推送 {{count}} 个提交",
+    "gitPublishBranch": "发布分支",
+    "gitPublishRepo": "发布仓库…",
+    "gitSwitchBranch": "切换分支…",
+    "gitNewBranch": "新建分支…",
+    "gitNextChange": "下一处改动",
+    "gitPreviousChange": "上一处改动",
+    "gitInit": "初始化 Git",
     "window": "窗口",
     "minimize": "最小化",
     "zoom": "缩放",
@@ -103,6 +119,7 @@
     "chooseMigrationFolder": "选择外部工具目录",
     "chooseMigrationPackage": "选择标准迁移目录或 Bot 导出包（.zip）",
     "chooseEditor": "选择编辑器",
+    "chooseApp": "选择应用",
     "chooseSshKey": "选择 SSH 密钥文件",
     "chooseBackupFolder": "选择备份文件夹",
     "chooseBackup": "选择要恢复的备份",
@@ -190,6 +207,7 @@
     "open": "打开 {{name}}",
     "newSession": "新建会话",
     "reloadWindow": "重新加载窗口",
+    "restart": "重启 {{name}}",
     "quit": "退出 {{name}}",
     "remoteAccess": "远程访问",
     "checkForUpdates": "检查更新…",
@@ -317,6 +335,7 @@
     "resetFailed": "远程访问没能重置",
     "noAdmin": "这台电脑不接受这类调用",
     "messageNeedsUpdate": "消息没有发出：{{name}} 上的 Kettu 版本太旧，无法保留消息的来源和权限级别。请把 {{name}} 上的 Kettu 更新到 {{version}} 或更高版本后再试。",
+    "moveNeedsUpdate": "请先把 {{name}} 上的 Kettu 更新到 {{version}} 或更高版本，再把 Bot 搬过去。两边都没有改动。",
     "resumeUnsure": "让 {{name}} 接着做这项工作时没有收到回答，而它的 Kettu 版本太旧，无法确认是否已经接着做了。请先查看这项工作的会话，再选择恢复；想从头再做，就先停止，再重新运行。{{name}} 更新到 {{version}} 或更高版本后，Kettu 会自动确认。"
   },
   "island": {
@@ -494,5 +513,8 @@
     "sensitive": "目标　{{path}}\n整机包包含当前虚拟磁盘、账号与网络配置。共享项目、宿主机下载、宿主机插件和迁移前的备份不在包内。请妥善保管。",
     "loadConfirm": "导入“{{name}}”？",
     "trusted": "将还原约 {{size}} MiB 到 {{path}}。仅导入来自自己电脑的可信整机包，虚拟磁盘可能包含可执行程序和登录信息。不会自动启动。不要同时运行两份副本。"
+  },
+  "computer": {
+    "cannotIdentifyApp": "无法读取“{{name}}”的应用标识，没有加入禁止名单。请改用手动输入标识。"
   }
 }

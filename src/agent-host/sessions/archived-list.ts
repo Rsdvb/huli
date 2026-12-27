@@ -34,7 +34,7 @@ export interface ArchivedListHost {
   owningProjectOf(
     record: Pick<SessionRecord, 'projectPath' | 'projectOwner' | 'scratch'>,
   ): { path: string; name: string; archivedAt?: number | null } | undefined
-  isListedOrigin(origin: SessionSummary['origin'] | undefined): boolean
+  isListed(record: SessionRecord): boolean
   isNonEmptyBotMain(record: SessionRecord): boolean
   isArchived(record: SessionRecord): boolean
   botWorkVisibilityOf(record: SessionRecord): BotWorkVisibility
@@ -55,6 +55,7 @@ export class ArchivedList {
         visited.add(child.id)
         if (this.host.live.get(child.id)?.prepared) continue
         if (
+          child.side ||
           child.origin === 'routine' ||
           child.origin === 'task' ||
           child.origin === 'bot_main' ||
@@ -83,9 +84,7 @@ export class ArchivedList {
 
   /** Whether a record's origin is eligible for Settings > Archived and archived search. */
   private isArchivedListOrigin(record: SessionRecord): boolean {
-    if (record.origin === 'subagent' || record.origin === 'routine' || record.origin === 'task') {
-      return false
-    }
+    if (record.origin === 'subagent' || !this.host.isListed(record)) return false
     if (record.origin === 'bot_main') return this.host.isNonEmptyBotMain(record)
     return true
   }
@@ -302,7 +301,7 @@ export class ArchivedList {
       const live = this.host.live.get(id)
       if (live?.prepared) continue
       const record = live?.record ?? this.host.records.get(id)
-      if (!record || !this.host.isListedOrigin(record.origin)) continue
+      if (!record || !this.host.isListed(record)) continue
       if (!this.host.isArchived(record)) continue
 
       total += 1

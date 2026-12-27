@@ -80,7 +80,9 @@ export function useDiscoverSources(): DiscoverSources {
       communityPages: mergedCommunityPages,
       pluginCatalog,
       pluginCatalogPending,
-      catalogOff,
+      // Huli: the card that offers the catalog shows only where Kite reads the community at all.
+      catalogOff: COMMUNITY_MARKETPLACE && catalogOff,
+      communityOff,
       ...(featuredPicks && !communityOff ? { featuredPicks } : {}),
     }),
     [

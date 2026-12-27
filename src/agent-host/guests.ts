@@ -45,6 +45,9 @@ const STARTS: ReadonlySet<string> = new Set([
   'sessions.create',
   'sessions.prepare',
   'sessions.fork',
+  // A side chat made a listed session; while it is a side chat it goes by the session it is of.
+  'sessions.sideKeep',
+  'sessions.sideApart',
 ])
 
 /** Methods that start sessions a guest could not be told it started: the owner's alone. */
@@ -233,7 +236,9 @@ export class GuestSessions {
     const sessionId = eventSession(event as HostEvent & Record<string, unknown>)
     if (sessionId === null) return event
     if (guest) return this.owns(guest, sessionId) ? event : null
-    if (event.type === 'session.summary') return { ...event, summary: this.marked(event.summary) }
+    if (event.type === 'session.summary' || event.type === 'session.side') {
+      return { ...event, summary: this.marked(event.summary) }
+    }
     return event
   }
 
@@ -254,6 +259,8 @@ export class GuestSessions {
       case 'sessions.create':
       case 'sessions.prepare':
       case 'sessions.fork':
+      case 'sessions.sideKeep':
+      case 'sessions.sideApart':
         return this.summaries(result, keep, !guest)
       case 'sessions.search': {
         if (!guest) return result

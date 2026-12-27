@@ -126,9 +126,8 @@ const turnOf = (host: TestHost, id: string) =>
 
 it('shows the estimate in every window and keeps it out of lists, usage and stored files', async () => {
   const { host, window, id, query } = await startThinking()
-  // The Claude transport can acknowledge the prompt after the running summary.
-  // Compare the timeline after that independent reference has arrived.
-  await window.until(() => window.entries(id).some((e) => e.kind === 'user' && !!e.agentRef))
+  // The prompt's agentRef arrives via a separate entry.update patch after the turn enters running.
+  await window.untilEntry(id, (entry) => entry.kind === 'user' && Boolean(entry.agentRef))
   const entries = window.entries(id)
   estimate(query, 120)
   await window.until(() => view(window, id).thinkingTokens === 120)

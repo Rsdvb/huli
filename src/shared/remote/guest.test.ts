@@ -41,6 +41,10 @@ describe('Huli: what a guest may call', () => {
     expect(eventSession({ type: 'session.removed', sessionId: 's' })).toBe('s')
     expect(eventSession({ type: 'session.summary', summary: { id: 's' } })).toBe('s')
     expect(eventSession({ type: 'session.patches', batch: { sessionId: 's' } })).toBe('s')
+    expect(eventSession({ type: 'session.side', summary: { id: 's' } })).toBe('s')
+    expect(
+      eventSession({ type: 'artifacts.commentBatch', id: 'a', batch: { sessionId: 's' } }),
+    ).toBe('s')
     expect(eventSession({ type: 'files.changed', projectPath: '/p' })).toBeNull()
   })
 
@@ -111,6 +115,13 @@ describe('Huli: what a guest may call', () => {
       'plugins.pendingProjectAdds',
       'plugins.answerProjectAdd',
       'workflows.cancelPlan',
+      'agents.updateGateway',
+      'agents.refreshGateway',
+      'cards.installFolder',
+      'cards.keep',
+      'cards.remove',
+      'projects.pinGroup',
+      'bots.externalConnect',
     ]) {
       expect(guestRefusesMethod(method)).toBe(true)
     }

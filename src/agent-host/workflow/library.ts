@@ -823,7 +823,8 @@ export class WorkflowLibrary {
 
   /**
    * Creates or overwrites a user-authored workflow YAML from the editor and optionally approves
-   * the saved revision when it parses cleanly. Plugin-owned workflows remain read-only.
+   * the saved revision. Invalid YAML is refused before modifying or creating any file on disk.
+   * Plugin-owned workflows remain read-only.
    */
   saveUserWorkflow(params: WorkflowSaveParams): Promise<WorkflowSaveResult> {
     return this.queued(() => this.saveUserFile(params))
@@ -833,6 +834,15 @@ export class WorkflowLibrary {
     const { text, approve } = params
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES) {
       throw invalidParams(t('workflow.tooLarge'))
+    }
+    const parsed = parseWorkflow(text, this.deps.log)
+    if (!parsed.workflow) {
+      const problem = parsed.problems[0]
+      throw invalidParams(
+        problem
+          ? `${problem.at ? `${problem.at}: ` : ''}${problemText(problem)}`
+          : t('workflow.invalid'),
+      )
     }
     let id = params.workflowId
     const now = this.now()
@@ -855,7 +865,7 @@ export class WorkflowLibrary {
       this.markReplaced(nextRecord, text)
       this.data.entries[id] = nextRecord
     } else {
-      id = await this.publishNew(parseWorkflow(text).workflow?.name ?? 'workflow', text)
+      id = await this.publishNew(parsed.workflow.name, text)
       this.data.entries[id] = { source: 'user', origin: null, addedAt: now, approved: null }
     }
 
@@ -896,7 +906,7 @@ export class WorkflowLibrary {
   ): Promise<{ entry: WorkflowEntry; updated: boolean }> {
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES)
       throw invalidParams(t('workflow.tooLarge'))
-    const read = parseWorkflow(text)
+    const read = parseWorkflow(text, this.deps.log)
     if (!read.workflow) {
       const problem = read.problems[0]
       throw invalidParams(
@@ -1064,7 +1074,7 @@ export class WorkflowLibrary {
     text: string,
     by: { sessionId: string; agentId: AgentId },
   ): Promise<WorkflowEntry | { problems: WorkflowProblem[] }> {
-    const read = parseWorkflow(text)
+    const read = parseWorkflow(text, this.deps.log)
     if (!read.workflow) return { problems: read.problems }
     const tools = toolProblems(read.workflow, this.deps.knownTools())
     if (tools.length > 0) return { problems: tools }
@@ -1116,7 +1126,7 @@ export class WorkflowLibrary {
   ): Promise<WorkflowEntry> {
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES)
       throw invalidParams(t('workflow.tooLarge'))
-    const read = parseWorkflow(text)
+    const read = parseWorkflow(text, this.deps.log)
     const id = await this.publishNew(
       read.workflow?.name ?? path.parse(origin.kind === 'file' ? origin.name : '').name,
       text,
@@ -1253,7 +1263,7 @@ export class WorkflowLibrary {
   private checkPending(text: string): Pick<PendingWorkflowRead, 'workflow'> & {
     problems: WorkflowProblem[]
   } {
-    const { workflow, problems } = parseWorkflow(text)
+    const { workflow, problems } = parseWorkflow(text, this.deps.log)
     return {
       workflow,
       problems: workflow ? toolProblems(workflow, this.deps.knownTools()) : problems,
@@ -1409,7 +1419,7 @@ export class WorkflowLibrary {
   ): Promise<ApprovedWorkflow> {
     const hash = record.approved!
     const text = await this.readApprovedText(id, hash)
-    const workflow = text === null ? null : parseWorkflow(text).workflow
+    const workflow = text === null ? null : parseWorkflow(text, this.deps.log).workflow
     return {
       hash,
       text,
@@ -1575,7 +1585,7 @@ export class WorkflowLibrary {
           ],
         }
       }
-      const read = parseWorkflow(text)
+      const read = parseWorkflow(text, this.deps.log)
       return {
         id,
         file,
@@ -1603,7 +1613,9 @@ export class WorkflowLibrary {
     if (read.text === null && problems.length === 0) {
       problems.push(fileProblem('', 'workflowFile.fileGone'))
     }
-    if (read.workflow) problems.push(...toolProblems(read.workflow, this.deps.knownTools()))
+    if (read.workflow) {
+      problems.push(...toolProblems(read.workflow, this.deps.knownTools(), this.pins(read.id)))
+    }
     const from = record?.origin
     if (from?.kind === 'plugin' && this.pluginOff(read.id)) {
       problems.push(fileProblem('', 'workflowFile.pluginOff', { plugin: from.plugin }))

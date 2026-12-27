@@ -9,8 +9,6 @@ import {
   FolderEditIcon,
   InboxDownloadIcon,
   PencilEdit02Icon,
-  PinIcon,
-  PinOffIcon,
   RadioButtonIcon,
   Settings02Icon,
   SquareArrowUpRightIcon,
@@ -28,6 +26,8 @@ import { ARCHIVED_NO_PROJECT_KEY } from '@shared/archived-filter'
 import { PROJECT_FOLDER_CHANGE_SINCE } from '@shared/project-move'
 import { useEntry } from '@renderer/lib/features'
 import { PROJECT_SORT_MODES, type ProjectSortMode } from '@shared/project-sort'
+import { hostPinScope } from '@shared/session-pin'
+import { planPinMenu } from '@shared/sidebar-pin-model'
 import { newSession } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
@@ -61,12 +61,17 @@ import {
   canArchiveProject,
   canManageProjectGroups,
   hostProjectGroups,
+  hostSupportsSidebarPins,
+  noProjectKey,
   projectFolders,
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { changeProjectFolder } from '@renderer/stores/project-folder'
 import { runChatFile } from '@renderer/features/session/export/chat-file'
 import { openSessionImportDialog } from '@renderer/stores/session-import'
+import { useHostLabel } from './host-label'
+import { runPinProject, useHasHostLayer } from './pin-actions'
+import { PinMenuEntry } from './pin-menu'
 import { openIssues, openRoutine, openSettings } from '@renderer/stores/view'
 import { ProjectApprovalsMenu } from './project-approvals'
 import { ProjectSandboxMenu } from './project-sandbox'
@@ -109,7 +114,6 @@ export function ProjectMenuItems({
   away,
   finishedCount = 0,
   onSettings,
-  onPin,
   onAssignGroup,
   onNewGroupForProject,
   onImport,
@@ -123,7 +127,6 @@ export function ProjectMenuItems({
   finishedCount?: number
   /** Project settings: the project's name, icon, folders and MCP, with a way to its worktrees. */
   onSettings: () => void
-  onPin: (pinned: boolean) => Promise<void>
   onAssignGroup?: (groupId: string | null) => void
   onNewGroupForProject?: () => void
   onImport: () => void
@@ -159,7 +162,16 @@ export function ProjectMenuItems({
     return status === undefined || !!status.remote?.github
   })
   const issues = useEntry('projectMenu.issues')
-  const pinned = project.pinnedAt != null
+  const hasHostLayer = useHasHostLayer()
+  const hostName = useHostLabel(hostId)
+  const supportsSidebarPins = useProjectsStore((s) => hostSupportsSidebarPins(s.noProjects, hostId))
+  const pinPlan = planPinMenu({
+    kind: 'project',
+    scope: hostPinScope(project),
+    hasHostLayer,
+    hostSupportsSidebarPins: supportsSidebarPins,
+    away,
+  })
   const canChangeFolder = hostChangesProjectFolder(useProjectHostVersion(hostId))
   const allHostGroups = useProjectsStore((s) => s.projectGroups)
   const hostGroups = hostProjectGroups(allHostGroups, hostId)
@@ -252,7 +264,9 @@ export function ProjectMenuItems({
           <DropdownMenuItem key={item} disabled={disabled} onClick={() => newSession(project.path)}>
             <MenuGlyph icon={PencilEdit02Icon} />
             {t('project.menu.newSession')}
-            <DropdownMenuShortcut>{newSessionShortcut}</DropdownMenuShortcut>
+            {newSessionShortcut && (
+              <DropdownMenuShortcut>{newSessionShortcut}</DropdownMenuShortcut>
+            )}
           </DropdownMenuItem>
         )
       case 'approvals':
@@ -279,10 +293,12 @@ export function ProjectMenuItems({
         )
       case 'pin':
         return (
-          <DropdownMenuItem key={item} disabled={disabled} onClick={() => void onPin(!pinned)}>
-            <MenuGlyph icon={pinned ? PinOffIcon : PinIcon} />
-            {t(pinned ? 'project.menu.unpin' : 'project.menu.pin')}
-          </DropdownMenuItem>
+          <PinMenuEntry
+            key={item}
+            plan={pinPlan}
+            hostName={hostName}
+            onChoose={(place) => void runPinProject(project, hostId, place, hasHostLayer)}
+          />
         )
       case 'group':
         return (
@@ -362,7 +378,12 @@ export function ProjectMenuItems({
         )
       case 'settings':
         return (
-          <DropdownMenuItem key={item} disabled={disabled} onClick={onSettings}>
+          <DropdownMenuItem
+            key={item}
+            data-project-settings-item=""
+            disabled={disabled}
+            onClick={onSettings}
+          >
             <MenuGlyph icon={Settings02Icon} />
             {t('project.menu.settings')}
           </DropdownMenuItem>
@@ -480,7 +501,6 @@ export function NoProjectMenuItems({
   pinned,
   finishedCount = 0,
   away,
-  onPin,
   orderItems,
   onArchiveFinished,
 }: {
@@ -488,7 +508,6 @@ export function NoProjectMenuItems({
   pinned: boolean | undefined
   finishedCount?: number
   away: boolean
-  onPin: (pinned: boolean) => Promise<void>
   /** Huli: how its sessions go, after the pin (group-order-menu.tsx). */
   orderItems?: ReactNode
   onArchiveFinished?: () => void
@@ -496,6 +515,17 @@ export function NoProjectMenuItems({
   const { t } = useTranslation('sidebar')
   const newSessionShortcut = useFormattedShortcut('newSession')
   const hostVersion = useProjectHostVersion(hostId)
+  const hasHostLayer = useHasHostLayer()
+  const hostName = useHostLabel(hostId)
+  const noProject = useProjectsStore((s) => s.noProjects[noProjectKey(hostId)])
+  const supportsSidebarPins = noProject?.sidebarPins === true
+  const pinPlan = planPinMenu({
+    kind: 'no-project',
+    scope: noProject ? hostPinScope(noProject) : null,
+    hasHostLayer,
+    hostSupportsSidebarPins: supportsSidebarPins,
+    away,
+  })
   const groups = noProjectMenuGroups({
     local: hostId === null,
     canPin: pinned !== undefined,
@@ -517,15 +547,19 @@ export function NoProjectMenuItems({
           >
             <MenuGlyph icon={PencilEdit02Icon} />
             {t('project.menu.newSession')}
-            <DropdownMenuShortcut>{newSessionShortcut}</DropdownMenuShortcut>
+            {newSessionShortcut && (
+              <DropdownMenuShortcut>{newSessionShortcut}</DropdownMenuShortcut>
+            )}
           </DropdownMenuItem>
         )
       case 'pin':
         return (
-          <DropdownMenuItem key={item} disabled={disabled} onClick={() => void onPin(!pinned)}>
-            <MenuGlyph icon={pinned ? PinOffIcon : PinIcon} />
-            {t(pinned ? 'project.menu.unpinNoProject' : 'project.menu.pinNoProject')}
-          </DropdownMenuItem>
+          <PinMenuEntry
+            key={item}
+            plan={pinPlan}
+            hostName={hostName}
+            onChoose={(place) => void runPinProject(null, hostId, place, hasHostLayer)}
+          />
         )
       case 'importSessions':
         return (

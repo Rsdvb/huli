@@ -10,7 +10,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { useEntry } from '@renderer/lib/features'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
-import { LineCounts } from '../../git/rows'
+import { LineCounts } from '../../git/parts/counts'
 
 /** The parts of a path, so a long one is cut at its start and its name stays. */
 function PathText({ path }: { path: string }) {

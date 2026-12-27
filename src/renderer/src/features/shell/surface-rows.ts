@@ -1,14 +1,11 @@
 import type { IconSvgElement } from '@hugeicons/react'
 import {
   BrowserIcon,
-  BubbleChatQuestionIcon,
   ComputerIcon,
   ComputerPhoneSyncIcon,
   ComputerTerminal01Icon,
   DashboardSquare02Icon,
-  Folder01Icon,
   GitBranchIcon,
-  GitForkIcon,
   ShapesIcon,
   StackStarIcon,
 } from '@hugeicons/core-free-icons'
@@ -18,6 +15,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { botWorkVisibility } from '@shared/bots'
 import { isSummaryBotWorkReadOnly, useBotsStore } from '@renderer/stores/bots'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
+import { FILES_ICON } from '@renderer/features/files/files-icon'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { artifactKind } from '@renderer/features/artifacts/model'
 import { threadArtifacts, type BoardArtifact } from '@renderer/features/board/board-model'
@@ -39,7 +37,6 @@ import { useDevicesStore } from '@renderer/stores/devices'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { usePluginSurfaces, type PluginSurface } from '@renderer/stores/plugin-surfaces'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import { openSideChat } from '@renderer/stores/side-chat'
 import { createTerminal } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
@@ -69,7 +66,6 @@ export type SurfaceRowId =
   | 'board'
   | 'swarm'
   | 'artifacts'
-  | 'sideChat'
   | 'requests'
   | 'computer'
 
@@ -78,20 +74,18 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
   terminal: ComputerTerminal01Icon,
   browser: BrowserIcon,
   devices: ComputerPhoneSyncIcon,
-  files: Folder01Icon,
+  files: FILES_ICON,
   git: GitBranchIcon,
-  gitGraph: GitForkIcon,
   board: DashboardSquare02Icon,
   swarm: SWARM_ICON,
   artifacts: StackStarIcon,
-  sideChat: BubbleChatQuestionIcon,
   requests: REQUESTS_ICON,
   computer: ComputerIcon,
 }
 
 /**
  * The rows in the order the list shows them: the kinds a session opens several of, then the ones
- * it has one of. The side chat has a shortcut of its own instead of a letter.
+ * it has one of.
  */
 const ROWS: { id: SurfaceRowId; key: string | null; group: 0 | 1 }[] = [
   { id: 'terminal', key: 'T', group: 0 },
@@ -102,7 +96,6 @@ const ROWS: { id: SurfaceRowId; key: string | null; group: 0 | 1 }[] = [
   { id: 'board', key: 'B', group: 1 },
   { id: 'swarm', key: null, group: 1 },
   { id: 'artifacts', key: 'A', group: 1 },
-  { id: 'sideChat', key: null, group: 1 },
   { id: 'requests', key: 'R', group: 1 },
   { id: 'computer', key: 'C', group: 1 },
 ]
@@ -205,28 +198,22 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
     board: !!sessionId || hasProject,
     swarm: swarm.hasSwarm,
     artifacts: true,
-    sideChat: !!sessionId,
     requests: !!sessionId && readsModelRequests(agentId),
     computer,
   }
-  const sideChatShortcut = useFormattedShortcut('sideChat')
   const swarmShortcut = useFormattedShortcut('toggleSwarm')
   return ROWS.filter(
     (row) =>
       applies[row.id] &&
-      (!subagent || (row.id !== 'board' && row.id !== 'sideChat')) &&
-      (!botWork ||
-        (row.id !== 'terminal' &&
-          row.id !== 'browser' &&
-          row.id !== 'devices' &&
-          row.id !== 'sideChat')) &&
+      (!subagent || row.id !== 'board') &&
+      (!botWork || (row.id !== 'terminal' && row.id !== 'browser' && row.id !== 'devices')) &&
       !(boardFloating && row.id === 'board') &&
       (row.id !== 'devices' || devicesOn),
   ).map((row) => ({
     ...row,
     icon: SURFACE_ICON[row.id],
     label: t(`surfaces.list.${row.id}`),
-    shortcut: row.id === 'sideChat' ? sideChatShortcut : row.id === 'swarm' ? swarmShortcut : null,
+    shortcut: row.id === 'swarm' ? swarmShortcut : null,
     live: (row.id === 'computer' && computer) || (row.id === 'swarm' && swarmActive),
     open: !!tabs?.some((tab) => tab === row.id),
   }))
@@ -361,8 +348,6 @@ export function startSurface(panel: string, projectPath: string | null, id: Surf
     void window.kettu.browser
       .newTab(browserSessionId)
       .catch((error: unknown) => console.error('Could not open a tab', error))
-  } else if (id === 'sideChat') {
-    if (sessionId && !botWork) openSideChat(sessionId)
   } else if (id === 'devices' || id === 'requests' || id === 'computer' || id === 'swarm') {
     if (sessionId) toggleSidePane(panel, id, true)
   } else if (id === 'board') {

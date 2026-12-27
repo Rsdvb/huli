@@ -7,7 +7,7 @@ import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow
 import { SHEET } from '@renderer/features/shell/sheet'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
 import { SplitView } from '@renderer/features/split/split-view'
-import { focusedPane } from '@renderer/features/split/layout'
+import { allPanes, focusedPane } from '@renderer/features/split/layout'
 import { useEntry } from '@renderer/lib/features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
@@ -17,6 +17,7 @@ import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
 import {
   findProjectForRepoPath,
   isPathWithinRepo,
+  isProjectRepository,
   isSingleRootRepoProject,
   needsRepositorySummaries,
   resolveActiveRepository,
@@ -143,6 +144,17 @@ function MainAreaContent() {
       })
       .join('\n'),
   )
+  // Which project each extra folder in view is worked in from, one `folder\0project` a line.
+  const startedFrom = useSessionsStore((s) =>
+    allPanes(layout)
+      .flatMap(({ view }) => {
+        const place = view.kind === 'session' ? s.byId[view.sessionId] : view
+        return place?.projectPath && place.projectOwner
+          ? [`${place.projectPath}\0${place.projectOwner}`]
+          : []
+      })
+      .join('\n'),
+  )
   const focused = focusedPane(layout).view
   const focusedFolder = useSessionFolder(focused.kind === 'session' ? focused.sessionId : null)
   const narrow = useNarrowWindow()
@@ -258,10 +270,15 @@ function MainAreaContent() {
   useEffect(() => {
     const rawPaths = [paths, worktrees].filter(Boolean).join('\n')
     const rawList = rawPaths ? [...new Set(rawPaths.split('\n'))] : []
+    const places = startedFrom ? startedFrom.split('\n').map((line) => line.split('\0')) : []
+    const worked = rawList.flatMap((folder): [string, string | undefined][] => {
+      const owners = new Set(places.flatMap(([at, owner]) => (at === folder && owner) || []))
+      return owners.size > 0 ? [...owners].map((owner) => [folder, owner]) : [[folder, undefined]]
+    })
     const resolved: string[] = []
-    for (const folder of rawList) {
-      const project = findProjectForRepoPath(projects, folder)
-      if (!project || isSingleRootRepoProject(project)) {
+    for (const [folder, owner] of worked) {
+      const project = findProjectForRepoPath(projects, folder, owner)
+      if (!project || isSingleRootRepoProject(project) || !isProjectRepository(project)) {
         resolved.push(folder)
         continue
       }
@@ -275,7 +292,7 @@ function MainAreaContent() {
     }
     // Huli: the further folders too, whose branches the composer's tray shows.
     showProjects([...new Set([...resolved, ...(further ? further.split('\n') : [])])])
-  }, [paths, worktrees, further, projects, repositories, selectedRepos, focusedFolder])
+  }, [paths, worktrees, startedFrom, further, projects, repositories, selectedRepos, focusedFolder])
 
   // Huli: a page whose feature Settings > Features turned off gives way to the Overview.
   const routinesOn = useEntry('page.routines')
@@ -359,6 +376,7 @@ function MainAreaContent() {
             prefill={main.prefill ?? null}
             hostId={main.hostId ?? null}
             groupName={main.groupName ?? null}
+            connect={main.connect ?? null}
           />
         </PartBoundary>
       </PageSheet>

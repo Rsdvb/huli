@@ -26,7 +26,8 @@ import type { SessionSummary } from '@shared/agent-host'
 import { botSessionTitle, isActiveBotRequest } from '@shared/bots'
 import { canArchiveSession } from '@shared/session-archive'
 import { subagentRunning } from '@shared/session-groups'
-import { sessionPinScope } from '@shared/session-pin'
+import { sessionPinScope, supportsProjectPin } from '@shared/session-pin'
+import { planPinMenu } from '@shared/sidebar-pin-model'
 import { shouldShowSessionRowTime } from '@shared/sidebar-activity-time'
 import { resolveParentRowExpansion } from '@shared/sidebar-collapsed'
 import {
@@ -60,7 +61,11 @@ import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { sessionDirectoryTag } from '@renderer/stores/project-repos'
-import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
+import {
+  findProjectForSession,
+  hostSupportsSidebarPins,
+  useProjectsStore,
+} from '@renderer/stores/projects'
 import {
   clearSelection,
   selectionFor,
@@ -101,6 +106,9 @@ import {
 } from './completed-pick-model'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
+import { useHostLabel } from './host-label'
+import { HoverPinButton } from './hover-pin-button'
+import { runPinSession, useHasHostLayer } from './pin-actions'
 import { RenameHints } from './rename-hints'
 import { useRenameHints } from './rename-scope'
 import { isReturning, rowVariants } from './row-exit'
@@ -353,6 +361,7 @@ export const SessionRow = memo(function SessionRow({
   const [menuMounted, setMenuMounted] = useState(false)
   const [contextAnchor, setContextAnchor] = useState<VirtualAnchor | null>(null)
   if (menuOpen && !menuMounted) setMenuMounted(true)
+  const [pinPopOpen, setPinPopOpen] = useState(false)
   const [cardOpen, setCardOpen] = useState(false)
   const [allowRoom, setAllowRoom] = useState<QuickAllowRoom | null>(null)
   const [allowOpen, setAllowOpen] = useState(false)
@@ -400,14 +409,16 @@ export const SessionRow = memo(function SessionRow({
 
   const menuOpenRef = useRef(menuOpen)
   const moreOpenRef = useRef(moreOpen)
+  const pinPopOpenRef = useRef(pinPopOpen)
   const cardOpenRef = useRef(cardOpen)
   const cardMountedRef = useRef(cardMounted)
   useLayoutEffect(() => {
     menuOpenRef.current = menuOpen
     moreOpenRef.current = moreOpen
+    pinPopOpenRef.current = pinPopOpen
     cardOpenRef.current = cardOpen
     cardMountedRef.current = cardMounted
-  }, [menuOpen, moreOpen, cardOpen, cardMounted])
+  }, [menuOpen, moreOpen, pinPopOpen, cardOpen, cardMounted])
 
   const cancelCardOpen = useCallback(() => {
     if (cardOpenTimerRef.current !== null) {
@@ -459,6 +470,7 @@ export const SessionRow = memo(function SessionRow({
         !useSessionDragStore.getState().dragging &&
         !menuOpenRef.current &&
         !moreOpenRef.current &&
+        !pinPopOpenRef.current &&
         !badgeInUse(row.current)
       ) {
         outputsPrefetch.cancel()
@@ -481,7 +493,8 @@ export const SessionRow = memo(function SessionRow({
       cardOpenRef.current ||
       useSessionDragStore.getState().dragging ||
       menuOpenRef.current ||
-      moreOpenRef.current
+      moreOpenRef.current ||
+      pinPopOpenRef.current
     ) {
       return
     }
@@ -494,6 +507,7 @@ export const SessionRow = memo(function SessionRow({
         useSessionDragStore.getState().dragging ||
         menuOpenRef.current ||
         moreOpenRef.current ||
+        pinPopOpenRef.current ||
         badgeInUse(row.current)
       ) {
         return
@@ -1202,7 +1216,14 @@ export const SessionRow = memo(function SessionRow({
   const menuItems =
     menuMounted || moreMounted ? (
       picked ? (
-        <MultiSessionMenuItems ids={picked} onDelete={() => setDeleting(true)} />
+        <MultiSessionMenuItems
+          ids={picked}
+          onClose={() => {
+            setMenuOpen(false)
+            setMoreOpen(false)
+          }}
+          onDelete={() => setDeleting(true)}
+        />
       ) : (
         <SessionMenuItems
           summary={summary}
@@ -1221,6 +1242,24 @@ export const SessionRow = memo(function SessionRow({
 
   // A row on a computer that is away keeps only More.
   const archiveTool = canQuickArchive && !away && !selecting
+  const canQuickPin =
+    !away && !selecting && !branch && summary.parentId === null && summary.origin === 'user'
+  const hasHostLayer = useHasHostLayer()
+  const hostLabel = useHostLabel(hostId)
+  const supportsSidebarPins = useProjectsStore((s) => hostSupportsSidebarPins(s.noProjects, hostId))
+  const hoverPinPlan = canQuickPin
+    ? planPinMenu({
+        kind: 'session',
+        scope: pinScope,
+        hasHostLayer,
+        hostSupportsSidebarPins: supportsSidebarPins,
+        canProjectPin: supportsProjectPin(
+          { parentId: summary.parentId, origin: summary.origin, scratch: summary.scratch },
+          { allowScratch: supportsSidebarPins },
+        ),
+        away,
+      })
+    : null
   const moreMenu = moreMounted && (
     <DropdownMenu
       open={moreOpen}
@@ -1355,6 +1394,7 @@ export const SessionRow = memo(function SessionRow({
     !menuMounted &&
     !moreOpen &&
     !moreMounted &&
+    !pinPopOpen &&
     !cardOpen &&
     !cardMounted &&
     !badgeOpen &&
@@ -1396,14 +1436,17 @@ export const SessionRow = memo(function SessionRow({
         data-pick-id={summary.id}
         className="ui-as-chat-row"
         data-indent={indent || undefined}
-        data-menu={menuOpen || moreOpen || (allowing && allowOpen) || undefined}
+        data-menu={menuOpen || moreOpen || pinPopOpen || (allowing && allowOpen) || undefined}
         data-quick-allow={(allowing && allowRoom) || undefined}
         data-selecting={selecting ? (pickable ? '' : 'off') : undefined}
         data-has-tools={
           rename.renaming || selecting
             ? undefined
-            : (sidebarRowToolCount({ renaming: false, canArchive: archiveTool }) ?? 0) +
-              Number(waiting)
+            : (sidebarRowToolCount({
+                renaming: false,
+                canArchive: archiveTool,
+                canPin: canQuickPin,
+              }) ?? 0) + Number(waiting)
         }
         data-has-badges={
           sidebarRowHasBadges({
@@ -1567,6 +1610,21 @@ export const SessionRow = memo(function SessionRow({
                   </button>
                 </RowToolTooltip>
                 {moreMenu}
+                {hoverPinPlan && (
+                  <HoverPinButton
+                    plan={hoverPinPlan}
+                    hostName={hostLabel}
+                    onChoose={(nextPlace) => void runPinSession(summary, nextPlace, hasHostLayer)}
+                    onOpenChange={(nextOpen) => {
+                      if (nextOpen) {
+                        outputsPrefetch.cancel()
+                        cancelCardTimers()
+                        setCardOpen(false)
+                      }
+                      setPinPopOpen(nextOpen)
+                    }}
+                  />
+                )}
                 {archiveTool && (
                   <RowToolTooltip label={t('row.archive')}>
                     <button

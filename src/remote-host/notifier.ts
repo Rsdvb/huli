@@ -161,7 +161,12 @@ export interface NotifierOptions {
   notifiesItself?(deviceId: string): boolean
   /** Whether the device is connected and in front, so it shows a notice in the app instead. */
   foreground?(deviceId: string): boolean
-  send(job: PushJob): void
+  /**
+   * Sends the job. Huli: `deferred` says an activity's end waits for the host's sign-in to come
+   * back, so the activity is still up and goes on when something waits again; any other result is
+   * not looked at.
+   */
+  send(job: PushJob): unknown
   /** How long a device's notifications of one subject wait to merge into one. */
   mergeMs?: number
   progressTiming?: Partial<ProgressTiming>
@@ -281,6 +286,8 @@ interface Activity {
   sessionId: string | null
   sentAt: number
   startedAt: number
+  /** Its end waits in the sender for the host's sign-in to come back. */
+  ending?: boolean
   timer: NodeJS.Timeout | null
 }
 
@@ -944,7 +951,7 @@ export class Notifier {
       this.dropActivity(deviceId)
       state = undefined
     }
-    const send = (action: 'start' | 'update' | 'end', low = false): void =>
+    const send = (action: 'start' | 'update' | 'end', low = false): unknown =>
       this.options.send({
         deviceId,
         subject: ACTIVITY_SUBJECT,
@@ -979,12 +986,13 @@ export class Notifier {
         if (now - state.startedAt > this.timing.tokenWaitMs) this.dropActivity(deviceId)
         return
       }
-      const changed = count !== state.count || latest !== state.sessionId
+      const changed = state.ending || count !== state.count || latest !== state.sessionId
       if (!changed && now < state.sentAt + WAITING_RENEW_MS) {
         this.activityLater(deviceId, state)
         return
       }
       send('update', !changed)
+      state.ending = false
       state.count = count
       state.sessionId = latest
       state.sentAt = now
@@ -993,7 +1001,11 @@ export class Notifier {
     }
     if (!state) return
     // Without its token it cannot be ended by push: it goes stale, and the app ends it when it opens.
-    if (state.token !== null) send('end')
+    if (state.token !== null) {
+      if (state.ending) return
+      state.ending = send('end') === 'deferred'
+      if (state.ending) return
+    }
     this.dropActivity(deviceId)
   }
 

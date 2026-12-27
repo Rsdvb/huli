@@ -18,7 +18,14 @@ import {
   verifyRelaySignature,
 } from '@shared/remote/relay'
 import type { PushJob } from './notifier'
-import { IMPORTANT_ALERT_TTL_S, PushSender, TURN_ALERT_TTL_S } from './push-sender'
+import {
+  DEFERRED_END_TTL_MS,
+  IMPORTANT_ALERT_TTL_S,
+  MAX_DEFERRED_ENDS,
+  PushSender,
+  TURN_ALERT_TTL_S,
+  type DeferredEndDropReason,
+} from './push-sender'
 
 const URL = 'https://push.example.test'
 const DEVICE_TOKEN = 'a1'.repeat(32)
@@ -996,5 +1003,143 @@ describe('sending a push', () => {
       done: true,
       changedFiles: 2,
     })
+  })
+})
+
+describe('ends of activities while the host has no access token', () => {
+  const NOW = 1_762_560_000_000
+  const WAITING = 'c3'.repeat(32)
+  const TURN = 'd4'.repeat(32)
+
+  async function deferring() {
+    const key = await importRelayKey(await newRelaySeed())
+    const device = await currentPrimitives().generateKeyPair(false)
+    const publicKey = Buffer.from(device.publicKey).toString('base64')
+    const t = {
+      now: NOW,
+      token: null as string | null,
+      signedOut: false,
+      progress: TURN as string | null,
+      requests: [] as { token: string; event: string }[],
+      queued: [] as string[],
+      dropped: [] as { deviceId: string; reason: DeferredEndDropReason }[],
+      logs: [] as string[],
+    }
+    const sender = new PushSender({
+      url: URL,
+      key,
+      hostId: await relayHostId(key.publicKey),
+      hostName: () => 'Studio',
+      token: () => t.token,
+      signedOut: () => t.signedOut,
+      device: () => ({
+        publicKey,
+        push: {
+          target: {
+            apns: { token: DEVICE_TOKEN, environment: 'sandbox' },
+            activity: {
+              update: WAITING,
+              ...(t.progress ? { progress: { token: t.progress, sessionId: 's1' } } : {}),
+            },
+          },
+          choices: DEFAULT_CHOICES,
+        },
+      }),
+      unregistered: () => {},
+      deferredEndQueued: (_, token) => t.queued.push(token),
+      deferredEndDropped: ({ deviceId }, _, reason) => t.dropped.push({ deviceId, reason }),
+      log: (_, message) => t.logs.push(message),
+      now: () => t.now,
+      fetch: async (_, init) => {
+        const { token, push } = parsePushRequest(init!.body as string)!
+        t.requests.push({ token, event: push.type === 'liveactivity' ? push.event : push.type })
+        return Response.json({ ok: true })
+      },
+    })
+    return { t, sender }
+  }
+
+  const waiting = (action: 'update' | 'end', deviceId = 'phone'): PushJob => ({
+    deviceId,
+    subject: 'activity',
+    type: 'activity',
+    action,
+    count: action === 'end' ? 0 : 1,
+    sessionId: null,
+    title: null,
+    staleS: 300,
+    low: false,
+  })
+  const turn = (action: 'update' | 'end'): PushJob => ({
+    deviceId: 'phone',
+    subject: 'progress',
+    type: 'progress',
+    action,
+    low: false,
+    staleS: 1800,
+    lingerS: 900,
+    state: { sessionId: 's1', phase: 'done', subagents: 0, running: 0, waiting: 0 },
+  })
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+  it('sends the ends of both activities once when the token is back', async () => {
+    const { t, sender } = await deferring()
+    expect(sender.send(job)).toBe('no-token')
+    expect(sender.send(waiting('end'))).toBe('deferred')
+    expect(sender.send(turn('end'))).toBe('deferred')
+    expect(sender.send(turn('end'))).toBe('deferred')
+    sender.tokenChanged()
+    expect(t.queued).toEqual([])
+    t.token = ACCESS_TOKEN
+    sender.tokenChanged()
+    sender.tokenChanged()
+    await expect.poll(() => t.requests.length).toBe(2)
+    await settle()
+    expect(t.requests).toEqual([
+      { token: WAITING, event: 'end' },
+      { token: TURN, event: 'end' },
+    ])
+    expect(t.queued).toEqual([WAITING, TURN])
+    expect(t.logs.join('\n')).not.toMatch(new RegExp(`${WAITING}|${TURN}|${ACCESS_TOKEN}`))
+    sender.stop()
+  })
+
+  it('lets an end go when its activity goes on, is replaced, or its device is removed', async () => {
+    const { t, sender } = await deferring()
+    sender.send(waiting('end'))
+    sender.send(turn('end'))
+    expect(sender.send(waiting('update'))).toBe('no-token')
+    t.progress = 'e5'.repeat(32)
+    sender.pruneDeviceDeferred('phone')
+    sender.send(turn('end'))
+    sender.forget('phone')
+    t.token = ACCESS_TOKEN
+    sender.tokenChanged()
+    await settle()
+    expect(t.requests).toEqual([])
+    expect(t.dropped).toEqual([])
+    sender.stop()
+  })
+
+  it('keeps ends 8 hours, so many of them, and none once signed out', async () => {
+    const { t, sender } = await deferring()
+    sender.send(waiting('end'))
+    t.now += DEFERRED_END_TTL_MS
+    sender.tokenChanged()
+    expect(t.dropped).toEqual([{ deviceId: 'phone', reason: 'expired' }])
+    for (let i = 0; i <= MAX_DEFERRED_ENDS; i++) sender.send(waiting('end', `phone-${i}`))
+    expect(t.dropped.slice(1)).toEqual([{ deviceId: 'phone-0', reason: 'evicted' }])
+    t.signedOut = true
+    sender.accountChanged()
+    expect(t.dropped.filter(({ reason }) => reason === 'signed-out')).toHaveLength(
+      MAX_DEFERRED_ENDS,
+    )
+    expect(sender.send(waiting('end'))).toBe('signed-out')
+    t.signedOut = false
+    t.token = ACCESS_TOKEN
+    sender.tokenChanged()
+    await settle()
+    expect(t.requests).toEqual([])
+    sender.stop()
   })
 })

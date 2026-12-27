@@ -119,6 +119,7 @@ export function forwardedKey(
   }
   // 动态匹配当前生效的可自定义快捷键：只要已自定义覆写或由页面接管（非 macOS 原生菜单已注册项），均转发到渲染进程。
   for (const def of CUSTOMIZABLE_SHORTCUTS) {
+    if (def.focusScope) continue
     if (FORWARDED_WHEN_CUSTOMIZED.has(def.id)) {
       // 这几项仅在自定义覆写或原转发规则放行时转发，避免无故拦截第三方网页默认按键。
       if (!isCustomizedShortcut(def.id, overrides, platform)) continue

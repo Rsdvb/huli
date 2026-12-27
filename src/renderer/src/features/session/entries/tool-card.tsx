@@ -37,6 +37,9 @@ const ElicitationCard = lazyPart(() =>
 const ElicitationSettled = lazyPart(() =>
   import('./elicitation-card').then((m) => ({ default: m.ElicitationSettled })),
 )
+const ExternalSubtaskRow = lazyPart(() =>
+  import('./external-subtask').then((m) => ({ default: m.ExternalSubtaskRow })),
+)
 const WorkflowToolCard = lazyPart(() =>
   import('./workflow-cards').then((m) => ({ default: m.WorkflowToolCard })),
 )
@@ -167,6 +170,19 @@ function ToolCardBody({ sessionId, entryId, projectPath, agentName }: ToolCardPr
     if (entry.question !== undefined) {
       return <OptionQuestionCard key={permission.requestId} {...props} {...workQuestionOverride} />
     }
+  }
+  if (entry.subtask) {
+    return (
+      <PartBoundary>
+        <ExternalSubtaskRow
+          ref={ref}
+          entry={entry}
+          subtask={entry.subtask}
+          labels={labels}
+          className={animation}
+        />
+      </PartBoundary>
+    )
   }
   // Kettu's own workflow tools, once a call ended, as cards of their own.
   if (workflowCardOf(entry)) {

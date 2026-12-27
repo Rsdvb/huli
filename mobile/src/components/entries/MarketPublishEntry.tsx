@@ -33,6 +33,7 @@ const KIND = {
   workflow: '工作流',
   theme: '主题',
   'avatar-pack': '头像包',
+  card: '卡片',
 }
 const VISIBILITY = { public: '所有人', private: '只有我', unlisted: '已下架', link: '持有链接的人' }
 const VISIBILITY_HINT = {

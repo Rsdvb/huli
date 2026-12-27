@@ -20,6 +20,7 @@ import {
   LogsFolderActions,
   RecordSteps,
   ReportProblem,
+  RestartApp,
   ScratchRootLocation,
   ScratchSessionSubdirs,
 } from './data-controls'
@@ -149,6 +150,17 @@ export function buildAdvancedSection({
               render: (text: ReactNode) => (
                 <DebugModeRow text={text} hostName={onHost.host ?? ''} />
               ),
+            } satisfies RowDef,
+          ]
+        : []),
+      ...(!remote
+        ? [
+            {
+              id: 'restart',
+              setting: 'advanced.restart',
+              group: data,
+              here: true,
+              render: () => <RestartApp />,
             } satisfies RowDef,
           ]
         : []),

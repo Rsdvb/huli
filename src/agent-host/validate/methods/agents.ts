@@ -20,6 +20,7 @@ import {
 import { checkCodexChange } from '../../codex/settings'
 import { invalidParams } from '../../errors'
 import { modelValues } from '../git'
+import { validateGatewayUpdate } from '../../agent-gateway/validate'
 import { REPORT_ORIGINS, REPORT_ERROR_MAX, type ReportOrigin } from '@shared/report'
 import { optionalUsageFilterValue } from '../sessions'
 import { dayStarts, range, clock } from '../usage'
@@ -219,6 +220,9 @@ export function agentsValidators(
     },
     'agents.readFirstOptions': agent,
     'agents.refreshOptions': agent,
+    'agents.gatewayModels': agent,
+    'agents.refreshGateway': agentWithForce,
+    'agents.updateGateway': (params) => validateGatewayUpdate(fields(params), agentId),
     'agents.refreshLimits': (params) => {
       const o = fields(params)
       const ask = optionalFlag(o, 'ask')

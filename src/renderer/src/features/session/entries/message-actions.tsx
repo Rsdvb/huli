@@ -9,19 +9,22 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { splitLeadingThinking } from '@shared/leading-thinking'
 import { userEditPlacement } from '@shared/rewind'
 import type { FromDevice, StopReason, UserContent } from '@shared/thread'
+import { withoutReplyCards } from '@shared/reply-cards'
 import { forkSession } from '@renderer/app/actions'
 import { MessageActions } from '@renderer/components/affect/message-actions'
 import { ForkIcon } from '@renderer/components/fork-icon'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { copyOrTell } from '@renderer/lib/clipboard'
-import { fullTime, longAgo, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { MessageSlot } from '@renderer/features/slots/message-slot'
+import { bringBack } from '@renderer/features/side-window/side-actions'
+import { useSideChat } from '@renderer/features/side-window/side-context'
+import { BringBack, HeldBack } from '@renderer/features/side-window/side-thread'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession } from '@renderer/stores/sessions'
@@ -32,30 +35,13 @@ import { useEntry, useEntryAnimation } from '../use-thread'
 import { ChangesCard } from './changes-card'
 import { useEditable, useEditFrom, useSteeredEditable } from './edit-from-here'
 import { forkBlocked, forkEntry, isCarriedForkEntry } from './helpers'
+import { MessageTime } from './message-time'
 import { RefusalEnd } from './refusal-end'
 import { ThemedReplyFooter } from './themed-reply-footer'
 import { completedTurnDuration, turnEndTagText } from './turn-end'
 import { TurnEndTag } from './turn-end-tag'
 import { TurnUsageTrigger } from './turn-usage'
 import { userText } from './user-text'
-
-function Ago({ at }: { at: number }) {
-  useTranslation()
-  const now = useNow()
-  return <span className="shrink-0 tabular">{longAgo(at, now)}</span>
-}
-
-/** When a reply came, on its own: "Just now", "12 min ago", "Oct 3". */
-function Came({ at }: { at: number }) {
-  const { i18n } = useTranslation()
-  const now = useNow()
-  const text = mediumAgo(at, now)
-  return (
-    <span className="tabular">
-      {text.charAt(0).toLocaleUpperCase(i18n.language) + text.slice(1)}
-    </span>
-  )
-}
 
 const COPY_ICON = { copy: <Glyph icon={Copy01Icon} />, copied: <Glyph icon={Tick02Icon} /> }
 
@@ -100,12 +86,15 @@ export function UserActions({
   // Huli: Rewind to here keeps the message and its reply and sets aside the turns after it.
   const rewindable = useEditable(sessionId, entryId, 'rewind')
   const rewind = useEditFrom(sessionId, entryId, 'rewind')
+  // Its first question is the fork itself, and a side chat is short: a new one starts over.
+  const inSide = useSideChat() !== null
+  const [timeOpen, setTimeOpen] = useState(false)
   const row = useRef<HTMLSpanElement>(null)
   const cancelled = useRef<HTMLButtonElement>(null)
   // Only the last turn's message stands for a cancelled turn still waiting to be written again.
   const lastTurn = useThreadsStore((s) => lastUserEntryId(s.replicas[sessionId]?.state) === entryId)
   const { showCancelledEdit, showHoverEdit, keepHoverRowOpen } = userEditPlacement({
-    editable,
+    editable: editable && !inSide,
     lastTurn,
     stopReason: end?.stopReason,
     popoverOpen: edit.open,
@@ -127,7 +116,7 @@ export function UserActions({
     <span
       ref={row}
       className="ks-user__meta"
-      data-open={keepHoverRowOpen || rewind.open ? '' : undefined}
+      data-open={keepHoverRowOpen || rewind.open || timeOpen ? '' : undefined}
     >
       {steeredNode && !deviceLabel && steeredNode}
       {deviceLabel ? (
@@ -148,10 +137,14 @@ export function UserActions({
               {' · '}
             </span>
           )}
-          {at !== undefined && <Ago at={at} />}
+          {at !== undefined && (
+            <MessageTime at={at} format="long" className="shrink-0" onOpenChange={setTimeOpen} />
+          )}
         </span>
       ) : (
-        at !== undefined && <Ago at={at} />
+        at !== undefined && (
+          <MessageTime at={at} format="long" className="shrink-0" onOpenChange={setTimeOpen} />
+        )
       )}
       <MessageActions
         quiet={false}
@@ -294,6 +287,7 @@ export const ReplyFooter = memo(
     )
     const [forking, setForking] = useState(false)
     const [costOpen, setCostOpen] = useState(false)
+    const [timeOpen, setTimeOpen] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const hovered = useReplyHover((s) => s.key === replyKey)
     const labels = useCopyLabels(t('replyFooter.copyReply'))
@@ -303,7 +297,9 @@ export const ReplyFooter = memo(
       return agentIds
         .map((id) => {
           const entry = byId?.[id]
-          return entry?.kind === 'agent' ? entry.markdown.trim() : ''
+          return entry?.kind === 'agent'
+            ? withoutReplyCards(splitLeadingThinking(entry.markdown).body).trim()
+            : ''
         })
         .filter(Boolean)
         .join('\n\n')
@@ -319,7 +315,8 @@ export const ReplyFooter = memo(
         setForking(false)
       }
     }
-    const showFork = forkAt !== null && session?.origin === 'user'
+    const inSide = useSideChat() !== null
+    const showFork = forkAt !== null && session?.origin === 'user' && !inSide
     const blocked = session?.blocked ?? false
     const forkLabel = forking
       ? t('replyFooter.forking')
@@ -330,19 +327,24 @@ export const ReplyFooter = memo(
           : t('replyFooter.fork')
 
     const completedDuration = completedTurnDuration(end, at)
-    const metaTitle = completedDuration?.title ?? (at !== undefined ? fullTime(at) : undefined)
-    const hasMeta = at !== undefined || completedDuration !== null
-    const turnUsage = end?.usage && end.usage.models.length > 0 ? end.usage : null
+    // A side chat's row is short of room, and its head says when it was asked.
+    const shownAt = inSide && completedDuration ? undefined : at
+    const hasMeta = shownAt !== undefined || completedDuration !== null
+    const turnUsage = end?.usage && end.usage.models.length > 0 && !inSide ? end.usage : null
     const hostId = session ? hostOfSession(session) : null
     const metaNode = hasMeta ? (
-      <span className="ks-reply-foot__meta tabular" title={metaTitle}>
-        {at !== undefined && <Came at={at} />}
-        {at !== undefined && completedDuration && (
+      <span className="ks-reply-foot__meta tabular">
+        {shownAt !== undefined && (
+          <MessageTime at={shownAt} format="medium" capitalize onOpenChange={setTimeOpen} />
+        )}
+        {shownAt !== undefined && completedDuration && (
           <span className="ks-reply-foot__sep" aria-hidden>
             {' · '}
           </span>
         )}
-        {completedDuration && <span>{completedDuration.label}</span>}
+        {completedDuration && (
+          <span title={completedDuration.title}>{completedDuration.label}</span>
+        )}
       </span>
     ) : null
     const after =
@@ -367,7 +369,7 @@ export const ReplyFooter = memo(
           metaNode
         )
       ) : undefined
-    const shown = hovered || forking || costOpen || Boolean(error)
+    const shown = inSide || hovered || forking || costOpen || timeOpen || Boolean(error)
     const changes = toolIds.length > 0 && (
       <ChangesCard sessionId={sessionId} projectPath={projectPath} toolIds={toolIds} />
     )
@@ -383,6 +385,7 @@ export const ReplyFooter = memo(
     const slot = <MessageSlot sessionId={sessionId} from="agent" text={replyText} />
     const own = (
       <>
+        {inSide && latest && <HeldBack sessionId={sessionId} replyId={lastId} />}
         {refusal ??
           (end && end.stopReason !== 'end_turn' && (
             <TurnEndTag
@@ -393,6 +396,7 @@ export const ReplyFooter = memo(
           ))}
         <div className={cn('ks-reply-foot', animation)} data-shown={shown ? '' : undefined}>
           <div className="ks-reply-foot__actions">
+            {inSide && <BringBack onClick={() => bringBack(sessionId, replyText(), 'answer')} />}
             <MessageActions
               quiet={false}
               onCopy={() => copyOrTell(replyText())}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObjec
 import { ArrowDown01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -11,20 +12,19 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/compone
 import { RingSpinner } from '@renderer/components/ui/spinner'
 import { Switch } from '@renderer/components/ui/switch'
 import { revealSubagent } from '@renderer/features/session/reveal-subagent'
-import { SUBAGENT_ICON } from '@renderer/features/session/subagent/icon'
-import { subagentModelName } from '@renderer/features/session/subagent/model'
+import { SUBAGENTS_ICON } from '@renderer/features/session/subagent/icon'
+import { useSubagentNames } from '@renderer/features/session/subagent/model'
 import {
   subagentRunning,
   useLoadSubagent,
   useProgressOf,
   useSubagentDigest,
 } from '@renderer/features/session/subagent/progress'
-import { useSessionView } from '@renderer/features/session/use-thread'
+import { SubagentRanText } from '@renderer/features/session/subagent/ran'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { duration } from '@renderer/lib/format'
 import { isMac } from '@renderer/lib/platform'
 import { rowGlide } from '@renderer/lib/row-glide'
-import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import { openSession, setShowFinishedSubagents, useViewStore } from '@renderer/stores/view'
 import { SessionMenuItems } from './session-menu'
@@ -177,7 +177,7 @@ function BadgeCard({
         }
       >
         <Glyph
-          icon={SUBAGENT_ICON}
+          icon={SUBAGENTS_ICON}
           size={11}
           className="kettu-subagent-badge__icon size-[11px]! text-tertiary"
         />
@@ -199,7 +199,7 @@ function BadgeCard({
           // Huli: on the side picked as it opens, never beside the badge, where a long list was moved
           // up over the sidebar, nor flipping as it grows; it scrolls within the room there.
           collisionAvoidance={{ side: 'none', align: 'shift' }}
-          className="flex max-h-[min(60vh,var(--available-height))] w-[calc(300px*var(--ui-scale))] flex-col p-[5px]"
+          className="flex max-h-[min(60vh,var(--available-height))] w-[calc(360px*var(--ui-scale))] flex-col p-[5px]"
           // Huli: an item's own menu, not the row's as well, which holds this list in React's tree;
           // and focus coming back to an item from its menu must not open the row's card.
           onContextMenu={(event) => event.stopPropagation()}
@@ -346,21 +346,21 @@ function SubagentItem({
   const digest = useSubagentDigest(child.id)
   const progress = useProgressOf(child, digest)
   const parentId = child.parentId ?? child.id
-  const parentConfig = useSessionView(parentId)?.config
-  const model = subagentModelName(parentConfig, digest?.model)
-  const agent = agentName(child.agentId, hostOfSession(child))
+  const names = useSubagentNames(parentId, digest?.ran)
   const running = subagentRunning(child)
   const waiting = child.permissionCount > 0
   const failed = subagentFailed(child)
   const elapsed = progress.elapsedMs === null ? null : duration(progress.elapsedMs)
-  const meta = running
-    ? [
-        agent,
-        model,
-        progress.tools === null ? null : t('subagents.tools', { count: progress.tools }),
-        elapsed,
-      ]
-    : [agent, model, t(failed ? 'subagents.failed' : 'subagents.done'), elapsed]
+  const meta = [
+    running
+      ? progress.tools === null
+        ? null
+        : t('subagents.tools', { count: progress.tools })
+      : t(failed ? 'subagents.failed' : 'subagents.done'),
+    elapsed,
+  ]
+    .filter(Boolean)
+    .join(' · ')
 
   return (
     <ContextMenu onOpenChange={(next, details) => onMenu(next, details.reason)}>
@@ -378,16 +378,21 @@ function SubagentItem({
           />
         }
       >
-        <span className="grid size-[calc(22px*var(--ui-scale))] shrink-0 place-items-center rounded-tile bg-subtle text-secondary">
-          <Glyph icon={SUBAGENT_ICON} size={13} />
-        </span>
+        <AgentMark agent={child.agentId} size={16} hostId={hostOfSession(child)} />
         <span className="flex min-w-0 flex-1 flex-col leading-[1.3]">
           <span className="truncate text-[calc(13px*var(--ui-scale))] text-primary">
             {sessionTitle(child)}
             {child.description && <span className="text-tertiary"> · {child.description}</span>}
           </span>
-          <span className="truncate text-caption text-tertiary tabular-nums">
-            {meta.filter(Boolean).join(' · ')}
+          <span className="flex min-w-0 text-caption text-tertiary tabular-nums">
+            <SubagentRanText
+              names={names}
+              className="shrink-0 [&_.kmp-prov>:not(:last-child)]:hidden"
+            />
+            <span className="min-w-0 truncate whitespace-pre">
+              {names.model && meta && ' · '}
+              {meta}
+            </span>
           </span>
         </span>
         <SubagentStatus child={child} />

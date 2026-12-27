@@ -313,7 +313,7 @@ export function sessionMenuGroups(
     return groups.filter((group) => group.length > 0)
   }
   const topLevel = summary.parentId === null && summary.origin !== 'task'
-  const pinItems = sessionPinItems(summary)
+  const pinEntry: SessionMenuItem[] = topLevel ? ['pinMenu'] : []
   const canArchive = canArchiveSession(summary)
   const { status } = summary
   // Huli: 单独拉出来, for the user's own session that sits under another or was started by one;
@@ -380,14 +380,7 @@ export function sessionMenuGroups(
     })
     const groups: SessionMenuItem[][] = [
       running ? ['stop'] : recovery,
-      [
-        ...(pinItems.length > 1 ? (['pinMenu'] as const) : pinItems),
-        'unread',
-        ...mute,
-        ...remindItem,
-        'rename',
-        'regenerateTitle',
-      ],
+      [...pinEntry, 'unread', ...mute, ...remindItem, 'rename', 'regenerateTitle'],
       tidy,
       own,
       [
@@ -427,7 +420,7 @@ export function sessionMenuGroups(
             ...remindItem,
             'rename',
             'regenerateTitle',
-            ...pinItems,
+            ...pinEntry,
             ...mute,
             ...forks,
             ...newInWorktreeItems,
@@ -457,7 +450,7 @@ export function sessionMenuGroups(
         ]
       : [
           recovery,
-          [...pinItems, 'unread', ...mute, 'rename', 'regenerateTitle'],
+          [...pinEntry, 'unread', ...mute, 'rename', 'regenerateTitle'],
           tidy,
           own,
           [
@@ -573,6 +566,7 @@ export type MultiSessionMenuItem =
   | 'stop'
   | 'read'
   | 'unread'
+  | 'pinMenu'
   | 'pin'
   | 'pinProject'
   | 'pinGlobal'
@@ -627,34 +621,7 @@ export function multiSessionMenuGroups(
     (s, index) => s.origin !== 'subagent' && (s.origin !== 'bot_work' || isProjectBotWork(index)),
   )
   const reading: MultiSessionMenuItem[] = !canMark ? [] : every(unread) ? ['read'] : ['unread']
-  const allProject =
-    topLevel &&
-    every((s) =>
-      supportsProjectPin({
-        parentId: s.parentId,
-        origin: s.origin,
-        scratch: s.scratch ?? false,
-      }),
-    )
-  const scopeOf = (s: (typeof summaries)[number]) =>
-    sessionPinScope({
-      pinnedAt: s.pinnedAt,
-      pinScope: s.pinScope,
-      scratch: s.scratch ?? false,
-    })
-  const pinning: MultiSessionMenuItem[] = !topLevel
-    ? []
-    : every((s) => scopeOf(s) !== null)
-      ? allProject && every((s) => scopeOf(s) === 'project')
-        ? ['unpin', 'pinGlobal']
-        : allProject && every((s) => scopeOf(s) === 'global')
-          ? ['unpin', 'pinProject']
-          : ['unpin']
-      : every((s) => scopeOf(s) === null)
-        ? allProject
-          ? ['pinProject', 'pinGlobal']
-          : ['pin']
-        : []
+  const pinning: MultiSessionMenuItem[] = topLevel ? ['pinMenu'] : []
   // Huli: the user's own top-level sessions snooze and settle together (会话整理).
   const tidy: MultiSessionMenuItem[] =
     topLevel && every((s) => s.origin === 'user') && entryShown('sessionMenu.snooze')

@@ -26,6 +26,7 @@ import {
 import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { allPanes, focusedPane } from '@renderer/features/split/layout'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { ensureSessionStorageMigrated } from '@renderer/lib/session-storage-migration'
 import { i18n } from '@renderer/lib/i18n'
 import { readJson, writeRaw } from '@renderer/lib/storage'
 import { agentName } from '@renderer/stores/agents'
@@ -206,6 +207,7 @@ interface PendingPages {
   autoSelected: string | null
 }
 
+ensureSessionStorageMigrated()
 const savedPages = readJson<Record<string, SavedPages>>(PAGES_KEY, {})
 // Sessions whose pages an earlier run left, until this run opens them again. A page that only
 // loads again in a running app finds main still holding its pages, so it restores none.

@@ -36,9 +36,9 @@ import {
 export interface RowGroup {
   /** Its key: the project's path, `noProjectGroup(hostId)`, or the folder's key. */
   key: string
-  kind: 'project' | 'noProject' | 'folder'
+  kind: 'project' | 'noProject' | 'folder' | 'pinned'
   hostId: string | null
-  /** The project's path; null for No project and a folder. */
+  /** The project's path; null for No project, a folder and the pinned rows. */
   path: string | null
   folderId: string | null
   name: string
@@ -48,6 +48,8 @@ export interface RowGroup {
   sessions?: ReadonlyMap<string, readonly string[]>
   /** The group's order: null while it goes by activity, undefined on a host that cannot keep one. */
   order: readonly string[] | null | undefined
+  /** Keeps an order of the pinned rows, which several computers may share. */
+  reorder?: (ids: string[]) => void
   /** Its host is offline, or its folder is gone. */
   away: boolean
   missing: boolean
@@ -112,6 +114,10 @@ async function saveOrder(
   ids: string[] | null,
   announce: 'manual' | 'activity' | null = null,
 ): Promise<void> {
+  if (group.reorder) {
+    if (ids) group.reorder(ids)
+    return
+  }
   const before = group.order ?? null
   if (group.kind === 'folder') {
     const sessions = ids?.flatMap((id) => group.sessions?.get(id) ?? [id]) ?? null
@@ -318,6 +324,11 @@ export function rowDragStarted(
   }
   // The list may scroll under a pointer at rest, near its edge; the place follows it.
   document.addEventListener('scroll', rescan, { capture: true, passive: true })
+}
+
+/** Something opened or closed in the sidebar during a drag, as the empty Pinned's drop slot. */
+export function remeasureRows(): void {
+  if (drag) drag.layout = null
 }
 
 /** The sidebar's list scrolled under the pointer: measured again, and the place follows. */
@@ -573,7 +584,7 @@ function sessionProblem(summary: SessionSummary, group: RowGroup): string | null
 function moveProblem(ids: readonly string[], group: RowGroup): string | null {
   const { byId } = useSessionsStore.getState()
   const summaries = ids.flatMap((id) => (byId[id] ? [byId[id]] : []))
-  if (summaries.length === 0 || group.kind === 'folder') return ''
+  if (summaries.length === 0 || group.kind === 'folder' || group.kind === 'pinned') return ''
   if (summaries.every((summary) => homeOf(summary) === group.key)) return ''
   if (!canMove()) return i18n.t('sidebar:rowDrag.noWindow')
   if (group.kind === 'noProject') return i18n.t('sidebar:rowDrag.noProjectTarget')

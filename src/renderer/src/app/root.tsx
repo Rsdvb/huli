@@ -1,4 +1,5 @@
 import { MotionConfig } from 'motion/react'
+import { shownReduceMotion } from '@shared/settings'
 import { themeNoMotion } from '@renderer/lib/theme-no-motion'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThemesStore } from '@renderer/stores/themes'
@@ -10,7 +11,7 @@ import { CatchRender, CrashScreen } from './crash-screen'
  * An error that rendering throws shows the crash screen instead of an empty window.
  */
 export function Root() {
-  const reduceMotion = useSettingsStore((s) => s.settings.appearance.reduceMotion)
+  const reduceMotion = useSettingsStore((s) => shownReduceMotion(s.settings.appearance))
   const shownTheme = useThemesStore((s) => s.shown)
   // Re-read the cached token whenever the active theme changes; OS reduce-motion always wins.
   const noMotion = shownTheme !== null && themeNoMotion()

@@ -19,7 +19,7 @@ import {
   type ShellOutputChunk,
   type ShellOutputStreamState,
 } from './shell'
-import { useToolCallLabels } from './tool-call-model'
+import { toolCallStatus, useToolCallLabels } from './tool-call-model'
 
 const TONE = {
   red: 'text-code-danger',
@@ -72,6 +72,7 @@ function useShellOutputStream(text: string, parseRuns: boolean): ShellOutputStre
  * A command and what it printed, as sections of its step's card: the command only when the row
  * cut it short, then the output's last 12 lines with the earlier ones a click away, and the exit
  * code beside it when the command failed. Only red, green and dim survive of the output's colors.
+ * A `bare` command, whose card holds nothing else, says that it printed nothing, or nothing yet.
  */
 export function ShellBlock({
   sessionId,
@@ -80,6 +81,7 @@ export function ShellBlock({
   output,
   status,
   exitCode,
+  bare = false,
   full = false,
   fullKey,
   forceOpenNonce = 0,
@@ -91,6 +93,7 @@ export function ShellBlock({
   status: ToolEntry['status']
   /** Huli: the exit code the agent reported apart from the output. */
   exitCode?: number
+  bare?: boolean
   full?: boolean
   fullKey?: string
   forceOpenNonce?: number
@@ -124,6 +127,7 @@ export function ShellBlock({
   const terminal = useTerminalAllowed(projectPath)
   const whole = command.includes('\n') || command.length > LONG_COMMAND
   const failed = (exit.code !== null && exit.code !== 0) || status === 'failed'
+  const waiting = printed === '' && toolCallStatus(status) === 'running'
   return (
     <div data-selectable="" className="ks-shell">
       {whole && (
@@ -141,7 +145,7 @@ export function ShellBlock({
           </Clamp>
         </ToolCallSection>
       )}
-      {(printed !== '' || failed) && (
+      {(printed !== '' || failed || bare) && (
         <ToolCallSection
           label={t('toolCall.section.output')}
           extra={
@@ -155,7 +159,8 @@ export function ShellBlock({
             )
           }
           actions={
-            terminal && (
+            terminal &&
+            !waiting && (
               <ToolCallAction
                 label={t('block.openInTerminal')}
                 onClick={() => emitAppEvent({ kind: 'run-in-terminal', panel: sessionId, command })}
@@ -168,7 +173,9 @@ export function ShellBlock({
           labels={labels}
         >
           {printed === '' ? (
-            <p className="ks-shell-none">{t('toolCall.noOutput')}</p>
+            <p className="ks-shell-none">
+              {t(waiting ? 'toolCall.waitingForOutput' : 'toolCall.noOutput')}
+            </p>
           ) : (
             <div className="ks-shell-output">
               {stream.earlier > 0 && !all && (

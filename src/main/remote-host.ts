@@ -1196,9 +1196,11 @@ export class RemoteHost {
   }
 
   /** The computer woke from sleep: the host reads its addresses again and tries its hosts. */
-  resume(): void {
+  resume(options?: { retry?: boolean }): void {
     this.asleep = false
-    this.host?.post({ type: 'remote-host:resume' })
+    this.host?.post(
+      options?.retry ? { type: 'remote-host:resume', retry: true } : { type: 'remote-host:resume' },
+    )
   }
 
   /**

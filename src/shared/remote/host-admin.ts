@@ -9,6 +9,9 @@ import {
   ELEVATED_MODES,
   isComputerApp,
   isStopShortcut,
+  normalizeComputerAppId,
+  sameComputerAppId,
+  type ComputerApp,
   type ComputerUseStatus,
   type ElevatedMode,
 } from '../computer-use'
@@ -131,6 +134,7 @@ export const HOST_SETTING_KEYS = {
     'agentPasswords',
     'strictPermissions',
     'documentProjectFiles',
+    'replyCards',
     'lightModel',
     'lowerAgentPriority',
     'localizeUpstreamTitles',
@@ -162,13 +166,14 @@ export const HOST_SETTING_KEYS = {
   computerUse: [
     'enabled',
     'allowedApps',
+    'blockedApps',
     'pauseOnUse',
     'stopShortcut',
     'elevated',
     'allowForeground',
   ],
   remoteDesktop: 'all',
-  notifications: ['botWork'],
+  notifications: ['subSessions', 'botWork'],
   usage: ['fromComputer', 'disabledLogAgents', 'customLogPaths'],
   remote: ['name', 'relayRegions', 'allowUserForwards', 'allowLanForwards', 'inbox'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
@@ -266,6 +271,8 @@ export interface HostSettingsPart {
     /** Days without activity after which sessions are archived; absent from older hosts, which never do. */
     archiveInactiveDays?: SettingsFile['general']['archiveInactiveDays']
     archiveInactiveConfirmedDays?: SettingsFile['general']['archiveInactiveConfirmedDays']
+    /** Whether agents draw cards in their replies; absent from older hosts, which know none. */
+    replyCards?: SettingsFile['general']['replyCards']
   }
   agents: SettingsFile['agents']
   addedAgents: SettingsFile['addedAgents']
@@ -363,7 +370,7 @@ export interface HostSettingsPart {
   /** Remote desktop host settings; absent from older hosts or headless daemons without desktop support. */
   remoteDesktop?: SettingsFile['remoteDesktop']
   /** Host-side notification filtering switches; absent from older hosts (defaults to false). */
-  notifications?: Partial<Pick<SettingsFile['notifications'], 'botWork'>>
+  notifications?: Partial<Pick<SettingsFile['notifications'], 'subSessions' | 'botWork'>>
   /** Local CLI opt-in settings; read-only for paired devices, off by default. */
   cli?: CliSettings
 }
@@ -555,6 +562,29 @@ function cloudOf(part: HostSettingsPart['cloud'] | undefined): SettingsFile['clo
     : structuredClone(DEFAULT_SETTINGS.cloud)
 }
 
+function sanitizeAllowedApps(raw: unknown): ComputerApp[] {
+  if (!Array.isArray(raw)) return []
+  const out: ComputerApp[] = []
+  for (const app of raw) {
+    if (!isComputerApp(app)) continue
+    if (out.some((known) => sameComputerAppId(known.id, app.id))) continue
+    out.push({ id: app.id, name: app.name })
+  }
+  return out
+}
+
+function sanitizeBlockedApps(raw: unknown): ComputerApp[] {
+  if (!Array.isArray(raw)) return []
+  const out: ComputerApp[] = []
+  for (const app of raw) {
+    if (!isComputerApp(app)) continue
+    const id = normalizeComputerAppId(app.id)
+    if (!id || out.some((known) => sameComputerAppId(known.id, id))) continue
+    out.push({ id, name: app.name.trim() || id })
+  }
+  return out
+}
+
 /** The host's computer use section as a client keeps it, from a host of any version. */
 function computerUseOf(
   part: HostSettingsPart['computerUse'] | undefined,
@@ -568,9 +598,8 @@ function computerUseOf(
       typeof part.allowRemoteAgentAutomation === 'boolean'
         ? part.allowRemoteAgentAutomation
         : DEFAULT_SETTINGS.computerUse.allowRemoteAgentAutomation,
-    allowedApps: Array.isArray(part.allowedApps)
-      ? part.allowedApps.filter(isComputerApp).map((app) => ({ id: app.id, name: app.name }))
-      : [],
+    allowedApps: sanitizeAllowedApps(part.allowedApps),
+    blockedApps: sanitizeBlockedApps(part.blockedApps),
     pauseOnUse:
       typeof part.pauseOnUse === 'boolean'
         ? part.pauseOnUse
@@ -759,6 +788,7 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       const hostNotifications = (value as HostSettingsPart['notifications'] | undefined) ?? {}
       next.notifications = {
         ...own,
+        subSessions: hostNotifications.subSessions ?? DEFAULT_SETTINGS.notifications.subSessions,
         botWork: hostNotifications.botWork ?? DEFAULT_SETTINGS.notifications.botWork,
       }
       continue
@@ -1044,6 +1074,7 @@ export const ARTIFACT_RECORDS = [
   'repin',
   'deleteComment',
   'deleteCommentMessage',
+  'commentBatches',
   'projectFiles',
   'officeFiles',
 ] as const

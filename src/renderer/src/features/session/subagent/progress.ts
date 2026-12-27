@@ -2,17 +2,17 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { MAX_STATS_SESSIONS, type SessionStats, type SessionSummary } from '@shared/agent-host'
 import { subagentRunning } from '@shared/session-groups'
-import type { StopReason, ThreadEntry, ToolEntry } from '@shared/thread'
+import type { StopReason, SubagentInfo, ThreadEntry, ToolEntry } from '@shared/thread'
 import { createConcurrencyQueue } from '@renderer/lib/async-queue'
 import { errorCode, errorMessage, host, hostAt, sessionHost } from '@renderer/lib/host'
 import { secondsTime, subscribeSeconds } from '@renderer/lib/use-now'
 import {
-  focusSession,
+  observeSession,
   readsLean,
   registerLiveViewer,
   useThreadsStore,
 } from '@renderer/stores/threads'
-import { normalizeSubagentModel } from './model'
+import { subagentRan, type SubagentRan } from './model'
 
 export { subagentRunning }
 
@@ -34,8 +34,8 @@ export interface SubagentDigest {
   durationMs: number | null
   stopReason: StopReason | null
   canCancel: boolean
-  /** The model id the sub-agent reported, or null when unknown. */
-  model: string | null
+  /** The model and effort the sub-agent reported. */
+  ran: SubagentRan
 }
 
 export interface SubagentProgress {
@@ -50,8 +50,7 @@ export interface SubagentProgress {
 export function digestOf(
   entries: readonly (ThreadEntry | undefined)[],
   complete: boolean,
-  canCancel: boolean,
-  model: string | null = null,
+  info: SubagentInfo | null | undefined,
 ): SubagentDigest {
   const steps: SubagentStep[] = []
   let durationMs: number | null = null
@@ -77,8 +76,8 @@ export function digestOf(
     tools: complete ? steps.length : null,
     durationMs,
     stopReason,
-    canCancel,
-    model: normalizeSubagentModel(model),
+    canCancel: info?.canCancel ?? false,
+    ran: subagentRan(info),
   }
 }
 
@@ -179,12 +178,7 @@ function readThread(childId: string, key: string, hostId: string | null): Promis
       .then((snapshot) => {
         keep(childId, {
           key,
-          digest: digestOf(
-            snapshot.entries,
-            snapshot.older === null,
-            snapshot.session.subagent?.canCancel ?? false,
-            snapshot.session.subagent?.model ?? null,
-          ),
+          digest: digestOf(snapshot.entries, snapshot.older === null, snapshot.session.subagent),
         })
       })
       .catch((error: unknown) => {
@@ -257,7 +251,7 @@ function statsDigest(stats: SessionStats): SubagentDigest {
     durationMs: stats.durationMs,
     stopReason: stats.stopReason,
     canCancel: false,
-    model: null,
+    ran: subagentRan(null),
   }
 }
 
@@ -295,8 +289,7 @@ export function useSubagentDigest(childId: string | undefined): SubagentDigest |
       return digestOf(
         state.order.map((id) => state.byId[id]),
         replica.older === null && replica.gap === null,
-        state.session.subagent?.canCancel ?? false,
-        state.session.subagent?.model ?? null,
+        state.session.subagent,
       )
     }
     return read?.digest ?? null
@@ -330,8 +323,7 @@ export function useSubagentDigests(ids: readonly string[]): Record<string, Subag
         digest = digestOf(
           state.order.map((entryId) => state.byId[entryId]),
           replica.older === null && replica.gap === null,
-          state.session.subagent?.canCancel ?? false,
-          state.session.subagent?.model ?? null,
+          state.session.subagent,
         )
         digestsOfState.set(state, digest)
       }
@@ -380,7 +372,7 @@ export function useLoadSubagent(child: SessionSummary | undefined, visible: bool
   // turns pushing each other out of the few sessions kept watched.
   useEffect(() => {
     if (!id || !visible || !running) return
-    void focusSession(id)
+    void observeSession(id)
     return registerLiveViewer(id)
   }, [id, visible, running])
 

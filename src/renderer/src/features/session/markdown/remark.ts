@@ -35,7 +35,13 @@ export const remarkPlugins: RemarkPlugins = [
   githubRefs,
 ]
 
-/** 文档型 Markdown 插件集：移除 remarkBreaks，遵循标准 CommonMark 软换行以免 80 列源文件锯齿断行。 */
-export const remarkDocumentPlugins: RemarkPlugins = remarkPlugins.filter(
-  (plugin) => plugin !== remarkBreaks,
+/** Huli: those for a message still being written, whose last `$$` block may have no end yet. */
+export const liveRemarkPlugins: RemarkPlugins = remarkPlugins.map((plugin) =>
+  plugin === replyMath ? [replyMath, { open: true }] : plugin,
 )
+
+/** 文档型 Markdown 插件集：移除 remarkBreaks，遵循标准 CommonMark 软换行以免 80 列源文件锯齿断行。 */
+const document = (plugins: RemarkPlugins): RemarkPlugins =>
+  plugins.filter((plugin) => plugin !== remarkBreaks)
+export const remarkDocumentPlugins = document(remarkPlugins)
+export const liveRemarkDocumentPlugins = document(liveRemarkPlugins)

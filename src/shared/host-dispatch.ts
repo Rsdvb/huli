@@ -441,7 +441,7 @@ export interface HostBridgeTarget extends HostReach {
 /** Which computer a call goes to, without what runs there, so none has to be asked to name one. */
 export type HostBridgeRef = Pick<
   HostBridgeTarget,
-  'hostId' | 'name' | 'platform' | 'online' | 'stale' | 'self'
+  'hostId' | 'name' | 'platform' | 'online' | 'stale' | 'paused' | 'self'
 >
 
 /** A remote host's agent with its cached options, for cross-host list_agents and start_session. */
@@ -531,6 +531,8 @@ export interface RemoteSessionInspect {
   held: boolean
   /** Whether someone else's text set off the session's last turn; absent before 0.1.97. */
   outside?: boolean
+  /** Remote coordinator that created this session, when present; absent on older hosts. */
+  remoteStartedBy?: RemoteStarterRef | null
   /** Live pending user requests and active background work for this session and its descendants. */
   runningWork?: RunningWork[]
 }
@@ -801,6 +803,8 @@ export interface HostBridgeCreateSessionParams {
 export type HostBridgeCall =
   /** `hostsOnly` names the paired hosts at once, without asking each for what runs there. */
   | { kind: 'list_targets'; hostsOnly?: true }
+  /** Wakes an on-demand standby host and returns its refreshed target snapshot. */
+  | { kind: 'wake_host'; hostId: string }
   | { kind: 'list_agents'; hostId: string; agentId?: AgentId; limits?: true }
   /** Answers with its `KettuRole[]`, or null from a host too old to list them. */
   | { kind: 'list_roles'; hostId: string }
@@ -889,6 +893,8 @@ export type HostBridgeAnswer =
       ok: false
       code: 'offline' | 'not_found' | 'conflict' | 'invalid' | 'failed'
       message: string
+      /** No answer came because macOS paused the app that holds the connections. */
+      paused?: true
       /** Original remote RPC / PortError code when the failure came from a peer host. */
       remoteCode?: PortErrorCode
       /** Optional structured error metadata forwarded from the remote RPC error. */

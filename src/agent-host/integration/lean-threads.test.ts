@@ -191,7 +191,7 @@ it('names a live screenshot by hash in the patches a device that reads them gets
     port.events.filter((event: HostEvent) => event.type === 'session.patches')
   const large = (images: ContentRef[]) =>
     images.filter((image) => 'data' in image && image.data.length > INLINE_MEDIA_LIMIT)
-  expect(large(imagesIn(patches(window)))).toHaveLength(2)
+  expect(large(imagesIn(patches(window)))).toHaveLength(0)
   expect(large(imagesIn(patches(old)))).toHaveLength(2)
   expect(large(imagesIn(patches(phone)))).toHaveLength(0)
   const named = imagesIn(patches(phone)).filter((image) => 'blob' in image)

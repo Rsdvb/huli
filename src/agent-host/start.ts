@@ -24,6 +24,7 @@ import { configureAgyWorker } from './acp/agy-worker-client'
 import type { ProtocolBridgeAnswer } from './bridge'
 import { createGitService } from './git'
 import { AgentHost } from './host'
+import type { HostOptions } from './host/options'
 import { processPriority } from './priority'
 import { resolveShellEnvironment } from './shell-env'
 import { nodeThreadWorker } from './threads/store'
@@ -75,6 +76,16 @@ function protocolBridgeAnswerOf(message: { path: unknown; error: unknown }): Pro
   }
 }
 
+/** Stand-ins for the services external Bots are at (`tools/fake-external`), for development. */
+function fakeExternalOf(env: NodeJS.ProcessEnv): HostOptions['fakeExternal'] {
+  const { KETTU_FAKE_MUSED: mused, KETTU_FAKE_CODEX: codex, KETTU_FAKE_EXTERNAL: server } = env
+  return {
+    ...(mused ? { mused } : {}),
+    ...(codex ? { codex } : {}),
+    ...(server ? { server } : {}),
+  }
+}
+
 export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>): StartedAgentHost {
   const send = (message: HostToMain): void => control.send(message)
   let host: Promise<AgentHost> | null = null
@@ -113,6 +124,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       sessionRouterPath: message.sessionRouterPath,
       clineHostPath: message.clineHostPath,
       mcpBridgePath: message.mcpBridgePath ?? null,
+      processControlPath: message.processControlPath ?? null,
       mcpCommandPath: message.mcpCommandPath ?? null,
       appImagePath: message.appImagePath ?? null,
       settings: message.settings,
@@ -133,6 +145,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         createdHost = created
       },
       git: (deps) => createGitService(deps),
+      ...(message.isPackaged ? {} : { fakeExternal: fakeExternalOf(process.env) }),
       mirrorTraffic: !message.isPackaged && process.env.KETTU_ACP_LOG === '1',
       // Huli: a copy an agent runs to test a change resets no real keychain or Credential Manager
       // entry, only names in a file of its own (tools/huli/README.md, Agent reset).
@@ -425,7 +438,12 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         break
       case 'host:external-mcp-status-request':
         withHost(
-          (h) => void h.externalMcpStatusForHost(message.requestId, message.rotateToken === true),
+          (h) =>
+            void h.externalMcpStatusForHost(
+              message.requestId,
+              message.rotateToken === true,
+              message.retry === true,
+            ),
         )
         break
       case 'host:update-resume-request':
@@ -520,8 +538,12 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
             message.format,
             Number.isSafeInteger(message.sheet) ? message.sheet : undefined,
             message.results,
+            message.diagrams,
           ),
         )
+        break
+      case 'host:artifact-embedded-diagrams-request':
+        withHost((h) => h.artifactEmbeddedDiagrams(message.requestId, message.id, message.version))
         break
       case 'browser-result':
         if (Number.isSafeInteger(message.callId)) {

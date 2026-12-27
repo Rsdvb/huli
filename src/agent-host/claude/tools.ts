@@ -2,6 +2,7 @@
 // the tool's name and input, then from its result.
 
 import path from 'node:path'
+import { crlfToLf, encodeOldEol } from '@shared/diff-hunks'
 import type { ContentRef, ToolContent, ToolEntry, ToolKind } from '@shared/thread'
 import { t } from '../i18n'
 import { blockRef as otherRef, blockText as otherText } from '../mcp-content'
@@ -155,18 +156,32 @@ export function toolView(name: string, raw: unknown, cwd: string): ToolView {
         : t('claude.tool.write')
       return view(title, 'edit', {
         locations: uniqueLocations([text(input.file_path), text(input.path)]),
-        content: file ? [{ type: 'diff', path: file, oldText: null, newText: toLf(content) }] : [],
+        content: file
+          ? [
+              {
+                type: 'diff',
+                path: file,
+                oldText: null,
+                newText: crlfToLf(content),
+                beforeUnknown: true,
+              },
+            ]
+          : [],
       })
     }
     case 'Edit': {
-      const oldText = typeof input.old_string === 'string' ? toLf(input.old_string) : ''
-      const newText = typeof input.new_string === 'string' ? toLf(input.new_string) : ''
+      const rawOld = typeof input.old_string === 'string' ? input.old_string : ''
+      const oldText = crlfToLf(rawOld)
+      const newText = typeof input.new_string === 'string' ? crlfToLf(input.new_string) : ''
+      const oldEol = encodeOldEol(rawOld)
       const title = file
         ? t('claude.tool.editPath', { path: displayPath(file, cwd) })
         : t('claude.tool.edit')
       return view(title, 'edit', {
         locations: uniqueLocations([text(input.file_path), text(input.path)]),
-        content: file ? [{ type: 'diff', path: file, oldText, newText }] : [],
+        content: file
+          ? [{ type: 'diff', path: file, oldText, newText, ...(oldEol ? { oldEol } : {}) }]
+          : [],
       })
     }
     case 'MultiEdit': {
@@ -180,12 +195,14 @@ export function toolView(name: string, raw: unknown, cwd: string): ToolView {
             if (typeof edit.old_string !== 'string' || typeof edit.new_string !== 'string') {
               return []
             }
+            const oldEol = encodeOldEol(edit.old_string)
             return [
               {
                 type: 'diff',
                 path: file,
-                oldText: toLf(edit.old_string),
-                newText: toLf(edit.new_string),
+                oldText: crlfToLf(edit.old_string),
+                newText: crlfToLf(edit.new_string),
+                ...(oldEol ? { oldEol } : {}),
               },
             ]
           })
@@ -392,10 +409,28 @@ export function resultContent(
     }
     case 'Write': {
       const original = shaped.originalFile
-      if (typeof original !== 'string') return null
-      return before.map((item) =>
-        item.type === 'diff' ? { ...item, oldText: toLf(original) } : item,
-      )
+      if (typeof original === 'string') {
+        const oldEol = encodeOldEol(original)
+        return before.map((item) => {
+          if (item.type !== 'diff') return item
+          const next = {
+            ...item,
+            oldText: crlfToLf(original),
+            ...(oldEol ? { oldEol } : {}),
+          }
+          delete next.beforeUnknown
+          return next
+        })
+      }
+      if (shaped.type === 'create') {
+        return before.map((item) => {
+          if (item.type !== 'diff') return item
+          const next = { ...item, oldText: null }
+          delete next.beforeUnknown
+          return next
+        })
+      }
+      return null
     }
     case 'ExitPlanMode':
     case 'EnterPlanMode':

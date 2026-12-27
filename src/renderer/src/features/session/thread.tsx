@@ -48,6 +48,7 @@ import {
 } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
 import { createShellResizeDeferrer, isShellResizing } from '@renderer/features/shell/shell-resize'
+import { EachVisit } from '@renderer/features/split/each-visit'
 import { allPanes } from '@renderer/features/split/layout'
 import { Entry } from './entries/entry'
 import { EmptyReply } from './entries/empty-reply'
@@ -60,6 +61,8 @@ import { resetTurnStepsExpanded } from './entries/turn-steps-model'
 import { FindInSession } from './find/find-in-session'
 import { JumpToLatest } from './jump-to-latest'
 import { LimitReachedNotice } from './limit-reached-part'
+import { useSideChat } from '@renderer/features/side-window/side-context'
+import { SideMarks } from '@renderer/features/side-window/side-marks'
 import { MessageOutline } from './outline/message-outline'
 import { RevealTarget } from './outline/reveal-target'
 import { hoverReply } from './reply-hover'
@@ -89,11 +92,12 @@ import {
   type ScrollbarHold,
   type ViewportScrollFollowState,
 } from './reading-position'
+import { playEntrance, type Entrance } from './thread-entrance'
 import { RecapLine } from './recap/recap-line'
 import { useSidewaysWheel } from './sideways-wheel'
-import { playEntrance } from './thread-entrance'
 import { estimateStyleFor, onTextLayoutChange, placeholderStyleFor } from './thread-item-height'
 import { TurnStatus } from './turn-status'
+import { useSelectedText } from './use-selected-text'
 import { HiddenSteps } from './hidden-steps'
 import { zenItems, zenSignatureOf } from './zen-items'
 import { useToolCallView } from '@renderer/stores/thread-view'
@@ -694,26 +698,6 @@ function HoldOnScale({
 }
 
 /**
- * Whether text is selected in the thread. MessageScroller follows the end again once it is near
- * it, which would move the selection away while a reply streams, so a selection holds the thread.
- */
-function useSelectedText(viewport: RefObject<HTMLElement | null>): boolean {
-  const [selected, setSelected] = useState(false)
-  useEffect(() => {
-    const changed = (): void => {
-      const view = viewport.current
-      const selection = document.getSelection()
-      setSelected(
-        !!view && !!selection && !selection.isCollapsed && view.contains(selection.anchorNode),
-      )
-    }
-    document.addEventListener('selectionchange', changed)
-    return () => document.removeEventListener('selectionchange', changed)
-  }, [viewport])
-  return selected
-}
-
-/**
  * Huli: lets the items far above the view go once the thread has rested at its end a while, so
  * the newest FIRST_ITEMS stay rendered. Off-screen items skip layout and paint but kept their DOM,
  * so a session open for hours, or one scrolled back through, held every item it had rendered: a
@@ -895,6 +879,7 @@ export const Thread = memo(function Thread({
   locked?: boolean
 }) {
   const { t } = useTranslation(['session', 'common'])
+  const inSide = useSideChat() !== null
   const autoCollapseAfterTurn = useSettingsStore(
     (s) => s.settings.thread.autoCollapseAfterTurn ?? DEFAULT_SETTINGS.thread.autoCollapseAfterTurn,
   )
@@ -1295,6 +1280,7 @@ export const Thread = memo(function Thread({
     }
   }, [windowState, gapBeforeId])
   const steady = useRef<ScrollSteady | null>(null)
+  const entrance = useRef<Entrance | null>(null)
   const heldForJumpRef = useRef(held)
   useLayoutEffect(() => {
     const view = viewport.current
@@ -1303,8 +1289,12 @@ export const Thread = memo(function Thread({
     const attached = attachScrollSteady({
       viewport: view,
       content: column,
+      // An entrance moves the items by itself, which would be taken for a change of height.
       holds: () =>
-        !followBottomRef.current && returnToRef.current === null && !heldForJumpRef.current,
+        !followBottomRef.current &&
+        returnToRef.current === null &&
+        !heldForJumpRef.current &&
+        !entrance.current?.playing(),
       onShift: (by) => {
         // The anchor counts the reader's own scrolls, which this is none of.
         const anchor = pendingScrollAnchor.current
@@ -2336,7 +2326,6 @@ export const Thread = memo(function Thread({
   const trimmable = !held && !returnTo && !gap && shownFrom < items.length - KEEP_ITEMS
   const trim = useCallback(() => showFrom(items.length - FIRST_ITEMS), [items.length, showFrom])
   // From the first paint of its items, so the thread never shows before it enters.
-  const entrance = useRef<(() => void) | null>(null)
   useLayoutEffect(() => {
     if (entrance.current || items.length === 0 || !returnPositioned) return
     if (!viewport.current || !content.current) return
@@ -2368,7 +2357,7 @@ export const Thread = memo(function Thread({
   // Cleared too, so StrictMode's remount plays it again.
   useEffect(
     () => () => {
-      entrance.current?.()
+      entrance.current?.cancel()
       entrance.current = null
     },
     [],
@@ -2423,7 +2412,9 @@ export const Thread = memo(function Thread({
       scrollEdgeThreshold={STICK_TO_BOTTOM_THRESHOLD}
     >
       <CatchUp following={followBottom} behindRef={behindRef} />
-      <ScrollOnSend sent={sent} onSend={sendResumes} />
+      <EachVisit>
+        <ScrollOnSend sent={sent} onSend={sendResumes} />
+      </EachVisit>
       <TrimAtEnd excess={trimmable} trim={trim} />
       <RecapLine
         key={sessionId}
@@ -2520,35 +2511,42 @@ export const Thread = memo(function Thread({
                 content={content}
                 jumps={jumps}
               />
+              {!inSide && <SideMarks sessionId={sessionId} />}
             </MessageScrollerContent>
           </div>
         </MessageScrollerViewport>
-        <ReplyToSelection
-          key={`reply-${sessionId}`}
-          sessionId={sessionId}
-          agentName={agentName}
-          content={content}
-          viewport={viewport}
-          commenting={commenting}
-        />
+        <EachVisit>
+          <ReplyToSelection
+            key={`reply-${sessionId}`}
+            sessionId={sessionId}
+            agentName={agentName}
+            content={content}
+            viewport={viewport}
+            commenting={commenting}
+          />
+        </EachVisit>
         <JumpToLatest sessionId={sessionId} working={working} onJump={jumpToEnd} />
         <OlderLoading sessionId={sessionId} />
-        <MessageOutline
-          sessionId={sessionId}
-          working={working}
-          viewport={viewport}
-          content={content}
-          jumps={jumps}
-        />
+        {!inSide && (
+          <MessageOutline
+            sessionId={sessionId}
+            working={working}
+            viewport={viewport}
+            content={content}
+            jumps={jumps}
+          />
+        )}
         <RevealTarget sessionId={sessionId} viewport={viewport} content={content} jumps={jumps} />
-        <FindInSession
-          key={`find-${sessionId}`}
-          sessionId={sessionId}
-          viewport={viewport}
-          content={content}
-          jumps={jumps}
-          onOpenChange={setFindOpen}
-        />
+        <EachVisit>
+          <FindInSession
+            key={`find-${sessionId}`}
+            sessionId={sessionId}
+            viewport={viewport}
+            content={content}
+            jumps={jumps}
+            onOpenChange={setFindOpen}
+          />
+        </EachVisit>
       </MessageScroller>
       <HoldOnScale
         holdRef={scaleHold}

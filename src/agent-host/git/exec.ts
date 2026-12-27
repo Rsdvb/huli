@@ -43,6 +43,8 @@ export interface ExecOptions {
   maxBuffer?: number
   /** Also keeps the output's bytes, for a file's contents, which may not be UTF-8. */
   bytes?: boolean
+  /** Optional input bytes written to stdin before closing it (e.g. `git hash-object --stdin`). */
+  stdin?: Buffer | string
   /** Optional abort signal respected while queued and while running. */
   signal?: AbortSignal
 }
@@ -53,6 +55,13 @@ export type Exec = (
   args: readonly string[],
   options: ExecOptions,
 ) => Promise<ExecResult>
+
+const execEnvs = new WeakMap<Exec, () => NodeJS.ProcessEnv>()
+
+/** Returns the base environment supplier for an `Exec` built by `createExec`, if known. */
+export function execBaseEnv(exec: Exec): NodeJS.ProcessEnv | undefined {
+  return execEnvs.get(exec)?.()
+}
 
 export interface ExecRunner {
   exec: Exec
@@ -536,14 +545,20 @@ export function createExec(
             void stopTree(control, pid)
           }, execTimeoutMs)
         }
-        // Nothing here reads input; a closed stdin makes a stray prompt fail instead of hang.
+        // Close stdin (after writing any requested payload) so a stray prompt fails instead of hanging.
         child.stdin?.on('error', () => {})
-        child.stdin?.end()
+        if (options.stdin !== undefined) {
+          child.stdin?.end(options.stdin)
+        } else {
+          child.stdin?.end()
+        }
       })
     } finally {
       slot.release()
     }
   }
+
+  execEnvs.set(exec, getEnv)
 
   return {
     exec,

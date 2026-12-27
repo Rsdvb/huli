@@ -27,7 +27,6 @@ const SIDE_KINDS = [
   'terminal',
   'files',
   'git',
-  'gitGraph',
   'browser',
   'devices',
   'surfaces',
@@ -39,7 +38,6 @@ const SIDE_KINDS = [
   'artifact',
   'plugin',
   'board',
-  'sideChat',
   'swarm',
 ] as const
 

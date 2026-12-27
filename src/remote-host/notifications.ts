@@ -48,6 +48,8 @@ export interface DeviceNotificationsOptions {
   url: string
   hostName(): string
   token(): string | null
+  /** Signed-in account id, or null when explicitly signed out; omit when unknown. */
+  account?(): string | null
   /** Whether the device shows the session in front now. */
   showing(deviceId: string, sessionId: string): boolean
   /**
@@ -313,12 +315,16 @@ export class DeviceNotifications {
   constructor(private readonly options: DeviceNotificationsOptions) {
     const { devices } = options
     this.publicKey = encodeSealed(options.key.publicKey)
+    for (const device of devices.list()) {
+      registerTargetSecrets(devices.push(device.id)?.target ?? null)
+    }
     this.sender = new PushSender({
       url: options.url,
       key: options.key,
       hostId: options.hostId,
       hostName: options.hostName,
       token: options.token,
+      signedOut: () => options.account !== undefined && options.account() === null,
       device: (id) => {
         const device = devices.get(id)
         const push = devices.push(id)
@@ -331,8 +337,11 @@ export class DeviceNotifications {
       unregistered: (deviceId, token, value) => void this.unregistered(deviceId, token, value),
       shouldSend: (job) => this.notifier.isJobValid(job),
       activityStartNotSent: (job) => this.notifier.activityStartNotSent(job),
+      deferredEndQueued: (job, tokenValue) => void this.settleEnd(job, tokenValue),
+      deferredEndDropped: (job, tokenValue) => void this.settleEnd(job, tokenValue),
       log: options.log,
       ...(options.fetch ? { fetch: options.fetch } : {}),
+      ...(options.now ? { now: options.now } : {}),
       ...(options.retry ? { retry: options.retry } : {}),
     })
     this.webSender = new WebPushSender({
@@ -350,6 +359,7 @@ export class DeviceNotifications {
       gone: (deviceId, endpoint) => void this.webGone(deviceId, endpoint),
       log: options.log,
       ...(options.fetch ? { fetch: options.fetch } : {}),
+      ...(options.now ? { now: options.now } : {}),
       ...(options.retry ? { retry: options.retry } : {}),
     })
     this.notifier = new Notifier({
@@ -378,12 +388,19 @@ export class DeviceNotifications {
             : job.type === 'progress' && job.action === 'end'
               ? activity?.progress?.token
               : undefined
-        this.sender.send(job)
+        const result = this.sender.send(job)
         this.sendWeb(job)
-        // An ended activity's token is spent; only the exact token the end went to is dropped.
-        if (spentToken && (job.type === 'activity' || job.type === 'progress')) {
+        // An ended activity's token is spent only once the sender took the end (or the account is
+        // signed out, so no later try will run); it is kept while the end is deferred. Only the
+        // exact token the end went to is dropped.
+        if (
+          spentToken &&
+          (job.type === 'activity' || job.type === 'progress') &&
+          (result === 'queued' || result === 'duplicate' || result === 'signed-out')
+        ) {
           void this.dropActivityToken(job.deviceId, job.type, spentToken)
         }
+        return result
       },
       ...(options.mergeMs === undefined ? {} : { mergeMs: options.mergeMs }),
       ...(options.progressTiming ? { progressTiming: options.progressTiming } : {}),
@@ -462,15 +479,7 @@ export class DeviceNotifications {
       update.target === undefined
         ? (before?.target ?? null)
         : this.withoutRefused(deviceId, update.target)
-    const { activity } = target ?? {}
-    for (const token of [
-      target?.apns.token,
-      activity?.start,
-      activity?.update,
-      activity?.progress?.token,
-    ]) {
-      if (token) addLogSecret(token)
-    }
+    registerTargetSecrets(target)
     let web = before?.web
     if (update.web === null) web = undefined
     else if (update.web) {
@@ -487,6 +496,7 @@ export class DeviceNotifications {
       choices: { ...(before?.choices ?? DEFAULT_CHOICES), ...update.choices },
     }
     if (!(await devices.setPush(deviceId, next))) return null
+    this.sender.pruneDeviceDeferred(deviceId)
     this.notifier.deviceChanged()
     return this.state(deviceId)
   }
@@ -519,6 +529,16 @@ export class DeviceNotifications {
 
   setPresent(present: boolean): void {
     this.notifier.setPresent(present)
+  }
+
+  /** Replays any deferred `end` pushes once an access token becomes available again. */
+  tokenChanged(): void {
+    this.sender.tokenChanged()
+  }
+
+  /** Drops any deferred `end` pushes when the host signs out or switches accounts. */
+  accountChanged(): void {
+    this.sender.accountChanged()
   }
 
   /** A device of the account asks to be added, which the devices hear until it ends. */
@@ -557,6 +577,7 @@ export class DeviceNotifications {
   /** A device was removed, and its notifications with it. */
   forget(deviceId: string): void {
     this.notifier.forget(deviceId)
+    this.sender.forget(deviceId)
     this.withdrawn.delete(deviceId)
   }
 
@@ -653,6 +674,13 @@ export class DeviceNotifications {
     this.notifier.deviceChanged()
   }
 
+  /** A deferred end went to the sender's queue or was given up: its activity's token is spent. */
+  private async settleEnd(job: PushJob, tokenValue: string): Promise<void> {
+    if (job.type !== 'activity' && job.type !== 'progress') return
+    await this.dropActivityToken(job.deviceId, job.type, tokenValue)
+    this.notifier.deviceChanged()
+  }
+
   private async dropActivityToken(
     deviceId: string,
     type: 'activity' | 'progress',
@@ -669,6 +697,19 @@ export class DeviceNotifications {
       activity: { ...push.target.activity, [which]: undefined },
     })
     await devices.setPush(deviceId, { ...push, target })
+  }
+}
+
+/** Keeps every push token of a device out of the logs. */
+function registerTargetSecrets(target: DevicePush['target']): void {
+  const activity = target?.activity
+  for (const token of [
+    target?.apns.token,
+    activity?.start,
+    activity?.update,
+    activity?.progress?.token,
+  ]) {
+    if (token) addLogSecret(token)
   }
 }
 

@@ -1,7 +1,7 @@
 import { rm } from 'node:fs/promises'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ThreadEntry } from '@shared/thread'
-import { startTestHost, type TestHost } from '../testing/harness'
+import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
 // A host starts, runs a session and starts again; a busy machine takes longer than 5 s.
@@ -16,17 +16,25 @@ afterEach(async () => {
   dir = null
 })
 
-/** The base64 lengths of the screenshots the tool calls returned, in order. */
-function shots(entries: readonly ThreadEntry[]): number[] {
-  return entries.flatMap((entry) =>
+/** The base64 lengths of the screenshots the tool calls returned, in order, read by their hash. */
+async function shots(
+  port: TestPort,
+  sessionId: string,
+  entries: readonly ThreadEntry[],
+): Promise<number[]> {
+  const hashes = entries.flatMap((entry) =>
     entry.kind === 'tool'
       ? entry.content.flatMap((item) =>
-          item.type === 'ref' && item.ref.kind === 'image' && 'data' in item.ref
-            ? [item.ref.data.length]
+          item.type === 'ref' && item.ref.kind === 'image' && 'blob' in item.ref
+            ? [item.ref.blob]
             : [],
         )
       : [],
   )
+  const blobs = await Promise.all(
+    hashes.map((hash) => port.request('sessions.blob', { sessionId, hash })),
+  )
+  return blobs.map(({ bytes }) => Math.ceil(bytes.byteLength / 3) * 4)
 }
 
 const QUARTER = 900_000
@@ -48,7 +56,7 @@ it('counts the images in the context and what each request carried, across a res
   })
   await window.untilEntry(id, (entry) => entry.kind === 'turn_end')
   await window.untilStatus(id, 'ready')
-  const [a, b, c] = shots(window.entries(id)) as [number, number, number]
+  const [a, b, c] = (await shots(window, id, window.entries(id))) as [number, number, number]
   // Each screenshot's request carried it and those before it.
   const counted = { count: 3, bytes: a + b + c, sent: 6, sentBytes: 3 * a + 2 * b + c }
   expect(window.thread(id).session.images).toEqual(counted)

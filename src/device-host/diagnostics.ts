@@ -175,7 +175,12 @@ export async function tailLines(
 ): Promise<{ lines: string[]; truncated: boolean }> {
   const handle = await open(file, 'r')
   try {
-    const { size } = await handle.stat()
+    const info = await handle.stat()
+    // Some systems open a folder and read nothing from it.
+    if (info.isDirectory()) {
+      throw Object.assign(new Error('The log path is a folder'), { code: 'EISDIR' })
+    }
+    const { size } = info
     const length = Math.min(size, maxBytes)
     const buffer = Buffer.alloc(length)
     await handle.read(buffer, 0, length, size - length)

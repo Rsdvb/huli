@@ -16,6 +16,7 @@
 @import './session.css';
 @import './control.css';
 @import './composer-tray.css';
+@import './git.css';
 @import './providers.css';
 @import './genui.css';
 @import './decision.css';
@@ -23,6 +24,7 @@
 @import './sync-settings.css';
 @import './session-import.css';
 @import './theme.css';
+@import './registered-properties.css';
 
 /* Streamdown and its code plugin style their elements with Tailwind classes. */
 @source '../../../../node_modules/streamdown/dist/*.js';
@@ -122,6 +124,11 @@
   }
   :root::highlight(reply-comment-hover) {
     background-color: var(--comment-mark-hover);
+  }
+  /* The passages of the main conversation that side chats were asked about. */
+  :root::highlight(side-passage) {
+    text-decoration: underline 1.5px color-mix(in srgb, var(--control-on) 50%, transparent);
+    text-underline-offset: 5px;
   }
   :root::highlight(file-note) {
     background-color: var(--comment-mark);
@@ -937,31 +944,18 @@ span[data-slot='spinner'] {
   & .shimmer,
   & [data-caret],
   & [data-jump-dots] circle,
-  &
-    .ks-answer
-    .ui-ansc[data-phase='writing']
-    .markdown-chunk[data-chunk-last]
-    > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
-  &
-    .ks-answer
-    .ui-ansc[data-phase='writing']
-    .markdown-chunk[data-chunk-last]
-    > :is(ul, ol):last-child
-    > li:last-child::after,
   & .ui-ansc__glint,
   & .ui-ansc__glint::after,
   & .ui-ansc__mark-big,
   & .ui-ansc__mark-small,
   & .ui-ansc__caret,
   & .ui-tcc__glint,
-  & .ui-tcc__glint > span,
   & .ui-thinkc__glint,
   & .ui-thinkc__glint::after,
   & .ui-thinkc__dot,
   & .ui-stc__glint,
   & .ui-stc__glint::after,
   & .ui-stc__pulse::after,
-  & .ui-stc__step-icon[data-status='active'] svg,
   & .ui-cwc__glint,
   & .ui-cwc__glint::after,
   & .ui-cwc__spinner,
@@ -970,9 +964,7 @@ span[data-slot='spinner'] {
   & .ui-shm::after,
   & .ui-shm-text__glint,
   & .ui-shm-text__glint::after,
-  & .ui-shm-text__glint > span,
   & .ui-atrc__status-glint,
-  & .ui-atrc__status-glint > span,
   & .ui-atrc__sub[data-state='running'] .ui-atrc__dot::after,
   & .ui-atrc__slice,
   & .ui-agc__face[data-here]::before,
@@ -984,7 +976,6 @@ span[data-slot='spinner'] {
   & .ui-alc__flag,
   & .ui-crsc__pulse,
   & .ui-crsc__shimmer-glint,
-  & .ui-crsc__shimmer-glint > span,
   & .ui-mac__btn[data-busy] .ui-mac__spin,
   & .ui-mac__eq[data-on] i,
   & .ui-buttonc[data-loading] .ui-buttonc__label::after,
@@ -1014,7 +1005,6 @@ span[data-slot='spinner'] {
   & .rn-sk i,
   & .ksi-kc__btn[data-pick]::after,
   & .kco-tuck__dot,
-  & .kob-wires path,
   & .k-vt-save__dot,
   & .k-art:hover .k-art__glow i,
   & .k-vs-band::after,
@@ -1023,6 +1013,25 @@ span[data-slot='spinner'] {
   & .ui-gf-bleed {
     animation-play-state: paused !important;
   }
+  /* What loops here is told by its tag alone. Naming the tag would restyle every one of them on the
+     page each time the window's focus changes, so it takes the state from around it. */
+  & .ks-answer .ui-ansc[data-phase='writing'] .markdown-chunk[data-chunk-last],
+  & .ui-tcc__glint,
+  & .ui-shm-text__glint,
+  & .ui-atrc__status-glint,
+  & .ui-crsc__shimmer-glint,
+  & .ui-stc__step-icon[data-status='active'],
+  & .kob-wires {
+    --loop-play: paused;
+  }
+}
+.ui-tcc__glint > span,
+.ui-shm-text__glint > span,
+.ui-atrc__status-glint > span,
+.ui-crsc__shimmer-glint > span,
+.ui-stc__step-icon[data-status='active'] svg,
+.kob-wires path {
+  animation-play-state: var(--loop-play, running) !important;
 }
 /* The small marks of a running task go on in a visible window without the focus, or the task looks
    stuck on a second display; hidden, they pause too. A shared spinner or pulse that is such a mark
@@ -1384,9 +1393,13 @@ span[data-slot='spinner'] {
   }
 
   /* A file reference is drawn like a link: its icon and name over the link's line, the path in
-     its tooltip. It opens the file in the Files pane. */
+     its tooltip. It opens the file in the Files pane. Short names stay on one line as an inline
+     button; names wider than the container wrap inside it instead of overflowing. */
   & [data-file-ref] {
-    white-space: nowrap;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
     cursor: pointer;
     outline: none;
     &:focus-visible {
@@ -1601,6 +1614,12 @@ span[data-slot='spinner'] {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* A picture as wide as its column leaves no room for the gap to the next one. */
+  &
+    :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])
+    > [data-local-image]:last-child {
+    margin-right: 0;
   }
   /* A session's live title is cut to its column, which was measured from the id it stands for. */
   & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']) [data-live-title] {
@@ -1834,7 +1853,7 @@ span[data-slot='spinner'] {
     color: var(--text-primary);
     text-align: center;
     & > * {
-      grid-column: 2;
+      grid-column: var(--formula-column, 2);
     }
     & .katex-display {
       margin: 0;
@@ -1862,9 +1881,7 @@ span[data-slot='spinner'] {
      auto equation counter and lay out .tag in-flow so wide equations never collide with it. */
   & [data-math-block]:has(.katex-display > .katex > .katex-html > .tag) {
     counter-increment: none;
-    & > :not(.math-copy) {
-      grid-column: 1 / -1;
-    }
+    --formula-column: 1 / -1;
     &::after {
       content: none;
     }
@@ -1886,6 +1903,9 @@ span[data-slot='spinner'] {
       padding-left: 1.5em;
       text-align: right;
     }
+  }
+  & [data-math-block] > .math-copy {
+    grid-column: 2;
   }
   & .math-copy {
     position: absolute;
@@ -2796,13 +2816,7 @@ body > div[id^='dkettu-mermaid-'] {
   --diffs-bg-separator-override: var(--diff-separator-bg);
 }
 
-/* Compact line height for inline working-tree previews inside the Git changes list. */
-.git-inline-diff {
-  --diffs-line-height: var(--code-line-height);
-  font-variant-ligatures: var(--code-ligatures);
-}
-
-/* The Files pane keeps theme tints; lines picked to mention take the selection's fox tint. */
+/* The Files pane keeps theme tints; selected diff lines take a focus-derived blue tint. */
 .files-diff {
   --diffs-light-bg: var(--diff-bg);
   --diffs-dark-bg: var(--diff-bg);
@@ -2824,14 +2838,16 @@ body > div[id^='dkettu-mermaid-'] {
   /* The numbers of rows commented on for the agent. */
   --diff-note: var(--pane-fox);
   --diffs-header-font-family: var(--font-mono);
-  --diffs-line-height: calc(21px + var(--code-line-height-offset));
+  --diffs-line-height: var(--code-line-height);
   /* A changed line's tint runs from the numbers into the code without a seam. */
   --diffs-gap-style: none;
   font-variant-ligatures: var(--code-ligatures);
 }
-.files-diff-hunk {
-  font-size: var(--code-size);
-  line-height: calc(21px + var(--code-line-height-offset));
+/* A deleted file is gray as a whole. */
+.files-diff--deleted {
+  --diffs-deletion-color-override: var(--syntax-comment);
+  --diffs-bg-deletion-override: var(--diff-gone);
+  --diffs-bg-deletion-number-override: var(--diff-gone);
 }
 
 /* Restrained plain-Markdown fallback typography inside the in-app Release Notes modal. */

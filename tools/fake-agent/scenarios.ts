@@ -43,6 +43,7 @@ import {
   tokenChunks,
 } from './content.ts'
 import { artifacts } from './artifacts.ts'
+import { cards } from './cards.ts'
 import { browser, browserValues, deviceTool, openSite } from './browser.ts'
 import { computer } from './computer.ts'
 import { documents } from './documents.ts'
@@ -2010,6 +2011,7 @@ export const SCENARIO_RUNNERS: Record<ScenarioName, Scenario> = {
   artifacts,
   report,
   tables,
+  cards,
   'open-site': openSite,
   browser,
   'browser-values': browserValues,

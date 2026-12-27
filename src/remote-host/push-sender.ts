@@ -39,6 +39,11 @@ export interface PushRetry {
   attempts: number
 }
 
+/** Maximum age for a deferred `end` push awaiting an access token (matches iOS 8h Live Activity lifetime). */
+export const DEFERRED_END_TTL_MS = 8 * 60 * 60_000
+/** Maximum number of deferred `end` pushes retained across all devices while missing an access token. */
+export const MAX_DEFERRED_ENDS = 64
+
 const RETRY: PushRetry = { firstMs: 1000, maxMs: 60_000, attempts: 6 }
 
 /** How long one request to the gateway may take. */
@@ -71,6 +76,13 @@ export function alertTtl(job: Pick<PushJob, 'subject'> & { event: PushEvent }): 
 /** Which of a device's tokens a push went to, which Apple may say is gone. */
 export type PushTokenKind = 'device' | 'activity-start' | 'activity-update' | 'activity-progress'
 
+/** Outcome returned synchronously by `PushSender.send`. */
+export type PushSendResult =
+  'queued' | 'deferred' | 'duplicate' | 'no-token' | 'signed-out' | 'dropped'
+
+/** Why a deferred `end` push was dropped without being sent. */
+export type DeferredEndDropReason = 'expired' | 'evicted' | 'signed-out'
+
 export interface PushSenderOptions {
   /** The gateway's origin. */
   url: string
@@ -80,6 +92,8 @@ export interface PushSenderOptions {
   hostName(): string
   /** The account's access token, or null while the host is not signed in. */
   token(): string | null
+  /** True when the user has explicitly signed out, so deferred `end` pushes are not kept or replayed. */
+  signedOut?(): boolean
   /** A device's key and notifications, or null when it is gone. */
   device(id: string): { publicKey: string; push: DevicePush; guestAccount?: string } | null
   /** Apple no longer takes one of the device's tokens. */
@@ -88,6 +102,10 @@ export interface PushSenderOptions {
   shouldSend?(job: PushJob, ageMs: number): boolean
   /** Called when a Live Activity `start` job is dropped or cancelled before reaching APNs. */
   activityStartNotSent?(job: PushJob): void
+  /** Called when a previously deferred `end` job is moved into the active send queue. */
+  deferredEndQueued?(job: PushJob, tokenValue: string): void
+  /** Called when a deferred `end` job expires, is evicted past the cap, or is cleared on sign-out. */
+  deferredEndDropped?(job: PushJob, tokenValue: string, reason: DeferredEndDropReason): void
   log: LogFn
   fetch?: typeof fetch
   now?: () => number
@@ -115,6 +133,27 @@ interface Entry {
   /** Aborts an in-flight request or retry backoff when superseded or explicitly cancelled. */
   abort: AbortController
 }
+
+/** Huli: a push of either Live Activity, of what waits or of the turn it follows. */
+type ActivityJob = Extract<PushJob, { type: 'activity' | 'progress' }>
+
+/** An `end` push that waits for the host to have an access token again. */
+interface DeferredEnd {
+  deviceId: string
+  key: string
+  job: ActivityJob
+  token: Entry['token']
+  queuedAt: number
+  /** True when the job had already entered the active queue (and dropped its device token) before losing the access token. */
+  tokenAlreadyDropped: boolean
+}
+
+const isActivityJob = (job: PushJob): job is ActivityJob =>
+  job.type === 'activity' || job.type === 'progress'
+
+const isEndJob = (job: PushJob): job is ActivityJob => isActivityJob(job) && job.action === 'end'
+
+const deferredMapKey = (deviceId: string, key: string): string => `${deviceId}\n${key}`
 
 /** Huli: the tokens Apple refused that are remembered, so none of them is pushed to again. */
 const MAX_REFUSED = 256
@@ -144,6 +183,8 @@ export class PushSender {
   private readonly queues = new Map<string, Entry[]>()
   /** Per device, the entry being sent or waiting to retry, which a newer one of its key aborts. */
   private readonly active = new Map<string, Entry>()
+  private readonly deferredEnds = new Map<string, DeferredEnd>()
+  private deferredExpiryTimer: NodeJS.Timeout | null = null
   private readonly running = new Set<string>()
   private readonly retry: PushRetry
   private readonly now: () => number
@@ -165,7 +206,7 @@ export class PushSender {
   }
 
   /** Queues a push for its device; the token it goes to is the one the device has now. */
-  send(job: PushJob): void {
+  send(job: PushJob): PushSendResult {
     const notifyStartNotSent = (): void => {
       if (job.type === 'activity' && job.action === 'start') {
         this.options.activityStartNotSent?.(job)
@@ -173,13 +214,17 @@ export class PushSender {
     }
     if (this.stopped) {
       notifyStartNotSent()
-      return
+      return 'dropped'
     }
     const device = this.options.device(job.deviceId)
     const token = device && tokenOf(device.push, job)
     if (!device || !token || this.refused.has(token.token)) {
       notifyStartNotSent()
-      return
+      return 'dropped'
+    }
+    // An activity that goes on supersedes a deferred `end` of the same token.
+    if (isActivityJob(job) && job.action === 'update') {
+      this.dropDeferredKey(job.deviceId, activityEndKey(job.type, token.token))
     }
     if (!this.options.token()) {
       if (!this.signedOutLogged) {
@@ -190,21 +235,65 @@ export class PushSender {
         this.signedOutLogged = true
       }
       notifyStartNotSent()
-      return
+      if (this.isSignedOut()) {
+        this.clearDeferred('signed-out')
+        return 'signed-out'
+      }
+      if (isEndJob(job)) {
+        this.cancel(job.deviceId, job.type)
+        const key = activityEndKey(job.type, token.token)
+        if (this.hasPendingKey(job.deviceId, key)) return 'duplicate'
+        if (this.deferEnd(job.deviceId, key, job, token, this.now(), false)) return 'deferred'
+      }
+      return 'no-token'
     }
     this.signedOutLogged = false
+    if (this.deferredEnds.size > 0) this.flushDeferred()
+    return this.enqueue(job, token)
+  }
+
+  /** Replays deferred `end` pushes once an access token is available again. */
+  tokenChanged(): void {
+    if (this.stopped) return
+    if (this.isSignedOut()) {
+      this.clearDeferred('signed-out')
+      return
+    }
+    this.pruneDeferredEnds()
+    if (!this.options.token()) return
+    this.signedOutLogged = false
+    this.flushDeferred()
+  }
+
+  /** Discards deferred `end` pushes when the user signs out or switches accounts. */
+  accountChanged(): void {
+    this.clearDeferred('signed-out')
+  }
+
+  /** Removes deferred `end` pushes for a removed device without invoking drop callbacks. */
+  forget(deviceId: string): void {
+    this.deleteDeferred((entry) => entry.deviceId === deviceId)
+  }
+
+  /** Drops deferred `end` pushes whose tokens are no longer registered on `deviceId`. */
+  pruneDeviceDeferred(deviceId: string): void {
+    const device = this.options.device(deviceId)
+    this.deleteDeferred(
+      (entry) =>
+        entry.deviceId === deviceId &&
+        !entry.tokenAlreadyDropped &&
+        (!device || tokenOf(device.push, entry.job)?.token !== entry.token.token),
+    )
+  }
+
+  private enqueue(job: PushJob, token: Entry['token']): 'queued' | 'duplicate' {
     let key: string
-    if (job.type === 'activity' || job.type === 'progress') {
-      if (job.action === 'end') {
-        // An end supersedes pending pushes of its activity, but never aborts an earlier end.
-        this.cancel(job.deviceId, job.type)
-        key = activityEndKey(job.type, token.token)
-        if (this.hasPendingKey(job.deviceId, key)) return
-      } else {
-        // A newer start or update replaces older ones without touching an end on its way.
-        key = job.type
-        this.cancel(job.deviceId, job.type)
-      }
+    if (isActivityJob(job)) {
+      // An end supersedes pending pushes of its activity, but never aborts an earlier end; a newer
+      // start or update replaces older ones without touching an end on its way.
+      this.cancel(job.deviceId, job.type)
+      key = job.action === 'end' ? activityEndKey(job.type, token.token) : job.type
+      if (job.action === 'end' && this.hasPendingKey(job.deviceId, key)) return 'duplicate'
     } else {
       key = `tag:${job.subject}`
       this.cancel(job.deviceId, key)
@@ -223,6 +312,119 @@ export class PushSender {
     })
     this.queues.set(job.deviceId, queue)
     void this.run(job.deviceId)
+    return 'queued'
+  }
+
+  private isSignedOut(): boolean {
+    return this.options.signedOut?.() === true
+  }
+
+  private deleteDeferred(gone: (entry: DeferredEnd) => boolean): void {
+    let changed = false
+    for (const [mapKey, entry] of this.deferredEnds) {
+      if (!gone(entry)) continue
+      this.deferredEnds.delete(mapKey)
+      changed = true
+    }
+    if (changed) this.scheduleDeferredExpiry()
+  }
+
+  private dropDeferredKey(deviceId: string, key: string): void {
+    if (this.deferredEnds.delete(deferredMapKey(deviceId, key))) this.scheduleDeferredExpiry()
+  }
+
+  /** Keeps an `end` until the host has an access token again; false when it is not kept. */
+  private deferEnd(
+    deviceId: string,
+    key: string,
+    job: ActivityJob,
+    token: Entry['token'],
+    queuedAt: number,
+    tokenAlreadyDropped: boolean,
+  ): boolean {
+    const mapKey = deferredMapKey(deviceId, key)
+    const hadBeforePrune = this.deferredEnds.has(mapKey)
+    this.pruneDeferredEnds()
+    if (this.stopped || this.isSignedOut()) return false
+    const existing = this.deferredEnds.get(mapKey)
+    // If this very entry just expired during pruning, do not re-defer it with a fresh timestamp.
+    if (hadBeforePrune && !existing) return false
+    if (existing) {
+      // Keep the original queuedAt so repeated triggers cannot extend the TTL indefinitely.
+      existing.job = job
+      existing.tokenAlreadyDropped ||= tokenAlreadyDropped
+      return true
+    }
+    while (this.deferredEnds.size >= MAX_DEFERRED_ENDS) {
+      const [oldestKey, oldest] = this.deferredEnds.entries().next().value!
+      this.deferredEnds.delete(oldestKey)
+      if (!oldest.tokenAlreadyDropped) {
+        this.options.deferredEndDropped?.(oldest.job, oldest.token.token, 'evicted')
+      }
+    }
+    this.deferredEnds.set(mapKey, { deviceId, key, job, token, queuedAt, tokenAlreadyDropped })
+    this.scheduleDeferredExpiry()
+    return true
+  }
+
+  private pruneDeferredEnds(): void {
+    const now = this.now()
+    for (const [mapKey, entry] of [...this.deferredEnds]) {
+      if (now - entry.queuedAt < DEFERRED_END_TTL_MS) continue
+      this.deferredEnds.delete(mapKey)
+      if (!entry.tokenAlreadyDropped) {
+        this.options.deferredEndDropped?.(entry.job, entry.token.token, 'expired')
+      }
+    }
+    this.scheduleDeferredExpiry()
+  }
+
+  /** Empties the deferred ends, for the caller to send or let go. */
+  private takeDeferred(): DeferredEnd[] {
+    const entries = [...this.deferredEnds.values()]
+    this.deferredEnds.clear()
+    this.scheduleDeferredExpiry()
+    return entries
+  }
+
+  private clearDeferred(reason: DeferredEndDropReason): void {
+    for (const entry of this.takeDeferred()) {
+      if (!entry.tokenAlreadyDropped) {
+        this.options.deferredEndDropped?.(entry.job, entry.token.token, reason)
+      }
+    }
+  }
+
+  private flushDeferred(): void {
+    if (this.stopped || !this.options.token()) return
+    if (this.isSignedOut()) {
+      this.clearDeferred('signed-out')
+      return
+    }
+    this.pruneDeferredEnds()
+    for (const { deviceId, job, token, tokenAlreadyDropped } of this.takeDeferred()) {
+      const device = this.options.device(deviceId)
+      if (!device || this.refused.has(token.token)) continue
+      if (!tokenAlreadyDropped && tokenOf(device.push, job)?.token !== token.token) continue
+      this.enqueue(job, token)
+      if (!tokenAlreadyDropped) this.options.deferredEndQueued?.(job, token.token)
+    }
+  }
+
+  private scheduleDeferredExpiry(): void {
+    if (this.deferredExpiryTimer) clearTimeout(this.deferredExpiryTimer)
+    this.deferredExpiryTimer = null
+    if (this.stopped || this.deferredEnds.size === 0) return
+    const earliest = Math.min(...[...this.deferredEnds.values()].map((entry) => entry.queuedAt))
+    const timer = setTimeout(
+      () => {
+        this.deferredExpiryTimer = null
+        this.pruneDeferredEnds()
+      },
+      Math.max(0, earliest + DEFERRED_END_TTL_MS - this.now()),
+    )
+    timer.unref?.()
+    this.deferredExpiryTimer = timer
   }
 
   /** Huli: whether Apple refused the token, which is then pushed to no more. */
@@ -241,6 +443,7 @@ export class PushSender {
 
   /** Immediately cancels queued and in-flight entries matching `key` for a device. */
   cancel(deviceId: string, key: string): void {
+    this.dropDeferredKey(deviceId, key)
     const queue = this.queues.get(deviceId)
     if (queue) {
       for (const entry of queue) {
@@ -281,6 +484,7 @@ export class PushSender {
       entry.abort.abort()
     }
     this.active.clear()
+    this.takeDeferred()
     for (const timer of this.timers) clearTimeout(timer)
     this.timers.clear()
     this.queues.clear()
@@ -381,7 +585,11 @@ export class PushSender {
   ): Promise<Failure | null> {
     const device = this.options.device(deviceId)
     const accessToken = this.options.token()
-    if (!device || !accessToken) {
+    if (!device) return { retry: false }
+    if (!accessToken) {
+      if (isEndJob(entry.job)) {
+        this.deferEnd(deviceId, entry.key, entry.job, entry.token, entry.queuedAt, true)
+      }
       return { retry: false }
     }
     const devicePublicKey = publicKeyBytes(device.publicKey)
@@ -442,6 +650,7 @@ export class PushSender {
       this.options.unregistered(deviceId, entry.token.kind, entry.token.token)
       return { retry: false }
     }
+    if (refusal === 'signed_out') this.clearDeferred('signed-out')
     const reason = refusal ?? `status ${response.status}`
     if (response.status === 429 || response.status >= 500) {
       return { retry: true, afterMs: retryAfter(response), reason }

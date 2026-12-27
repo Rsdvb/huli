@@ -26,6 +26,7 @@ import {
   type BoardSectionId,
 } from '@shared/board'
 import { changedFileCount } from '@shared/git'
+import { isScheduledTask } from '@shared/scheduled-tasks'
 import { arrange } from '@shared/theme-components/layout'
 import type { BackgroundTaskView, ForegroundTaskView, ThreadEntry, ToolEntry } from '@shared/thread'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -700,7 +701,7 @@ export function BoardContent({
                 aria-label={t('git.historyHint')}
                 onClick={() =>
                   openGitPane(gitStatus.projectPath, {
-                    tab: 'commits',
+                    tab: 'history',
                     panel: sessionId,
                     repoRoot: gitStatus.repo?.root,
                   })
@@ -962,12 +963,22 @@ export function BoardContent({
       const endedCount = hasBackground ? endedTasks.length : plainCommandRuns.length
       const singleLayer = liveCount === 0 && endedCount > 0
       const drawerOpen = isDrawerOpen(id)
-      const rollup =
-        liveCount > 0
-          ? t('section.rollupRunning', { count: liveCount })
-          : endedCount > 0
-            ? t('section.rollupEnded', { count: endedCount })
-            : null
+      const executingTasks = liveTasks.filter((task) => !isScheduledTask(task))
+      const scheduledTasks = liveTasks.filter(isScheduledTask)
+      const rollupParts: ReactNode[] = []
+      if (executingTasks.length > 0) {
+        rollupParts.push(t('section.rollupRunning', { count: executingTasks.length }))
+      }
+      if (scheduledTasks.length > 0) {
+        rollupParts.push(t('section.rollupScheduled', { count: scheduledTasks.length }))
+      }
+      if (rollupParts.length === 0) {
+        rollupParts.push(
+          t('section.rollupEnded', {
+            count: hasBackground ? endedTasks.length : plainCommandRuns.length,
+          }),
+        )
+      }
       const endedList =
         endedTasks.length > 0 ? (
           <div className="kb-ended">
@@ -1044,11 +1055,11 @@ export function BoardContent({
           title={t('sections.terminals')}
           open={singleLayer ? isSingleLayerOpen(id) : open}
           onToggleOpen={() => (singleLayer ? toggleSingleLayer(id) : toggleBoardSection(id))}
-          rollup={rollup}
+          rollup={joinRollup(rollupParts)}
           rollupDot={
             heldCommands.length > 0
               ? 'live'
-              : liveTasks.length > 0
+              : executingTasks.length > 0
                 ? 'green'
                 : failedEnded > 0
                   ? 'danger'

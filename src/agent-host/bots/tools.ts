@@ -25,17 +25,16 @@ import {
   BOT_MAX_TARGETS,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
-  BOT_SSH_GRANT_LEVELS,
   botProjectBasename,
   deriveLegacyTargetsFromAuthorizedHosts,
   isBotAvatarPalette,
   botAvatarPreset,
   botShowsWorkInProjects,
   isBotChangeFailReason,
-  isBotGrant,
   isBotGrantLevel,
   isBotHandle,
   isBotPlaceGrant,
+  isBotRequestWaitingLimit,
   normalizeBotLimits,
   normalizeBotProjectPath,
   resolveAuthorizedTarget,
@@ -53,6 +52,7 @@ import {
   type BotHostTarget,
   type BotLimits,
   type BotList,
+  type BotMcpToolGrant,
   type BotProposerInfo,
   type BotRequest,
   type BotRequestStatus,
@@ -60,6 +60,11 @@ import {
   type BotView,
   type BotWorkPermissionAnswer,
 } from '@shared/bots'
+import {
+  BOT_GRANT_INPUT_SCHEMA,
+  isSshReadGrantInput,
+  parseBotGrantInput,
+} from '@shared/bot-grant-schema'
 import type { BotToolLibrary } from '@shared/bot-tools'
 import { isNonPrivilegeSelfUpdate } from './self-update'
 import {
@@ -79,6 +84,7 @@ import {
 } from '@shared/bot-grants'
 import type { BotReplyFile } from '@shared/bot-reply-files'
 import { roleSummary } from '@shared/bot-role-summary'
+import { externalBot, externalBotLine, listedBots } from './external-listing'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { isTimeLimit, TIME_LIMITS } from '@shared/routines'
 import type { BotChangeEntry, QuestionAnswer } from '@shared/thread'
@@ -297,35 +303,7 @@ const WAITS =
   'call returns saying the user has not answered yet, call it again with the same arguments to ' +
   'wait for the same card.'
 
-const GRANT_SCHEMA = {
-  type: 'object',
-  properties: {
-    kind: {
-      type: 'string',
-      enum: ['project', 'folder', 'computer', 'ssh'],
-      description:
-        'project (one project), folder (one non-project folder), computer (every project on a ' +
-        'computer, including ones added later) or ssh (one Kettu-managed SSH server).',
-    },
-    hostId: {
-      type: ['string', 'null'],
-      description: 'Computer host id from list_targets, or null for this computer (not for ssh).',
-    },
-    hostName: { type: 'string', description: 'Optional display name of the computer.' },
-    path: { type: 'string', description: 'Project or folder path (project and folder only).' },
-    name: { type: 'string', description: 'Optional display name.' },
-    serverId: { type: 'string', description: 'SSH server id (ssh only).' },
-    level: {
-      type: 'string',
-      enum: [...BOT_GRANT_LEVELS, ...BOT_SSH_GRANT_LEVELS.filter((level) => level !== 'read')],
-      description:
-        'read, write (read-write files), commands (read-write + commands) or full (full access); ' +
-        'an ssh grant takes read or exec.',
-    },
-  },
-  required: ['kind', 'level'],
-  additionalProperties: false,
-}
+const GRANT_SCHEMA = BOT_GRANT_INPUT_SCHEMA
 
 const BOT_FIELDS_SCHEMA: Record<string, object> = {
   name: {
@@ -377,8 +355,9 @@ const BOT_FIELDS_SCHEMA: Record<string, object> = {
     maxItems: BOT_MAX_GRANTS,
     description:
       'Everything the Bot may touch, each at a level: projects, folders and whole computers on ' +
-      'any paired computer, and Kettu-managed SSH servers. Replaces the whole list. Agents, MCP ' +
-      'servers, skills, network and the browser are not grants.',
+      'any paired computer, and Kettu-managed SSH servers (level "exec" only; SSH grants give ' +
+      'full access on the server). Replaces the whole list. Agents, MCP servers, skills, network ' +
+      'and the browser are not grants.',
   },
   maxConcurrent: {
     type: ['integer', 'null'],
@@ -726,7 +705,9 @@ export const BOT_TOOLS: Tool[] = [
       'comments, email, webhooks) may be passed on too: when it may only read, the user first ' +
       'answers a card; if this call returns while the card waits, call it again with the same ' +
       'arguments to keep waiting. A Bot can turn off taking work from other Bots, and a private ' +
-      'Bot is not found. Requires Settings › Bots › allowAgentHandoff to be enabled.',
+      'Bot is not found. A Bot listed as an account at another service gets your text and ' +
+      'contextSummary as they are, once the user agreed to it on a card, and no `mode`. ' +
+      'Requires Settings › Bots › allowAgentHandoff to be enabled.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -913,7 +894,7 @@ export const BOT_TOOLS: Tool[] = [
     title: 'Update a Bot',
     description:
       "Updates or proposes updating an existing Bot's configuration or ROLE.md when the user asks. " +
-      'grants replaces the whole list; limits are flat top-level arguments: maxConcurrent, ' +
+      'Supports partial updates: omitted fields (including grants) stay unchanged; passing grants replaces the whole list. Limits are flat top-level arguments: maxConcurrent, ' +
       'maxDaily, timeLimitMinutes and inactivityLimitMinutes (not nested objects). Unknown keys, invalid field types, and ' +
       'no-op updates with no effective changes are refused. In Full access and Auto every update ' +
       'applies immediately with an inline receipt. Below Auto, interactive sessions apply it ' +
@@ -1147,6 +1128,7 @@ export interface BotToolsDeps {
     title?: string
     mode?: string
     allowedByOwner?: true
+    allowedAlways?: true
   }): Promise<{
     botSessionId: string | null
     entryId: string
@@ -1540,20 +1522,32 @@ function parseRoleMarkdownArg(value: unknown): string {
   return value
 }
 
-function parseGrantsArg(value: unknown): BotGrant[] {
+function parseGrantsArg(
+  value: unknown,
+  existingMcpGrants: readonly BotMcpToolGrant[] = [],
+): BotGrant[] {
   if (!Array.isArray(value) || value.length > BOT_MAX_GRANTS) {
     throw new Refusal(`grants must be an array of at most ${BOT_MAX_GRANTS} grant objects.`)
   }
+  const parsed: BotGrant[] = []
   for (const item of value) {
-    if (!isBotGrant(item) || item.kind === 'mcp_tool') {
+    if (isSshReadGrantInput(item)) {
+      throw new Refusal(
+        'SSH grants do not support level "read" because a granted SSH server gives full command ' +
+          'access. Confirm with the user and use level "exec", or omit the SSH grant.',
+      )
+    }
+    const validated = parseBotGrantInput(item, existingMcpGrants)
+    if (!validated.ok) {
       throw new Refusal(
         'Each grant must be { kind: "project" | "folder", hostId, path, level }, ' +
           '{ kind: "computer", hostId, level } with level read, write, commands or full, or ' +
-          '{ kind: "ssh", serverId, level } with level read or exec.',
+          '{ kind: "ssh", serverId, level } with level exec (full access on the granted server).',
       )
     }
+    parsed.push(validated.grant)
   }
-  return normalizeBotGrants(value)
+  return normalizeBotGrants(parsed)
 }
 
 function parseLevelArg(value: unknown): BotGrantLevel {
@@ -1825,6 +1819,7 @@ export class BotTools {
     const bots = canSee ? all.filter((b) => canSee(caller.sessionId, b.id)) : all
     if (bots.length === 0) return okResult('No Bots configured yet.', { bots: [] })
     const lines = bots.map((b) => {
+      if (b.external) return externalBotLine(b)
       const fields = [
         `@${b.handle}`,
         `id=${b.id}`,
@@ -1839,7 +1834,7 @@ export class BotTools {
       ]
       return `- ${b.name} (${fields.join(', ')})`
     })
-    return okResult(lines.join('\n'), { bots })
+    return okResult(lines.join('\n'), { bots: listedBots(bots) })
   }
 
   private async getBot(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
@@ -1848,6 +1843,7 @@ export class BotTools {
     }
     const includeRole = o.includeRole !== false
     const found = await this.resolveBot(o.bot, caller)
+    if (found.external) return okResult(externalBotLine(found), { bot: externalBot(found) })
     const grants = found.grants.map(sanitizeGrantForInspect)
     const avatar = sanitizeAvatarForInspect(found.avatar)
     const limits = {
@@ -2722,6 +2718,9 @@ export class BotTools {
         `${req.targetHostName} / ${req.projectName}`,
         `agent=${req.agentId}`,
         `status=${req.status}`,
+        ...(isBotRequestWaitingLimit(req)
+          ? [`waiting_limit_reset=true`, `continuesAt=${new Date(req.continuesAt!).toISOString()}`]
+          : []),
         `level=${effectiveLevel}`,
         `scope=${req.scope.level}`,
         ...(req.requestedMode ? [`requestedMode=${req.requestedMode}`] : []),
@@ -2775,6 +2774,9 @@ export class BotTools {
       const effectiveLevel = effectiveBotRequestLevel(r)
       const meta = [
         `status=${r.status}`,
+        ...(isBotRequestWaitingLimit(r)
+          ? [`waiting_limit_reset=true`, `continuesAt=${new Date(r.continuesAt!).toISOString()}`]
+          : []),
         `level=${effectiveLevel}`,
         ...(r.requestedMode ? [`requestedMode=${r.requestedMode}`] : []),
         ...attemptMeta(r),
@@ -2944,7 +2946,12 @@ export class BotTools {
     if (!ask) return this.startHandoff(caller, target, job)
     const waitMs = this.deps.accessWaitMs?.(caller.sessionId) ?? BOT_CHANGE_WAIT_MS
     return this.runTargetAccessCard(caller, key, ask, waitMs, {
-      onApproved: () => this.startHandoff(caller, target, { ...job, allowedByOwner: true }),
+      onApproved: ({ decision }) =>
+        this.startHandoff(caller, target, {
+          ...job,
+          allowedByOwner: true,
+          ...(decision === 'allow_permanent' ? { allowedAlways: true as const } : {}),
+        }),
       onRejected: (decision) =>
         errResult(
           decision === 'decline'
@@ -2957,10 +2964,14 @@ export class BotTools {
 
   private async startHandoff(
     caller: Caller,
-    target: Pick<BotView, 'name' | 'handle'>,
+    target: Pick<BotView, 'name' | 'handle' | 'external'>,
     job: Parameters<BotToolsDeps['handoff']>[0],
   ): Promise<CallToolResult> {
     const res = await this.deps.handoff(job)
+    if (target.external) {
+      const sent = `Sent to ${target.name} (@${target.handle}), the user's account elsewhere.`
+      return okResult(`${sent} Its answer comes back here as a report that wakes this session.`)
+    }
     const where = res.botSessionId
       ? `It works on this job in a session of its own (${res.botSessionId}).`
       : 'The job waits in its queue and starts in a session of its own.'
@@ -3454,9 +3465,10 @@ export class BotTools {
       if (stableJson(avatar) !== stableJson(existing.avatar)) changes.avatar = avatar
     }
     if (o.grants !== undefined) {
-      const parsed = parseGrantsArg(o.grants)
-      // Preserve user-approved MCP tool grants when the Bot proposes place/SSH grant changes.
-      const existingMcp = existing.grants.filter((g) => g.kind === 'mcp_tool')
+      // Preserve user-approved MCP tool grants when the Bot proposes place/SSH grant changes,
+      // and allow unchanged existing MCP tool grants echoed back from get_bot.
+      const existingMcp = existing.grants.filter((g): g is BotMcpToolGrant => g.kind === 'mcp_tool')
+      const parsed = parseGrantsArg(o.grants, existingMcp).filter((g) => g.kind !== 'mcp_tool')
       const grants = normalizeBotGrants([...parsed, ...existingMcp])
       if (stableJson(grants) !== stableJson(normalizeBotGrants(existing.grants))) {
         changes.grants = grants

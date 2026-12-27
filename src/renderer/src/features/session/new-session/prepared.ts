@@ -2,7 +2,10 @@
 // while the screen shows, so its menu shows what the agent reports for it. See prepared sessions in
 // the session model.
 
+import { useEffect, useRef } from 'react'
 import type { SessionSummary } from '@shared/agent-host'
+import { providerEffortOptionId } from '@shared/agent-providers'
+import { harnessOf } from '@shared/agents'
 import type { SandboxChoice } from '@shared/sandbox'
 import { CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
 import { peerSpeedOptionIds } from '@shared/speed-option'
@@ -30,6 +33,8 @@ export interface PrepareTarget {
   hostId: string | null
   agentId: AgentId
   projectPath: string | null // null: No project
+  /** The project `projectPath` was chosen in, when it is an extra folder of it. */
+  projectOwner?: string | null
   parentId: string | null
   /** Huli: the API profile picked; null for the agent's own sign-in, absent where it takes none. */
   profileId?: string | null
@@ -76,6 +81,8 @@ const queuedValues = new Map<
 >()
 // Draft-only option values (such as custom-provider thinking levels) kept out of native prepared RPCs.
 const draftOnlyOptions = new Map<string, string | boolean>()
+// Programmatic/role-driven option values that must send `remember: false` when flushed to prepared.
+const nonRememberedOptions = new Map<string, string | boolean>()
 // Option ids explicitly set by the user on the current draft per agentKey, so discarding or
 // recreating a prepared session keeps user choices without turning untouched defaults into picks.
 const touchedDraftOptions = new Map<string, Set<string>>()
@@ -97,6 +104,7 @@ const keyOf = (t: PrepareTarget): string =>
     t.hostId,
     t.agentId,
     t.projectPath,
+    t.projectOwner ?? null,
     t.parentId,
     t.profileId ?? null,
     t.sandbox ? [t.sandbox.tier, t.sandbox.network] : null,
@@ -259,7 +267,9 @@ function flushPicks(
     if (queued && queued.sessionId === sessionId && queued.gen === gen && queued.value === value) {
       continue
     }
-    sendOption(hostId, agentId, optionId, value)
+    const key = setKey(hostId, agentId, optionId)
+    const remember = nonRememberedOptions.get(key) === value ? false : undefined
+    sendOption(hostId, agentId, optionId, value, remember)
   }
 }
 
@@ -292,6 +302,16 @@ export function prepareFor(next: PrepareTarget | null): void {
   void prepare(next)
 }
 
+/** Keeps the prepared session at what New session shows. */
+export function usePrepareFor(next: PrepareTarget | null): void {
+  const key = next && keyOf(next)
+  const latest = useRef(next)
+  useEffect(() => {
+    latest.current = next
+  })
+  useEffect(() => prepareFor(latest.current), [key])
+}
+
 /** Opens or reuses the prepared session; with `replace`, a new one in place of the one held. */
 export async function prepare(t: PrepareTarget, replace = false): Promise<void> {
   const key = keyOf(t)
@@ -316,6 +336,7 @@ export async function prepare(t: PrepareTarget, replace = false): Promise<void> 
     const prepareParams = {
       agentId: t.agentId,
       projectPath: t.projectPath,
+      ...(t.projectOwner ? { projectOwner: t.projectOwner } : {}),
       ...(t.parentId ? { parentId: t.parentId } : {}),
       ...(picks && Object.keys(picks).length > 0 ? { options: picks } : {}),
       ...(replace ? { replace: true } : {}),
@@ -505,6 +526,11 @@ export interface SetOptionOptions {
    * dispatching `sessions.setConfigOption` to the native prepared session. Defaults to true.
    */
   sendToPrepared?: boolean
+  /**
+   * When false, marks the change as programmatic (such as applying a role's suggestions) so it
+   * does not overwrite the user's remembered option preferences on the host.
+   */
+  remember?: boolean
 }
 
 export interface SettleOptionsParams {
@@ -530,8 +556,63 @@ export function dropPick(hostId: string | null, agentId: AgentId, optionId: stri
   if (value === undefined) return
   unmarkTouchedOption(hostId, agentId, optionId)
   draftOnlyOptions.delete(setKey(hostId, agentId, optionId))
+  nonRememberedOptions.delete(setKey(hostId, agentId, optionId))
   cancelQueuedOption(hostId, agentId, optionId)
   settlePick(hostId, agentId, optionId, value)
+}
+
+/**
+ * Drops stale draft `thought_level` picks for `(hostId, agentId)` when switching to another model
+ * or provider so an earlier model's effort does not override the next model's preference or default.
+ */
+export function dropEffortPicks(
+  hostId: string | null,
+  agentId: AgentId,
+  keepIds?: ReadonlySet<string>,
+): void {
+  const state = useAgentOptionsStore.getState()
+  const entry = optionsOn(state, hostId)[agentId]
+  const preparedConfigList = preparedFor(state, hostId, agentId)?.summary?.prepared?.config
+  const ids = new Set<string>()
+  const providerEffortId = providerEffortOptionId(harnessOf(agentId))
+  if (providerEffortId) ids.add(providerEffortId)
+  for (const option of [
+    ...(preparedConfigList ?? []),
+    ...(entry?.config ?? []),
+    ...Object.values(entry?.levels ?? {}),
+  ]) {
+    if (option.category === 'thought_level') ids.add(option.id)
+  }
+  for (const id of ids) {
+    if (keepIds?.has(id)) continue
+    dropPick(hostId, agentId, id)
+    clearOptionRefused(hostId, agentId, id)
+  }
+}
+
+/**
+ * Drops stale effort picks on provider/model selection:
+ * - Switching to another custom provider model always clears prior effort picks.
+ * - Switching to an official model clears them when the host tracks per-model `rememberedEfforts`,
+ *   but preserves them for legacy hosts (`rememberedEfforts === undefined`) so `setOption` carries
+ *   the picked effort across via `carryEffortPicks`.
+ */
+export function dropEffortPicksForSelection(params: {
+  hostId: string | null
+  agentId: AgentId
+  selectingProvider: boolean
+  sameProviderModel: boolean
+  keepIds?: ReadonlySet<string>
+}): void {
+  const { hostId, agentId, selectingProvider, sameProviderModel, keepIds } = params
+  if (selectingProvider) {
+    if (sameProviderModel) return
+    dropEffortPicks(hostId, agentId, keepIds)
+    return
+  }
+  const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[agentId]
+  if (entry?.rememberedEfforts === undefined) return
+  dropEffortPicks(hostId, agentId, keepIds)
 }
 
 /**
@@ -546,14 +627,17 @@ export function setOption(
   value: string | boolean,
   options?: SetOptionOptions,
 ): void {
+  const optKey = setKey(hostId, agentId, optionId)
+  if (options?.remember === false) nonRememberedOptions.set(optKey, value)
+  else nonRememberedOptions.delete(optKey)
   if (options?.sendToPrepared === false) {
-    draftOnlyOptions.set(setKey(hostId, agentId, optionId), value)
+    draftOnlyOptions.set(optKey, value)
     markTouchedOption(hostId, agentId, optionId)
     cancelQueuedOption(hostId, agentId, optionId)
     pickOption(hostId, agentId, optionId, value)
     return
   }
-  draftOnlyOptions.delete(setKey(hostId, agentId, optionId))
+  draftOnlyOptions.delete(optKey)
   markTouchedOption(hostId, agentId, optionId)
   const state = useAgentOptionsStore.getState()
   const before = picksOf(state, hostId, agentId) ?? {}
@@ -561,15 +645,22 @@ export function setOption(
   const config = preparedFor(state, hostId, agentId)?.summary?.prepared?.config ?? entry?.config
   const isModel = config?.some((o) => o.id === optionId && o.category === 'model')
   pickOption(hostId, agentId, optionId, value)
-  sendOption(hostId, agentId, optionId, value)
+  sendOption(hostId, agentId, optionId, value, options?.remember)
   if (!config || !isModel || typeof value !== 'string') return
-  const after = carrySpeedPicks(
-    config,
-    entry?.speeds,
-    carryEffortPicks(config, entry?.levels ?? {}, before, value, entry?.noLevels),
-    value,
-    entry?.noSpeeds,
-  )
+  const effortAdjusted =
+    entry?.rememberedEfforts !== undefined
+      ? (() => {
+          const thoughtIds = new Set(
+            [...config, ...Object.values(entry.levels ?? {})]
+              .filter((o) => o.category === 'thought_level')
+              .map((o) => o.id),
+          )
+          const next = { ...before }
+          for (const id of thoughtIds) delete next[id]
+          return next
+        })()
+      : carryEffortPicks(config, entry?.levels ?? {}, before, value, entry?.noLevels)
+  const after = carrySpeedPicks(config, entry?.speeds, effortAdjusted, value, entry?.noSpeeds)
   const keys = new Set([...Object.keys(before), ...Object.keys(after)])
   for (const id of keys) {
     const prev = before[id]
@@ -584,6 +675,7 @@ export function setOption(
     if (carried === undefined) {
       if (prev !== undefined) {
         unmarkTouchedOption(hostId, agentId, id)
+        nonRememberedOptions.delete(setKey(hostId, agentId, id))
         cancelQueuedOption(hostId, agentId, id)
         settlePick(hostId, agentId, id, prev)
       }
@@ -600,6 +692,7 @@ function sendOption(
   agentId: AgentId,
   optionId: string,
   value: string | boolean,
+  remember?: boolean,
 ): void {
   const { prepared } = useAgentOptionsStore.getState()
   const summary = prepared?.summary
@@ -636,7 +729,12 @@ function sendOption(
     }
     if (latestSet.get(key) !== seq) return
     try {
-      await host('sessions.setConfigOption', { sessionId, optionId, value })
+      await host('sessions.setConfigOption', {
+        sessionId,
+        optionId,
+        value,
+        ...(remember === false ? { remember: false } : {}),
+      })
       if (gen === preparedGen && latestSet.get(key) === seq) refused.delete(key)
     } catch (error: unknown) {
       const message = errorMessage(error)

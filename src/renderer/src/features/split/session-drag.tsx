@@ -17,12 +17,16 @@ import { DragFeedback, lightPlugins } from '@renderer/components/drag-feedback'
 import { pressesInside } from '@renderer/components/tab-sensors'
 import { notifyOverlayGeometryChange } from '@renderer/features/browser/overlay-cover'
 import { dropIntoFolder } from '@renderer/features/session-folders/drag'
-import { SUBAGENT_ICON } from '@renderer/features/session/subagent/icon'
 import {
   dropIntoComposer,
   overComposer,
 } from '@renderer/features/session/composer/session-mentions'
 import { Glyph } from '@renderer/features/shell/glyph'
+import {
+  finishPinDrag,
+  startSessionOrTaskPinDrag,
+  updatePinDragPointer,
+} from '@renderer/features/sidebar/pin-drag-drop'
 import { rowDragEnded, rowDragMoved, rowDragStarted } from '@renderer/features/sidebar/row-drag'
 import { selectionFor, useSessionSelection } from '@renderer/stores/session-selection'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
@@ -78,6 +82,7 @@ export function SplitDragProvider({ children }: { children: React.ReactNode }) {
     if (!data?.sessionId) return
     dragStarted(data, pointerOf(event))
     rowDragStarted(data, event.operation.source?.element, event.operation.position.initial)
+    if (!data.paneId) startSessionOrTaskPinDrag(data.sessionId)
   }
   const move = (event: DragMoveEvent) => {
     // The operation's position is still the one before this move; the move's own is `to`.
@@ -85,6 +90,7 @@ export function SplitDragProvider({ children }: { children: React.ReactNode }) {
     // Huli: over the sidebar, the drop is the sidebar's: a row's new place or another project;
     // over a composer it mentions the session. Neither marks a pane for it.
     const sidebar = rowDragMoved(point)
+    updatePinDragPointer(point)
     dragMoved(point, sidebar || overComposer(event.operation.target?.data))
   }
   const end = (event: DragEndEvent) => {
@@ -92,9 +98,12 @@ export function SplitDragProvider({ children }: { children: React.ReactNode }) {
     const hadComposerTarget = !event.canceled && (composerDrop !== null || composerBlocked !== null)
     const drop = dragEnded(event.canceled)
     const { source, target } = event.operation
+    // Onto Pinned, or a pinned one back onto its own project, which unpins it.
+    const pinned = finishPinDrag(event.canceled || hadComposerTarget)
     const taken =
       !event.canceled &&
       (hadComposerTarget ||
+        pinned ||
         dropIntoComposer(source?.data, target?.data) ||
         dropIntoFolder(source?.data, target?.data))
     if (rowDragEnded(event.canceled || taken) || taken) return
@@ -418,11 +427,7 @@ function SessionChip({ sessionId }: { sessionId: string | undefined }) {
       data-overlay-layer=""
       className="flex h-8 max-w-60 items-center gap-[9px] rounded-lg bg-surface py-1.5 pr-2.5 pl-2 text-ui text-primary shadow-menu"
     >
-      {summary.origin === 'subagent' ? (
-        <Glyph icon={SUBAGENT_ICON} size={14} className="shrink-0 text-secondary" />
-      ) : (
-        <AgentMark agent={summary.agentId} size={14} hostId={hostOfSession(summary)} />
-      )}
+      <AgentMark agent={summary.agentId} size={14} hostId={hostOfSession(summary)} />
       <span className="min-w-0 truncate">{sessionTitle(summary)}</span>
       {count > 1 && (
         <span className="-mr-0.5 shrink-0 rounded-full bg-muted px-1.5 text-hint text-secondary tabular-nums">

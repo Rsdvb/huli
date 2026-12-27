@@ -16,7 +16,14 @@ import type { SessionNode } from '@renderer/stores/sessions'
  */
 export type Background = Pick<
   StillRunning,
-  'commands' | 'subagents' | 'workflows' | 'workflowAgents' | 'monitors' | 'scheduled' | 'unnamed'
+  | 'commands'
+  | 'subagents'
+  | 'workflows'
+  | 'workflowAgents'
+  | 'monitors'
+  | 'scheduled'
+  | 'nextScheduledAt'
+  | 'unnamed'
 >
 
 /** Whether `background` has named commands, monitors, schedules, workflows or sub-agents to list. */
@@ -67,6 +74,7 @@ export function joinBackground(
   let workflowAgents = 0
   let monitors = 0
   let scheduled = 0
+  let nextScheduledAt: number | undefined
   let unnamed = false
   for (const item of items) {
     commands += item?.commands ?? 0
@@ -75,6 +83,13 @@ export function joinBackground(
     workflowAgents += item?.workflowAgents ?? 0
     monitors += item?.monitors ?? 0
     scheduled += item?.scheduled ?? 0
+    if (
+      typeof item?.nextScheduledAt === 'number' &&
+      Number.isFinite(item.nextScheduledAt) &&
+      (nextScheduledAt === undefined || item.nextScheduledAt < nextScheduledAt)
+    ) {
+      nextScheduledAt = item.nextScheduledAt
+    }
     if (item?.unnamed) unnamed = true
   }
   if (commands + subagents + workflows + monitors + scheduled > 0) {
@@ -84,6 +99,7 @@ export function joinBackground(
       ...(workflows > 0 ? { workflows, workflowAgents } : {}),
       ...(monitors > 0 ? { monitors } : {}),
       ...(scheduled > 0 ? { scheduled } : {}),
+      ...(scheduled > 0 && nextScheduledAt !== undefined ? { nextScheduledAt } : {}),
     }
   }
   return unnamed ? { commands: 0, subagents: 0, unnamed: true } : null

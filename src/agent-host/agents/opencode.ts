@@ -1,3 +1,4 @@
+import { OPENCODE_OPTIONS_FRESHNESS } from '../agent-manager/options-freshness'
 import { parseJsonVersion } from '../agent-updates'
 import type { AgentDefinition } from '../catalog'
 import { OPENCODE_CLI } from '../installed-cli'
@@ -38,4 +39,5 @@ export const OPENCODE: AgentDefinition = {
   // Huli: `opencode`, and `--session <ses_...>`, the id its server and ACP name sessions by
   // (2.3.2's CLI reference and source, checked on 2026-11-21).
   terminal: { args: [], resume: (id) => ['--session', id] },
+  optionsFreshness: OPENCODE_OPTIONS_FRESHNESS,
 }

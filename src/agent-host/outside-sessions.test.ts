@@ -16,6 +16,9 @@ afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
+/** Kettu's own Claude Code under an entry point of its own. */
+const isKettu = (_pid: number, entrypoint: string | null) => entrypoint === 'kettu'
+
 describe('findHolder', () => {
   it('skips own PIDs before probing liveness or reading session files', async () => {
     const dir = await tempDir()
@@ -75,6 +78,37 @@ describe('findHolder', () => {
 
     expect(holder).toEqual({ pid: 1004, entrypoint: 'cli', busy: true })
     expect(probed).not.toContain(1001)
+  })
+
+  it('detects other SDK clients such as sdk-cli and sdk-py as external holders while skipping sdk-ts and own', async () => {
+    const dir = await tempDir()
+    await writeFile(
+      path.join(dir, '4001.json'),
+      JSON.stringify({ pid: 4001, sessionId: 'sess-1', entrypoint: 'sdk-ts', status: 'busy' }),
+    )
+    await writeFile(
+      path.join(dir, '4002.json'),
+      JSON.stringify({ pid: 4002, sessionId: 'sess-1', entrypoint: 'kettu', status: 'busy' }),
+    )
+    expect(await findHolder(dir, 'sess-1', () => true, new Set(), isKettu)).toBeNull()
+
+    for (const [pid, entrypoint] of [
+      [4003, 'sdk-cli'],
+      [4004, 'sdk-py'],
+    ] as const) {
+      const sub = await tempDir()
+      await writeFile(
+        path.join(sub, `${pid}.json`),
+        JSON.stringify({ pid, sessionId: 'sess-1', entrypoint, status: 'busy' }),
+      )
+      expect(await findHolder(sub, 'sess-1', () => true, new Set(), isKettu)).toEqual({
+        pid,
+        entrypoint,
+        busy: true,
+      })
+      // Kettu's own PID is still skipped even if it had another entrypoint.
+      expect(await findHolder(sub, 'sess-1', () => true, new Set([pid]), isKettu)).toBeNull()
+    }
   })
 
   it("skips a process under Kettu's own entry point and finds one under another", async () => {
@@ -137,10 +171,10 @@ describe('readTail', () => {
     }
   })
 
-  it('takes a message written under another entry point as from outside', async () => {
+  it('takes a message written under another entry point including sdk-cli and sdk-py as from outside', async () => {
     const dir = await tempDir()
     const file = path.join(dir, 'session.jsonl')
-    for (const entrypoint of ['cli', 'claude-desktop', 'another-app']) {
+    for (const entrypoint of ['cli', 'claude-desktop', 'another-app', 'sdk-cli', 'sdk-py', 'sdk']) {
       await writeFile(file, `${line('a', 'kettu')}\n${line('b', entrypoint)}\n`)
       expect(await readTail(file, 'kettu')).toEqual({ uuid: 'b', outside: true })
     }

@@ -1,14 +1,8 @@
-// Huli: what the Plugins tab's directory rows share: the install they start, and the names,
-// tiles and search of the directory's plugins.
+// Huli: the names, tiles and search of the Plugins tab's directory of plugins.
 
-import { createContext } from 'react'
 import type { ListedPlugin, PluginCatalogSource } from '@shared/plugin-catalog'
 import { pluginText } from '@shared/plugins'
-import type { PluginInstall } from './plugin-install'
 import { kettuPluginSubject, pluginSubject, type TileSubject } from './tile-art'
-
-/** The install the Marketplace's page draws the consent card of, for the rows under it. */
-export const PluginInstallContext = createContext<PluginInstall | null>(null)
 
 export const HARNESS_NAMES = { 'claude-code': 'Claude Code', codex: 'Codex' } as const
 

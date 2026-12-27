@@ -26,6 +26,7 @@
     "hide": "Hide {{name}}",
     "hideOthers": "Hide Others",
     "showAll": "Show All",
+    "restart": "Restart {{name}}",
     "quit": "Quit {{name}}",
     "file": "File",
     "openProject": "Open Project…",
@@ -59,6 +60,23 @@
     "back": "Back",
     "forward": "Forward",
     "showAllHistory": "Show All History",
+    "git": "Git",
+    "gitCommit": "Commit…",
+    "gitCommitAndPush": "Commit and Push…",
+    "gitFetch": "Fetch",
+    "gitPull": "Pull",
+    "gitPullCount_one": "Pull {{count}} Commit",
+    "gitPullCount_other": "Pull {{count}} Commits",
+    "gitPush": "Push",
+    "gitPushCount_one": "Push {{count}} Commit",
+    "gitPushCount_other": "Push {{count}} Commits",
+    "gitPublishBranch": "Publish Branch",
+    "gitPublishRepo": "Publish Repository…",
+    "gitSwitchBranch": "Switch Branch…",
+    "gitNewBranch": "New Branch…",
+    "gitNextChange": "Next Change",
+    "gitPreviousChange": "Previous Change",
+    "gitInit": "Initialize Git",
     "window": "Window",
     "minimize": "Minimize",
     "zoom": "Zoom",
@@ -103,6 +121,7 @@
     "chooseMigrationFolder": "Choose External Tool Folder",
     "chooseMigrationPackage": "Choose Migration Folder or Bot Export (.zip)",
     "chooseEditor": "Choose Editor",
+    "chooseApp": "Choose App",
     "chooseSshKey": "Choose SSH Key File",
     "chooseBackupFolder": "Choose Backup Folder",
     "chooseBackup": "Choose a Backup to Restore",
@@ -199,6 +218,7 @@
     "open": "Open {{name}}",
     "newSession": "New session",
     "reloadWindow": "Reload window",
+    "restart": "Restart {{name}}",
     "quit": "Quit {{name}}",
     "remoteAccess": "Remote access",
     "checkForUpdates": "Check for updates…",
@@ -326,6 +346,7 @@
     "resetFailed": "The remote host did not reset",
     "noAdmin": "This host takes no such calls",
     "messageNeedsUpdate": "Nothing was sent: Kettu on {{name}} is too old to keep who a message comes from and what it may do. Update Kettu on {{name}} to {{version}} or later, then try again.",
+    "moveNeedsUpdate": "Update Kettu on {{name}} to {{version}} or later before moving a Bot there. Nothing was changed.",
     "resumeUnsure": "Kettu on {{name}} did not answer when it was asked to go on with this work, and it is too old to say whether it does. Look at the work's session first. Then resume the work, or stop it and run it again to start over. From {{version}} on, Kettu finds this out by itself."
   },
   "island": {
@@ -503,5 +524,8 @@
     "sensitive": "Destination {{path}}\nIncludes the current disk, accounts and network configuration. Shared projects, host downloads, host plugins and pre-migration backups are excluded. Store securely.",
     "loadConfirm": "Import “{{name}}”?",
     "trusted": "Restore about {{size}} MiB under {{path}}. Only import trusted files from your own computer. Disks may contain executable programs and login data. The VM stays stopped. Do not run both copies at once."
+  },
+  "computer": {
+    "cannotIdentifyApp": "Could not read the app identifier for “{{name}}”, so it was not added. Enter its identifier manually instead."
   }
 }

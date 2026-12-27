@@ -4,7 +4,8 @@
 // only once the turn ends normally.
 
 import { harnessOf } from '@shared/agents'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import type { AgentId, ConfigOption, SessionView } from '@shared/thread'
+import type { SessionRecord } from './storage'
 import {
   HIDDEN_INSTRUCTIONS,
   NATIVE_SIDE_BOUNDARY,
@@ -47,6 +48,49 @@ export function suggestionRoute(agentId: AgentId, mode: SuggestMode): Suggestion
   if (harness === 'claude-code') return 'claude'
   if (harness !== 'codex' && harness !== 'antigravity') return null
   return mode === 'marker' ? 'marker' : null
+}
+
+/**
+ * Resolves the persisted `suggestRoute` after switching a session to `agentId`:
+ * - when resuming an earlier native thread (`resumingEarlier`), pins the new agent's current
+ *   default route (or `'off'` when suggestions are ineligible/disabled), since the session's own
+ *   start no longer says what the thread was told;
+ * - when starting a fresh native thread, clears any previous agent's route so `attachOptions`
+ *   resolves and pins the new agent's current default on Turn 1.
+ */
+export function switchedSuggestRoute(
+  agentId: AgentId,
+  origin: SessionView['origin'] | undefined,
+  wantsSuggestions: boolean,
+  resumingEarlier: boolean,
+  agyMode: SuggestMode = agySuggestMode(),
+  codexMode: SuggestMode = codexSuggestMode(),
+): SuggestMode | undefined {
+  if (origin === 'subagent' || !resumingEarlier) return undefined
+  const harness = harnessOf(agentId)
+  if (harness === 'codex') return wantsSuggestions ? codexMode : 'off'
+  if (harness === 'antigravity') return wantsSuggestions ? agyMode : 'off'
+  return undefined
+}
+
+/** Applies `switchedSuggestRoute` to `record` in place after switching agents. */
+export function applySwitchedSuggestRoute(
+  record: {
+    agentId: AgentId
+    origin?: SessionView['origin']
+    acpSessionId: string
+    suggestRoute?: SessionRecord['suggestRoute']
+  },
+  wantsSuggestions: boolean,
+): void {
+  const next = switchedSuggestRoute(
+    record.agentId,
+    record.origin,
+    wantsSuggestions,
+    record.acpSessionId !== '',
+  )
+  if (next !== undefined) record.suggestRoute = next
+  else delete record.suggestRoute
 }
 
 /** Whether the session is in plan mode, where no suggestion is given, as Claude Code gives none. */

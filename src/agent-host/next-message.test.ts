@@ -13,6 +13,7 @@ import {
   SUGGESTION_CHARS,
   suggestionRoute,
   suggestionText,
+  switchedSuggestRoute,
 } from './next-message'
 import { AgySuggestionStripper, stripSuggestionMarker } from './next-message-marker'
 import { usesBuiltInPlan } from './plan-tool'
@@ -558,5 +559,24 @@ describe('next-message suggestion prompt and plan-mode gating (#5562)', () => {
     expect(echoesInternalPrompt(SUGGEST_MARKER_PROMPT)).toBe(true)
     expect(suggestionText(SUGGEST_MARKER_PROMPT)).toBeNull()
     expect(suggestionText('Run the unit tests now')).toBe('Run the unit tests now')
+  })
+
+  it('re-selects default suggestRoute when switching back to earlier Codex or Antigravity threads (#10979)', () => {
+    expect(switchedSuggestRoute('codex', 'bot_main', true, true, 'marker', 'marker')).toBe('marker')
+    expect(switchedSuggestRoute('codex', 'user', true, true, 'marker', 'off')).toBe('off')
+    expect(switchedSuggestRoute('codex', 'user', false, true, 'marker', 'marker')).toBe('off')
+    expect(switchedSuggestRoute('codex', 'user', true, false, 'marker', 'marker')).toBeUndefined()
+    expect(
+      switchedSuggestRoute('codex', 'subagent', true, true, 'marker', 'marker'),
+    ).toBeUndefined()
+
+    expect(switchedSuggestRoute('antigravity', 'bot_main', true, true, 'marker', 'marker')).toBe(
+      'marker',
+    )
+    expect(switchedSuggestRoute('antigravity', 'user', true, true, 'off', 'marker')).toBe('off')
+    expect(switchedSuggestRoute('antigravity', 'user', false, true, 'marker', 'marker')).toBe('off')
+    expect(
+      switchedSuggestRoute('claude-code', 'user', true, true, 'marker', 'marker'),
+    ).toBeUndefined()
   })
 })

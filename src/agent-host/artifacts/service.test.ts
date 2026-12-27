@@ -180,6 +180,7 @@ describe('the servers a session attaches with', () => {
       // Decision cards always wait for the user's explicit choice in Kettu.
       'request_decision',
       // Non-blocking inbox messages never pause the turn or execute side effects.
+      'save_card',
       'post_inbox',
       // File access requests wait for the user's explicit choice in Kettu.
       'request_file_access',
@@ -4496,7 +4497,17 @@ it('limits the Cage SDK to local window tools and independent browser routes acr
   } as unknown as ArtifactServiceDeps)
   services.push(service)
   await service.start()
-  const entry = service.servers('cage-local', '/repo', 'all', 'none', false, false, false, true)
+  const entry = service.servers(
+    'cage-local',
+    '/repo',
+    'all',
+    'none',
+    false,
+    false,
+    false,
+    null,
+    true,
+  )
   expect(entry[0]?.secret).toBe(true)
   const headers = mcpServers(entry)
   const post = localEndpoint(headers)!
@@ -4600,7 +4611,17 @@ it('gives the Cage SDK every local tool only while the whole computer is granted
   } as unknown as ArtifactServiceDeps)
   services.push(service)
   await service.start()
-  const servers = service.servers('cage-full', '/repo', 'all', 'none', false, false, false, true)
+  const servers = service.servers(
+    'cage-full',
+    '/repo',
+    'all',
+    'none',
+    false,
+    false,
+    false,
+    null,
+    true,
+  )
   const post = localEndpoint(mcpServers(servers))!
   const abort = new AbortController()
   const clone = '0123456789'
@@ -4678,7 +4699,17 @@ it('cancels the pending Cage browser approval when the SDK disconnects', async (
   } as unknown as ArtifactServiceDeps)
   services.push(service)
   await service.start()
-  const servers = service.servers('stop-cage', '/repo', 'all', 'none', false, false, false, true)
+  const servers = service.servers(
+    'stop-cage',
+    '/repo',
+    'all',
+    'none',
+    false,
+    false,
+    false,
+    null,
+    true,
+  )
   const controller = new AbortController()
   const endpoint = localEndpoint(mcpServers(servers))!
   const call = endpoint(

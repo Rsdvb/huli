@@ -38,6 +38,7 @@ import {
   MIN_BROWSER_FRAME_SIDE,
   MIN_DEVTOOLS_FRAME_SIDE,
   MIN_DEVTOOLS_PANEL_HEIGHT,
+  originLabel,
   PANE_PAGE_SIZE_MODES,
   PAGE_SIZES,
   SIZE_LINE_ROOM,
@@ -502,22 +503,19 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
 
       if (!pageCovered) {
         thawPage()
-      } else if (
-        !(frozenSession.current === sessionId && useBrowserStore.getState().stills[sessionId]) &&
-        freezingSession.current !== sessionId
-      ) {
+      } else if (frozenSession.current !== sessionId && freezingSession.current !== sessionId) {
         const op = ++freezeOp.current
         freezingSession.current = sessionId
         void window.kettu.browser
           .freeze(sessionId)
-          .then((image) => {
-            if (!image || freezeOp.current !== op) return
+          .then((result) => {
+            if (!result || freezeOp.current !== op) return
             // Overlays may open and close while the page is captured, and a later check finds the
             // page already frozen, so whether to keep the still is decided by what covers it now.
             const now = page.current
             if (live.current === sessionId && now && covers(now)) {
               frozenSession.current = sessionId
-              useBrowserStore.getState().setStill(sessionId, image)
+              useBrowserStore.getState().setStill(sessionId, result.still)
             } else {
               if (frozenSession.current === sessionId) frozenSession.current = null
               const thawOp = ++freezeOp.current
@@ -876,11 +874,15 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
     state?.notice?.kind === 'crashed' ||
     state?.notice?.kind === 'unresponsive'
   const certWarning = Boolean(state?.certException || state?.notice?.kind === 'cert-error')
+  const pageLoading = state?.loading === true
+  const pageReady = state?.pageReady !== false
   const canAnnotate =
     !!sessionId &&
     !readOnly &&
     !agentOwnsSelected &&
     !noticeBlocksAnnotate &&
+    !pageLoading &&
+    pageReady &&
     isAnnotatableBrowserUrl(url)
   const toggleAnnotate = useCallback(() => {
     if (!sessionId || readOnly) return
@@ -907,9 +909,13 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
     ? t('annotate.exit')
     : agentOwnsSelected
       ? t('annotate.disabledAgent', { agent: name })
-      : !canAnnotate
-        ? t('annotate.disabledNoPage')
-        : t('annotate.startHint')
+      : pageLoading
+        ? t('annotate.disabledLoading')
+        : state?.notice?.kind === 'unresponsive'
+          ? t('annotate.disabledUnresponsive')
+          : !canAnnotate
+            ? t('annotate.disabledNoPage')
+            : t('annotate.startHint')
   const fitted =
     frameSize && state?.viewport
       ? fitPageViewport(
@@ -1185,16 +1191,13 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
             )}
             {!readOnly && sessionId && state.originRequest && (
               <OriginBar
+                key={`${sessionId}:${state.originRequest.id}`}
                 request={state.originRequest}
                 agent={agentId}
                 hostId={hostId}
                 agentName={agentId ? agentName(agentId, hostId) : ''}
                 onAnswer={(decision) =>
-                  void window.kettu.browser.answerOrigin(
-                    sessionId,
-                    state.originRequest!.id,
-                    decision,
-                  )
+                  window.kettu.browser.answerOrigin(sessionId, state.originRequest!.id, decision)
                 }
               />
             )}
@@ -1674,12 +1677,19 @@ function Notice({
       ? notice.httpFallbackUrl
       : undefined
   return (
-    <div role="status" className="kp-origin" data-answered="" data-denied="">
+    <div
+      role="status"
+      className="kp-origin"
+      data-answered=""
+      data-denied={notice.kind === 'form-resubmit' ? undefined : ''}
+    >
       <span className="kp-origin__text">
         <span className="truncate">
           {notice.kind === 'downloaded' && t('notice.downloaded', { name: notice.name })}
           {notice.kind === 'saved' && t('notice.saved', { name: notice.name })}
           {notice.kind === 'download-failed' && t('notice.downloadFailed', { name: notice.name })}
+          {notice.kind === 'form-resubmit' &&
+            t('notice.formResubmit', { origin: originLabel(notice.origin) })}
           {notice.kind === 'load-failed' && t('notice.loadFailed', { error: notice.description })}
           {notice.kind === 'crashed' && t('notice.crashed')}
           {notice.kind === 'unresponsive' && t('notice.unresponsive')}
@@ -1695,6 +1705,7 @@ function Notice({
         notice.kind !== 'download-failed' &&
         notice.kind !== 'downloaded' &&
         notice.kind !== 'saved' &&
+        notice.kind !== 'form-resubmit' &&
         sessionId && (
           <span className="kp-notice__acts">
             {httpFallbackUrl && (

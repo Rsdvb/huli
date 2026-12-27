@@ -91,16 +91,16 @@ import {
   GUEST_FEATURE,
   BACKGROUND_PACE_MS,
   BACKGROUND_RESUME_MS,
-  BROWSER_FEATURE,
   drawsDigests,
   DEVICE_LIST_WATCH_FEATURE,
-  IMAGE_REFS_FEATURE,
+  PATCH_IMAGE_REFS_FEATURE,
   isClientId,
   LEAN_THREADS_FEATURE,
   LOAD_FEATURE,
   negotiate,
   parseHello,
   parsePromote,
+  portDeviceFromHello,
   REMOVE_SELF_ONLY_FEATURE,
   RESPONSE_STREAM_FEATURE,
   RESUME_MS,
@@ -108,9 +108,6 @@ import {
   SESSION_AUTHORIZED_ROOT_FEATURE,
   SESSION_EXISTING_WORKTREE_FEATURE,
   MANUAL_UNREAD_FEATURE,
-  PLUGIN_AGENTS_FEATURE,
-  PLUGIN_FRAMES_FEATURE,
-  PLUGIN_PAGES_FEATURE,
   SESSION_LIST_DELTA_FEATURE,
   SESSION_LIST_EPOCH_FEATURE,
   CLIENT_IDS_FEATURE,
@@ -213,7 +210,12 @@ import {
 } from './zip-stream'
 import { HostForwards } from './forwards'
 import { listListeningPorts, type ListOptions } from './listening-ports'
-import { ArtifactFrames, FRAME_PATH } from './frames'
+import {
+  ArtifactFrames,
+  FRAME_PATH,
+  resolveFrameEmbeddedDiagrams,
+  type FrameEmbeddedDiagramsResult,
+} from './frames'
 import { DevPreviews, PreviewError } from './previews'
 import type { DeviceNotifications } from './notifications'
 import { isReadMethod, logDeviceDelivery, logDeviceLiveUpdate } from '@shared/log/requests'
@@ -1124,6 +1126,16 @@ export class RemoteServer {
     return content?.type ? { type: content.type, version: content.version } : null
   }
 
+  frameEmbeddedDiagrams(
+    token: string,
+    version: number | null,
+  ): Promise<FrameEmbeddedDiagramsResult> {
+    const frame = this.frames.find(token)
+    return frame
+      ? frame.session.artifactEmbeddedDiagrams(frame.artifactId, version)
+      : Promise.resolve(null)
+  }
+
   sessionEnded(session: DeviceSession): void {
     this.sessions.delete(session)
     this.frames.closeAll(session)
@@ -1653,23 +1665,12 @@ class DeviceConnection {
       kept?.end()
     }
     this.state = 'opening'
+    const opened = portDeviceFromHello(device, hello.features)
+    // Huli: a phone from before lean threads named digests it could not draw.
+    if (!drawsDigests(hello)) delete opened.toolDigests
     const port = await this.server.options.openAgentPort({
-      id: device.id,
-      name: device.name,
+      ...opened,
       ...(device.guest ? { guest: { ...device.guest } } : {}),
-      ...(hello.features?.includes(BROWSER_FEATURE) ? { browser: true as const } : {}),
-      ...(hello.features?.includes(IMAGE_REFS_FEATURE) ? { imageRefs: true as const } : {}),
-      // Huli: a phone from before lean threads named digests it could not draw.
-      ...(drawsDigests(hello) ? { toolDigests: true as const } : {}),
-      ...(hello.features?.includes(TOOL_OUTPUT_APPEND_FEATURE)
-        ? { toolOutputAppend: true as const }
-        : {}),
-      ...(hello.features?.includes(STRUCTURED_DIFF_FEATURE)
-        ? { structuredDiff: true as const }
-        : {}),
-      ...(hello.features?.includes(PLUGIN_PAGES_FEATURE) ? { pluginPages: true as const } : {}),
-      ...(hello.features?.includes(PLUGIN_FRAMES_FEATURE) ? { pluginFrames: true as const } : {}),
-      ...(hello.features?.includes(PLUGIN_AGENTS_FEATURE) ? { pluginAgents: true as const } : {}),
     })
     if (this.state !== 'opening') return port?.close()
     if (!port) return this.close('unavailable')
@@ -2561,6 +2562,7 @@ class DeviceSession {
       features: [
         BYTES_FEATURE,
         LOAD_FEATURE,
+        PATCH_IMAGE_REFS_FEATURE,
         LEAN_THREADS_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
         STRUCTURED_DIFF_FEATURE,
@@ -3589,6 +3591,16 @@ class DeviceSession {
       if (isPortError(error) && error.code === 'not_found') return null
       throw error
     }
+  }
+
+  async artifactEmbeddedDiagrams(
+    id: string,
+    version: number | null,
+  ): Promise<FrameEmbeddedDiagramsResult> {
+    if (!this.live) return null
+    return resolveFrameEmbeddedDiagrams(await this.artifactContent(id, version), (v) =>
+      this.ask('artifacts.embeddedDiagrams', { id, version: v }),
+    )
   }
 
   /** Asks the agent host on the device's port, under an id no request of the device's has. */

@@ -182,6 +182,15 @@ export class LinkRequests {
     return this.outgoing.size
   }
 
+  /** Non-internal requests (`id > 0`, from main or windows) waiting for an answer. */
+  get externalWaiting(): number {
+    let count = 0
+    for (const id of this.outgoing.keys()) {
+      if (id > 0) count++
+    }
+    return count
+  }
+
   /** Whether a file of this computer's is on its way, which a move to another route starts over. */
   get streamingFiles(): boolean {
     return this.streaming !== null && this.outgoing.get(this.streaming.id) === this.streaming

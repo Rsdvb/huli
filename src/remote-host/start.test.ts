@@ -92,6 +92,7 @@ vi.mock('./relay-net', () => ({
 const { startRemoteHost } = await import('./start')
 const { DiscoveryRequests } = await import('./discovery')
 const { RemoteServer } = await import('./server')
+const { DeviceNotifications } = await import('./notifications')
 
 const MAIN = 'https://relay.kettu.test'
 const COMMUNITY_NODE = 'https://community-1.kettu.test'
@@ -555,6 +556,29 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
         { timeout: 10_000 },
       )
       .toBe(true)
+  })
+
+  it('notifies DeviceNotifications on remote-host:token recovery and remote-host:account change', async () => {
+    const tokenSpy = vi.spyOn(DeviceNotifications.prototype, 'tokenChanged')
+    const accountSpy = vi.spyOn(DeviceNotifications.prototype, 'accountChanged')
+    try {
+      const { harness } = await createHarness()
+      tokenSpy.mockClear()
+      accountSpy.mockClear()
+
+      harness.send({ type: 'remote-host:account', account: 'acct-1' })
+      await expect.poll(() => accountSpy.mock.calls.length, { timeout: 5_000 }).toBe(1)
+
+      harness.send({ type: 'remote-host:token', token: null, relay: null })
+      harness.send({ type: 'remote-host:token', token: 'tok-1', relay: null })
+      await expect.poll(() => tokenSpy.mock.calls.length, { timeout: 5_000 }).toBe(1)
+
+      harness.send({ type: 'remote-host:account', account: null })
+      await expect.poll(() => accountSpy.mock.calls.length, { timeout: 5_000 }).toBe(2)
+    } finally {
+      tokenSpy.mockRestore()
+      accountSpy.mockRestore()
+    }
   })
 
   it('ignores empty relayGroups from main so kr1 official entitlements still activate officialSwitch', async () => {

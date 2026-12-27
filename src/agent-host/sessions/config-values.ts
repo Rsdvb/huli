@@ -212,6 +212,8 @@ export function modeOptionId(agentId: AgentId): string | null {
       return DSH_CONFIG.mode
     case 'doubao':
       return DOUBAO_CONFIG.mode
+    case 'codebuddy':
+      return 'mode'
     case 'antigravity':
       return AGY_MODE_OPTION
     case 'grok':

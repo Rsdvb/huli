@@ -5,6 +5,7 @@
 // each new SDK's declarations.
 
 import type { ChildProcess } from 'node:child_process'
+import type { GatewayRow } from '../agent-gateway/listing'
 
 export type PermissionMode =
   'default' | 'acceptEdits' | 'bypassPermissions' | 'plan' | 'dontAsk' | 'auto'
@@ -122,13 +123,21 @@ export type PostModelSwitchHook = (
   options: { signal: AbortSignal },
 ) => Promise<Record<string, never>>
 
+/** One scheduled cron or wakeup entry reported by Claude Code's `Stop` hook. */
+export interface SessionCronSummary {
+  id: string
+  schedule: string
+  recurring: boolean
+  prompt: string
+}
+
 /** The session's main thread stopped at the end of a turn. */
 export interface StopHookInput {
   hook_event_name: 'Stop'
   session_id: string
   stop_hook_active: boolean
   /** The cron jobs, wakeups and `/loop`s that will wake the session later; older CLIs leave it out. */
-  session_crons?: unknown[]
+  session_crons?: SessionCronSummary[]
 }
 
 export type StopHook = (
@@ -370,6 +379,11 @@ export interface ApiUsage {
   output_tokens?: number | null
   cache_read_input_tokens?: number | null
   cache_creation_input_tokens?: number | null
+  /** What of the written tokens is kept for five minutes and for an hour. */
+  cache_creation?: {
+    ephemeral_5m_input_tokens?: number | null
+    ephemeral_1h_input_tokens?: number | null
+  } | null
 }
 
 export interface ModelUsage {
@@ -489,6 +503,8 @@ export interface ModelRefusalFallbackMessage extends SystemMessage {
   api_refusal_explanation?: string | null
   /** What Claude Code tells the user about it. */
   content: string
+  /** The replies it takes back, by the `uuid` their messages came with. */
+  retracted_message_uuids?: string[]
 }
 
 export interface ToolUseSummaryMessage {
@@ -533,6 +549,8 @@ export interface ModelInfo {
   supportedEffortLevels?: string[]
   supportsFastMode?: boolean
   supportsAutoMode?: boolean
+  /** Set by Kettu on a model of the gateway the agent's configuration names. */
+  gateway?: GatewayRow
 }
 
 export interface AccountInfo {

@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { providerModelEffortLevels } from '@shared/agent-providers'
 import type { ContextEstimates } from '@shared/context'
+import { LeadingThinkingStream, splitLeadingThinking } from '@shared/leading-thinking'
 import type { SessionMcpApp } from '@shared/session-mcp'
 import type { Platform } from '@shared/platform'
 import {
@@ -61,6 +62,7 @@ import {
 import type { AgentTransport } from '../driver'
 import type { Env } from '../find-command'
 import { t } from '../i18n'
+import { collectPaginatedItems } from '../mcp-router/pagination'
 import {
   stripSuggestionMarker,
   SuggestionMarkerStripper,
@@ -95,6 +97,7 @@ import {
   planName,
   rateLimitsPlanType,
 } from './account'
+import { codexModelsOn } from '../agent-gateway/listing'
 import { ActiveThreads } from './active-threads'
 import { isAsyncQuestion, type AsyncQuestionItem } from './async-questions'
 import {
@@ -133,6 +136,7 @@ import {
   findModel,
   initialServiceTier,
   isStandardTier,
+  launchEffortLevels,
   MODE_ID,
   MODEL_ID,
   modeFromCodexConfig,
@@ -167,6 +171,7 @@ import {
   type CodexConfigWarningContext,
 } from './config-warning'
 import { readCodexGeneratedImage } from './generated-image'
+import { itemStarts, streamLost } from './lost-stream'
 import {
   childThreads,
   childTurnEffect,
@@ -250,6 +255,7 @@ import {
   ThreadLifecycle,
   type ThreadLifecycleHost,
 } from './thread-lifecycle'
+import { ranOn } from './ran-on'
 import { SkillLists, type SkillPlan } from './skill-lists'
 import { firstUserItemText, listedTitle, subagentParentId, subagentTitle } from './thread-titles'
 
@@ -432,6 +438,7 @@ const NOT_FOUND = /no rollout found|thread not loaded|thread not found|unknown t
 // Another process on the same Codex home holds the thread's writer lock: the Codex app, a CLI or
 // an editor that has it loaded, which app-server keeps for a minute after its last client leaves.
 const HELD_ELSEWHERE = /already has an active writer|writer lock/i
+const HELD_NOTE_MS = 60_000
 const THREAD_ARCHIVED =
   /(?:\b(?:session|thread)\b[^.\n]{0,128}\bis\s+(?:already\s+)?archived\b|\bcannot\s+resume\s+(?:an?\s+)?archived\s+(?:session|thread)\b)/i
 const INVALID_TURN_REF =
@@ -1182,7 +1189,7 @@ export class CodexConnection implements AgentConnection {
   private workspaceRead: Promise<void> | null = null
   private readonly targets = new Map<string, SessionTarget>()
   private readonly pending = new Map<string, { at: number; items: PendingItem[] }>()
-  private readonly unregistered = new Set<string>()
+  private readonly unregistered = new Map<string, 'none' | 'close' | 'delete'>()
   private readonly collectors = new Map<string, (delivery: Delivery) => void>()
   /** Subagent threads, to the thread each runs under. */
   private readonly parents = new Map<string, string>()
@@ -1218,6 +1225,7 @@ export class CodexConnection implements AgentConnection {
   private appeals = false
   /** The Codex home folder `initialize` reported, for recognizing user-level config files. */
   private codexHome: string | null = null
+  private readonly heldNotedAt = new Map<string, number>()
   /** Recent process-level `configWarning` notifications indexed by trimmed summary. */
   private readonly recentConfigWarnings = new Map<string, ConfigWarningNotification>()
   /** Startup parse/load `configWarning` notifications with file locations not repeated per thread. */
@@ -1813,7 +1821,7 @@ export class CodexConnection implements AgentConnection {
           models.push(...page.data)
           cursor = page.nextCursor
         } while (cursor)
-        return models
+        return codexModelsOn(models, (await this.hooks.gatewayModels?.()) ?? null)
       }
       let latest = this.knownModels
       do {
@@ -2268,7 +2276,7 @@ export class CodexConnection implements AgentConnection {
         isCustomModelProvider(
           response.modelProvider ?? response.thread.modelProvider ?? explicitProvider,
         ),
-      options.providerLaunch?.effortLevels,
+      launchEffortLevels(options.providerLaunch, await this.listModels()),
     )
     this.noteOpened(record, cwd, options, builtConfig, false)
     if (!codexProvider && !record.customProvider && effectiveResponse.serviceTier === null) {
@@ -2388,7 +2396,7 @@ export class CodexConnection implements AgentConnection {
         isCustomModelProvider(
           response.modelProvider ?? response.thread.modelProvider ?? explicitProvider,
         ),
-      options.providerLaunch?.effortLevels,
+      launchEffortLevels(options.providerLaunch, await this.listModels()),
     )
     record.settings = sandboxedSettings(record.settings, sandbox)
     this.noteOpened(record, cwd, options, builtConfig)
@@ -2426,7 +2434,13 @@ export class CodexConnection implements AgentConnection {
       if (title) {
         this.noteFormalSubagentTitle(response.thread.id, title, parentId)
         this.toParent(response.thread.id, [
-          { kind: 'subagent', sessionId: response.thread.id, canCancel: true, title },
+          {
+            kind: 'subagent',
+            sessionId: response.thread.id,
+            canCancel: true,
+            title,
+            ...ranOn(response),
+          },
         ])
       }
     }
@@ -2446,6 +2460,7 @@ export class CodexConnection implements AgentConnection {
       try {
         return await this.call<ThreadResponse>('thread/resume', params)
       } catch (error) {
+        this.noteHeld(params.threadId, error)
         if (
           !unarchiveAttempted &&
           !this.isClosed &&
@@ -2479,6 +2494,16 @@ export class CodexConnection implements AgentConnection {
         await this.closedOrAfter(params.threadId, CLOSING_RETRY_MS)
       }
     }
+  }
+
+  /** Has who holds the thread logged, once a minute for each: a sync tries a held one again. */
+  private noteHeld(threadId: string, error: unknown): void {
+    if (!(error instanceof AgentRequestError) || error.message !== t('codex.heldElsewhere')) return
+    const codexHome = this.effectiveCodexHome()
+    const notedAt = this.heldNotedAt.get(threadId)
+    if (!codexHome || (notedAt !== undefined && Date.now() - notedAt < HELD_NOTE_MS)) return
+    this.heldNotedAt.set(threadId, Date.now())
+    this.hooks.threadHeld?.(threadId, codexHome)
   }
 
   private lifecycleHost(): ThreadLifecycleHost {
@@ -2709,7 +2734,7 @@ export class CodexConnection implements AgentConnection {
     if (formal) {
       this.noteFormalSubagentTitle(childId, formal, parentId)
       this.toParent(childId, [
-        { kind: 'subagent', sessionId: childId, canCancel: true, title: formal },
+        { kind: 'subagent', sessionId: childId, canCancel: true, title: formal, ...ranOn(thread) },
       ])
       return
     }
@@ -2719,7 +2744,7 @@ export class CodexConnection implements AgentConnection {
     if (!fallback) return
     parentMapper?.noteSubagentTitled(childId)
     this.toParent(childId, [
-      { kind: 'subagent', sessionId: childId, canCancel: true, title: fallback },
+      { kind: 'subagent', sessionId: childId, canCancel: true, title: fallback, ...ranOn(thread) },
     ])
   }
 
@@ -2800,7 +2825,7 @@ export class CodexConnection implements AgentConnection {
     const targetModel = overrideModel ?? baseSettings?.model ?? effectiveResponse.model
     const customEffortLevels =
       options.providerLaunch?.effortLevels !== undefined
-        ? options.providerLaunch.effortLevels
+        ? launchEffortLevels(options.providerLaunch, await this.listModels())
         : !codexProvider &&
             isCustom &&
             sameCustomProvider &&
@@ -2913,12 +2938,12 @@ export class CodexConnection implements AgentConnection {
     const entries = await this.items(threadId)
     const byId = entries.find((entry) => entry.item.id === point.messageId)
     if (byId) return byId.turnId
-    const same = entries.filter(
-      (entry) =>
-        entry.item.type === 'agentMessage' &&
-        (entry.item.text === point.text ||
-          stripSuggestionMarker(entry.item.text).text === point.text),
-    )
+    const same = entries.filter((entry) => {
+      if (entry.item.type !== 'agentMessage') return false
+      if (entry.item.text === point.text) return true
+      const stripped = stripSuggestionMarker(entry.item.text).text
+      return stripped === point.text || splitLeadingThinking(stripped).body === point.text
+    })
     const byText = same[point.occurrence - 1]
     if (byText) return byText.turnId
     throw new AgentRequestError('agent_error', t('codex.noForkPoint'))
@@ -3204,6 +3229,7 @@ export class CodexConnection implements AgentConnection {
     const threadId = record.id
     const done: string[] = []
     let current = ''
+    let sideThinking = new LeadingThinkingStream()
     const sideStripper = new SuggestionMarkerStripper()
     let activeTurnId: string | null = null
     let closed = false
@@ -3245,14 +3271,16 @@ export class CodexConnection implements AgentConnection {
       const p = params as { item?: ThreadItem; delta?: unknown }
       if (method === 'item/agentMessage/delta' && typeof p.delta === 'string') {
         const clean = sideStripper.push(p.delta)
-        if (clean !== '') {
-          current += clean
+        const body = clean !== '' ? sideThinking.push(clean).bodyDelta : ''
+        if (body !== '') {
+          current += body
           events.text(answer())
         }
       } else if (method === 'item/completed' && p.item?.type === 'agentMessage') {
         sideStripper.reset()
+        sideThinking = new LeadingThinkingStream()
         current = ''
-        const cleaned = stripSuggestionMarker(p.item.text).text
+        const cleaned = splitLeadingThinking(stripSuggestionMarker(p.item.text).text).body
         if (cleaned !== '') done.push(cleaned)
         events.text(answer())
       } else if (method === 'item/started' && p.item) {
@@ -3278,8 +3306,11 @@ export class CodexConnection implements AgentConnection {
         },
       )
       const tail = sideStripper.finish(result.stopReason === 'end_turn' ? 'end' : 'abort')
-      if (tail.text !== '') {
-        current += tail.text
+      const bodyTail =
+        (tail.text !== '' ? sideThinking.push(tail.text).bodyDelta : '') +
+        sideThinking.finish().bodyDelta
+      if (bodyTail !== '') {
+        current += bodyTail
         events.text(answer())
       }
       return {
@@ -3366,9 +3397,15 @@ export class CodexConnection implements AgentConnection {
   }
 
   async closeSession(sessionId: string): Promise<void> {
-    await this.call('thread/unsubscribe', { threadId: sessionId })
-    this.windows.closed(sessionId)
-    this.skillLists.closed(sessionId)
+    const before = this.threads.get(sessionId)
+    if (this.unregistered.has(sessionId)) this.unregistered.set(sessionId, 'none')
+    try {
+      await this.call('thread/unsubscribe', { threadId: sessionId })
+    } finally {
+      if (before && this.threads.get(sessionId) === before) this.dropThread(sessionId)
+      this.windows.closed(sessionId)
+      this.skillLists.closed(sessionId)
+    }
   }
 
   archiveSession(sessionId: string): Promise<UpstreamSync> {
@@ -3404,8 +3441,9 @@ export class CodexConnection implements AgentConnection {
   }
 
   async deleteSession(sessionId: string): Promise<UpstreamSync> {
+    if (this.unregistered.has(sessionId)) this.unregistered.set(sessionId, 'none')
     const outcome = await this.lifecycle.delete(sessionId)
-    this.threads.delete(sessionId)
+    this.dropThread(sessionId)
     this.desktop.delete(sessionId)
     this.syncedThreadNames.delete(sessionId)
     return outcome
@@ -3558,17 +3596,34 @@ export class CodexConnection implements AgentConnection {
     if (target && this.targets.get(sessionId) !== target) return
     this.targets.delete(sessionId)
     if (options?.unload) return
-    this.pending.delete(sessionId)
-    this.suggestions.delete(sessionId)
-    const record = this.threads.get(sessionId)
-    if (record) {
-      this.clearPlanProposeTimer(record)
-      record.commands = null
-      record.agentTurnId = null
-    }
-    this.unregistered.add(sessionId)
+    const removal = this.hiddenRemoval(sessionId)
+    this.dropThread(sessionId)
+    this.unregistered.delete(sessionId)
+    this.unregistered.set(sessionId, removal)
     if (this.unregistered.size > CLOSED_THREADS) {
-      this.unregistered.delete(this.unregistered.values().next().value!)
+      this.unregistered.delete(this.unregistered.keys().next().value!)
+    }
+  }
+
+  private hiddenRemoval(sessionId: string): 'none' | 'close' | 'delete' {
+    const record = this.threads.get(sessionId)
+    if (record) return !record.hidden && record.prompted ? 'delete' : 'close'
+    return this.unregistered.get(sessionId) ?? 'none'
+  }
+
+  private dropThread(sessionId: string): void {
+    for (const id of [sessionId, ...this.descendantsOf(sessionId)]) {
+      const record = this.threads.get(id)
+      if (id !== sessionId && (!record || this.targets.has(id) || this.hasActiveTurn(record))) {
+        continue
+      }
+      if (record) {
+        this.clearPlanProposeTimer(record)
+        record.commands = record.agentTurnId = null
+        this.threads.delete(id)
+      }
+      this.pending.delete(id)
+      this.suggestions.delete(id)
     }
   }
 
@@ -3898,6 +3953,10 @@ export class CodexConnection implements AgentConnection {
     if (result.text !== '' && target && itemId !== null) {
       this.emitStrippedAgentDelta(record.id, target, itemId, result.text)
     }
+    if (target) {
+      const flushed = record.mapper.flushMessages(target.context())
+      if (flushed.patches.length > 0 || flushed.effects.length > 0) target.apply(flushed)
+    }
     const pending = state.pendingMarker
     const hadReplyText = state.hadReplyText
     state.pendingMarker = null
@@ -3913,6 +3972,8 @@ export class CodexConnection implements AgentConnection {
   private toTarget(threadId: string, target: SessionTarget, { method, params }: Delivery): void {
     const record = this.thread(threadId)
     const p = (params ?? {}) as Record<string, unknown>
+    const flush = (): void => this.flushCodexSuggestionBoundary(threadId, target, true)
+    if (method === 'item/started') itemStarts(record.mapper, p, target, flush)
     if (method === 'item/agentMessage/delta') {
       const itemId = typeof p.itemId === 'string' ? p.itemId : null
       const delta = typeof p.delta === 'string' ? p.delta : ''
@@ -4241,9 +4302,14 @@ export class CodexConnection implements AgentConnection {
         }
         break
       }
-      case 'thread/closed':
+      case 'thread/closed': {
         for (const done of [...(this.closedWaiters.get(threadId) ?? [])]) done()
+        const rec = this.threads.get(threadId)
+        if (rec && !this.targets.has(threadId) && !this.hasActiveTurn(rec)) {
+          this.dropThread(threadId)
+        }
         break
+      }
       case 'thread/name/updated': {
         if (p.threadName === undefined) return
         if (typeof p.threadName === 'string') {
@@ -4405,6 +4471,7 @@ export class CodexConnection implements AgentConnection {
         sessionId: thread.id,
         canCancel: true,
         ...(title ? { title } : {}),
+        ...ranOn(thread),
       },
     ])
   }
@@ -4555,7 +4622,10 @@ export class CodexConnection implements AgentConnection {
     }
     running.error = null
     const target = this.targets.get(threadId)
-    target?.apply({ patches: [], effects: [streamRetryEffect(error, target.context().now)] })
+    if (!target) return
+    const flush = (): void => this.flushCodexSuggestionBoundary(threadId, target, true)
+    streamLost(this.thread(threadId).mapper, running.id, target, flush)
+    target.apply({ patches: [], effects: [streamRetryEffect(error, target.context().now)] })
   }
 
   private turnCompleted(threadId: string, turn: Turn): void {
@@ -5166,7 +5236,8 @@ export class CodexConnection implements AgentConnection {
     this.collectors.set(sessionId, ({ method, params }) => {
       const item = (params as { item?: ThreadItem }).item
       if (method === 'item/completed' && item?.type === 'agentMessage' && item.text !== '') {
-        messages.push(item.text)
+        const cleaned = splitLeadingThinking(item.text).body
+        if (cleaned !== '') messages.push(cleaned)
       }
       if (
         method === 'item/agentMessage/delta' ||
@@ -5183,17 +5254,19 @@ export class CodexConnection implements AgentConnection {
       }
     })
     let result: PromptResult
+    let threadModel: string | null
     try {
       result = await this.prompt(
         sessionId,
         typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
       )
     } finally {
+      threadModel = this.threads.get(sessionId)?.settings.model ?? null
       this.collectors.delete(sessionId)
       this.unregister(sessionId)
     }
     const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
-    const model = result.models[0]?.model ?? this.threads.get(sessionId)?.settings.model ?? null
+    const model = result.models[0]?.model ?? threadModel ?? null
     return {
       texts: messages,
       tokens: result.tokens,
@@ -6165,20 +6238,22 @@ export class CodexConnection implements AgentConnection {
   }
 
   private async mcpPages(threadId: string | null): Promise<McpServerStatus[]> {
-    const servers: McpServerStatus[] = []
-    const seen = new Set<string>()
-    let cursor: string | null = null
-    do {
-      const page: ListMcpServerStatusResponse = await this.call<ListMcpServerStatusResponse>(
-        'mcpServerStatus/list',
-        { cursor, detail: 'toolsAndAuthOnly', ...(threadId ? { threadId } : {}) },
-      )
-      servers.push(...page.data)
-      cursor = page.nextCursor
-      if (cursor !== null && seen.has(cursor)) break
-      if (cursor !== null) seen.add(cursor)
-    } while (cursor !== null)
-    return servers
+    return collectPaginatedItems<McpServerStatus>({
+      source: 'Codex',
+      itemLabel: 'MCP servers',
+      log: (level, message) => this.hooks.log(level, message),
+      keyOf: (server) => server.name,
+      fetchPage: async (cursor) => {
+        const page: ListMcpServerStatusResponse = await this.call<ListMcpServerStatusResponse>(
+          'mcpServerStatus/list',
+          { cursor: cursor ?? null, detail: 'toolsAndAuthOnly', ...(threadId ? { threadId } : {}) },
+        )
+        return {
+          items: page.data,
+          nextCursor: page.nextCursor,
+        }
+      },
+    })
   }
 
   /** `/mcp reconnect`: reloads the MCP configuration, then waits for the servers to start. */
@@ -6234,21 +6309,18 @@ export class CodexConnection implements AgentConnection {
   }
 
   async removeHidden(sessionId: string, log: (message: string) => void): Promise<void> {
+    const removal = this.hiddenRemoval(sessionId)
     this.unregister(sessionId)
-    const record = this.threads.get(sessionId)
-    this.threads.delete(sessionId)
+    this.unregistered.set(sessionId, 'none')
     this.desktop.delete(sessionId)
     const failed = (error: unknown): void => {
       if (!this.isClosed) log((error as Error).message)
     }
     // A thread from an earlier run was ephemeral, or never prompted, so nothing of it is left.
-    if (!record) return
+    if (removal === 'none') return
     // A prepared session that was never prompted has nothing on disk either.
-    if (!record.hidden && record.prompted) {
-      await this.deleteSession(sessionId).catch(failed)
-      return
-    }
-    await this.closeSession(sessionId).catch(failed)
+    if (removal === 'delete') await this.deleteSession(sessionId).catch(failed)
+    else await this.closeSession(sessionId).catch(failed)
   }
 
   async readLimits(): Promise<PlanLimit[]> {

@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -269,5 +278,220 @@ describe('one project for one folder', () => {
       await projects.flush()
       expect(await stored()).toEqual([record, record])
     })
+  })
+
+  describe('sidebar pins', () => {
+    it('supports global and sidebar pin scopes on projects, No project, groups, and local sort/order', async () => {
+      let now = 1_000
+      const projects = new Projects({
+        file: memoryFile({
+          version: 1,
+          projects: [
+            { path: '/repo/a', name: 'A', addedAt: 1, lastOpenedAt: 2 },
+            { path: '/repo/b', name: 'B', addedAt: 1, lastOpenedAt: 2, pinnedAt: 500 },
+          ],
+        }),
+        platform: 'darwin',
+        now: () => (now += 10),
+      })
+      await projects.load()
+
+      // Advertises sidebarPins capability and preserves legacy pinned project untouched.
+      expect(projects.noProject().sidebarPins).toBe(true)
+      const legacy = projects.matchPrimary('/repo/b')
+      expect(legacy.pinnedAt).toBe(500)
+      expect(legacy.pinScope).toBeUndefined()
+
+      // Pinning a project globally vs on its computer updates pinScope and refreshes pinnedAt on scope change.
+      const a = projects.matchPrimary('/repo/a')
+      projects.pin(a, true)
+      expect(a.pinnedAt).toBe(1010)
+      expect(a.pinScope).toBeUndefined()
+      projects.pin(a, true, 'global')
+      expect(a.pinnedAt).toBe(1010)
+      projects.pin(a, true, 'sidebar')
+      expect(a.pinScope).toBe('sidebar')
+      expect(a.pinnedAt).toBeGreaterThan(1010)
+      const sidebarPinnedAt = a.pinnedAt!
+      projects.pin(a, true, 'global')
+      expect(a.pinScope).toBeUndefined()
+      expect(a.pinnedAt).toBeGreaterThan(sidebarPinnedAt)
+
+      // Archiving a sidebar-pinned project clears both pinnedAt and pinScope.
+      projects.pin(a, true, 'sidebar')
+      const archived = projects.archive(a)
+      expect(archived.pinnedAt).toBeNull()
+      expect(archived.pinScope).toBeUndefined()
+
+      // No project supports global and sidebar scopes.
+      projects.pinNoProject(true)
+      const npHost = projects.noProject()
+      expect(npHost.pinnedAt).toEqual(expect.any(Number))
+      expect(npHost.pinScope).toBeUndefined()
+      projects.pinNoProject(true, 'sidebar')
+      const npGlobal = projects.noProject()
+      expect(npGlobal.pinScope).toBe('sidebar')
+      expect(npGlobal.pinnedAt).toBeGreaterThan(npHost.pinnedAt!)
+      projects.pinNoProject(false)
+      const npCleared = projects.noProject()
+      expect(npCleared.pinnedAt).toBeNull()
+      expect(npCleared.pinScope).toBeUndefined()
+
+      // Project group pinning and pinned project sort / pinned bot order.
+      const group = projects.createGroup('Work')
+      const pinnedGroup = projects.pinGroup(group.id, true)
+      expect(pinnedGroup.pinnedAt).toEqual(expect.any(Number))
+      projects.setPinnedProjectSort('name')
+      expect(projects.noProject().pinnedProjectSort).toBe('name')
+      projects.setPinnedProjectSort('custom', [`project-group:${group.id}`, '/repo/b'])
+      expect(projects.noProject().pinnedProjectSort).toBe('custom')
+      expect(projects.noProject().pinnedProjectOrder).toEqual([
+        `project-group:${group.id}`,
+        '/repo/b',
+      ])
+      projects.setPinnedBotOrder(['bot-1', 'kettu-host:abcd1234abcd1234abcd1234abcd1234:bot-2'])
+      expect(projects.noProject().pinnedBotOrder).toEqual([
+        'bot-1',
+        'kettu-host:abcd1234abcd1234abcd1234abcd1234:bot-2',
+      ])
+      projects.deleteGroup(group.id)
+      expect(projects.noProject().pinnedProjectOrder).toEqual(['/repo/b'])
+
+      // Restoring a dissolved pinned group preserves its original pinnedAt timestamp.
+      const restoredGroup = projects.createGroup('Work')
+      const restoredPin = projects.pinGroup(restoredGroup.id, true, pinnedGroup.pinnedAt)
+      expect(restoredPin.pinnedAt).toBe(pinnedGroup.pinnedAt)
+    })
+  })
+})
+
+describe('Projects missing-folder recovery, timeout, and coalescing (#11285)', () => {
+  let base: string
+  let projectDir: string
+  let parkedDir: string
+
+  beforeEach(async () => {
+    base = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-missing-recovery-')))
+    projectDir = path.join(base, 'ext-project')
+    parkedDir = path.join(base, 'ext-project-unmounted')
+    await mkdir(projectDir)
+  })
+
+  afterEach(() => rm(base, { recursive: true, force: true }))
+
+  it('recovers a remounted folder (simulated via rename), stays missing when gone, and skips stat when none are missing', async () => {
+    let statCalls = 0
+    const projects = new Projects({
+      file: memoryFile({
+        version: 1,
+        projects: [{ path: projectDir, name: 'ext-project', addedAt: 1, lastOpenedAt: 1 }],
+      }),
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      isDirectory: async (value) => {
+        statCalls++
+        try {
+          const entries = await readdir(value)
+          return Array.isArray(entries)
+        } catch {
+          return false
+        }
+      },
+    })
+    const events: boolean[] = []
+    projects.onChange((list) => {
+      events.push(list[0]?.missing ?? false)
+    })
+
+    await projects.load()
+    expect(projects.list()[0]?.missing).toBe(false)
+    expect(projects.hasMissing()).toBe(false)
+
+    // When no project is missing, recheckMissing must perform zero stat calls.
+    statCalls = 0
+    await projects.recheckMissing()
+    await projects.recheckMissing(projectDir)
+    expect(statCalls).toBe(0)
+
+    // Simulate external drive unmount via directory rename.
+    await rename(projectDir, parkedDir)
+    await projects.refreshMissing()
+    expect(projects.list()[0]?.missing).toBe(true)
+    expect(projects.hasMissing()).toBe(true)
+    expect(projects.hasMissing(projectDir)).toBe(true)
+    expect(events).toEqual([true])
+
+    // While truly still absent, recheckMissing keeps it missing without spurious change events.
+    statCalls = 0
+    const stillGone = await projects.recheckMissing(projectDir)
+    expect(statCalls).toBe(1)
+    expect(stillGone[0]?.missing).toBe(true)
+    expect(events).toEqual([true])
+
+    // Simulate external drive remount via rename back.
+    await rename(parkedDir, projectDir)
+    const recovered = await projects.recheckMissing()
+    expect(recovered[0]?.missing).toBe(false)
+    expect(projects.hasMissing()).toBe(false)
+    expect(events).toEqual([true, false])
+
+    // Subsequent recheck when everything is healthy skips stat again.
+    statCalls = 0
+    await projects.recheckMissing()
+    expect(statCalls).toBe(0)
+  })
+
+  it('bounds hung stat checks with a timeout and coalesces overlapping refreshMissing calls', async () => {
+    let calls = 0
+    let releaseSlow!: () => void
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve
+    })
+
+    // Hung stat (never settles before timeout) must not hang load or refreshMissing forever.
+    const hung = new Projects({
+      file: memoryFile({
+        version: 1,
+        projects: [{ path: projectDir, name: 'ext-project', addedAt: 1, lastOpenedAt: 1 }],
+      }),
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      missingCheckTimeoutMs: 40,
+      isDirectory: () => new Promise<boolean>(() => {}),
+    })
+    await hung.load()
+    const raced = await Promise.race([
+      hung.refreshMissing().then(() => 'done' as const),
+      new Promise<'timed_out'>((resolve) => setTimeout(() => resolve('timed_out'), 500)),
+    ])
+    expect(raced).toBe('done')
+    // Timed-out probe preserves existing status rather than falsely flipping it.
+    expect(hung.list()[0]?.missing).toBe(false)
+
+    // Overlapping calls while a slow stat is in flight must coalesce instead of piling up 5 waves.
+    const coalesced = new Projects({
+      file: memoryFile({
+        version: 1,
+        projects: [{ path: projectDir, name: 'ext-project', addedAt: 1, lastOpenedAt: 1 }],
+      }),
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      missingCheckTimeoutMs: 1_000,
+      isDirectory: async () => {
+        calls++
+        if (calls === 2) await slowGate
+        return false
+      },
+    })
+    await coalesced.load()
+    expect(coalesced.hasMissing()).toBe(true)
+    const beforeBurst = calls
+    const burst = Promise.all([
+      coalesced.recheckMissing(),
+      coalesced.recheckMissing(),
+      coalesced.recheckMissing(),
+      coalesced.recheckMissing(),
+      coalesced.recheckMissing(),
+    ])
+    releaseSlow()
+    await burst
+    expect(calls - beforeBurst).toBeLessThanOrEqual(2)
   })
 })

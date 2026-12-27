@@ -158,6 +158,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'ssh.revokeLease',
   'ssh.stopForward',
   'ssh.cancelDraftProbe',
+  'git.cancelGraph',
   'ssh.claimSignIn',
   'ssh.answerSignIn',
 ])
@@ -567,7 +568,12 @@ export class PortHub {
     )
     return [
       ...(host ? [{ kind: 'host' as const }] : []),
-      ...named.map(({ id, name }) => ({ kind: 'device' as const, id, name })),
+      ...named.map(({ id, name, kind }) => ({
+        kind: 'device' as const,
+        id,
+        name,
+        ...(kind ? { deviceKind: kind } : {}),
+      })),
     ]
   }
 

@@ -243,6 +243,8 @@ interface CallContext {
   abortedWith: ToolFailure | null
   /** `browser_upload_file` 审批通过后的校验上下文。 */
   upload?: BrowserCdpUploadContext
+  /** Whether the call is paused waiting on the user (for example, an origin approval prompt). */
+  isWaiting?: () => boolean
   /** Origin verified during this call so same-origin `'after'` checks avoid duplicate prompts. */
   verifiedOrigin?: string | null
 }
@@ -347,6 +349,7 @@ interface PageState {
   /** The refs of the document's elements, which keep from one snapshot to the next. */
   refs: RefRegistry
   dialogs: string[]
+  notices: string[]
   /** Input events injected right now; the page reports them as it reports the user's. */
   injecting: number
   /** The HTTP status of the main document, as the network saw it. */
@@ -633,6 +636,7 @@ export class BrowserCdp {
       snapshot: null,
       refs: new RefRegistry(),
       dialogs: [],
+      notices: [],
       injecting: 0,
       status: null,
       frameId: null,
@@ -900,6 +904,13 @@ export class BrowserCdp {
     page.dialogs.push(`${noun} dialog was ${accepted ? 'accepted' : 'dismissed'}.`)
   }
 
+  /** A navigation notice (such as an approved form POST needing resubmission) for the current action. */
+  navigationNotice(tabId: string, message: string): void {
+    const page = this.pages.get(tabId)
+    if (!page) return
+    page.notices.push(message)
+  }
+
   /**
    * Runs a tool call on the session's page and answers its result or throws a ToolFailure. The
    * turn uses the page from the call on; while the user holds it, the call waits as `wait` says.
@@ -1004,6 +1015,7 @@ export class BrowserCdp {
       controller: new AbortController(),
       abortedWith: null,
       ...(options?.upload ? { upload: options.upload } : {}),
+      ...(options?.isWaiting ? { isWaiting: options.isWaiting } : {}),
     }
     const abort = (err: ToolFailure): void => {
       if (ctx.abortedWith) return
@@ -1697,15 +1709,26 @@ export class BrowserCdp {
 
   private async settle(sessionId: string, page: PageState, stop?: () => boolean): Promise<void> {
     // The wall clock can jump while a computer resumes or syncs its time.
-    const start = performance.now()
+    const ctx = this.context.getStore()
+    let elapsed = 0
+    let lastTick = performance.now()
     let idleSince: number | null = null
     for (;;) {
       await this.gate(sessionId)
       if (stop?.()) return
+      // A steady clock, so a change of the computer's own never cuts the wait short or stretches it.
       const now = performance.now()
+      if (ctx && ctx.sessionId === sessionId && ctx.isWaiting?.()) {
+        idleSince = null
+        lastTick = now
+        await sleep(POLL_MS)
+        continue
+      }
+      elapsed += Math.max(0, now - lastTick)
+      lastTick = now
       if (hasSettled({ loading: page.loading, inFlight: page.inFlight.size, idleSince }, now))
         return
-      if (now - start >= SETTLE_MAX_MS) return
+      if (elapsed >= SETTLE_MAX_MS) return
       idleSince = page.loading || page.inFlight.size > 0 ? null : (idleSince ?? now)
       await sleep(POLL_MS)
     }
@@ -1878,6 +1901,10 @@ export class BrowserCdp {
     const dialogs = page.dialogs.splice(0)
     const chooser = page.chooserOpened ? [CHOOSER_OPENED] : []
     page.chooserOpened = false
+    const notices =
+      current === page
+        ? page.notices.splice(0)
+        : [...page.notices.splice(0), ...current.notices.splice(0)]
     // A popup that closed itself is gone; its opener is the agent's tab again.
     const opened = !switched
       ? []
@@ -1889,6 +1916,7 @@ export class BrowserCdp {
         text,
         ...dialogs,
         ...chooser,
+        ...notices,
         ...opened,
         ...this.takeDownloadNotes(sessionId),
         ...newErrors(current),
@@ -1929,11 +1957,12 @@ export class BrowserCdp {
     const title = contents.getTitle() || outcome.title
     const shown = contents.getURL() || outcome.url
     const dialogs = page.dialogs.splice(0)
+    const notices = page.notices.splice(0)
     return {
       text: [
         `Opened ${shown}${title ? `, "${title}"` : ''}${status === null ? '' : ` (HTTP ${status})`}.`,
         ...dialogs,
-        ...newErrors(page),
+        ...notices,
       ].join(' '),
       value: { url: shown, title, status, snapshot: outline },
     }
@@ -2304,13 +2333,32 @@ export class BrowserCdp {
     return this.afterAction(sessionId, page, `Scrolled ${direction} ${amount} screen(s).`)
   }
 
-  private async viewport(sessionId: string): Promise<{ width: number; height: number }> {
+  private async viewport(
+    sessionId: string,
+  ): Promise<{ x: number; y: number; width: number; height: number }> {
     const metrics = await this.send<{
-      cssVisualViewport?: { clientWidth?: number; clientHeight?: number }
-      cssLayoutViewport?: { clientWidth?: number; clientHeight?: number }
+      cssVisualViewport?: {
+        pageX?: number
+        pageY?: number
+        clientWidth?: number
+        clientHeight?: number
+      }
+      cssLayoutViewport?: {
+        pageX?: number
+        pageY?: number
+        clientWidth?: number
+        clientHeight?: number
+      }
     }>(sessionId, 'Page.getLayoutMetrics')
     const view = metrics.cssVisualViewport ?? metrics.cssLayoutViewport ?? {}
-    return { width: view.clientWidth ?? 1280, height: view.clientHeight ?? 800 }
+    const rawX = metrics.cssVisualViewport?.pageX ?? metrics.cssLayoutViewport?.pageX ?? 0
+    const rawY = metrics.cssVisualViewport?.pageY ?? metrics.cssLayoutViewport?.pageY ?? 0
+    return {
+      x: Number.isFinite(rawX) && rawX > 0 ? rawX : 0,
+      y: Number.isFinite(rawY) && rawY > 0 ? rawY : 0,
+      width: view.clientWidth ?? 1280,
+      height: view.clientHeight ?? 800,
+    }
   }
 
   private async select(
@@ -2721,7 +2769,7 @@ export class BrowserCdp {
       const view = await this.viewport(sessionId)
       const longest = Math.max(view.width, view.height) * ratio
       if (longest > MAX_SHOT_SIDE) {
-        clip = { x: 0, y: 0, width: view.width, height: view.height }
+        clip = { x: view.x, y: view.y, width: view.width, height: view.height }
       }
     }
     const longest = clip ? Math.max(clip.width, clip.height) * ratio : 0

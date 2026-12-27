@@ -73,11 +73,14 @@ const OWNER_GROUPS: readonly string[] = [
   'protocolBridge.',
   // The agents' inbox gathers what every session's agents asked or reported.
   'agentInbox.',
+  // The cards every session's replies may use, the reads below aside.
+  'cards.',
 ]
 
 /**
  * The reads of an owner's group a guest needs: the providers and bindings to pick a model for a
- * session of its own (without their key material), and the folders, its own rows of them.
+ * session of its own (without their key material), the folders, its own rows of them, and the
+ * cards that draw its sessions' replies.
  */
 const GROUP_READS: ReadonlySet<string> = new Set([
   'providers.list',
@@ -86,6 +89,8 @@ const GROUP_READS: ReadonlySet<string> = new Set([
   'agentProviders.listAll',
   'agentProviders.get',
   'folders.list',
+  'cards.list',
+  'cards.page',
 ])
 
 /** Methods of a group a guest otherwise uses that read or change the owner's own. */
@@ -135,6 +140,10 @@ const OWNER_METHODS: ReadonlySet<string> = new Set([
   'agents.setCodebuddySite',
   'agents.setCodexSetting',
   'agents.refreshAccount',
+  // The gateway an agent's own settings name, and which of its models the menu shows.
+  'agents.gatewayModels',
+  'agents.refreshGateway',
+  'agents.updateGateway',
   'agents.readSignIn',
   'agents.pinModel',
   'agents.setPinnedModels',
@@ -153,6 +162,9 @@ const OWNER_METHODS: ReadonlySet<string> = new Set([
   'projects.renameGroup',
   'projects.deleteGroup',
   'projects.reorderGroups',
+  'projects.pinGroup',
+  'projects.setPinnedProjectSort',
+  'projects.setPinnedBotOrder',
   // The mobile devices agents may use on this computer without asking.
   'devices.allowed',
   'devices.forget',
@@ -244,9 +256,18 @@ export function sessionsNamed(params: unknown): string[] {
 export function eventSession(event: { type: string } & Record<string, unknown>): string | null {
   if (typeof event.sessionId === 'string') return event.sessionId
   const summary = event.summary as { id?: unknown } | undefined
-  if (event.type === 'session.summary' && typeof summary?.id === 'string') return summary.id
+  if (
+    (event.type === 'session.summary' || event.type === 'session.side') &&
+    typeof summary?.id === 'string'
+  ) {
+    return summary.id
+  }
+  // A thread's patches, or the comments of an artifact sent to a session together.
   const batch = event.batch as { sessionId?: unknown } | undefined
-  if (event.type === 'session.patches' && typeof batch?.sessionId === 'string') {
+  if (
+    (event.type === 'session.patches' || event.type === 'artifacts.commentBatch') &&
+    typeof batch?.sessionId === 'string'
+  ) {
     return batch.sessionId
   }
   return null

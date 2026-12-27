@@ -84,16 +84,14 @@ it('reads the whole list for a since of an earlier run, whatever its revision', 
   const second = await startTestHost({ userDataPath: dir, projectDir: project })
   hosts.push(second)
   const again = second.connect(PHONE)
-  // The new run's revisions pass the phone's while it is away.
-  for (let i = 0; i < held.since + 2; i++) {
-    await again.request('sessions.rename', { sessionId: 's1', title: `s1 ${i}` })
-  }
+  // The new run's revisions, which start at its clock, pass the phone's while it is away.
+  await again.request('sessions.rename', { sessionId: 's1', title: 's1 again' })
 
   const back = asDelta(await list(again, held))
   expect(back.full).toBe(true)
   expect(back.epoch).not.toBe(held.epoch)
   expect(back.changed.map((s) => [s.id, s.title]).sort()).toEqual([
-    ['s1', `s1 ${held.since + 1}`],
+    ['s1', 's1 again'],
     ['s2', 'Renamed'],
   ])
 

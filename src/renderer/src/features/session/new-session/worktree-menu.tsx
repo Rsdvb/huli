@@ -440,7 +440,7 @@ export function WorktreeMenu({
               t={t}
               i18nKey="worktree.existingTrigger"
               values={{ branch: existingWorktree.branch }}
-              components={{ name: <span className="font-mono" /> }}
+              components={{ name: <span /> }}
             />
           ) : worktree && multiRepo ? (
             t('worktree.newMultiTrigger', { count: selectedRepos.length })
@@ -449,10 +449,16 @@ export function WorktreeMenu({
               t={t}
               i18nKey="worktree.newTrigger"
               values={{ branch: baseLabel(base) }}
-              components={{ name: <span className="font-mono" /> }}
+              components={{
+                name: (
+                  <span
+                    className={cn(baseInfo.detached && base === worktreeCurrent && 'font-mono')}
+                  />
+                ),
+              }}
             />
           ) : localBranch ? (
-            <span className="font-mono">{localBranch}</span>
+            <span className={cn(localDetached && 'font-mono')}>{localBranch}</span>
           ) : (
             t('worktree.local')
           )}
@@ -755,9 +761,7 @@ function Home({
           />
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate font-mono text-code font-medium">
-                {existingWorktree.branch}
-              </span>
+              <span className="truncate text-control font-medium">{existingWorktree.branch}</span>
               <span
                 className={cn(
                   'shrink-0 text-caption',
@@ -804,8 +808,11 @@ function Home({
                 />
                 <TruncatedTooltipText
                   text={localLabel(currentBase(status))}
-                  mono
-                  className="min-w-0 truncate font-mono text-code"
+                  mono={!status.head.branch}
+                  className={cn(
+                    'min-w-0 truncate',
+                    !status.head.branch ? 'font-mono text-code' : 'text-control',
+                  )}
                 />
                 {switchingBranch !== null ? (
                   <span className="shrink-0 text-hint text-tertiary">
@@ -860,8 +867,11 @@ function Home({
                 <Glyph icon={KIND_ICONS[kind]} size={13} className="shrink-0 text-icon" />
                 <TruncatedTooltipText
                   text={baseLabel(base)}
-                  mono
-                  className="min-w-0 truncate font-mono text-code"
+                  mono={kind === 'commit'}
+                  className={cn(
+                    'min-w-0 truncate',
+                    kind === 'commit' ? 'font-mono text-code' : 'text-control',
+                  )}
                 />
                 {showBaseOid && oid && kind !== 'commit' && (
                   <span className="shrink-0 font-mono text-code text-tertiary">
@@ -877,9 +887,7 @@ function Home({
               divided={hasBaseTarget}
             >
               {slug ? (
-                <span
-                  className={cn('min-w-0 truncate font-mono text-code', invalid && 'text-danger')}
-                >
+                <span className={cn('min-w-0 truncate text-control', invalid && 'text-danger')}>
                   <span className={invalid ? undefined : 'text-tertiary'}>{frame?.before}</span>
                   {slug}
                   <span className={invalid ? undefined : 'text-tertiary'}>
@@ -893,7 +901,7 @@ function Home({
                     {t('worktree.auto')}
                   </span>
                   {frame && (frame.before || frame.after('')) ? (
-                    <span className="min-w-0 truncate font-mono text-code text-tertiary">
+                    <span className="min-w-0 truncate text-meta text-tertiary">
                       {frame.before}…{frame.after('')}
                     </span>
                   ) : (
@@ -1092,8 +1100,7 @@ function WorktreeRepoRow({
       <TruncatedTooltipText
         text={branchName}
         dataSlot="worktree-repo-branch"
-        mono
-        className="min-w-0 max-w-[40%] shrink-0 truncate font-mono text-hint text-tertiary"
+        className="min-w-0 max-w-[40%] shrink-0 truncate text-hint text-tertiary"
       />
     </label>
   )
@@ -1463,7 +1470,7 @@ function LocalBranchPage({
                               size={14}
                               className="text-icon"
                             />
-                            <span className="min-w-0 truncate font-mono text-code">{name}</span>
+                            <span className="min-w-0 truncate text-control">{name}</span>
                             {name === model.current && (
                               <span className="shrink-0 rounded-sm bg-muted px-1.25 text-caption font-medium text-secondary">
                                 {t('worktree.current')}
@@ -1620,7 +1627,10 @@ function BasePage({
                             className="text-icon"
                           />
                           <span
-                            className="min-w-0 truncate font-mono text-code"
+                            className={cn(
+                              'min-w-0 truncate',
+                              commit ? 'font-mono text-code' : 'text-control',
+                            )}
                             title={label(name)}
                           >
                             {label(name)}
@@ -1784,7 +1794,7 @@ function NamePage({
               <span
                 data-slot="worktree-prefix-field"
                 className={cn(
-                  'ml-1.75 inline-grid max-w-[48%] shrink-0 items-center rounded-sm px-1 py-0.5 font-mono text-code transition-colors',
+                  'ml-1.75 inline-grid max-w-[48%] shrink-0 items-center rounded-sm px-1 py-0.5 text-control transition-colors',
                   'hover:bg-accent focus-within:bg-accent',
                 )}
               >
@@ -1847,7 +1857,7 @@ function NamePage({
                     }
                   }}
                   className={cn(
-                    'col-start-1 row-start-1 w-0 min-w-full bg-transparent font-mono text-code outline-none placeholder:font-sans placeholder:text-tertiary/65',
+                    'col-start-1 row-start-1 w-0 min-w-full bg-transparent text-control outline-none placeholder:text-tertiary/65',
                     prefixInvalid
                       ? 'text-danger'
                       : 'text-secondary hover:text-primary focus:text-primary',
@@ -1861,21 +1871,21 @@ function NamePage({
                   focusSlugAtStart()
                 }}
                 className={cn(
-                  'shrink-0 px-0.5 font-mono text-code transition-colors select-none',
+                  'shrink-0 px-0.5 text-control transition-colors select-none',
                   displayedPrefix ? 'text-tertiary' : 'text-tertiary/45',
                 )}
               >
                 /
               </span>
               {parts?.literalBeforeSlug && (
-                <span className="shrink-0 font-mono text-code text-tertiary select-none">
+                <span className="shrink-0 text-control text-tertiary select-none">
                   {parts.literalBeforeSlug}
                 </span>
               )}
             </>
           ) : (
             frame?.before && (
-              <InputGroupAddon className="pr-0 font-mono text-code font-normal text-tertiary">
+              <InputGroupAddon className="pr-0 text-control font-normal text-tertiary">
                 {frame.before}
               </InputGroupAddon>
             )
@@ -1914,7 +1924,7 @@ function NamePage({
               }
             }}
             className={cn(
-              'font-mono text-code placeholder:font-sans',
+              'text-control',
               canEditPrefix ? 'pl-1!' : frame?.before && 'pl-0!',
               frame && slug && frame.after(slug) && 'pr-0!',
             )}
@@ -1922,7 +1932,7 @@ function NamePage({
           {frame && slug && frame.after(slug) && (
             <InputGroupAddon
               align="inline-end"
-              className="pl-0 font-mono text-code font-normal text-tertiary"
+              className="pl-0 text-control font-normal text-tertiary"
             >
               {frame.after(slug)}
             </InputGroupAddon>
@@ -1960,7 +1970,7 @@ function NamePage({
               t={t}
               i18nKey="worktree.nameHelp"
               values={{ example }}
-              components={{ code: <span className="font-mono text-code" /> }}
+              components={{ code: <span className="font-medium text-secondary" /> }}
             />
           </p>
         )}
@@ -2088,7 +2098,7 @@ export function WorktreeNote({
             t={t}
             i18nKey={named ? 'worktree.noteMultiNamed' : 'worktree.noteMultiAuto'}
             count={selectedRepoCount}
-            components={{ branch: code(named ? branch : '') }}
+            components={{ branch: <b className="font-medium">{named ? branch : ''}</b> }}
           />
         </span>
       </p>
@@ -2119,7 +2129,7 @@ export function WorktreeNote({
           components={{
             base: detached ? code(shortOid(base)) : <b className="font-medium">{base}</b>,
             oid: code(oid ? shortOid(oid) : ''),
-            branch: code(named ? branch : ''),
+            branch: <b className="font-medium">{named ? branch : ''}</b>,
           }}
         />
       </span>

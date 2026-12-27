@@ -2,6 +2,7 @@ import { memo, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { ArrowLeft01Icon, ArrowRight01Icon, BubbleChatIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
+import { resolveBotSessionTargetId } from '@shared/bot-nav'
 import { countSwarmActivity } from '@shared/swarm'
 import type { SessionView } from '@shared/thread'
 import { useEntry } from '@renderer/lib/features'
@@ -9,8 +10,7 @@ import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { useGlideRows } from '@renderer/components/glide-rows'
-import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
-import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { usePane } from '@renderer/features/split/pane-context'
@@ -43,11 +43,9 @@ import {
 } from './session-header-layout'
 import { SessionHeaderOverflow } from './session-header-overflow'
 import { SessionWorkspaceChip, SessionWorkspacePopover } from './session-workspace-chip'
-import { SUBAGENT_ICON } from './subagent/icon'
-import { normalizeSubagentModel, subagentModelName } from './subagent/model'
+import { subagentRan, useSubagentNames } from './subagent/model'
 import { useSubagentDigest } from './subagent/progress'
 import { TurnDots } from './turn-dots'
-import { useSessionView } from './use-thread'
 import { useSessionViewers } from './use-session-viewers'
 import { ViewersChip } from './viewers-chip'
 import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
@@ -59,7 +57,13 @@ import { SessionTitleField } from '@renderer/features/sidebar/session-menu'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { agentName } from '@renderer/stores/agents'
 import { useGitStore } from '@renderer/stores/git'
-import { isAway, useLocalHostLabel, useOtherHost } from '@renderer/stores/hosts'
+import {
+  isAway,
+  otherHosts,
+  useHostsStore,
+  useLocalHostLabel,
+  useOtherHost,
+} from '@renderer/stores/hosts'
 import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
@@ -74,6 +78,7 @@ import { openBot, openRoutine } from '@renderer/stores/view'
 import { useActiveHostWorkspace, useWindowHosts } from '@renderer/stores/window-host'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { backToSession } from '@renderer/features/bots/open-bot-chat'
+import { botRequestHost } from '@renderer/lib/host'
 import { platform } from '@renderer/lib/platform'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { cn } from '@renderer/lib/utils'
@@ -85,8 +90,6 @@ const BAR_GLIDE = 'rounded-[7px] bg-hover'
 /** A sub-session's parent at the start of the top bar, then a slash: back to the parent. */
 export function ParentLink({ parent }: { parent: SessionSummary }) {
   const { t } = useTranslation('session')
-  const parentHostId = hostOfSession(parent)
-  const parentDot = useAgentDot(parent.origin === 'subagent' ? parent.agentId : null, parentHostId)
   const title = sessionTitle(parent)
   const label = t('subSession.back', { title })
   return (
@@ -104,18 +107,12 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
           }
         >
           <Glyph icon={ArrowLeft01Icon} size={13} className="shrink-0" />
-          {parent.origin === 'subagent' ? (
-            <AgentDotWrap color={parentDot} size={14}>
-              <Glyph icon={SUBAGENT_ICON} size={14} className="shrink-0" />
-            </AgentDotWrap>
-          ) : (
-            <AgentMark
-              agent={parent.agentId}
-              size={14}
-              hostId={parentHostId}
-              className="shrink-0"
-            />
-          )}
+          <AgentMark
+            agent={parent.agentId}
+            size={14}
+            hostId={hostOfSession(parent)}
+            className="shrink-0"
+          />
           <span className="ks-crumb__label min-w-0 max-w-24 truncate">{title}</span>
         </TooltipTrigger>
         <TooltipContent>{label}</TooltipContent>
@@ -131,7 +128,20 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
 function BotCrumb({ summary }: { summary: SessionSummary }) {
   const { t } = useTranslation('bots')
   const ref = summary.bot!
-  const bot = useBotsStore((s) => s.byId[ref.botId])
+  const sessionHostId = hostOfSession(summary)
+  const requestBotId = useBotsStore((s) =>
+    ref.requestId ? s.requestsById[ref.requestId]?.botId : undefined,
+  )
+  const hosts = useHostsStore((s) => s.status?.hosts)
+  const targetBotId = resolveBotSessionTargetId({
+    bot: ref,
+    sessionHostId,
+    requestBotId,
+    requestHostId: ref.requestId ? botRequestHost(ref.requestId) : null,
+    isKnownRemoteHost: (id) =>
+      hosts ? otherHosts(useHostsStore.getState()).some((h) => h.id === id) : false,
+  })
+  const bot = useBotsStore((s) => s.byId[targetBotId])
   const name = bot?.name ?? ref.botName ?? ''
   return (
     <>
@@ -141,7 +151,7 @@ function BotCrumb({ summary }: { summary: SessionSummary }) {
         className="ks-crumb min-w-16 shrink-1000 justify-start gap-1.5 px-1.5"
         aria-label={t('page.back', { name })}
         title={t('page.back', { name })}
-        onClick={() => openBot(ref.botId)}
+        onClick={() => openBot(targetBotId)}
       >
         {bot && (
           <BotAvatar
@@ -193,23 +203,14 @@ export const SessionHeader = memo(function SessionHeader({
       away: isAway(sessionRemoteHost.connection),
     }
   }, [activeWorkspace, windowHostList, sessionHostId, localHostName, sessionRemoteHost])
-  const subagentDot = useAgentDot(
-    summary.origin === 'subagent' ? summary.agentId : null,
-    sessionHostId,
+  const isSubagent = summary.origin === 'subagent'
+  const ownRan = isSubagent ? subagentRan(session?.subagent) : null
+  const subagentDigest = useSubagentDigest(isSubagent && !ownRan?.model ? summary.id : undefined)
+  const ranOn = useSubagentNames(
+    isSubagent ? summary.parentId : null,
+    ownRan?.model ? ownRan : subagentDigest?.ran,
   )
-  const parentConfig = useSessionView(
-    summary.origin === 'subagent' ? (summary.parentId ?? '') : '',
-  )?.config
-  const ownSubagentModel =
-    summary.origin === 'subagent' ? normalizeSubagentModel(session?.subagent?.model) : null
-  const subagentDigest = useSubagentDigest(
-    summary.origin === 'subagent' && !ownSubagentModel ? summary.id : undefined,
-  )
-  const subagentModel =
-    summary.origin === 'subagent'
-      ? subagentModelName(parentConfig, ownSubagentModel ?? subagentDigest?.model)
-      : null
-  const titleDescription = [agentName(summary.agentId, sessionHostId), subagentModel]
+  const titleDescription = [agentName(summary.agentId, sessionHostId), ranOn.label]
     .filter(Boolean)
     .join(' · ')
   const family = useSessionFamily(summary.id)
@@ -340,8 +341,14 @@ export const SessionHeader = memo(function SessionHeader({
       list.push({
         id: 'family',
         priority,
-        fullWidth: alert ? (trig.showSubduedTotal ? 124 : 96) : 44,
-        compactWidth: alert ? 96 : 44,
+        fullWidth: alert
+          ? trig.running > trig.primaryCount
+            ? 148
+            : 96
+          : trig.running > 0
+            ? 44
+            : 30,
+        compactWidth: alert ? 96 : trig.running > 0 ? 44 : 30,
       })
     }
     if (pr) {
@@ -455,10 +462,6 @@ export const SessionHeader = memo(function SessionHeader({
         <span className="grid w-4 shrink-0 place-items-center">
           {originTask ? (
             <Icon icon={BubbleChatIcon} size={16} />
-          ) : summary.origin === 'subagent' ? (
-            <AgentDotWrap color={subagentDot} size={16}>
-              <Icon icon={SUBAGENT_ICON} size={16} />
-            </AgentDotWrap>
           ) : (
             <AgentMark agent={summary.agentId} size={16} hostId={sessionHostId} />
           )}

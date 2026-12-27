@@ -23,6 +23,7 @@ export const DRIVERS: Readonly<Record<AgentProtocol, AgentDriver>> = {
   'codex-app-server': CODEX_DRIVER,
   'doubao-cli': DOUBAO_DRIVER,
   'dsh-sdk': DSH_DRIVER,
+  external: { kind: 'hosted', connect: (context) => context.def.external!.connect(context) },
   'opencode-server': OPENCODE_SERVER_DRIVER,
   'pi-rpc': PI_DRIVER,
   'zcode-cli': ZCODE_DRIVER,

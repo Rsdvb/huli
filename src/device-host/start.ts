@@ -60,6 +60,12 @@ function warn(message: string): void {
   writeLog('warn', 'host', message)
 }
 
+interface RunningAction {
+  sessionId: string
+  controller: AbortController
+  done: Promise<void>
+}
+
 export function startDeviceHost(
   control: ControlChannel<MainToDeviceHost, DeviceHostToMain>,
 ): StartedDeviceHost {
@@ -68,7 +74,7 @@ export function startDeviceHost(
   let platform: NodeJS.Platform = process.platform
   let manager: DeviceManager | null = null
   let actions: AgentActions | null = null
-  const running = new Map<string, AbortController>()
+  const running = new Map<string, RunningAction>()
   /** Huli: agent calls under way, which keep the host from resting. */
   let calls = 0
   /** Huli: agreed to stop; calls go unanswered, and main sends them to the next process. */
@@ -107,6 +113,25 @@ export function startDeviceHost(
     send({ type: 'device-host:idle', idle })
   }
 
+  /**
+   * Aborts matching in-flight agent-device commands and waits until their child processes exit
+   * so the device slot is released only once no command is running.
+   */
+  async function abortRunning(filter: {
+    deviceId?: string
+    sessionIds?: readonly string[]
+  }): Promise<void> {
+    const sessions = filter.sessionIds ? new Set(filter.sessionIds) : null
+    const pending: Promise<void>[] = []
+    for (const [deviceId, entry] of running) {
+      if (filter.deviceId !== undefined && deviceId !== filter.deviceId) continue
+      if (sessions && !sessions.has(entry.sessionId)) continue
+      entry.controller.abort()
+      pending.push(entry.done)
+    }
+    if (pending.length > 0) await Promise.allSettled(pending)
+  }
+
   function init(message: Extract<MainToDeviceHost, { type: 'device-host:init' }>): void {
     if (isLocale(message.locale)) setLocale(message.locale)
     platform = message.platform
@@ -142,6 +167,16 @@ export function startDeviceHost(
           : Promise.resolve({ ok: false, problem: null, message: 'Runner probe unavailable' }),
       closeAgentDevice: (sessionId, deviceId) =>
         actions?.closeDevice?.(sessionId, deviceId) ?? Promise.resolve(),
+      abortDeviceActions: async (filter) => {
+        await abortRunning(filter)
+        // Huli: a recording the session runs there ends with its hold on the device.
+        const sessions = filter.sessionIds ? new Set(filter.sessionIds) : null
+        await actions?.stopRecordings(
+          (sessionId, deviceId) =>
+            (filter.deviceId === undefined || deviceId === filter.deviceId) &&
+            (!sessions || sessions.has(sessionId)),
+        )
+      },
       endAgentSessions: (sessionIds) => actions?.endSessions?.(sessionIds) ?? Promise.resolve(),
       disposeAgent: () => actions?.dispose?.() ?? Promise.resolve(),
       ...(message.endedSessionIds && message.endedSessionIds.length > 0
@@ -194,26 +229,17 @@ export function startDeviceHost(
           server?.listen(port, false)
         },
         'devices.open': (_, params) => devices.open(params.deviceId, params.sessionId),
-        'devices.move': async (_, params) => {
-          // The other session's agent may be acting on it right now.
-          running.get(params.deviceId)?.abort()
-          await actions?.stopRecordings((_, deviceId) => deviceId === params.deviceId)
-          return devices.move(params.deviceId, params.sessionId)
-        },
+        'devices.move': (_, params) => devices.move(params.deviceId, params.sessionId),
         'devices.close': (_, params) =>
           devices.close(params.deviceId, params.sessionId, params.shutdown === true),
-        'devices.shutdown': async (_, params) => {
-          running.get(params.deviceId)?.abort()
-          await actions?.stopRecordings((_, deviceId) => deviceId === params.deviceId)
-          return devices.shutdown(params.deviceId, params.sessionId)
-        },
+        'devices.shutdown': (_, params) => devices.shutdown(params.deviceId, params.sessionId),
         'devices.watch': (port, params) => devices.watch(port, params.deviceId, params.sessionId),
         'devices.unwatch': (port, params) =>
           devices.unwatch(port, params.deviceId, params.sessionId),
         'devices.ack': (port, params) =>
           devices.ack(port, params.deviceId, params.seq, params.sessionId),
-        'devices.input': (_, params) => {
-          devices.input(params.deviceId, params.input, params.sessionId)
+        'devices.input': async (_, params) => {
+          await devices.input(params.deviceId, params.input, params.sessionId)
         },
         'devices.takeOver': (_, params) => {
           devices.takeOver(params.deviceId, params.sessionId)
@@ -358,12 +384,21 @@ export function startDeviceHost(
         if (error instanceof ControlWait) return waitFailure(error)
         throw error
       }
+      if (devices.holder(request.deviceId) !== request.sessionId) {
+        end()
+        return failure('not_open', 'The device was closed or moved to another session.')
+      }
       if (running.has(request.deviceId)) {
         end()
         return failure('busy', 'Another action is running on this device.')
       }
       const controller = new AbortController()
-      running.set(request.deviceId, controller)
+      let finishActive!: () => void
+      const done = new Promise<void>((resolve) => {
+        finishActive = resolve
+      })
+      const active: RunningAction = { sessionId: request.sessionId, controller, done }
+      running.set(request.deviceId, active)
       try {
         const action = request.action
         if (action.type === 'install' && request.projectPath) {
@@ -411,7 +446,8 @@ export function startDeviceHost(
         }
         throw error
       } finally {
-        running.delete(request.deviceId)
+        if (running.get(request.deviceId) === active) running.delete(request.deviceId)
+        finishActive()
         end()
       }
     } catch (error) {
@@ -493,13 +529,14 @@ export function startDeviceHost(
         recheck = null
         for (const resolve of [...pendingReconciles.values()]) resolve([])
         pendingReconciles.clear()
-        for (const controller of running.values()) controller.abort()
-        running.clear()
-        // A recording left running would go on in agent-device's daemon after the app quit.
-        void Promise.race([
-          actions?.stopRecordings(() => true) ?? Promise.resolve(),
-          new Promise((resolve) => setTimeout(resolve, SHUTDOWN_RECORDING_WAIT_MS)),
-        ])
+        void abortRunning({})
+          .then(() =>
+            // A recording left running would go on in agent-device's daemon after the app quit.
+            Promise.race([
+              actions?.stopRecordings(() => true) ?? Promise.resolve(),
+              new Promise((resolve) => setTimeout(resolve, SHUTDOWN_RECORDING_WAIT_MS)),
+            ]),
+          )
           .then(() => manager?.dispose())
           .finally(() => {
             server?.closeAll()

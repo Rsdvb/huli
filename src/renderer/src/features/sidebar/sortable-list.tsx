@@ -14,13 +14,16 @@ import {
   DragDropProvider,
   useDragDropManager,
   type DragEndEvent,
+  type DragMoveEvent,
   type DragOverEvent,
+  type DragStartEvent,
 } from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
 import { DragFeedback, lightPlugins } from '@renderer/components/drag-feedback'
 import { tabSensors } from '@renderer/components/tab-sensors'
 import { InSessionDrag } from '@renderer/features/split/session-drag-model'
 import { cn } from '@renderer/lib/utils'
+import { finishPinDrag, startProjectOrBotPinDrag, updatePinDragPointer } from './pin-drag-drop'
 
 // How far a pointer may travel during a held press that still counts as a click on the heading.
 const PRESS_TRAVEL = 10
@@ -41,6 +44,7 @@ export function SortableList({
   onMove,
   onPress,
   onPreview,
+  dragPinKind,
   className,
   children,
 }: {
@@ -51,12 +55,25 @@ export function SortableList({
   onPress?: (id: string) => void
   /** Live drag position while dragging over the list; cleared on drag end. */
   onPreview?: (preview: { from: number; to: number } | null) => void
+  /** When set, dragging an item into the top Pinned section pins it globally. */
+  dragPinKind?: 'project' | 'bot'
   children: ReactNode
 }) {
   const type = useId()
   const shared = useContext(InSessionDrag)
   const list = useRef<HTMLDivElement>(null)
   const [drawn, setDrawn] = useState(0)
+  const dragStart = (event: DragStartEvent) => {
+    const source = event.operation.source ?? null
+    if (!dragPinKind || !isSortable(source) || source.type !== type) return
+    startProjectOrBotPinDrag(dragPinKind, String(source.id))
+    updatePinDragPointer(event.operation.position.current)
+  }
+  const dragMove = (event: DragMoveEvent) => {
+    const source = event.operation.source ?? null
+    if (!dragPinKind || !isSortable(source) || source.type !== type) return
+    updatePinDragPointer(event.to ?? event.operation.position.current)
+  }
   const dragOver = (event: DragOverEvent) => {
     if (!onPreview) return
     const source = event.operation.source ?? null
@@ -65,8 +82,13 @@ export function SortableList({
   }
   const dragEnded = (event: DragEndEvent) => {
     const source = event.operation.source ?? null
-    if (isSortable(source) && source.type === type) onPreview?.(null)
-    if (event.canceled || !isSortable(source) || source.type !== type) return
+    if (!isSortable(source) || source.type !== type) return
+    onPreview?.(null)
+    if (dragPinKind && finishPinDrag(event.canceled)) {
+      setDrawn((value) => value + 1)
+      return
+    }
+    if (event.canceled) return
     const { initial, current } = event.operation.position
     const eventType = event.nativeEvent?.type ?? ''
     const isPointerEvent = eventType.startsWith('pointer') || eventType.startsWith('mouse')
@@ -103,13 +125,20 @@ export function SortableList({
   )
   return shared ? (
     <>
-      <ListEnd onDragEnd={dragEnded} onDragOver={onPreview ? dragOver : undefined} />
+      <ListEnd
+        onDragStart={dragPinKind ? dragStart : undefined}
+        onDragMove={dragPinKind ? dragMove : undefined}
+        onDragEnd={dragEnded}
+        onDragOver={onPreview ? dragOver : undefined}
+      />
       {body}
     </>
   ) : (
     <DragDropProvider
       sensors={tabSensors}
       plugins={lightPlugins}
+      onDragStart={dragPinKind ? dragStart : undefined}
+      onDragMove={dragPinKind ? dragMove : undefined}
       onDragOver={onPreview ? dragOver : undefined}
       onDragEnd={dragEnded}
     >
@@ -121,21 +150,38 @@ export function SortableList({
 
 /** Hears the end of every drag of the enclosing manager, with the latest handler. */
 function ListEnd({
+  onDragStart,
+  onDragMove,
   onDragEnd,
   onDragOver,
 }: {
+  onDragStart?: (event: DragStartEvent) => void
+  onDragMove?: (event: DragMoveEvent) => void
   onDragEnd: (event: DragEndEvent) => void
   onDragOver?: (event: DragOverEvent) => void
 }) {
   const manager = useDragDropManager()
   const ended = useEffectEvent(onDragEnd)
   const over = useEffectEvent((event: DragOverEvent) => onDragOver?.(event))
+  const started = useEffectEvent((event: DragStartEvent) => onDragStart?.(event))
+  const moved = useEffectEvent((event: DragMoveEvent) => onDragMove?.(event))
   const hearsOver = onDragOver !== undefined
+  const hearsMoves = onDragMove !== undefined
   useEffect(() => manager?.monitor.addEventListener('dragend', (event) => ended(event)), [manager])
   useEffect(() => {
     if (!hearsOver) return
     return manager?.monitor.addEventListener('dragover', (event) => over(event))
   }, [manager, hearsOver])
+  useEffect(() => {
+    if (!hearsMoves) return
+    const stops = [
+      manager?.monitor.addEventListener('dragstart', (event) => started(event)),
+      manager?.monitor.addEventListener('dragmove', (event) => moved(event)),
+    ]
+    return () => {
+      for (const stop of stops) stop?.()
+    }
+  }, [manager, hearsMoves])
   return null
 }
 
