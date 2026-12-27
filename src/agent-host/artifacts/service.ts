@@ -1,4 +1,11 @@
-import { cageCall, cageTools, type CageComputer } from './cage-tools'
+import {
+  cageCall,
+  cageServerTools,
+  cageTools,
+  fullCageCall,
+  isFullCage,
+  type CageComputer,
+} from './cage-tools'
 import type { FolderGrant, SessionGrant } from './grant'
 // The artifacts service: the `kettu` MCP server on 127.0.0.1, which each attached session
 // reaches with a token of its own, or for OpenCode with its process and folder's token. Streamable
@@ -610,6 +617,7 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   }
   /** The library's servers by id, for the gateway's calls to the ones behind it. */
   libraryServer?(serverId: string): MarketServer | null
+  libraryServers?(): readonly MarketServer[]
   /** 对外开放 Kettu 内置 MCP 时的项目目录解析与连接断开资源清理回调。 */
   external?: {
     /** 将外部客户端传入的工作目录/项目头解析为 `{ project, folder }`。 */
@@ -3043,12 +3051,12 @@ export class ArtifactService {
         ...(instructions ? { instructions } : {}),
       },
     )
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools:
-        'sessionId' in grant && grant.cage
-          ? cageTools(this.allTools(grant))
-          : await this.answeredTools(grant),
-    }))
+    server.setRequestHandler(ListToolsRequestSchema, async (request) => {
+      const tools = await this.answeredTools(grant)
+      if (!('sessionId' in grant) || !grant.cage) return { tools }
+      if (!isFullCage(request.params?._meta)) return { tools: cageTools(tools) }
+      return { tools: [...tools, ...cageServerTools(grant, this.deps)] }
+    })
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const { name, arguments: input, _meta: meta } = request.params
       const caller = this.callerOf(grant, meta)
@@ -3060,7 +3068,8 @@ export class ArtifactService {
       }
       const flags = this.guideFlagsFor(caller.sessionId)
       const signal = this.combineRequestSignal(extra.signal)
-      if ('sessionId' in grant && grant.cage)
+      const full = 'sessionId' in grant && grant.cage === true && isFullCage(meta)
+      if ('sessionId' in grant && grant.cage && !full)
         return cageCall(
           this.allTools(grant),
           this.browserTools,
@@ -3072,37 +3081,48 @@ export class ArtifactService {
           meta,
           signal,
         )
-      if (name === GATEWAY_TOOL && (grant.gateway || grant.tiered)) {
-        return withTextFallback(await this.callGateway(sdk, grant, caller, input, flags, signal))
-      }
-      if (name === FIND_TOOL && grant.gateway && grant.gated.size > 0) {
-        const query = (input as { query?: unknown } | undefined)?.query
-        const visible = this.allTools(grant, caller.sessionId)
-        const found = findTools(query, [
-          ...visible.map((tool) => ({ server: null, tool })),
-          ...(await this.gatedTools(grant)),
-        ])
-        if (!found.isError && typeof query === 'string') {
-          const first = found.content[0]
-          const note = sessionRoleRestrictionNote(this.sessionRoleOf(caller.sessionId))
-          if (note && first?.type === 'text') {
-            const visibleNames = new Set(visible.map((tool) => tool.name))
-            const omitted = SESSION_TOOLS.filter((tool) => !visibleNames.has(tool.name))
-            const probe = findTools(
-              query,
-              omitted.map((tool) => ({ server: null, tool })),
-            )
-            const probeText = probe.content[0]?.type === 'text' ? probe.content[0].text : ''
-            if (!probe.isError && !probeText.startsWith('No tool has ')) {
-              return {
-                content: [{ type: 'text', text: `${first.text}\n\n${note}` }],
+      const run = async (): Promise<CallToolResult> => {
+        if (name === GATEWAY_TOOL && (grant.gateway || grant.tiered || full)) {
+          return withTextFallback(await this.callGateway(sdk, grant, caller, input, flags, signal))
+        }
+        if (name === FIND_TOOL && (grant.gateway || full) && grant.gated.size > 0) {
+          const query = (input as { query?: unknown } | undefined)?.query
+          const visible = this.allTools(grant, caller.sessionId)
+          const found = findTools(query, [
+            ...visible.map((tool) => ({ server: null, tool })),
+            ...(await this.gatedTools(grant)),
+          ])
+          if (!found.isError && typeof query === 'string') {
+            const first = found.content[0]
+            const note = sessionRoleRestrictionNote(this.sessionRoleOf(caller.sessionId))
+            if (note && first?.type === 'text') {
+              const visibleNames = new Set(visible.map((tool) => tool.name))
+              const omitted = SESSION_TOOLS.filter((tool) => !visibleNames.has(tool.name))
+              const probe = findTools(
+                query,
+                omitted.map((tool) => ({ server: null, tool })),
+              )
+              const probeText = probe.content[0]?.type === 'text' ? probe.content[0].text : ''
+              if (!probe.isError && !probeText.startsWith('No tool has ')) {
+                return { content: [{ type: 'text', text: `${first.text}\n\n${note}` }] }
               }
             }
           }
+          return found
         }
-        return found
+        return withTextFallback(await this.callTool(sdk, grant, caller, name, input, flags, signal))
       }
-      return withTextFallback(await this.callTool(sdk, grant, caller, name, input, flags, signal))
+      if (!full) return run()
+      return fullCageCall(
+        this.browserTools,
+        { browser: this.deps.stopCageBrowser, computer: this.deps.cageComputer },
+        caller,
+        name,
+        input,
+        meta,
+        signal,
+        run,
+      )
     })
     return server
   }

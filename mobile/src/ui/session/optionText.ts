@@ -67,7 +67,9 @@ const key = (text: string) =>
     .toLowerCase()
 
 /** An option's or a choice's name in Chinese, or as given. */
-export function optionName(name: string): string {
+export function optionName(name: string, optionId?: string): string {
+  // A VM name is chosen by the user, even when it looks like a reasoning level.
+  if (optionId === 'cage-environment') return name
   return NAMES[key(name)] ?? name
 }
 

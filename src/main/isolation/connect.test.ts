@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest'
 import { ensureEnvironment, refreshCatalog } from '../../../tools/isolation/models.mjs'
+import { Rooms } from '../../../tools/isolation/rooms.mjs'
 import { guestWorkspace } from '../../../tools/isolation/workspaces.mjs'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -37,7 +38,7 @@ test('overlapping reads for one VM keep the original result and release the rese
   const choice = 'cage-' + 'c'.repeat(24)
   const session = { id: 'draft', choice, readState: '' }
   const bridge = {
-    busy: new Set<string>(),
+    rooms: new Rooms(),
     sessions: new Map([[session.id, session]]),
     discover: vi.fn(async () => [{ value: 'default' }]),
     call: vi.fn(async () => on),
@@ -52,11 +53,16 @@ test('overlapping reads for one VM keep the original result and release the rese
   expect(session.readState).toBe('ready')
   expect(bridge.call).toHaveBeenCalledTimes(1)
   expect(bridge.discover).toHaveBeenCalledTimes(1)
-  expect(bridge.busy.size).toBe(0)
-  bridge.busy.add('work')
-  await refreshCatalog(bridge, session, services, true)
-  expect(session.readState).toBe('busy')
-  expect(bridge.busy.has('work')).toBe(true)
+  expect(bridge.rooms.busy).toBe(false)
+  // A chat that is just starting there goes first.
+  const leave = await bridge.rooms.enter('work')
+  const read = refreshCatalog(bridge, session, services, true)
+  await new Promise((done) => setTimeout(done, 5))
+  expect(bridge.discover).toHaveBeenCalledTimes(1)
+  leave!()
+  await read
+  expect(bridge.discover).toHaveBeenCalledTimes(2)
+  expect(bridge.rooms.busy).toBe(false)
 })
 
 test('only an owner start may wake a stopped, initialized VM and only once', async () => {
@@ -86,7 +92,7 @@ test('a manual start joins a passive read without waking a discarded draft', asy
     const choice = 'cage-' + 'e'.repeat(24)
     const session = { id: 'draft', choice, readState: '' }
     const bridge = {
-      busy: new Set<string>(),
+      rooms: new Rooms(),
       sessions: new Map([[session.id, session]]),
       discover: vi
         .fn()
@@ -102,10 +108,10 @@ test('a manual start joins a passive read without waking a discarded draft', asy
     const second = refreshCatalog(bridge, session, services, true)
     if (!keep) bridge.sessions.clear()
     await second
-    expect(session.readState).toBe(keep ? 'ready' : 'offline')
+    expect(session.readState).toBe(keep ? 'ready' : '')
     await Promise.all([probe, start])
     expect(bridge.call).toHaveBeenCalledTimes(keep ? 1 : 0)
-    expect(bridge.busy.size).toBe(0)
+    expect(bridge.rooms.busy).toBe(false)
   }
 })
 
@@ -149,4 +155,28 @@ test('a start stops polling when the user switches VM or stops it from the workb
     .mockResolvedValue(on)
   expect(await ensureEnvironment({ call: stop, current, wait })).toBe('busy')
   expect(stop).toHaveBeenCalledTimes(2)
+})
+
+test('selection joins a boot, waits for the gate and tolerates transient controller errors', async () => {
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce({ ...on, ready: false })
+    .mockRejectedValueOnce(Error('controller restarting'))
+    .mockResolvedValueOnce({ ...on, network_open: false })
+    .mockResolvedValueOnce(on)
+  expect(await ensureEnvironment({ call, current, wait })).toBe('ready')
+  expect(call.mock.calls.map(([k]) => k)).toEqual(Array(4).fill('status'))
+})
+
+test('a delayed start outlives 32 polls and never submits another mutation', async () => {
+  let attempts = 0
+  const call = vi.fn(async (op: string) => {
+    if (op === 'initialization.status') return setup
+    if (op === 'environment.start') return {}
+    if (!attempts++) return off
+    if (attempts < 36) return { job: { kind: 'start', running: true }, network_error: 'temporary' }
+    return on
+  })
+  expect(await ensureEnvironment({ call, current, wait })).toBe('ready')
+  expect(call.mock.calls.filter(([k]) => k === 'environment.start')).toHaveLength(1)
 })

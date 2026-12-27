@@ -166,12 +166,8 @@ import {
   useOtherHost,
   useOtherHosts,
 } from '@renderer/stores/hosts'
-import {
-  activeProjects,
-  findProjectForSession,
-  isFolderMissing,
-  useProjectsStore,
-} from '@renderer/stores/projects'
+import { personalFolder } from '@renderer/stores/personal-folder'
+import { findProjectForSession, isFolderMissing, useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { loadKettuRoles, useKettuRoles } from '@renderer/stores/kettu-roles'
@@ -505,10 +501,7 @@ export function NewSessionView({
   useEffect(() => {
     if (parent || inBotMode || !workspaceScope) return
     if (workspaceScope.memberHostIds.includes(hostId)) return
-    const firstProject =
-      activeProjects(allProjects).find(
-        (p) => hostOfPath(p.path) === workspaceScope.defaultHostId && !p.missing,
-      )?.path ?? null
+    const firstProject = personalFolder(allProjects, workspaceScope.defaultHostId)
     reconcileNewSessionHostForWorkspace(
       workspaceScope.memberHostIds,
       workspaceScope.defaultHostId,
@@ -2052,8 +2045,7 @@ ${parent?.projectPath ?? project?.path ?? ''}`
   const chooseHost = (next: string | null) => {
     if (sending.current) return
     if (workingPath) clearExistingWorktree(workingPath)
-    const first = activeProjects(projects).find((p) => hostOfPath(p.path) === next && !p.missing)
-    const nextPath = first?.path ?? null
+    const nextPath = personalFolder(projects, next)
     switchTarget(buildHostTargetChange(next, nextPath), () => chooseNewSessionHost(next, nextPath))
   }
 

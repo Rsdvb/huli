@@ -476,7 +476,7 @@ function optionEntries(control: ConfigControl): MenuEntry[] {
       ...(locked
         ? { subtitle: BETWEEN_TURNS }
         : choice
-          ? { detail: optionName(modelName(choice.name)) }
+          ? { detail: optionName(modelName(choice.name), option.id) }
           : {}),
       disabled: locked,
       page: `option:${option.id}`,
@@ -504,7 +504,7 @@ export function optionPage(control: ConfigControl, id: string): MenuPage | null 
       .filter((choice) => !choice.shownAs)
       .map((choice) => ({
         key: choice.value,
-        label: optionName(modelName(choice.name)),
+        label: optionName(modelName(choice.name), option.id),
         ...(choice.description ? { subtitle: optionDescription(choice.description) } : {}),
         checked: choice.value === current,
         disabled: locked,
@@ -552,7 +552,7 @@ export function startNotices(
     if (!now || wanted === undefined || configValueFor(now, wanted) !== null) return []
     const nameOf = (value: string | boolean | undefined) => {
       const choice = now?.choices?.find((c) => c.value === value)
-      return choice ? optionName(modelName(choice.name)) : String(value ?? '')
+      return choice ? optionName(modelName(choice.name), option.id) : String(value ?? '')
     }
     const actual = nameOf(now?.value)
     return option.category === 'model'

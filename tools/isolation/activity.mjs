@@ -1,0 +1,222 @@
+import { backgroundTasks, isPlanTool, label, planResult } from './tasks.mjs'
+import { fileToolOf, hostLabel, isShell, toolName, imageTool, taskTool } from './direct-ssh.mjs'
+import { fileKind, fileTitle } from './host-files.mjs'
+
+// Only summaries of guest operations cross the bridge. In particular a guest
+// path must never become an ACP location, a host edit target or a file link.
+const fileTools = new Map([
+  ['Read', ['read', '读取']],
+  ['NotebookRead', ['read', '读取笔记本']],
+  ['Write', ['edit', '写入']],
+  ['Edit', ['edit', '编辑']],
+  ['MultiEdit', ['edit', '编辑']],
+  ['NotebookEdit', ['edit', '编辑笔记本']],
+  ['LSP', ['read', '分析']],
+])
+const textContent = (text) => [{ type: 'content', content: { type: 'text', text } }]
+
+function details(name, input) {
+  const file = fileTools.get(name)
+  const path = label(input?.file_path ?? input?.notebook_path ?? input?.filePath)
+  if (file) {
+    const [kind, verb] = file
+    const start = Number.isSafeInteger(input?.offset) && input.offset > 0 ? input.offset : 1
+    const range =
+      name === 'Read' && Number.isSafeInteger(input?.limit) && input.limit > 0
+        ? ' · 第 ' + start + '–' + (start + input.limit - 1) + ' 行'
+        : ''
+    return { kind, title: [verb, path].filter(Boolean).join(' ') + range }
+  }
+  const description = label(input?.description)
+  if (name === 'Bash') {
+    // Never attach shell scripts, inline data, environment assignments or
+    // argument lists to history. Prefer the human-readable CLI description.
+    const program = /^\s*([a-zA-Z0-9_.+-]{1,48})(?=\s|$)/.exec(
+      typeof input?.command === 'string' ? input.command.slice(0, 60) : '',
+    )?.[1]
+    const title = description || (program ? '虚拟机 · ' + program : '虚拟机命令')
+    return { kind: 'execute', title }
+  }
+  if (name === 'Glob' || name === 'Grep' || name === 'WebSearch') {
+    const query = label(input?.pattern ?? input?.query)
+    const verb = name === 'Glob' ? '查找文件' : name === 'Grep' ? '搜索内容' : '搜索网页'
+    return { kind: 'search', title: [verb, query].filter(Boolean).join(' ') }
+  }
+  if (name === 'WebFetch') {
+    let domain = ''
+    try {
+      domain = new URL(input?.url).hostname
+    } catch {
+      // Omit malformed URLs and local addresses without a host.
+    }
+    return { kind: 'fetch', title: ('访问网页 ' + domain).trim() }
+  }
+  if (name === 'Agent' || name === 'Task') return { kind: 'other', title: description || '子任务' }
+  if (name === 'Skill') return { kind: 'other', title: ('技能 ' + label(input?.skill)).trim() }
+  return { kind: 'other', title: label(name) || '隔离工具' }
+}
+
+function resultSummary(name, result) {
+  if ((name === 'Read' || name === 'NotebookRead') && Number.isSafeInteger(result?.file?.numLines))
+    return '已读取 ' + result.file.numLines + ' 行'
+  if ((name === 'Glob' || name === 'Grep') && Number.isSafeInteger(result?.numFiles))
+    return '匹配 ' + result.numFiles + ' 个文件'
+  if (name === 'Bash' && Number.isSafeInteger(result?.exitCode)) return '退出码 ' + result.exitCode
+}
+
+// One Claude tool can start as a partial stream block, be repeated in a full
+// assistant message and then be submitted for permission. Use one ACP row.
+export function createActivity({ session, publish, report, direct, windows, surface, authorized }) {
+  const calls = new Map()
+  const finished = new Set()
+  const remoteCalls = new Set()
+  const blocks = new Map()
+  const board = backgroundTasks(report)
+  const tool = (id, name, input, child = false) => {
+    if (!id || typeof id !== 'string' || typeof name !== 'string' || !name || finished.has(id))
+      return
+    let call = calls.get(id)
+    if (call && name !== call.name) return
+    if (!call) {
+      const file = windows ? fileToolOf(name) : undefined
+      const local = file || (windows && isShell(name))
+      if (local || (direct && name === toolName)) remoteCalls.add(id)
+      const special =
+        windows && name === imageTool
+          ? '查看本机图片'
+          : windows && name === taskTool
+            ? '查看本机后台任务'
+            : file
+              ? fileTitle(file)
+              : local
+                ? hostLabel + ' 本机命令'
+                : remoteCalls.has(id)
+                  ? authorized
+                    ? 'SSH 直连 · 会话授权'
+                    : 'SSH 直连 · 等待本机确认'
+                  : surface?.label(name)
+      const does = file ? fileKind(file) : local ? 'execute' : undefined
+      call = { name, child, special, does, plan: isPlanTool(name) }
+      calls.set(id, call)
+    }
+    if (child) call.child = true
+    if (call.plan) {
+      if (input && typeof input === 'object' && Object.keys(input).length) call.input = input
+      return
+    }
+    if (call.title && (call.special || !input || !Object.keys(input).length)) return
+    const row = call.special
+      ? { kind: call.does ?? 'other', title: call.special }
+      : details(name, input)
+    if (row.title === call.title) return
+    publish({
+      sessionUpdate: call.title ? 'tool_call_update' : 'tool_call',
+      toolCallId: id,
+      ...row,
+      status: 'in_progress',
+    })
+    call.title = row.title
+    call.kind = row.kind
+  }
+  const finishTool = (id, failed, block, structured) => {
+    const call = calls.get(id)
+    if (!call) return
+    calls.delete(id)
+    remoteCalls.delete(id)
+    finished.add(id)
+    if (call.plan) {
+      failed = failed || structured?.success === false || !!structured?.error
+      if (!call.child && !failed && block)
+        planResult(session, call.name, call.input, block, structured, publish)
+    }
+    if (call.plan && !call.approval && !failed) return
+    const summary = !failed && resultSummary(call.name, structured)
+    publish({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: id,
+      status: failed ? 'failed' : 'completed',
+      ...(call.plan ? { title: '更新任务计划', kind: 'other' } : {}),
+      ...(summary ? { content: textContent(summary) } : {}),
+    })
+  }
+  const stream = (e) => {
+    if (!e) return
+    if (e.type === 'message_start') blocks.clear()
+    if (e.type === 'content_block_start' && e.content_block?.type === 'tool_use') {
+      const { id, name, input } = e.content_block
+      tool(id, name, input)
+      if (calls.has(id)) blocks.set(e.index, { id, name, json: '' })
+    }
+    const b = blocks.get(e.index)
+    if (!b) return
+    if (
+      e.type === 'content_block_delta' &&
+      e.delta?.type === 'input_json_delta' &&
+      typeof e.delta.partial_json === 'string'
+    ) {
+      if (b.json.length + e.delta.partial_json.length > 65536) blocks.delete(e.index)
+      else b.json += e.delta.partial_json
+    }
+    if (e.type === 'content_block_stop') {
+      blocks.delete(e.index)
+      if (b.json) {
+        let input
+        try {
+          input = JSON.parse(b.json)
+        } catch {
+          return
+        }
+        tool(b.id, b.name, input)
+      }
+    }
+  }
+  return {
+    calls,
+    remoteCalls,
+    tool,
+    finishTool,
+    approved(id) {
+      // The permission card temporarily supplies its own label and kind.
+      // Restore the live action without resending private approval input.
+      const call = calls.get(id)
+      if (call && !call.plan && call.title)
+        publish({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: id,
+          title: call.title,
+          kind: call.kind,
+          status: 'in_progress',
+        })
+    },
+    observe(msg) {
+      board.observe(msg)
+      if (msg.type === 'stream_event' && !msg.parent_tool_use_id) stream(msg.event)
+      if (
+        msg.type === 'tool_progress' &&
+        msg.tool_use_id &&
+        msg.tool_name &&
+        !msg.parent_tool_use_id
+      )
+        tool(msg.tool_use_id, msg.tool_name)
+      if (!Array.isArray(msg.message?.content)) return
+      const blocks = msg.message.content
+      const single =
+        msg.type === 'user' && blocks.filter((b) => b?.type === 'tool_result').length === 1
+      for (const block of blocks) {
+        if (msg.type === 'assistant' && block?.type === 'tool_use')
+          tool(block.id, block.name, block.input, !!msg.parent_tool_use_id)
+        if (msg.type === 'user' && block?.type === 'tool_result')
+          finishTool(
+            block.tool_use_id,
+            block.is_error,
+            block,
+            single ? msg.tool_use_result : undefined,
+          )
+      }
+    },
+    close() {
+      for (const id of calls.keys()) finishTool(id, true)
+      board.close()
+    },
+  }
+}

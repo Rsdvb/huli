@@ -134,7 +134,7 @@ static class DirectLink {
         var saved = new List<string>();
         if (previous != "-" && previous != "*") saved.AddRange(previous.Split(','));
         using (var picker = new Form()) {
-            picker.Text = "智能融合 · 选择 Windows 软件";
+            picker.Text = "选择可操作的软件";
             picker.Font = System.Drawing.SystemFonts.MessageBoxFont;
             picker.StartPosition = FormStartPosition.CenterParent;
             picker.AutoScaleMode = AutoScaleMode.Dpi;
@@ -180,47 +180,67 @@ static class DirectLink {
                 !Int32.TryParse(previous, out old) || apps == null ||
                 !System.Text.RegularExpressions.Regex.IsMatch(apps, "^(-|[*]|[a-f0-9]{64}(,[a-f0-9]{64}){0,15})$")) return 2;
             bool connected = input.ReadLine()=="1";
-            form.Text = "纸鸢隔离 · 项目权限";
+            form.Text = "隔离权限";
             form.Font = System.Drawing.SystemFonts.MessageBoxFont;
+            form.BackColor = System.Drawing.SystemColors.Window;
             form.StartPosition = FormStartPosition.CenterScreen;
             form.AutoScaleMode = AutoScaleMode.Dpi;
             form.FormBorderStyle = FormBorderStyle.FixedDialog;
             form.MaximizeBox = false;
             form.MinimizeBox = false;
             form.AutoScroll = true;
-            form.ClientSize = new System.Drawing.Size(680, 598);
-            var heading = new Label { Left=20, Top=12, Width=640, Height=24, UseMnemonic=false, Text="隔离环境  ·  "+account };
-            var path = new TextBox { Left=20, Top=40, Width=632, Height=40, Multiline=true, ReadOnly=true,
-                ScrollBars=ScrollBars.Vertical, Text=project, TabStop=false };
-            var strict = new Button { Left=20, Top=92, Width=202, Height=36, Text="严格隔离" };
-            var smart = new Button { Left=234, Top=92, Width=202, Height=36, Text="智能融合 · 选软件", Enabled=connected };
-            var full = new Button { Left=448, Top=92, Width=204, Height=36, Text="完全开放", Enabled=connected };
-            var info = new Label { Left=20, Top=138, Width=634, Height=42,
-                Text=connected ? "三种模式都保留虚拟机浏览器。请在对话的浏览器菜单选择对应隔离环境。"+Environment.NewLine+"严格隔离会撤销额外权限，已共享的项目仍可读写。" : "未连接纸鸢工具。请检查内置工具开关后重开对话。虚拟机浏览器仍可手动使用。" };
-            var desktop = new CheckBox { Left=20,Top=186,Width=428,Height=28, Enabled=connected };
-            var choose = new Button { Left=460,Top=182,Width=192,Height=34,Text="选择软件…", Enabled=connected };
-            var browser = new CheckBox { Left=20,Top=224,Width=638,Height=26,Text="允许使用本机纸鸢浏览器，网页内容和登录状态可能被使用", Enabled=connected };
-            var vm = new CheckBox { Left=20,Top=256,Width=638,Height=26,Text="虚拟机内常用工具免逐次确认" };
-            var ssh = new CheckBox { Left=20,Top=288,Width=638,Height=42,Enabled=remote!="",UseMnemonic=false,
-                Text=remote=="" ? "SSH 免逐次确认（请先用 /host-ssh 选择目标）" : "仅此 SSH 目标免逐次确认  ·  "+remote };
-            var host = new CheckBox { Left=20,Top=332,Width=638,Height=26,Text="允许在本机执行任意 PowerShell 命令，免逐次确认" };
-            var warning = new Label { Left=20,Top=364,Width=638,Height=74,
-                Text="窗口画面、网页和命令结果会发送给 Claude。授权软件可访问其能打开的文件。"+Environment.NewLine+
-                    "任意本机命令可访问项目外文件和凭据，软件限制无法保护这些资源。"+Environment.NewLine+
-                    "管理员操作仍需单独授权。停止桌面控制可用纸鸢的停止按钮。" };
-            var remember = new CheckBox { Left=20,Top=444,Width=638,Height=28,Text="永久开启所选权限  ·  仅此电脑、隔离环境、账号和项目" };
-            var note = new Label { Left=20,Top=480,Width=638,Height=52,
-                Text="不勾选将清除之前记住的权限。SSH 仍需选回同一目标。取消保留原设置。"+Environment.NewLine+"发送 /access off 可撤销后续授权，不会撤销已执行的操作。" };
-            var cancel = new Button { Left=364,Top=542,Width=126,Height=36,Text="取消",DialogResult=DialogResult.Cancel };
-            var yes = new Button { Left=504,Top=542,Width=148,Height=36 };
+            form.ClientSize = new System.Drawing.Size(640, 600);
+            var bold = new System.Drawing.Font(form.Font, System.Drawing.FontStyle.Bold);
+            var quiet = System.Drawing.SystemColors.GrayText;
+            Func<int, string, Label> title = delegate(int top, string text) {
+                return new Label { Left=24, Top=top, Width=592, Height=24, Font=bold, UseMnemonic=false, Text=text };
+            };
+            Func<int, int, string, Label> hint = delegate(int top, int height, string text) {
+                return new Label { Left=24, Top=top, Width=592, Height=height, ForeColor=quiet, UseMnemonic=false, Text=text };
+            };
+            var heading = title(18, account);
+            // Read-only and scrollable, so a long path never hides which project this is.
+            var path = new TextBox { Left=27, Top=44, Width=586, Height=36, Multiline=true, ReadOnly=true, BorderStyle=BorderStyle.None,
+                BackColor=form.BackColor, ForeColor=quiet, ScrollBars=project.Length>150 ? ScrollBars.Vertical : ScrollBars.None, Text=project, TabStop=false };
+            var hostTitle = title(92, "访问这台电脑");
+            var none = new RadioButton { Left=24, Top=120, Width=190, Height=36, Text="不访问", Appearance=Appearance.Button };
+            var some = new RadioButton { Left=225, Top=120, Width=190, Height=36, Text="部分访问…", Appearance=Appearance.Button, Enabled=connected };
+            var full = new RadioButton { Left=426, Top=120, Width=190, Height=36, Text="完全访问", Appearance=Appearance.Button };
+            foreach (var mode in new[]{none,some,full}) {
+                mode.AutoCheck=false;
+                mode.TextAlign=System.Drawing.ContentAlignment.MiddleCenter;
+            }
+            var info = hint(164, 40, "");
+            var browser = new CheckBox { Left=24,Top=210,Width=592,Height=26,Text="本机浏览器  ·  可能用到网页内容和登录状态", Enabled=connected };
+            var desktop = new CheckBox { Left=24,Top=242,Width=440,Height=26, Enabled=connected };
+            var choose = new Button { Left=486,Top=238,Width=130,Height=32,Text="选择软件…", Enabled=connected };
+            var host = new CheckBox { Left=24,Top=274,Width=592,Height=26,Text="Windows 命令和文件  ·  包括项目以外的文件和凭据" };
+            var guestTitle = title(318, "虚拟机里的操作");
+            var vm = new CheckBox { Left=24,Top=344,Width=592,Height=26,Text="自动允许常用工具，不再逐次询问" };
+            var remoteTitle = title(386, "远程连接");
+            var ssh = new CheckBox { Left=24,Top=412,Width=592,Height=40,Enabled=remote!="",UseMnemonic=false,
+                Text=remote=="" ? "还没有选择 SSH 目标，可发送 /host-ssh 选择" : "连接此目标时不再询问  ·  "+remote };
+            var remember = new CheckBox { Left=24,Top=466,Width=592,Height=26,Text="记住授权  ·  仅限这台电脑、当前账号和项目" };
+            var note = hint(496, 40, "操作结果会发送给模型。不勾选「记住授权」时，会清除之前记住的权限。");
+            var revoke = new Button { Left=24,Top=546,Width=110,Height=34,Text="全部撤销" };
+            var cancel = new Button { Left=360,Top=546,Width=110,Height=34,Text="取消",DialogResult=DialogResult.Cancel };
+            var yes = new Button { Left=482,Top=546,Width=134,Height=34 };
             Func<int> flags = delegate {
                 return (vm.Checked ? 1:0)|(ssh.Checked && ssh.Enabled ? 2:0)|(host.Checked ? 4:0)|
                     (browser.Checked ? 8:0)|(desktop.Checked && apps!="-" ? 16:0);
             };
             Action update = delegate {
-                desktop.Text = apps=="*" ? "桌面 · 所有可控软件" : apps=="-" ? "桌面 · 仅手动选择的软件" : "桌面 · 已选 "+apps.Split(',').Length+" 个软件，仅后台操作";
-                remember.Enabled=flags()!=0;
-                yes.Text=flags()==0 ? "恢复严格隔离" : remember.Checked ? "永久授权" : "授权本次会话";
+                int now=flags();
+                desktop.Text = apps=="*" ? "本机软件  ·  全部" : apps=="-" ? "本机软件  ·  仅限所选" : "本机软件  ·  已选 "+apps.Split(',').Length+" 个，仅后台操作";
+                full.Checked=(now&4)!=0;
+                some.Checked=!full.Checked && (now&24)!=0;
+                none.Checked=!full.Checked && !some.Checked;
+                info.Text=full.Checked ? "和直接在这台电脑上运行的 Claude 一样：任何文件和凭据、命令、软件和其他机器。" :
+                    some.Checked ? "只开放下面勾选的项目。" : "只在虚拟机里工作。已共享的项目仍可读写。";
+                if(!connected) info.Text+=Environment.NewLine+"纸鸢工具未连接，暂时不能开放浏览器和软件。";
+                info.ForeColor=full.Checked ? System.Drawing.Color.FromArgb(176,48,38) : quiet;
+                remember.Enabled=now!=0;
+                yes.Text=now==0 ? "撤销授权" : remember.Checked ? "授权并记住" : "授权本次对话";
             };
             desktop.Checked=(old&16)!=0;
             browser.Checked=(old&8)!=0;
@@ -229,35 +249,53 @@ static class DirectLink {
             host.Checked=(old&4)!=0;
             remember.Checked=(old&32)!=0;
             foreach (var box in new[]{desktop,browser,vm,ssh,host,remember}) box.CheckedChanged+=delegate { update(); };
-            Action pick=delegate { apps=PickApps(apps); desktop.Checked=apps!="-"; update(); };
+            Action pick=delegate { apps=PickApps(apps=="*" ? "-" : apps); desktop.Checked=apps!="-"; update(); };
             choose.Click+=delegate { pick(); };
             desktop.Click+=delegate { if (desktop.Checked && apps=="-") pick(); };
-            strict.Click+=delegate {
+            // Full access also stops asking inside the VM and for the selected SSH target. The others keep what was chosen for those.
+            bool vmBefore=vm.Checked && !host.Checked, sshBefore=ssh.Checked && !host.Checked;
+            Action leave=delegate {
+                if(!host.Checked) return;
+                vm.Checked=vmBefore;
+                ssh.Checked=ssh.Enabled && sshBefore;
+            };
+            none.Click+=delegate {
+                leave();
                 apps="-";
-                desktop.Checked=browser.Checked=ssh.Checked=host.Checked=vm.Checked=remember.Checked=false;
+                desktop.Checked=browser.Checked=host.Checked=false;
                 update();
             };
-            smart.Click+=delegate {
+            some.Click+=delegate {
                 string selection=PickApps(apps=="*" ? "-" : apps);
                 if(selection=="-") return;
+                leave();
                 apps=selection;
-                host.Checked=ssh.Checked=browser.Checked=false;
-                desktop.Checked=vm.Checked=true;
+                host.Checked=false;
+                desktop.Checked=true;
                 update();
             };
             full.Click+=delegate {
-                apps="*";
-                desktop.Checked=browser.Checked=vm.Checked=host.Checked=true;
+                if(!host.Checked) { vmBefore=vm.Checked; sshBefore=ssh.Checked; }
+                if(connected) {
+                    apps="*";
+                    desktop.Checked=browser.Checked=true;
+                }
+                host.Checked=vm.Checked=true;
                 ssh.Checked=ssh.Enabled;
                 update();
             };
-            yes.Click+=delegate {
-                if ((flags()&4)!=0 && MessageBox.Show(form,
-                    "本机命令有权访问 Windows 文件和凭据，且不受软件名单限制。确认继续？",
-                    "确认本机命令权限",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
+            revoke.Click+=delegate {
+                apps="-";
+                desktop.Checked=browser.Checked=ssh.Checked=host.Checked=vm.Checked=remember.Checked=false;
                 form.DialogResult=DialogResult.Yes;
             };
-            form.Controls.AddRange(new Control[]{heading,path,strict,smart,full,info,desktop,choose,browser,vm,ssh,host,warning,remember,note,cancel,yes});
+            yes.Click+=delegate {
+                if ((flags()&4)!=0 && (old&4)==0 && MessageBox.Show(form,
+                    "将和直接在这台电脑上运行的 Claude 一样，可以运行任何命令、读写任何文件和凭据、连接其他机器，不再逐次询问。确认授权？",
+                    "确认完全访问",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
+                form.DialogResult=DialogResult.Yes;
+            };
+            form.Controls.AddRange(new Control[]{heading,path,hostTitle,none,some,full,info,browser,desktop,choose,host,guestTitle,vm,remoteTitle,ssh,remember,note,revoke,cancel,yes});
             form.AcceptButton=cancel;
             form.CancelButton=cancel;
             form.Shown+=delegate {

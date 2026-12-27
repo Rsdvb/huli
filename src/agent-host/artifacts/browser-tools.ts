@@ -1694,10 +1694,10 @@ export class BrowserTools {
       projectPath,
       ...(folder ? { folder, worktree: folder !== projectPath } : {}),
       ...(isolated ? { isolated: true } : {}),
-      ...(cage ? { cage, strictOrigins: true } : {}),
+      ...(cage ? { cage, ...(cage.full ? {} : { strictOrigins: true }) } : {}),
     }
     let answer = await this.forward(currentRequest, timeoutFor(tool, callArgs), caller.sessionId)
-    if (cage && 'error' in answer) return failure(answer.error)
+    if (cage && !cage.full && 'error' in answer) return failure(answer.error)
     const theirs =
       'error' in answer && answer.error.code === 'needs_allow' ? answer.error.tab : null
     if (theirs && typeof theirs.id === 'string' && typeof theirs.title === 'string') {

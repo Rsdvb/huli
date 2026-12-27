@@ -1491,12 +1491,7 @@ export const HostSection = memo(function HostSection({
     statusMatches,
     pinned: includePins && canSortPinned && hasPinnedRows,
   })
-  const startSession = () => {
-    // As New session's host picker does: the host's first project, or No project without one.
-    const first = own.find((project) => !project.missing)
-    if (first) newSession(first.path, false, hostId)
-    else newSession(null, true, hostId)
-  }
+  const startSession = () => newSession(null, false, hostId)
   const menu = () => (
     <>
       <HeadingViewMenuItems

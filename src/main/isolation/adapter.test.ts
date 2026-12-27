@@ -148,7 +148,7 @@ test('a selected VM supplies its own models and per-model effort without sending
   const revoked = await set('cage-environment', vm)
   assert.equal(revoked[2].currentValue, 'cage-default')
   assert.match(revoked[0].options[0].name, /预设/)
-  assert.equal(bridge.busy.size, 0)
+  assert.equal(bridge.rooms.busy, false)
   assert.equal(calls, 3)
 })
 
@@ -202,7 +202,7 @@ test('paused, unverifiable or expired guest networks fail closed', () => {
     safety: { gate },
     projects: [],
   }
-  assert.equal(validateStatus(state, process.cwd()), null)
+  assert.deepEqual(validateStatus(state, process.cwd()), [])
   for (const patch of [
     { vm_running: false },
     { account_locked: true },

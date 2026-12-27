@@ -243,6 +243,7 @@ export class DualAcpConnection implements AgentConnection {
   workflowAgent?: AgentConnection['workflowAgent']
   isolationAccess?: AgentConnection['isolationAccess']
   isolationConnect?: AgentConnection['isolationConnect']
+  isolationHolds?: AgentConnection['isolationHolds']
   readIsolationPlans?: AgentConnection['readIsolationPlans']
   toBackground?: AgentConnection['toBackground']
   cleanTasks?: AgentConnection['cleanTasks']
@@ -361,6 +362,10 @@ export class DualAcpConnection implements AgentConnection {
     this.isolationAccess =
       this.hooks.agentId === ISOLATION_AGENT_ID
         ? delegate.isolationAccess?.bind(delegate)
+        : undefined
+    this.isolationHolds =
+      this.hooks.agentId === ISOLATION_AGENT_ID
+        ? delegate.isolationHolds?.bind(delegate)
         : undefined
     this.isolationConnect =
       this.hooks.agentId === ISOLATION_AGENT_ID

@@ -1311,9 +1311,8 @@ export async function sendAttachment(
     // Handed over as bytes, it has no file of its own, so the link goes to a copy, made without
     // reading it: only a small media file is read, to embed it.
     const uri = await store.sentFile(record, options?.sessionId)
-    if (options?.guestFiles) {
-      if (record.size == null || sentBytes(record.size) > remainingPromptBytes)
-        throw invalidParams(t('session.promptTooLarge'))
+    // One too large to hand over goes by its path, for a VM that may use this computer.
+    if (options?.guestFiles && !tooLargeForGuest(record.size, remainingPromptBytes)) {
       const data = await store.bytes(record)
       return {
         block: guestFile(record.name, record.mimeType, data, remainingPromptBytes),
@@ -1418,8 +1417,7 @@ export async function embedFile(
       return { block, sent: 'embedded', size: data.byteLength }
     }
   }
-  if (guestFiles) {
-    if (sentBytes(size) > remainingPromptBytes) throw invalidParams(t('session.promptTooLarge'))
+  if (guestFiles && !tooLargeForGuest(size, remainingPromptBytes)) {
     const handle = await open(real, 'r')
     try {
       const stat = await handle.stat()
@@ -1444,6 +1442,11 @@ export async function embedFile(
   }
   return { block: linkBlock(uri, name, mimeType, size), sent: 'linked', size }
 }
+
+// What the isolation adapter takes at once. It turns a path away in a chat without host access.
+const GUEST_BYTES = 15 * 1024 * 1024
+const tooLargeForGuest = (size: number | null | undefined, remaining: number): boolean =>
+  size == null || size > GUEST_BYTES || sentBytes(size) > remaining
 
 // A display name only. No host path or directory grant crosses into the VM.
 function guestFile(

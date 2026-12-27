@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { RefreshIcon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import type { ConfigOption } from '@shared/thread'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
+import { preparedFor, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { vmReading } from '@shared/isolation-connect'
+import { Button } from '@renderer/components/ui/button'
 import { Switch } from '@renderer/components/ui/switch'
 import { IsolationAccess } from './isolation-access'
 import { errorMessage, hostAt } from '@renderer/lib/host'
-
 import { setStartOnSelect, useStartOnSelect } from './use-start-on-select'
 export function StartOnSelect() {
   const auto = useStartOnSelect()
   const { i18n } = useTranslation()
   return (
-    <label className="flex items-center justify-between gap-2 text-small">
+    <label className="flex items-center gap-2 text-xs text-muted-foreground">
       {(i18n.resolvedLanguage ?? i18n.language ?? 'zh').startsWith('zh')
         ? '选中后自动启动'
         : 'Start VM on selection'}
@@ -31,7 +35,7 @@ interface Props {
 export function SessionIsolation(props: Props) {
   const choice = props.config?.find((o) => o.id === 'cage-environment')?.value
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-1">
+    <div className="flex min-w-0 flex-wrap items-center gap-0.5">
       <IsolationAccess {...props} choice={choice} />
       <IsolationConnection
         key={JSON.stringify([props.sessionId, choice])}
@@ -69,7 +73,26 @@ export function IsolationConnection({
     setBusy(true)
     setError('')
     try {
-      await hostAt(hostId, 'sessions.isolationConnect', { sessionId, choice })
+      const next = await hostAt(hostId, 'sessions.isolationConnect', { sessionId, choice })
+      if (compact || next.find((row) => row.id === 'cage-environment')?.value !== choice) return
+      // A prepared session can miss the agent's update event. Never replace newer choices.
+      useAgentOptionsStore.setState((state) => {
+        const held = preparedFor(state, hostId, ISOLATION_AGENT_ID)
+        const summary = held?.summary
+        if (
+          !held ||
+          summary?.id !== sessionId ||
+          !summary.prepared ||
+          summary.prepared.config !== config
+        )
+          return state
+        return {
+          prepared: {
+            ...held,
+            summary: { ...summary, prepared: { ...summary.prepared, config: next } },
+          },
+        }
+      })
     } catch (e) {
       const msg = errorMessage(e)
       setError(
@@ -83,16 +106,17 @@ export function IsolationConnection({
       connecting.current = false
       setBusy(false)
     }
-  }, [ready, hostId, sessionId, choice, disabled, zh])
+  }, [ready, hostId, sessionId, choice, disabled, zh, compact, config])
   useEffect(() => {
-    if (!auto || attempted.current || !ready || disabled) return
+    if (!auto) attempted.current = false
+    if (!auto || attempted.current || !ready || disabled || !status.follow) return
     // Wait for the confirmed choice and let a same-frame change cancel this request.
     const frame = requestAnimationFrame(() => {
       attempted.current = true
-      if (status.wake) void connect()
+      void connect()
     })
     return () => cancelAnimationFrame(frame)
-  }, [ready, disabled, auto, status.wake, connect])
+  }, [ready, disabled, auto, status.follow, connect])
   const label = busy
     ? zh
       ? '正在连接…'
@@ -104,26 +128,39 @@ export function IsolationConnection({
       : zh
         ? '重读模型'
         : 'Refresh models'
+  // Beside the message box a refresh is only its icon. Starting the VM always says so.
+  const quiet = compact && !status.wake
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs">
       {(!compact || !!error || (!status.live && !status.wake && !busy)) && (
         <span
           role="status"
-          className={error ? 'break-words text-destructive' : 'text-muted-foreground'}
+          className={'wrap-anywhere ' + (error ? 'text-danger' : 'text-muted-foreground')}
         >
           {error || (busy ? label : status.message)}
         </span>
       )}
       {ready && (
-        <button
+        <Button
           type="button"
-          className="shrink-0 rounded-md px-1.5 py-1 font-medium text-primary hover:bg-accent disabled:opacity-50"
-          title={status.message + (zh ? '。必要时启动虚拟机。' : '. Starts the VM if required.')}
+          variant="quiet"
+          size={quiet ? 'icon-sm' : 'sm'}
+          aria-label={label}
+          title={
+            quiet
+              ? label
+              : status.message + (zh ? '。必要时启动虚拟机。' : '. Starts the VM if required.')
+          }
           disabled={busy || disabled}
           onClick={() => void connect()}
         >
-          {label}
-        </button>
+          <HugeiconsIcon
+            icon={RefreshIcon}
+            strokeWidth={1.9}
+            className={busy ? 'animate-spin motion-reduce:animate-none' : undefined}
+          />
+          {!quiet && label}
+        </Button>
       )}
     </div>
   )

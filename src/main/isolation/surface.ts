@@ -18,6 +18,7 @@ export class Surface {
   private unwatch?: () => void
   onState = () => {}
   onMove = () => {}
+  onClipboardChange = () => {}
   onClose = () => {}
 
   constructor(

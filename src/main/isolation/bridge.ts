@@ -24,6 +24,7 @@ export function nativeWorkbench(
   const platform = new Platform(config)
   const selected = new Selections()
   const shared = new WindowClipboard(win, config, platform, selected)
+  win.onClipboardChange = () => shared.reset()
   const notifications = new Set<Notification>()
   const trusted = () =>
     !win.isDestroyed() && !contents.isDestroyed() && isDocument(contents.getURL(), origin)

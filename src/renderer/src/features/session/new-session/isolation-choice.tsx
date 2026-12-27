@@ -1,5 +1,4 @@
 import { IsolationAccess } from '../isolation-access'
-import { useState } from 'react'
 import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import { preparedFor, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { StartOnSelect, IsolationConnection } from '../isolation-connection'
@@ -7,6 +6,7 @@ import { useStartOnSelect } from '../use-start-on-select'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import { RefreshIcon } from '@renderer/components/refresh-icon'
+import { Button } from '@renderer/components/ui/button'
 import {
   Select,
   SelectContent,
@@ -39,15 +39,14 @@ export function IsolationChoice({
   const config = useAgentOptionsStore(
     (s) => preparedFor(s, hostId, ISOLATION_AGENT_ID)?.summary?.prepared?.config,
   )
-  const [pending, setPending] = useState<{ id: string; choice: string }>()
   const selectedName = choices.find((c) => c.value === selected)?.name
   const waiting = busy || reload?.phase === 'turning'
   const label = t('newSession.environment')
   const refresh = t('newSession.refreshEnvironments')
   return (
-    <div className="min-w-0 space-y-1 px-3 py-2 text-small" aria-busy={waiting}>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <span className="shrink-0 text-muted-foreground">{label}</span>
+    <div className="grid min-w-0 gap-1.5 px-3 py-2" aria-busy={waiting}>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <span className="mr-0.5 shrink-0 text-control text-muted-foreground">{label}</span>
         {choices.length ? (
           <Select
             value={selected ?? null}
@@ -55,16 +54,14 @@ export function IsolationChoice({
             disabled={waiting}
             onValueChange={(value) => {
               if (value && choices.some((c) => c.value === value)) {
-                setPending(auto && sessionId ? { id: sessionId, choice: value } : undefined)
                 onSelect('cage-environment', value)
               }
             }}
           >
             <SelectTrigger
-              size="sm"
               aria-label={label}
               title={selectedName}
-              className="min-w-0 flex-[1_1_8rem]"
+              className="h-(--control-height) min-w-0 flex-[1_1_8rem]"
             >
               <SelectValue className="min-w-0">
                 <span className="truncate">
@@ -81,7 +78,7 @@ export function IsolationChoice({
             </SelectContent>
           </Select>
         ) : (
-          <span role="status" className="min-w-0 flex-1 text-muted-foreground">
+          <span role="status" className="min-w-0 flex-1 text-control text-muted-foreground">
             {t(waiting ? 'newSession.readingEnvironments' : 'newSession.noEnvironment')}
           </span>
         )}
@@ -92,16 +89,17 @@ export function IsolationChoice({
           disabled={waiting || config?.find((o) => o.id === 'cage-environment')?.value !== selected}
         />
         {reload && (
-          <button
-            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+          <Button
             type="button"
+            variant="quiet"
+            size="icon-sm"
             aria-label={refresh}
             title={refresh}
             disabled={waiting}
             onClick={reload.refresh}
           >
             <RefreshIcon phase={reload.phase} className="size-3.5" />
-          </button>
+          </Button>
         )}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -112,7 +110,7 @@ export function IsolationChoice({
           choice={selected}
           config={config}
           disabled={waiting}
-          auto={auto && !!pending && pending.id === sessionId && pending.choice === selected}
+          auto={auto}
         />
         <StartOnSelect />
       </div>

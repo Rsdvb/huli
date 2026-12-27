@@ -1,7 +1,17 @@
-import { existsSync, realpathSync, readFileSync, statSync, lstatSync, mkdirSync } from 'node:fs'
+import {
+  existsSync,
+  realpathSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  lstatSync,
+  mkdirSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import path from 'node:path'
 import { homedir } from 'node:os'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 const digest = (text) => createHash('sha256').update(text).digest('hex')
 export class UserError extends Error {}
 export function check(ok, message) {
@@ -68,8 +78,15 @@ export function isCollection(dir, collection) {
 
 // The host grant stays bound to the original project. Never mount a collection
 // in the guest. Keep the same private workspace across turns of that scope.
-export function guestWorkspace(dir, scope, collection, home = homedir(), create = true) {
-  if (!isCollection(dir, collection)) return dir
+export function guestWorkspace(
+  dir,
+  scope,
+  collection,
+  home = homedir(),
+  create = true,
+  separate = false,
+) {
+  if (!separate && !isCollection(dir, collection)) return dir
   check(/^[a-f0-9]{64}$/.test(scope), '授权范围无效')
   const base = path.join(realpathSync(home), '.kite-workspaces')
   const target = path.join(base, scope)
@@ -103,10 +120,60 @@ export function accessScope(account, dir) {
   )
 }
 
-export function workspaceFor(dir, account, collection, create = true) {
-  if (!isCollection(dir, collection)) return dir
+export function workspaceFor(
+  dir,
+  account,
+  collection,
+  { create = true, separate = false, home = homedir() } = {},
+) {
+  if (!separate && !isCollection(dir, collection)) return dir
   const scope = account.shared
     ? digest(account.value + '\0' + directoryID(dir))
     : accessScope(account, dir)
-  return guestWorkspace(dir, scope, collection, undefined, create)
+  return guestWorkspace(dir, scope, collection, home, create, separate)
+}
+
+function receiptFile(runtime, scope) {
+  const root = path.join(runtime, 'access')
+  if (existsSync(root))
+    check(
+      !lstatSync(root).isSymbolicLink() && realpathSync(root).toLowerCase() === root.toLowerCase(),
+      '授权目录无效',
+    )
+  return path.join(root, scope)
+}
+
+// A remembered grant that cannot be read allows nothing. The owner's panel can
+// still open to replace it.
+export const damagedAccess = () =>
+  Object.assign(
+    new UserError('已记住的授权无法读取。请在「隔离权限」中重新保存，或发送 /access off 清除。'),
+    { damaged: true },
+  )
+
+export function ticketAt(runtime, scope) {
+  const file = receiptFile(runtime, scope)
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (!stat) return
+  if (!stat.isFile() || stat.size > 8192) throw damagedAccess()
+  const token = readFileSync(file, 'ascii')
+  if (!/^[a-zA-Z0-9+/]{20,8000}={0,2}$/.test(token)) throw damagedAccess()
+  return token
+}
+
+export function saveTicket(runtime, scope, ticket) {
+  const file = receiptFile(runtime, scope)
+  if (!ticket) {
+    if (lstatSync(file, { throwIfNoEntry: false })) unlinkSync(file)
+    return
+  }
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const tmp = file + '.' + randomUUID()
+  writeFileSync(tmp, ticket, { flag: 'wx', mode: 0o600 })
+  try {
+    renameSync(tmp, file)
+  } catch (e) {
+    unlinkSync(tmp)
+    throw e
+  }
 }

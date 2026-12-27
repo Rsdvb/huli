@@ -43,14 +43,12 @@ export const IsolationSettings = memo(function IsolationSettings() {
     <ListGroup
       header="隔离环境"
       footer={
-        connected
-          ? '按对话设置虚拟机内审批和本机访问。新建对话选好虚拟机后，发送前就可以改权限。'
-          : '连接电脑后可以管理隔离权限。'
+        connected ? '新建对话选好虚拟机后，发送前就能设置权限。' : '连接电脑后可以管理隔离权限。'
       }
     >
       <ListRow
         title="选中后自动启动"
-        subtitle="仅在这台手机新建对话并选择虚拟机时生效"
+        subtitle="在这台手机新建对话时生效"
         trailing={
           <Switch
             accessibilityLabel="选中后自动启动"
@@ -60,7 +58,7 @@ export const IsolationSettings = memo(function IsolationSettings() {
         }
       />
       {connected && !recent.length && (
-        <ListRow title="隔离权限" subtitle="暂无已选虚拟机的隔离对话" />
+        <ListRow title="隔离权限" subtitle="还没有使用虚拟机的对话" />
       )}
       {connected && expanded && recent.length > 2 && (
         <TextInput

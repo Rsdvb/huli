@@ -132,7 +132,7 @@ test('attachment bytes stay in the VM protocol and cannot select local files or 
     file('file:///x'),
     file('kite-file:///x', '**'),
     file('kite-file:///%'),
-    { type: 'resource_link', uri: 'file:///x' },
+    { type: 'resource_link', uri: 'https://example.org/x' },
     { type: 'image', data: 'AAAA', mimeType: 'image/png' },
   ])
     assert.throws(() => promptContent([bad]))
@@ -215,7 +215,7 @@ test('remembered local access follows a single clone, account and project, with 
   await one('/direct-ssh ' + address)
   assert.match(await one('/access'), /Windows|Mac/)
   const two = await open(project)
-  assert.match(await two('/access status'), /(Windows|Mac).*本机浏览器.*所有可控软件/)
+  assert.match(await two('/access status'), /(Windows|Mac).*本机浏览器.*全部本机软件/)
   assert.doesNotMatch(last, /当前 SSH/)
   await two('/direct-ssh ops@192.168.1.219')
   assert.doesNotMatch(await two('/access status'), /当前 SSH/)
@@ -367,6 +367,7 @@ test('an isolated turn revalidates the share after confirmation, rejects replay 
         })
       proc.stdin.on('data', (data) => {
         const row = JSON.parse(String(data))
+        if (row.request?.subtype === 'apply_flag_settings') return
         if (row.type === 'control_request') {
           assert.notEqual(mode, 'off')
           assert.deepEqual(row.request.sdkMcpServers, ['kite_direct'])

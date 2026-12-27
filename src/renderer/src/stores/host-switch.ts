@@ -2,8 +2,8 @@ import { create } from 'zustand'
 import { isWorkspaceFilter } from '@shared/host-workspaces'
 import { leaveSessionOffHost } from '@renderer/app/actions'
 import { activeWorkspaceNewSessionScope, otherHosts, shownHosts, useHostsStore } from './hosts'
-import { activeProjects, useProjectsStore } from './projects'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { useProjectsStore } from './projects'
+import { personalFolder } from './personal-folder'
 import {
   ONLINE_HOSTS,
   reconcileNewSessionHostForWorkspace,
@@ -62,10 +62,10 @@ export function switchHost(choice: string | null, connecting: boolean): void {
     leaveSessionOffHost(shown, { keepOpen: true })
     const wsScope = activeWorkspaceNewSessionScope()
     if (wsScope) {
-      const firstProject =
-        activeProjects(useProjectsStore.getState().projects).find(
-          (p) => hostOfPath(p.path) === wsScope.defaultHostId && !p.missing,
-        )?.path ?? null
+      const firstProject = personalFolder(
+        useProjectsStore.getState().projects,
+        wsScope.defaultHostId,
+      )
       reconcileNewSessionHostForWorkspace(
         wsScope.memberHostIds,
         wsScope.defaultHostId,

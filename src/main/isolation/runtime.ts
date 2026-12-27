@@ -281,7 +281,7 @@ export async function callEngine(config: string, action: 'open' | 'status' | 'st
   })
 }
 
-type Operation = 'initialization.status' | 'environment.start' | 'browser.new'
+type Operation = 'client.context' | 'initialization.status' | 'environment.start' | 'browser.new'
 
 export async function agentCall(
   config: string,
@@ -290,6 +290,7 @@ export async function agentCall(
 ) {
   const cli = await engine()
   const args = ['agent', 'call', operation, '--config', config]
+  if (operation === 'client.context') args.push('--scope', 'desktop')
   if (payload) args.push('--input', '-')
   return new Promise<Record<string, unknown>>((resolve, reject) => {
     const child = execFile(

@@ -16,10 +16,13 @@ export function vmReading(
       : ''
   const wake = state === 'offline' || state === 'stopped'
   const live = state === 'ready'
+  // On a cold start the confirmed choice can arrive before the first status.
+  const follow = selected && row?.value === choice && (wake || state === 'starting' || !state)
   const notes: Record<string, string> = {
     locked: tr('请在隔离环境中解锁账号', 'Unlock the account in Cage'),
     storage: tr('请在隔离环境中检查虚拟机存储目录', 'Check the VM storage folder in Cage'),
     share: tr('请检查虚拟机当前共享的项目', 'Check the VM’s shared project'),
+    starting: tr('虚拟机正在启动，等待就绪', 'Waiting for VM startup'),
     busy: tr('虚拟机忙，请稍后重试', 'VM busy, retry shortly'),
     setup: tr('请先在隔离环境中完成初始化或更新', 'Finish setup or updates in Cage first'),
     network: tr('请检查隔离环境的网络验证', 'Check network verification in Cage'),
@@ -40,7 +43,7 @@ export function vmReading(
     : live
       ? tr('模型与思考档位来自虚拟机', 'Options from the VM')
       : [notes[state], source].filter(Boolean).join(' · ')
-  return { wake, live, message }
+  return { wake, live, message, follow }
 }
 export function isolationSessions<
   T extends Pick<SessionSummary, 'agentId' | 'isolationChoice' | 'updatedAt' | 'guest'> & {

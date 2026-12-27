@@ -128,6 +128,8 @@ function task(value: unknown): BackgroundTaskView | null {
     summary: text(value.summary, MAX_SUMMARY),
     ...(progress !== null ? { progress } : {}),
     ...(typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 ? { pid } : {}),
+    ...(value.stopCapability === 'none' ? { stopCapability: 'none' as const } : {}),
+    ...(value.outputReadable === false ? { outputReadable: false } : {}),
     ...(run ? { workflow: run } : {}),
   }
 }

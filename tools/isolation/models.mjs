@@ -1,8 +1,7 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, realpath, rmdir } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
+import { probePath } from './rooms.mjs'
 
 const aliases = {
   default: '跟随环境',
@@ -121,7 +120,7 @@ function initialize(cli, selector, cwd, env) {
     const child = execFile(
       cli,
       args,
-      { cwd, env, windowsHide: true, timeout: 12000, maxBuffer: 1024 * 1024 },
+      { cwd, env, windowsHide: true, timeout: 22000, maxBuffer: 1024 * 1024 },
       (err, stdout) => {
         if (!err)
           for (const line of stdout.split('\n')) {
@@ -149,13 +148,13 @@ function initialize(cli, selector, cwd, env) {
 function stateOf(data) {
   if (data?.account_locked) return 'locked'
   if (data?.storage_missing || data?.storage_recovery?.required) return 'storage'
-  if (data?.job?.running) return 'busy'
+  if (data?.job?.running) return data.job.kind === 'start' ? 'starting' : 'busy'
   if (data?.environment_update_required || data?.untracked_base_build?.instance === 'base-building')
     return 'setup'
   if (data?.network_paused) return 'network'
   if (data?.vm_running === false) return 'stopped'
   if (data?.vm_running !== true) return 'offline'
-  if (!data.ready) return 'busy'
+  if (!data.ready) return 'starting'
   const gate = data.safety?.gate
   return data.network_open === true &&
     !data.network_error &&
@@ -175,6 +174,8 @@ export async function ensureEnvironment({
   wait = () => new Promise((r) => setTimeout(r, 1300)),
 }) {
   if (!current()) return 'changed'
+  // Leave time within the host RPC for Claude initialization and share cleanup.
+  const end = Date.now() + 75000
   let data
   try {
     data = await call('status')
@@ -191,13 +192,20 @@ export async function ensureEnvironment({
     const init = await call('initialization.status')
     if (!current()) return 'changed'
     if (init?.desktop_active || init?.required !== false || init?.prepared !== true) return 'setup'
-    await call('environment.start', {})
-  } else if (state !== 'busy' || data.job?.kind !== 'start') return state
-  const end = Date.now() + 42000
-  for (let i = 0; i < 32 && Date.now() < end; i++) {
+    await call('environment.start')
+  } else if (state !== 'starting') return state
+  let misses = 0
+  for (let i = 0; i < 58 && Date.now() < end; i++) {
     await wait()
     if (!current()) return 'changed'
-    data = await call('status')
+    try {
+      data = await call('status')
+      misses = 0
+    } catch {
+      if (!current()) return 'changed'
+      if (++misses >= 3) return 'offline'
+      continue
+    }
     if (!current()) return 'changed'
     const next = stateOf(data)
     if (
@@ -207,10 +215,11 @@ export async function ensureEnvironment({
       (data.job?.running && data.job.kind && data.job.kind !== 'start') ||
       next === 'setup' ||
       data.network_paused ||
-      data.network_error
+      (!data.job?.running && data.network_error)
     )
       return next
     if (!data.job?.running && (data.job?.error || data.job?.canceled)) return 'failed'
+    if (next === 'stopped' && data.job?.kind === 'stop') return 'stopped'
   }
   return stateOf(data)
 }
@@ -219,7 +228,7 @@ export async function ensureEnvironment({
 // otherwise provide an empty temporary directory and revoke only that one.
 export async function readModels(
   { profile, selector },
-  { cli, env, status, call, approved, current, report = () => {} },
+  { cli, env, status, call, approved, current, note = () => {}, report = () => {} },
 ) {
   report('offline')
   const before = await call('status')
@@ -229,14 +238,22 @@ export async function readModels(
     return
   }
   report('share')
-  const root = status(before, path.join(tmpdir(), 'kite-model-' + randomUUID()))
-  if (!current() || (root && !approved(root))) return
+  const roots = status(before, probePath(randomUUID()))
+  const root = roots.find((dir) => {
+    try {
+      return approved(dir)
+    } catch {
+      return false
+    }
+  })
+  if (!current()) return
   report('models')
-  const cwd = root ?? (await realpath(await mkdtemp(path.join(tmpdir(), 'kite-model-'))))
+  const cwd = root ?? (await realpath(await mkdtemp(probePath())))
+  if (!root) note(cwd)
   try {
     if (!current()) return
     const rows = await initialize(cli, selector, cwd, env(profile))
-    if (status(await call('status'), cwd) === cwd && current()) return rows
+    if (status(await call('status'), cwd).includes(cwd) && current()) return rows
   } finally {
     if (!root) {
       try {
@@ -274,7 +291,7 @@ export async function refreshCatalog(bridge, s, services, wake = false) {
         s.choice === token.choice &&
         !s.turn &&
         bridge.sessions.get(s.id) === s &&
-        ['offline', 'stopped'].includes(s.readState)
+        ['offline', 'stopped', 'starting'].includes(s.readState)
       )
         return loadCatalog(bridge, s, services, true, token)
     })
@@ -286,17 +303,16 @@ export async function refreshCatalog(bridge, s, services, wake = false) {
 
 async function loadCatalog(bridge, s, services, wake, token) {
   const { selectAccount, env, status, approved } = services
-  let reserved
+  let leave
   try {
     const chosen = selectAccount(bridge.profile, s.choice, s.hint)
     const { profile, value } = chosen
-    if (bridge.busy.has(profile)) {
+    // Keep a chat that starts from treating our temporary share as a user project.
+    leave = await bridge.rooms.enter(profile, { most: 20_000 })
+    if (!leave) {
       s.readState = 'busy'
       return
     }
-    // Keep a concurrent turn from treating our temporary share as a user project.
-    bridge.busy.add(profile)
-    reserved = profile
     const current = () =>
       s.discovery === token &&
       s.choice === value &&
@@ -322,6 +338,7 @@ async function loadCatalog(bridge, s, services, wake, token) {
       status,
       current,
       approved: (root) => approved(chosen, root),
+      note: (dir) => bridge.rooms.note(profile, dir),
       call,
       report,
     })
@@ -332,7 +349,7 @@ async function loadCatalog(bridge, s, services, wake, token) {
   } catch {
     /* A stopped or unavailable VM must not prevent a draft or resume. */
   } finally {
-    if (reserved) bridge.busy.delete(reserved)
+    leave?.()
   }
 }
 

@@ -7,7 +7,13 @@ import { memo, useCallback, useEffect, useState, type ReactElement } from 'react
 import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { Stack, useLocalSearchParams } from 'expo-router'
 import type { SessionProcesses, TaskProcess } from '@shared/task-processes'
-import type { BackgroundTaskView, ForegroundTaskView, WorkflowView } from '@shared/thread'
+import {
+  backgroundTaskOutputReadable,
+  backgroundTaskStopCapability,
+  type BackgroundTaskView,
+  type ForegroundTaskView,
+  type WorkflowView,
+} from '@shared/thread'
 import { lastPort, type PortBlock } from '@shared/worktree-ports'
 import { call, errorText } from '../../git'
 import { useHostState, useLink, useSession } from '../../host'
@@ -173,11 +179,14 @@ export default function BackgroundScreen() {
             stats={stats.get(task.id)}
             block={data.block}
             disabled={acting}
-            onStop={() =>
-              act(
-                () => call(link, 'sessions.stopTask', { sessionId: id, taskId: task.id }),
-                '没能停止',
-              )
+            onStop={
+              backgroundTaskStopCapability(task) === 'none'
+                ? null
+                : () =>
+                    act(
+                      () => call(link, 'sessions.stopTask', { sessionId: id, taskId: task.id }),
+                      '没能停止',
+                    )
             }
           />
         ))}
@@ -308,6 +317,7 @@ const TaskRow = memo(function TaskRow(props: {
     setOpen(!open)
   }
   const running = task.status === 'running'
+  const readable = backgroundTaskOutputReadable(task)
   const state =
     task.status === 'failed'
       ? '失败'
@@ -401,14 +411,14 @@ const TaskRow = memo(function TaskRow(props: {
         </Text>
       ) : null}
       <View style={styles.actions}>
-        {task.kind === 'workflow' ? null : (
+        {!readable ? null : (
           <Pressable onPress={toggle} accessibilityRole="button" style={styles.link}>
             <Text style={[styles.linkText, { color: c.accent }]}>
               {open ? '收起输出' : '查看输出'}
             </Text>
           </Pressable>
         )}
-        {open ? (
+        {readable && open ? (
           <Pressable
             onPress={read}
             disabled={reading}
@@ -435,7 +445,7 @@ const TaskRow = memo(function TaskRow(props: {
           </Pressable>
         ) : null}
       </View>
-      {open ? (
+      {readable && open ? (
         <ScrollView style={[styles.output, { backgroundColor: c.fill }]} nestedScrollEnabled>
           <Text selectable style={[styles.outputText, { color: c.textSecondary }]}>
             {output === null ? '读取中…' : output === '' ? '还没有输出。' : output}

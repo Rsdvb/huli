@@ -1908,7 +1908,7 @@ async function start(): Promise<void> {
               ? {
                   allowTarget: request.allowTarget,
                   allowUpload: request.allowUpload,
-                  isolated: request.cage ? true : request.isolated,
+                  isolated: request.cage && !request.cage.full ? true : request.isolated,
                   ...(request.strictOrigins !== undefined
                     ? { strictOrigins: request.strictOrigins }
                     : {}),

@@ -32,6 +32,7 @@ import {
   type Stream,
   type ToolCallUpdate,
 } from '@agentclientprotocol/sdk/unstable'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import type { PlanLimit } from '@shared/agent-host'
 import type { ContextBreakdown, ContextEstimates } from '@shared/context'
 import { clampConfigThoughtLevel } from '@shared/effort'
@@ -1272,13 +1273,8 @@ export class AcpConnection implements AgentConnection {
   ) => Promise<import('@shared/agent-host').TaskLogResult>
   /** Mounted only on Antigravity connections: checks whether native fork rewind is available. */
   readonly canForkRewind?: (sessionId: string, cwd: string) => Promise<boolean>
-  /** Mounted only on Antigravity connections: rewinds via native per-turn `session/fork`. */
-  readonly rewindSession?: (
-    sessionId: string,
-    cwd: string,
-    point: RewindPoint,
-    title: string | null,
-  ) => Promise<RewoundSession>
+  /** Only for Antigravity and isolated chats: rewinds via native per-turn `session/fork`. */
+  readonly rewindSession?: AgentConnection['rewindSession']
   private canCloseSession = false
 
   private constructor(
@@ -1819,6 +1815,9 @@ export class AcpConnection implements AgentConnection {
         ...(hooks.requestLog ? { log: hooks.requestLog } : {}),
       })
     }
+    if (this.agy || hooks.agentId === ISOLATION_AGENT_ID) {
+      this.rewindSession = (sessionId, cwd, point) => this.rewindAgySession(sessionId, cwd, point)
+    }
     if (this.agy) {
       this.agyMetrics = new AgyMetrics(
         hooks.agyStepReader ?? agyStepReader(hooks.home, (id) => this.agyAppDataDirOf(id)),
@@ -1860,7 +1859,6 @@ export class AcpConnection implements AgentConnection {
       this.offersFullAccess = () => this.fullAccess
       this.readLiveLimits = (existingLimits) => this.readAgyLiveLimits(existingLimits)
       this.canForkRewind = (sessionId) => this.canAgyForkRewind(sessionId)
-      this.rewindSession = (sessionId, cwd, point) => this.rewindAgySession(sessionId, cwd, point)
       this.readContext = async (sessionId) => {
         const win = this.agyWindows.get(sessionId)
         while (win?.maxGenPromise) await win.maxGenPromise
@@ -3456,7 +3454,7 @@ export class AcpConnection implements AgentConnection {
         deleteSession: session.delete != null,
         forkSession: session.fork != null,
         forkAtMessage: canForkAtMessage,
-        ...(this.agy && canForkAtMessage ? { rewind: true } : {}),
+        ...(this.rewindSession && canForkAtMessage ? { rewind: true } : {}),
         ownTitles: ownTitles(init.agentInfo),
         logout: caps.auth?.logout != null,
         authStatus: caps.auth?.status != null,
@@ -6486,6 +6484,8 @@ export class AcpConnection implements AgentConnection {
 
   readIsolationPlans: NonNullable<AgentConnection['readIsolationPlans']> = () =>
     this.call(() => this.connection.agent.request('_kite/isolation/limits', {}))
+  isolationHolds: NonNullable<AgentConnection['isolationHolds']> = (p) =>
+    this.call(() => this.connection.agent.request('_kite/isolation/holds', { ...p }))
   isolationAccess: NonNullable<AgentConnection['isolationAccess']> = (p) =>
     this.call(() => this.connection.agent.request('_kite/isolation/access', { ...p }))
   isolationConnect: NonNullable<AgentConnection['isolationConnect']> = async (p) => {

@@ -1,5 +1,6 @@
 import {
   canApply,
+  escalates,
   panelDraft,
   type PanelChange,
   type PanelState,
@@ -26,10 +27,12 @@ function panelError(error: unknown): string {
     : '未能确认隔离权限。请检查电脑连接后重新读取。'
 }
 
-// Both devices confirm the exact draft displayed. A failed save must be read
-// back before retrying: the connection may have dropped after the commit.
+// Both devices confirm the exact draft displayed when it allows more than before.
+// Taking access away saves at once. A failed save must be read back before
+// retrying: the connection may have dropped after the commit.
 export function editor(
   request: (change?: PanelChange, inventory?: InventoryRequest) => Promise<PanelState>,
+  onSaved?: () => void,
 ) {
   let view = closed
   const listeners = new Set<() => void>()
@@ -50,7 +53,8 @@ export function editor(
   }
   async function expand(section: PanelList) {
     const data = view.data
-    if (!data?.state.pendingLists?.includes(section) || view.loadingList || view.confirm) return
+    if (!data?.state.pendingLists?.includes(section)) return
+    if (view.loadingList || view.confirm || view.busy) return
     const n = ++sequence
     show({ ...view, loadingList: section, listError: undefined })
     try {
@@ -67,20 +71,21 @@ export function editor(
   async function run(change?: PanelChange) {
     if (view.busy) return
     const n = ++sequence
-    show({ open: true, busy: true, confirm: false })
+    // What is being saved stays in view, but no longer takes edits.
+    show(change ? { ...view, busy: true } : { open: true, busy: true, confirm: false })
     try {
       const state = change ? await request(change) : await overview()
-      if (n === sequence)
-        show(
-          change
-            ? closed
-            : {
-                open: true,
-                busy: false,
-                confirm: false,
-                data: { state, draft: panelDraft(state) },
-              },
-        )
+      if (n !== sequence) return
+      if (change) {
+        show(closed)
+        onSaved?.()
+      } else
+        show({
+          open: true,
+          busy: false,
+          confirm: false,
+          data: { state, draft: panelDraft(state) },
+        })
     } catch (e) {
       if (n === sequence)
         show({
@@ -106,12 +111,16 @@ export function editor(
       show(closed)
     },
     change: (draft: PanelChange) => {
-      if (view.data && !view.confirm) show({ ...view, data: { ...view.data, draft } })
+      if (view.data && !view.confirm && !view.busy) show({ ...view, data: { ...view.data, draft } })
     },
-    back: () => show({ ...view, confirm: false }),
+    back: () => {
+      if (!view.busy) show({ ...view, confirm: false })
+    },
     submit: () => {
-      if (view.loadingList || !view.data || !canApply(view.data.state, view.data.draft)) return
-      if (view.confirm) return run(view.data.draft)
+      if (view.busy || view.loadingList || !view.data) return
+      const { state, draft } = view.data
+      if (!canApply(state, draft)) return
+      if (view.confirm || !escalates(state, draft)) return run(draft)
       show({ ...view, confirm: true })
     },
   }

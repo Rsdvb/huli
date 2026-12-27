@@ -1,6 +1,10 @@
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { ComputerUse } from '../computer/service'
-import type { BrowserTools } from './browser-tools'
+import { carriesTool } from '@shared/bot-tools'
+import type { MarketServer } from '@shared/marketplace'
+import { FIND, GATEWAY_WITH_SERVERS } from '../tool-gateway'
+import { asFullAccess } from '../sessions/full-call'
+import { isBrowserToolName, type BrowserTools } from './browser-tools'
 
 // The guest can only request named actions. The signed-in adapter supplies
 // the destination and the app scope separately, never in guest arguments.
@@ -34,6 +38,27 @@ const windows = new Set([
   'computer_drag',
   'computer_invoke_menu',
 ])
+/** The adapter's own word, never the guest's, that the owner gave full access to this computer. */
+export const isFullCage = (meta: Record<string, unknown> | undefined) => meta?.full === true
+/**
+ * Puts the MCP servers a Claude on this computer gets in the project behind the gateway of a
+ * session with full access, and gives the tools to reach them.
+ */
+export function cageServerTools(
+  grant: { project: string; servers: Set<string>; gated: Set<string> },
+  deps: { libraryServers?(): readonly MarketServer[] },
+): Tool[] {
+  const servers = (deps.libraryServers?.() ?? []).filter((server) =>
+    carriesTool('mcp', server, null, 'claude-code', grant.project),
+  )
+  grant.servers = new Set(servers.map((server) => server.id))
+  grant.gated = new Set(grant.servers)
+  if (servers.length === 0) return []
+  const names = servers.map((server) => server.name).join(', ')
+  const description = `${GATEWAY_WITH_SERVERS.description} The MCP servers: ${names}.`
+  return [{ ...GATEWAY_WITH_SERVERS, description }, FIND]
+}
+
 export type CageComputer = Pick<ComputerUse, 'call' | 'stop'>
 
 export function cageTools(tools: Tool[]): Tool[] {
@@ -51,6 +76,46 @@ export function cageTools(tools: Tool[]): Tool[] {
     })
 }
 
+/** Any of Kettu's tools, as a local session in Full access has them. */
+export async function fullCageCall(
+  browser: BrowserTools,
+  stop: { browser?: (id: string) => void; computer?: CageComputer | undefined },
+  caller: Parameters<BrowserTools['call']>[0],
+  name: string,
+  input: unknown,
+  meta: Record<string, unknown> | undefined,
+  signal: AbortSignal | undefined,
+  call: () => Promise<CallToolResult>,
+): Promise<CallToolResult> {
+  const { sessionId } = caller
+  const onBrowser = isBrowserToolName(name)
+  const clone = meta?.clone
+  if (signal?.aborted || typeof clone !== 'string' || !/^[a-f0-9]{10}$/.test(clone))
+    return refused()
+  const cancel = () => {
+    if (onBrowser) stop.browser?.(sessionId)
+    else if (name.startsWith('computer_')) void stop.computer?.stop(sessionId)
+  }
+  signal?.addEventListener('abort', cancel, { once: true })
+  try {
+    return await asFullAccess(sessionId, () =>
+      onBrowser
+        ? browser.call(caller, name, input ?? {}, { kind: 'host', clone, full: true })
+        : call(),
+    )
+  } catch (error) {
+    // Wrong arguments say what is wrong, so the agent can correct them.
+    return { isError: true, content: [{ type: 'text', text: (error as Error).message }] }
+  } finally {
+    signal?.removeEventListener('abort', cancel)
+  }
+}
+
+const refused = (): CallToolResult => ({
+  isError: true,
+  content: [{ type: 'text', text: '该操作未授权或已停止，请检查当前对话的 /access 设置。' }],
+})
+
 export async function cageCall(
   tools: Tool[],
   browser: BrowserTools,
@@ -62,10 +127,6 @@ export async function cageCall(
   meta: Record<string, unknown> | undefined,
   signal?: AbortSignal,
 ): Promise<CallToolResult> {
-  const refuse = (): CallToolResult => ({
-    isError: true,
-    content: [{ type: 'text', text: '该操作未授权或已停止，请检查当前对话的 /access 设置。' }],
-  })
   const shape = cageTools(tools).find((t) => t.name === name)?.inputSchema
   const args = input ?? {}
   const clone = meta?.clone
@@ -76,7 +137,7 @@ export async function cageCall(
     !/^[a-f0-9]{10}$/.test(clone) ||
     Object.keys(args).some((k) => !Object.hasOwn(shape.properties ?? {}, k))
   )
-    return refuse()
+    return refused()
   const kind = meta?.kind
   if (kind === 'desktop' && windows.has(name) && computer) {
     const apps = meta?.apps
@@ -84,7 +145,7 @@ export async function cageCall(
       typeof apps !== 'string' ||
       !(apps === '*' || /^[a-f0-9]{64}(,[a-f0-9]{64}){0,15}$/.test(apps))
     )
-      return refuse()
+      return refused()
     const stop = () => computer.stop(caller.sessionId)
     signal?.addEventListener('abort', stop, { once: true })
     try {
@@ -93,17 +154,17 @@ export async function cageCall(
       signal?.removeEventListener('abort', stop)
     }
   }
-  if (!pages.has(name) || (kind !== 'guest' && kind !== 'host')) return refuse()
+  if (!pages.has(name) || (kind !== 'guest' && kind !== 'host')) return refused()
   if (kind === 'guest' && (!guest.has(name) || (name === 'browser_tabs' && args.action !== 'new')))
-    return refuse()
+    return refused()
   if (name === 'browser_navigate') {
     try {
-      if (typeof args.url !== 'string') return refuse()
+      if (typeof args.url !== 'string') return refused()
       const url = new URL(args.url)
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
-        return refuse()
+        return refused()
     } catch {
-      return refuse()
+      return refused()
     }
   }
   const stop = () => stopBrowser?.(caller.sessionId)

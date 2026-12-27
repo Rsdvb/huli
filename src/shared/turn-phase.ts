@@ -102,6 +102,7 @@ function readTurn(state: ThreadState | null | undefined): TurnRead {
   for (let i = order.length - 1; i >= Math.max(0, order.length - LOOKBACK); i--) {
     const entry = byId[order[i]!]
     if (!entry) continue
+    if (entry.kind === 'user' && entry.steered) continue
     if (entry.kind === 'tool') {
       tools = true
       if (entry.status === 'pending' || entry.status === 'in_progress') running.push(entry)
@@ -226,7 +227,14 @@ function toolDetail(tool: ToolEntry): { detail: string | null; quoted: boolean }
       const diff = tool.content.find((c) => c.type === 'diff')
       const path = tool.locations[0]?.path ?? (diff?.type === 'diff' ? diff.path : undefined)
       if (path) return plain(baseName(path))
-      return plain(firstLine(tool.title.replace(/^(read|edit|write|delete|move)\s+/i, '')))
+      return plain(
+        firstLine(
+          tool.title.replace(
+            /^(read|edit|write|delete|move|读取|编辑|写入|读取笔记本|编辑笔记本)\s+/i,
+            '',
+          ),
+        ),
+      )
     }
     case 'execute':
       // Without the input, the title is the agent's own label and may already say "Run".
@@ -235,7 +243,9 @@ function toolDetail(tool: ToolEntry): { detail: string | null; quoted: boolean }
     case 'fetch': {
       const query = lastQuoted(tool.title)
       if (query) return { detail: query.trim(), quoted: true }
-      return plain(firstLine(tool.title.replace(/^fetch\s+/i, '')))
+      return plain(
+        firstLine(tool.title.replace(/^(?:fetch|搜索网页|搜索内容|查找文件|访问网页)\s+/i, '')),
+      )
     }
     default:
       return plain(null)

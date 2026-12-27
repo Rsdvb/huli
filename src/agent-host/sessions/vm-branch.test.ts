@@ -1,0 +1,230 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { agent, methods } from '@agentclientprotocol/sdk/unstable'
+import { afterEach, expect, it, vi } from 'vitest'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
+import { AcpConnection, inProcessTransport } from '../acp/connection'
+import type { AgentManager } from '../agents'
+import type { AgentConnection, PromptResult, RewindPoint, SessionTarget } from '../connection'
+import { Diagnostics } from '../diagnostics'
+import type { Projects } from '../projects'
+import type { ScratchFolders } from '../scratch'
+import { SessionManager } from '../sessions'
+import { returnedFile, sessionsFile } from '../storage'
+import type { SessionEvents } from './deps'
+
+const cleanup: (() => Promise<void>)[] = []
+afterEach(async () => {
+  for (const run of cleanup.splice(0)) await run()
+})
+
+/** An isolated chat whose VM knows the replies in `known`. */
+async function chat() {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'kite-vm-branch-'))
+  const known = new Set<string>()
+  const calls: string[] = []
+  const prompts: { sessionId: string; text: string }[] = []
+  let target: SessionTarget | undefined
+  let count = 0
+  const connection = {
+    isClosed: false,
+    newSession: async () => ({ sessionId: `new-${++count}`, config: [] }),
+    resumeSession: async () => ({ config: [] }),
+    loadSession: async () => ({ config: [] }),
+    forkSession: async (id: string, _cwd: string, _options: unknown, point?: unknown) => {
+      calls.push(`fork ${id} ${(point as { messageId?: string })?.messageId ?? 'end'}`)
+      return { sessionId: `fork-${++count}`, config: [] }
+    },
+    rewindSession: async (id: string, _cwd: string, point: RewindPoint) => {
+      if (point.isFirst) return { sessionId: '' }
+      calls.push(`rewind ${id} ${point.previousForkPoint!.messageId}`)
+      return { sessionId: `cut-${++count}` }
+    },
+    isolationHolds: async ({ messageId }: { messageId?: string }) => ({
+      holds: messageId ? known.has(messageId) : known.size > 0,
+    }),
+    setConfigOption: async () => [],
+    prompt: async (sessionId: string, blocks: { text?: string }[]): Promise<PromptResult> => {
+      const text = blocks.map((b) => b.text ?? '').join('')
+      prompts.push({ sessionId, text })
+      const id = `msg_${++count}`
+      known.add(id)
+      target!.apply({
+        patches: [
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'agent',
+              id: `m:${id}`,
+              markdown: `reply ${text.slice(-6)}`,
+              attachments: [],
+              streaming: false,
+            },
+          },
+        ],
+        effects: [],
+      })
+      return { stopReason: 'end_turn', tokens: null, models: [] }
+    },
+    cancel: async () => {},
+    register: (_id: string, to: SessionTarget) => (target = to),
+    unregister: () => {},
+    reopen: () => {},
+    closeSession: async () => {},
+  } as unknown as AgentConnection
+  const capabilities = {
+    resumeSession: true,
+    closeSession: true,
+    forkSession: true,
+    forkAtMessage: true,
+    rewind: true,
+    mcpHttp: true,
+  }
+  const runtime = {
+    agentId: ISOLATION_AGENT_ID,
+    kettu: true,
+    init: { name: '纸鸢虚拟机', version: '0.3.1', capabilities },
+    connection,
+  }
+  const sessions = new SessionManager({
+    platform: 'win32',
+    agents: {
+      has: () => true,
+      name: () => '纸鸢虚拟机',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_id: string, config: unknown[]) => config,
+      offersFullAccess: () => false,
+      status: () => ({ capabilities, signIn: 'signed-in' }),
+      whileOpening: (_id: string, start: Promise<unknown>) => start,
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      authRequired: () => {},
+      signedIn: () => {},
+    } as unknown as AgentManager,
+    projects: {
+      list: () => [],
+      find: () => null,
+      findPrimary: () => null,
+      resolveDirectory: async (folder: string) => folder,
+      add: async () => {},
+    } as unknown as Projects,
+    scratch: { contains: () => false } as unknown as ScratchFolders,
+    worktrees: undefined as never,
+    mcp: {
+      servers: () => [],
+      library: async () => [],
+      detached: () => {},
+      turnEnded: () => {},
+      guide: () => '',
+    },
+    folderDeclared: async () => ({
+      servers: [],
+      harnessServers: [],
+      harnessDigests: [],
+      turnsOff: false,
+      settings: null,
+      notice: null,
+    }),
+    projectMcp: { load: async () => {}, flush: async () => {}, allowed: () => true } as never,
+    file: sessionsFile(dir, () => {}),
+    returned: returnedFile(dir, () => {}),
+    portOpen: () => true,
+    threads: null,
+    reportsDir: path.join(dir, 'reports'),
+    diagnostics: new Diagnostics(),
+    git: () => null,
+    events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
+    settings: () => ({ startModes: {}, promptSuggestions: false }) as never,
+  })
+  cleanup.push(async () => {
+    sessions.shutdown()
+    await sessions.flush()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await sessions.load()
+  const settled = (id: string) =>
+    vi.waitFor(async () => {
+      const { session, entries } = await sessions.snapshot(id)
+      expect(session.status).toBe('ready')
+      return entries
+    })
+  const { id } = await sessions.create({
+    agentId: ISOLATION_AGENT_ID,
+    projectPath: dir,
+    prompt: [{ type: 'text', text: 'first' }],
+  })
+  await settled(id)
+  const say = async (to: string, text: string) => {
+    await sessions.prompt(to, [{ type: 'text', text }])
+    return settled(to)
+  }
+  await say(id, 'second')
+  const entries = await say(id, 'third')
+  const ids = (kind: string) => entries.filter((e) => e.kind === kind).map((e) => e.id)
+  return { sessions, id, say, known, calls, prompts, users: ids('user'), replies: ids('agent') }
+}
+
+it('an isolated chat forks and goes back inside its VM', async () => {
+  const c = await chat()
+  await c.sessions.fork(c.id, c.replies[0])
+  await c.sessions.fork(c.id)
+  expect(c.calls).toEqual([`fork new-1 ${c.replies[0]!.slice(2)}`, 'fork new-1 end'])
+  await c.sessions.rewind(c.id, c.users[2]!, [])
+  await c.say(c.id, 'instead')
+  expect(c.calls.at(-1)).toBe(`rewind new-1 ${c.replies[1]!.slice(2)}`)
+  expect(c.prompts.at(-1)).toMatchObject({ sessionId: expect.stringMatching(/^cut-/) })
+  expect(c.prompts.at(-1)!.text).not.toContain('reply second')
+})
+
+it('replies the VM does not know are carried over instead, as before', async () => {
+  const c = await chat()
+  c.known.clear()
+  const fork = await c.sessions.fork(c.id, c.replies[0])
+  await c.say(fork.id, 'forked')
+  expect(c.prompts.at(-1)!.text).toContain('reply first')
+  await c.sessions.rewind(c.id, c.users[2]!, [])
+  await c.say(c.id, 'instead')
+  expect(c.calls).toEqual([])
+  expect(c.prompts.at(-1)!.sessionId).toMatch(/^new-/)
+  expect(c.prompts.at(-1)!.text).toContain('reply second')
+})
+
+it('the connection of an isolated chat offers what the adapter declares', async () => {
+  const forks: unknown[] = []
+  const app = agent({ name: 'cage-direct' })
+    .onRequest(methods.agent.initialize, () => ({
+      protocolVersion: 1,
+      agentCapabilities: {
+        sessionCapabilities: { resume: {}, close: {}, fork: { _meta: { atMessage: true } } },
+        _meta: { 'kite/tasks': true },
+      },
+      agentInfo: { name: 'cage-direct', version: '0.3.1' },
+      authMethods: [],
+    }))
+    .onRequest(methods.agent.session.fork, (ctx) => {
+      forks.push(ctx.params)
+      return { sessionId: 'copy', configOptions: [] }
+    })
+    .onRequest(methods.agent.session.close, () => ({}))
+  const connection = AcpConnection.connect(inProcessTransport(app), {
+    traffic: () => {},
+    account: () => {},
+    ignored: () => {},
+    log: () => {},
+    agentId: ISOLATION_AGENT_ID,
+  })
+  const { capabilities } = await connection.initialize('1.0.0')
+  expect(capabilities).toMatchObject({ forkSession: true, forkAtMessage: true, rewind: true })
+  expect(connection.stopTask).toBeTypeOf('function')
+  const previousForkPoint = { messageId: 'msg_1', text: 'reply', occurrence: 1 }
+  const point = { ref: null, text: 'x', occurrence: 1, isFirst: false, previousForkPoint }
+  expect(await connection.rewindSession!('s', '/work', point, null)).toEqual({ sessionId: 'copy' })
+  expect(forks).toMatchObject([
+    { sessionId: 's', _meta: { jetbrains: { air: { fork: { messageId: 'msg_1' } } } } },
+  ])
+  connection.close()
+})

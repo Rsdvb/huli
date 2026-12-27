@@ -8,8 +8,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native'
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { ChevronDown } from 'lucide-react-native'
 import { Stack, router, useIsFocused, useLocalSearchParams } from 'expo-router'
-import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
+import { sessionFolders } from '@shared/new-session-folders'
+import type { AgentStatus, SessionSummary } from '@shared/agent-host'
 import { limitsForModel } from '@shared/plan-limits'
 import { fallbackAgent, planQuota } from '@shared/plan-quota'
 import type { ConfigOption, UserContent } from '@shared/thread'
@@ -18,6 +20,7 @@ import { environmentId, isVM, isolationDraft } from '../isolationDraft'
 import { vmReading } from '@shared/isolation-connect'
 import { usePrefs, setPrefs } from '../prefs'
 import { IsolationAccess } from '../components/IsolationAccess'
+import { VMRefresh } from '../components/SessionIsolation'
 import { preparedOptions } from '../startOptions'
 import { useAgentOptions } from '../agentOptions'
 import { useAttachPages } from '../components/AttachMenu'
@@ -113,14 +116,33 @@ export default function NewSession() {
     agents[0]?.id ??
     null
   const agent = agentId ? agentMap.get(agentId) : undefined
-  const [chosenProject, setChosenProject] = useState<string | null | undefined>(undefined)
+  const computerId = useComputerId()
+  const [chosenProject, setChosenProject] = useState<{
+    computer: string
+    path: string | null
+    manual: boolean
+  } | null>(null)
+  const initial = projects.find((p) => !p.guestOnly)?.path ?? null
+  // Freeze the suggestion while typing. Activity on this or another computer
+  // must never redirect a draft. An invalidated folder falls back to no project.
+  const folderChoice = chosenProject?.computer === computerId ? chosenProject : null
+  const valid =
+    folderChoice?.path &&
+    projects.some((p) => p.path === folderChoice.path && (folderChoice.manual || !p.guestOnly))
   const projectPath = parent
     ? parent.scratch
       ? null
       : parent.projectPath
-    : chosenProject === undefined
-      ? (projects[0]?.path ?? null)
-      : chosenProject
+    : !folderChoice
+      ? initial
+      : valid
+        ? folderChoice.path
+        : null
+  useEffect(() => {
+    if (!loaded || !computerId || parentId) return
+    if (!folderChoice || (folderChoice.path && !valid))
+      setChosenProject({ computer: computerId, path: folderChoice ? null : initial, manual: false })
+  }, [loaded, computerId, parentId, folderChoice, valid, initial])
   const project = projects.find((p) => p.path === projectPath)
   const [regularPicks, setPicks] = useState<Record<string, string | boolean>>({})
   // Huli: the API profile the session starts with: the agent's default until another is picked;
@@ -173,6 +195,10 @@ export default function NewSession() {
     [context],
   )
   const draft = useSyncExternalStore(environment.subscribe, environment.read)
+  const autoStart = usePrefs().isolationAutoStart
+  useEffect(() => {
+    void environment.setAutoStart(autoStart)
+  }, [environment, autoStart])
   const parentReady = !parentId || !!parent?.id
   useEffect(() => {
     if (!isolated || !screenFocused || hostSession === null || !parentReady) return
@@ -189,7 +215,6 @@ export default function NewSession() {
   const config: ConfigOption[] = entry ? startConfig(entry, picks) : []
   const vm = config.find((o) => o.id === environmentId)
   const choice = vm?.choices?.find((o) => isVM(o.value) && o.value === vm.value)
-  const autoStart = usePrefs().isolationAutoStart
   const reading = vmReading(config, choice?.value)
   const selectedPlan =
     isolated && isVM(choice?.value)
@@ -355,7 +380,6 @@ export default function NewSession() {
 
   // Out of the computer's reach the session waits on the phone, as a card over the box, and is
   // made once the link is back; this screen then opens it, if it is still open.
-  const computerId = useComputerId()
   const queue = (message: OutboxMessage) => {
     if (!agentId || !computerId) return
     if (problem) throw Error(problem)
@@ -427,7 +451,7 @@ export default function NewSession() {
 
   const pickProject = (path: string | null) => {
     haptic.pick()
-    setChosenProject(path)
+    if (computerId) setChosenProject({ computer: computerId, path, manual: true })
   }
 
   const pages = (page: string): MenuPage | null => {
@@ -648,8 +672,8 @@ export default function NewSession() {
                 ) : null}
                 {needNote}
                 {isolated && (
-                  <View style={{ paddingHorizontal: 10, paddingVertical: 4 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <View style={{ paddingHorizontal: 12, paddingVertical: 6, gap: 8 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                       <View style={{ flex: 1 }}>
                         <NativeMenu
                           source={{ root: 'environment', pages }}
@@ -657,6 +681,8 @@ export default function NewSession() {
                         >
                           <Pressable
                             ref={envAnchor}
+                            accessibilityRole="button"
+                            accessibilityLabel={'隔离环境 ' + (choice?.name ?? '未选择')}
                             disabled={draft.busy || !vm}
                             onPress={() =>
                               menu.open('environment', envAnchor, {
@@ -664,67 +690,74 @@ export default function NewSession() {
                                 align: 'start',
                               })
                             }
-                            style={{ backgroundColor: c.fill, borderRadius: 12, padding: 10 }}
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 6,
+                              minHeight: 36,
+                              paddingHorizontal: 12,
+                              borderRadius: 999,
+                              backgroundColor: c.fill,
+                            }}
                           >
-                            <Text numberOfLines={1} style={{ color: c.text, fontSize: 15 }}>
+                            <Text
+                              numberOfLines={1}
+                              style={{ flex: 1, color: c.text, fontSize: 14, fontWeight: '500' }}
+                            >
                               {draft.busy
                                 ? '正在读取…'
                                 : (choice?.name ??
                                   (vm?.choices?.some((o) => isVM(o.value))
-                                    ? '选择虚拟机 ▾'
+                                    ? '选择虚拟机'
                                     : '暂无可用虚拟机'))}
                             </Text>
+                            <ChevronDown size={14} color={c.textSecondary} strokeWidth={1.9} />
                           </Pressable>
                         </NativeMenu>
                       </View>
+                      <VMRefresh
+                        busy={draft.busy}
+                        disabled={!connected}
+                        wake={!!choice && reading.wake}
+                        onPress={() =>
+                          choice ? void environment.connect() : void environment.refresh()
+                        }
+                      />
                       <IsolationAccess
                         sessionId={draft.summary?.id}
                         choice={choice?.value}
                         disabled={!connected || draft.busy}
                       />
-                      <Pressable
-                        disabled={draft.busy || !connected}
-                        onPress={() =>
-                          choice ? void environment.connect() : void environment.refresh()
-                        }
-                        style={{ padding: 8 }}
-                      >
-                        <Text style={{ color: c.tint }}>
-                          {choice ? (reading.wake ? '启动并读取' : '重读模型') : '刷新'}
-                        </Text>
-                      </Pressable>
                     </View>
-                    <View
-                      style={{ flexDirection: 'row', gap: 8, alignItems: 'center', paddingTop: 6 }}
-                    >
-                      <View style={{ flex: 1 }}>
-                        <Text style={{ fontSize: 14, color: c.text }}>选中后自动启动</Text>
-                        {!!choice && (
-                          <Text
-                            accessibilityLiveRegion="polite"
-                            style={{ fontSize: 12, color: c.textSecondary }}
-                          >
-                            {draft.starting
-                              ? '正在连接虚拟机…'
-                              : draft.busy
-                                ? '正在读取…'
-                                : reading.message}
-                          </Text>
-                        )}
-                      </View>
+                    <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center' }}>
+                      <Text
+                        accessibilityLiveRegion="polite"
+                        style={{
+                          flex: 1,
+                          fontSize: 12,
+                          lineHeight: 17,
+                          color: draft.error || draft.notice ? c.danger : c.textSecondary,
+                        }}
+                      >
+                        {draft.error ||
+                          draft.notice ||
+                          (draft.starting
+                            ? '正在连接虚拟机…'
+                            : draft.busy
+                              ? '正在读取…'
+                              : choice
+                                ? reading.message
+                                : vm?.choices?.some((o) => isVM(o.value))
+                                  ? '选择后可以设置隔离权限'
+                                  : '请先在电脑上打开虚拟机并登录账号，再点刷新。')}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: c.textSecondary }}>自动启动</Text>
                       <Switch
                         accessibilityLabel="选中后自动启动"
                         value={autoStart}
                         onValueChange={(isolationAutoStart) => setPrefs({ isolationAutoStart })}
                       />
                     </View>
-                    {!!draft.notice && <Text style={{ color: c.danger }}>{draft.notice}</Text>}
-                    {!!draft.error && <Text style={{ color: c.danger }}>{draft.error}</Text>}
-                    {!draft.error && !draft.busy && !vm?.choices?.some((o) => isVM(o.value)) && (
-                      <Text style={{ color: c.textSecondary, fontSize: 12 }}>
-                        请先在电脑上打开目标虚拟机，登录账号后点刷新。
-                      </Text>
-                    )}
                   </View>
                 )}
                 {notices.length > 0 ? (
@@ -852,44 +885,13 @@ export default function NewSession() {
   )
 }
 
-interface RecentProject {
-  path: string
-  name: string
-  at: number
-  count: number
-}
-
-const selectRecent = (d: HostData) => recentProjects(d.projects, d.sessions)
-const sameRecent = (a: RecentProject[], b: RecentProject[]) =>
+const selectRecent = (d: HostData) =>
+  sessionFolders(d.projects, d.sessions.values(), true).map((row) => ({
+    ...row,
+    name: row.name ?? folder(row.path),
+  }))
+const sameRecent = (a: ReturnType<typeof selectRecent>, b: ReturnType<typeof selectRecent>) =>
   a.length === b.length && a.every((row, i) => sameFields(row, b[i]!))
-
-// The host's project list alone can miss folders its sessions are in (the home tab lists by
-// session), so the sessions' folders are merged in and named as the host names them when it does.
-function recentProjects(known: Project[], sessions: Map<string, SessionSummary>): RecentProject[] {
-  const byPath = new Map(known.map((p) => [p.path, p]))
-  const rows = new Map<string, RecentProject>()
-  for (const p of known) {
-    if (!p.missing) rows.set(p.path, { path: p.path, name: p.name, at: p.lastOpenedAt, count: 0 })
-  }
-  for (const s of sessions.values()) {
-    if (s.scratch || s.parentId !== null || s.archivedAt !== null) continue
-    const project = byPath.get(s.projectPath)
-    if (project?.missing) continue
-    const row = rows.get(s.projectPath)
-    if (row) {
-      row.at = Math.max(row.at, s.updatedAt)
-      row.count++
-    } else {
-      rows.set(s.projectPath, {
-        path: s.projectPath,
-        name: project?.name ?? folder(s.projectPath),
-        at: s.updatedAt,
-        count: 1,
-      })
-    }
-  }
-  return [...rows.values()].sort((a, b) => b.at - a.at)
-}
 
 const styles = StyleSheet.create({
   modelMenu: { minWidth: 0, flexShrink: 1, alignItems: 'flex-end', justifyContent: 'center' },

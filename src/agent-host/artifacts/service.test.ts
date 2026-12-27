@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { fullCallRank } from '../sessions/full-call'
 import { localEndpoint, surfaces } from '../../../tools/isolation/surfaces.mjs'
 import { mcpServers } from '../acp/connection'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -4632,6 +4633,99 @@ it('limits the Cage SDK to local window tools and independent browser routes acr
   service.revoke('cage-local')
   expect((await send(sdk, 'computer_list_apps', {})).result.isError).toBe(true)
   expect(desktop).toHaveBeenCalledOnce()
+})
+
+it('gives the Cage SDK every local tool only while the whole computer is granted', async () => {
+  const requests: { sessionId: string; tool: string; cage?: unknown }[] = []
+  const gates: boolean[] = []
+  const docs = { id: 'docs-id', name: 'docs', on: true, agents: 'all', source: 'registry' }
+  const service = new ArtifactService({
+    log: () => {},
+    plan: {},
+    sessions: {},
+    libraryServers: () => [docs, { ...docs, id: 'off', name: 'unused', on: false }],
+    libraryServer: (id: string) => (id === docs.id ? docs : null),
+    router: {
+      forget: () => {},
+      tools: async () => [
+        { name: 'look_up', description: 'Looks up docs', inputSchema: { type: 'object' } },
+      ],
+      call: async (server: { name: string }, _caller: unknown, name: string) => ({
+        content: [{ type: 'text', text: server.name + ' ' + name }],
+      }),
+    },
+    computer: {
+      call: async (sessionId: string) => {
+        gates.push(!!fullCallRank(sessionId), !!fullCallRank('another'))
+        return { content: [{ type: 'text', text: 'done' }] }
+      },
+    },
+    browserCall: async (request: (typeof requests)[number]) => {
+      requests.push(request)
+      gates.push(!!fullCallRank(request.sessionId))
+      return { result: { text: 'ok', value: {} } }
+    },
+  } as unknown as ArtifactServiceDeps)
+  services.push(service)
+  await service.start()
+  const servers = service.servers('cage-full', '/repo', 'all', false, false, false, false, true)
+  const post = localEndpoint(mcpServers(servers))!
+  const abort = new AbortController()
+  const clone = '0123456789'
+  const open = (grant: object) => surfaces(post, clone, grant, abort.signal)!
+  const full = open({ windows: true, browser: true, apps: '*' })
+  const names = (await full.list()).map((t) => t.name)
+  for (const name of [
+    'host_browser_evaluate',
+    'host_browser_upload_file',
+    'computer_list_apps',
+    GUIDE_TOOL,
+  ])
+    expect(names).toContain(name)
+  expect(names).not.toContain(PLAN_TOOL)
+  expect(new Set(names).size).toBe(names.length)
+  expect(full.label('mcp__kite_direct__' + GUIDE_TOOL)).toContain('纸鸢工具')
+  for (const less of [
+    { windows: false, browser: true, apps: '*' },
+    { windows: true, browser: true, apps: 'a'.repeat(64) },
+    { windows: true, browser: false, apps: '*' },
+  ]) {
+    const some = (await open(less).list()).map((t) => t.name)
+    expect(some).not.toContain('host_browser_evaluate')
+    expect(some).not.toContain(GUIDE_TOOL)
+    expect(some).not.toContain(GATEWAY_TOOL)
+  }
+  const send = async (name: string, args: object) =>
+    (
+      await full.call(
+        { id: 1, jsonrpc: '2.0', method: 'tools/call', params: { name, arguments: args } },
+        async () => true,
+        async () => {},
+        abort.signal,
+      )
+    ).result
+  expect((await send('host_browser_evaluate', { function: '() => 1' })).isError).toBe(false)
+  expect(requests[0]).toMatchObject({
+    sessionId: 'cage-full',
+    tool: 'browser_evaluate',
+    cage: { kind: 'host', clone, full: true },
+  })
+  expect(requests[0]).not.toHaveProperty('strictOrigins')
+  expect((await send('computer_list_apps', {})).content[0].text).toBe('done')
+  expect(gates).toEqual([true, true, false])
+  expect(fullCallRank('cage-full')).toBeNull()
+  expect((await send(FIND_TOOL, { query: 'look docs' })).content[0].text).toContain('look_up')
+  const gateway = (await full.list()).find((t) => t.name === GATEWAY_TOOL)!
+  expect(gateway.description).toContain('servers: docs.')
+  const through = { server: 'docs', tool: 'look_up', arguments: {} }
+  expect((await send(GATEWAY_TOOL, through)).content[0].text).toBe('docs look_up')
+  // What is wrong with a call comes back, so it can be corrected.
+  const wrong = await send('host_browser_evaluate', {})
+  expect(wrong.isError).toBe(true)
+  expect(wrong.content[0].text).not.toContain('/access')
+  service.revoke('cage-full')
+  expect((await send('computer_list_apps', {})).isError).toBe(true)
+  expect(gates).toHaveLength(3)
 })
 
 it('cancels the pending Cage browser approval when the SDK disconnects', async () => {

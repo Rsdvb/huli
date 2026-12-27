@@ -1083,6 +1083,12 @@ export interface AgentConnection {
   refreshModels?(): Promise<void>
   readIsolationPlans?(): Promise<{ plans: import('@shared/isolation').IsolationPlan[] }>
   isolationConnect?(p: import('@shared/isolation-panel').ConnectRequest): Promise<ConfigOption[]>
+  /** Whether the VM can cut or copy its conversation at a reply, or at its end without one. */
+  isolationHolds?(p: {
+    sessionId: string
+    cwd: string
+    messageId?: string
+  }): Promise<{ holds: boolean }>
   isolationAccess?(
     p: import('@shared/isolation-panel').PanelRequest,
   ): Promise<import('@shared/isolation-panel').PanelState>

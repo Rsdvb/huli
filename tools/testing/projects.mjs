@@ -111,6 +111,8 @@ export const INTEGRATION_TESTS = [
  * (`isolate: false`) without cross-file state leaks.
  */
 export const ISOLATED_UNIT_TESTS = [
+  'src/main/isolation/clipboard.test.ts',
+  'src/main/isolation/host-tools.test.ts',
   'src/daemon/remote-updater.test.ts',
   'src/agent-host/acp/agy-shell-variables.test.ts',
   'src/agent-host/bots/bot-chats.test.ts',

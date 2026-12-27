@@ -25,10 +25,9 @@ chat leave a stopped VM asleep. Complete setup, unlock and storage recovery
 in the workbench before starting.
 
 The CLI shares its working directory. Discovery reuses a share only when the
-current project was already confirmed for this account. With no active share
+current project was already confirmed for this account. Otherwise
 it uses a fresh empty directory and requests its removal after the check.
-If the guest is unavailable or another project is active, the menu labels
-the fallback choices as presets. An automatic effort omits the CLI override.
+If the guest is unavailable, the menu labels the fallback choices as presets. An automatic effort omits the CLI override.
 
 ## macOS 14 or later
 
@@ -162,11 +161,65 @@ menu. Restarting Kite resets the selection to the host.
 
 The sandboxed workbench has one origin-checked bridge and no Kite preload.
 File selections are short-lived, single-use and bound to the current connection.
-The clipboard asks for permission per window and connection. It operates in
-the foreground. File pastes require a separate confirmation. Microphone use
+Clipboard sync asks per window and connection by default. For verified local
+connections the user can remember allow or deny in the prompt or change it
+in isolation settings. Preferences are scoped to the local clone directory,
+outside exported VM files. Remote connections always prompt separately.
+Clipboard sync operates only in the foreground. File pastes require a separate confirmation. Microphone use
 also needs explicit approval. Hiding the view stops microphone tracks. Moving
 it invalidates pending selections and clipboard consent. Chromium handles
 IME composition. The upstream desktop installer cannot replace Kite resources.
+
+## Several chats in one VM
+
+Chats of one VM run side by side. A start reads and changes which folders the
+VM has, so starts follow one another until the CLI says its first word. A chat
+that has to wait sends its message by itself afterwards, and Stop ends the wait.
+
+Chats in the same project use the same share. For another project the VM gets
+that folder as well, and the request to confirm it names the folders in use by
+other chats. While both run, the VM tools of each can reach both. A share that no
+running chat uses is revoked when a chat needs a folder the VM does not have,
+unless a terminal or an editor of the workbench still has it open. A share made
+in the workbench is never revoked. The request names it, and the chat can reach
+it too. In a VM shared by accounts it stops the start instead.
+
+## Sending a message during a turn
+
+The adapter advertises ACP steering. Plain text and inline images go to the
+existing CLI input stream with next-step priority. File staging and
+slash commands use the front of the normal queue. While the turn is starting
+or settling, the host keeps the queued message. Only Stop cancels a tool.
+Result frames that identify older inputs cannot close a pending steer.
+
+## Progress in an isolated chat
+
+The bridge maps successful TodoWrite and TaskCreate, TaskUpdate,
+TaskList and TaskGet results to the same plan the desktop and phone show for
+a local conversation. A child agent's checklist stays separate. A resumed
+CLI can restore its list with TaskList. A turn ending does not mark steps done.
+
+With no plan, the phone shows the running operation below the title. The
+bridge sends tool categories, short descriptions, guest filenames and counts.
+It does not import guest file contents, shell output or host file links for
+progress. Approval requests still show the proposed action. Running background
+tasks reported by the CLI are visible while the stream is connected. The board
+cannot stop those or read their logs.
+
+Work done through the host tools appears as in a local session. A command shows
+itself and its output, and a changed file shows its lines before and after, up
+to 1 MiB of text. Background commands on the host are listed on the same board,
+which can read their output and stop them. Thinking is shown when Kite asks for
+it and the model provides it.
+
+## Going back and branching
+
+Editing an earlier message or branching keeps the conversation inside the VM. The bridge
+remembers which reply each message ended with, by its id only, and asks the CLI
+to resume a copy up to there. The original stays as it was. Files are not turned
+back. Kite falls back to a new chat that carries the earlier text when the VM
+does not know the reply, as in chats from before this version, or when the
+branch gets a worktree of its own.
 
 ## Direct SSH in a dedicated VM
 
@@ -231,41 +284,132 @@ Guest mode keeps credentials in the VM.
 
 ## Local permissions and attachments
 
+With the host command grant, the first message of a chat carries the CLAUDE.md
+files of the user and the project and the list of skills in `~/.claude/skills`
+and the project's `.claude/skills`. They are sent again when they change or the
+chat was compacted. Hooks and sign-ins of a Claude on the host are not used.
+
+The same grant offers the slash commands of the host: those in
+`~/.claude/commands` and the project's `.claude/commands`, skills, and the
+commands and skills of enabled plugins. The adapter fills in the arguments and
+sends the text. A command that runs a shell line by itself (`!`) leaves that to
+the model. `/compact` runs in the VM.
+
 Open **Isolation permissions** beside the chat input after choosing a VM,
 or choose the conversation under **Settings → Isolation**. The desktop and
 paired owner devices use the same confirmation flow. It loads running apps
 and SSH destinations on demand. Check the account and project before saving.
 
 The VM review selector controls guest tools. Auto review requires CLI
-support and lasts for this session only. The host presets keep that choice
-and the separate SSH approval. Full host access enables local commands and,
-when connected, the host browser and all supported apps. Commands run as the
-desktop user and can reach files and credentials outside the project.
-Strict isolation clears extra grants, resets guest review to asking, and
-disconnects the selected SSH destination. Shared folders keep their own consent.
+support and lasts for this session only. Access to this computer is a choice
+of its own: none, limited to the browser and chosen apps, or full. Full access
+is meant to match a Claude that runs on this computer. It enables local
+commands, the file tools and, when connected, the host browser, all supported
+apps and every tool Kite gives a local session. It also stops asking inside the
+VM and, when one is selected, for the SSH destination. The other two keep what
+was chosen for the VM and for SSH, and leaving full access puts those back.
+Commands run as the desktop user and can reach files and credentials outside
+the project. **Revoke all** clears every grant, resets guest review to asking
+and disconnects the selected SSH destination. Shared folders keep their own
+consent.
+
+Only a change that allows more, or for longer, asks for a second look. Taking
+access away saves at once. A remembered grant that can no longer be read
+allows nothing. The panel still opens, says so and clears it on saving.
 
 For a project collection the guest works in a separate directory under
 `~/.kite-workspaces`. Changing permissions never shares the collection.
 Choose an individual project to work on its files through a shared mount.
 
+When host commands are authorized, use the original host path. The
+Windows PowerShell or Mac zsh tool starts in the selected host project and
+can process local files in place. It supports a noninteractive multiline
+script up to 12,000 characters per call. The SSH tool keeps its separate
+authorization and short single-line limit. Host output goes to the model,
+including error output. A command stops after 10 minutes together with the
+programs it started. It ends when its shell does, even if a program it started
+with `&` goes on. Long output keeps its start and end.
+
+The next command starts in the folder the last one ended in, for as long as
+the chat is open. Variables are not kept. The file tools always resolve
+relative paths from the project. Up to eight commands and reads of one chat run
+side by side. Changes to files, work in windows and remote commands each
+follow one another.
+
+A command with `background` returns a task id at once and runs until it ends,
+up to eight at a time. `host_task` reads its new output, waits for it
+or stops it. It can outlive the reply that started it. Every three seconds the
+adapter checks that the grant, account and project still hold, and ends it
+otherwise. Stop ends only the reply. Closing the chat or quitting Kite ends the
+task as well.
+
+`host_bash` is there when Git for Windows is installed. It runs Git Bash on the
+host, as the Bash tool of Claude Code does on Windows, and otherwise works like
+the PowerShell tool.
+
+A Windows command also gets the variables and PATH entries set for the user and
+the machine, as a new terminal does. Kite's own tokens stay out. On a computer
+where no script policy was ever set, Windows refuses all scripts, including the
+ones npm installs commands as. The tool sets RemoteSigned for its own process
+there. A policy somebody chose stays as it is.
+
+The same grant adds four file tools for text on the host. `read_host_file`
+returns numbered lines or lists a folder, `search_host_files` finds names and
+literal text, `edit_host_file` replaces exact text and `write_host_file`
+creates a file or replaces one when asked to. They take absolute host paths or
+paths relative to the project. An edit keeps line endings, the byte order mark
+and the file's permissions, and stops when the file changed since it was read.
+Only UTF-8 files can be edited. UTF-16 and GB18030 are read only. Network
+shares work like local folders. Key and sign-in files open when they are named,
+as in the shell. A search leaves them out so it never spills them into the chat.
+
+For an image on the host, use `view_host_image` with its absolute path or one
+relative to the project. The host returns the image to the model through
+the session without staging a file in the shared directory. This requires
+host command access. The reader accepts regular PNG, JPEG, GIF and WebP
+files up to 64 MiB each. An image over 5 MiB or 2576 pixels on a side is
+reduced on the host with the system decoder before it is sent, and the reply
+says so. The file itself never changes. WebP depends on the codec installed in
+Windows. Links and network shares are followed.
+
+The same tool shows a PDF of up to 64 MiB, eight pages at a time, drawn on the
+host by Windows or macOS. A PDF with a password to open it is refused.
+Keep archives on the host and extract only the requested files there.
+
+Cage shares the working directory of its CLI. New host-command chats use a
+separate working directory unless the same project is already mounted with
+confirmed access. Kite creates it empty and shares it without asking. The VM
+can access files left there between turns. A resumed session keeps its guest
+working directory independently of host grants. Turning off host access
+does not mount the original folder. Files deliberately attached in chat
+still follow the attachment rules below. To change the original, specify its
+path instead of sending a copy.
+
 Send `/access` in a dedicated VM chat to review permissions in a native
 Windows dialog. Select the SSH destination first if you want to include it.
-The dialog offers three presets. Review the individual checkboxes before saving.
+The dialog offers the same three choices for this computer. Review the
+individual checkboxes before saving. **Revoke all** clears every grant,
+including the SSH destination. The previously authorized project mount remains
+writable.
 
-- Strict isolation clears the extra grants and disconnects the selected SSH
-  destination. The previously authorized project mount remains writable.
-- Smart integration selects up to 16 running Windows applications and allows
-  common VM tools. The selection covers all windows of each executable path,
-  including future launches. The local adapter asks the desktop driver for
-  background actions only. A selected app can still open files outside the
-  project. The selection is a path check, not a guarantee about the binary
-  or a sandbox for what the application itself can do.
-- Full access selects all eligible apps, the local Kite browser, common VM
-  tools, the current SSH destination if any, and Windows PowerShell. Commands
-  run as the desktop user and can access files, credentials, and the network
-  independently of the application selection. Only enable this for trusted
-  sessions. The desktop driver still blocks protected apps, requires separate
-  approval for administrator control and honors the user's Stop action.
+- Limited access selects up to 16 running Windows applications. The selection
+  covers all windows of each executable path, including future launches. The
+  local adapter asks the desktop driver for background actions only. A
+  selected app can still open files outside the project. The selection is a
+  path check, not a guarantee about the binary or a sandbox for what the
+  application itself can do.
+- Full access selects all eligible apps, the local Kite browser, VM tools,
+  Windows PowerShell and the selected SSH destination. With all of them on, the
+  adapter lists the tools a local session gets, such as page scripts, uploads,
+  terminals and other sessions, and the MCP servers of the Kite library that go
+  to Claude Code, and Kite's gates treat its calls like those of a
+  local session in Full access. Questions and plan approvals still wait for you.
+  When the project is not mounted, the VM tools for editing and searching files
+  are off, and a VM command that names a host path is sent to the host tools. Commands run as the desktop user and can
+  access files, credentials, and the network independently of the application
+  selection. Only enable this for trusted sessions. The desktop driver still
+  blocks protected apps, requires separate approval for administrator control
+  and honors the user's Stop action.
 
 For browser tasks the adapter exposes separate guest and host tool names.
 Guest tools require an explicitly attached, matching VM and retain the
@@ -273,6 +417,7 @@ confirmation and visibility rules above. Host tools require the browser
 checkbox and the local built-in browser. Restore host tools in the panel
 before using them. An expired or mismatched guest route never falls back to
 the host. Granting desktop access alone does not enable the browser tools.
+Under full access, host browser tools have no origin or upload confirmation.
 The host adapter keeps its session token on the host. Screenshots, text and
 command results requested via these tools can be sent to the model.
 
@@ -290,12 +435,16 @@ separate one-session grants. Project mounts have their own consent.
 
 Paste, drop or attach individual files in the ordinary Kite composer.
 Send folders as archives. Only submitted attachments cross the boundary.
+With the host command grant, attached files are also saved in the user's
+temporary folder for a week and a folder is passed as its path. A file too large
+for the VM is passed as its path as well.
+
 Small text and supported still images are passed inline. Other files go to
 a private, randomly named folder under `/tmp` in the dedicated VM, with
 only the guest path sent to the model. Copies may remain until removed or
 guest cleanup. This never mounts a parent folder or enables clipboard sync.
 The chat payload budget applies after base64 encoding. Send at most 20 file
-copies, 10 inline images and 15 MiB of attachments per message. Each inline
+copies, 20 inline images and 15 MiB of attachments per message. Each inline
 image can be up to 5 MiB. Short follow-ups may reuse a quiet CLI process
 for up to 45 seconds after a successful turn. Reuse is disabled for shared
 VMs, active SSH targets, host browser, desktop and Windows command grants. Project identity,

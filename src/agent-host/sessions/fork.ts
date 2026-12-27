@@ -365,3 +365,21 @@ export function forkCut(
   if (sliced.point === null) throw new HostError('invalid_params', t('session.noForkPoint'))
   return { entries: sliced.entries, point: sliced.point }
 }
+
+/** The usage a thread shows once turns left it: what it filled before them, the rest as it was. */
+export function usageAfterCut(
+  usage: ThreadState['session']['usage'],
+  used: number | null,
+): ThreadState['session']['usage'] {
+  if (!usage || used === null) return null
+  return {
+    used,
+    size: usage.size,
+    ...(usage.autoCompactWindow !== undefined
+      ? { autoCompactWindow: usage.autoCompactWindow }
+      : {}),
+    cost: usage.cost,
+    tokens: usage.tokens,
+    ...(usage.cache ? { cache: usage.cache } : {}),
+  }
+}

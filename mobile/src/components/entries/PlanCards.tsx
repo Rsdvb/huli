@@ -623,6 +623,7 @@ export const PLAN_PILL_ROOM = 44
  * content and the other glass fade; with Reduce Motion it only fades.
  */
 export function PlanPill(props: {
+  activity?: string | null
   items: PlanItems
   running: boolean
   top: number
@@ -634,9 +635,9 @@ export function PlanPill(props: {
   const { c } = useSessionTokens()
   const liquid = useGlassMode() === 'liquid'
   const reduce = useReducedMotion()
-  const { items } = props
+  const { items, activity } = props
   const { index, text } = currentStep(items)
-  const working = props.running && items[index]?.status === 'in_progress'
+  const working = !!activity || (props.running && items[index]?.status === 'in_progress')
   const hidden = useSelector(props.scrolling, (fast) => fast)
   const shown = useRef(new Animated.Value(1)).current
   useEffect(() => {
@@ -667,8 +668,8 @@ export function PlanPill(props: {
           scale={0.97}
           onPress={props.onPress}
           accessibilityRole="button"
-          accessibilityLabel={planLabel(items)}
-          accessibilityHint="显示计划的全部步骤"
+          accessibilityLabel={activity || planLabel(items)}
+          accessibilityHint={activity ? '查看当前任务和后台任务' : '显示计划的全部步骤'}
           outerStyle={styles.pillOuter}
         >
           <GlassCapsule
@@ -681,11 +682,13 @@ export function PlanPill(props: {
             <Animated.View style={[styles.pillContent, liquid ? { opacity: shown } : null]}>
               {working ? <PlanSpinner /> : <PlanRing items={items} />}
               <Text style={[styles.pillText, { color: c.text }]} numberOfLines={1}>
-                {text ?? '都已完成'}
+                {activity ?? text ?? '都已完成'}
               </Text>
-              <Text style={[styles.pillCount, { color: c.textTertiary }]}>
-                {index + 1}/{items.length}
-              </Text>
+              {!activity && (
+                <Text style={[styles.pillCount, { color: c.textTertiary }]}>
+                  {index + 1}/{items.length}
+                </Text>
+              )}
             </Animated.View>
           </GlassCapsule>
         </PressScale>

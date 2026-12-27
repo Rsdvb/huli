@@ -84,7 +84,9 @@ export interface IsolationAccount {
 }
 
 /** A public summary. Credentials, the launch fragment and config paths stay off IPC. */
+export type ClipboardMode = 'ask' | 'allow' | 'deny'
 export interface IsolationSpace {
+  clipboard?: { mode: ClipboardMode; token: string }
   id: string
   name: string
   opened: boolean
@@ -108,6 +110,7 @@ export type IsolationAction =
   | { action: 'activation'; source: 'enable' | 'download' | 'file' | 'disable'; confirmed: true }
   | { action: 'list'; checkAlerts?: true }
   | { action: 'engineAlerts'; enabled: boolean }
+  | { action: 'clipboard'; id: string; mode: ClipboardMode; token: string }
   | { action: 'power'; id: string }
   | { action: 'remove'; id: string }
   | { action: 'importVM'; password: string }

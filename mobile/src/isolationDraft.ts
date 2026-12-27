@@ -25,6 +25,7 @@ export function isolationDraft(
   base: Pick<Prepare, 'projectPath' | 'profileId' | 'parentId'>,
 ) {
   let epoch = 0
+  let startRequested = false
   let held: string | undefined
   let disposed = false
   let discarded: string | undefined
@@ -69,7 +70,7 @@ export function isolationDraft(
         })
     }
   }
-  function prepare(replace = false, auto = false) {
+  function prepare(replace = false) {
     if (disposed) return queue
     const n = ++epoch
     const options = { ...values }
@@ -98,7 +99,7 @@ export function isolationDraft(
           values = { [environmentId]: returned, model: 'default', effort: 'auto' }
           throw Error('模型或思考档位已变更，请刷新后重选。')
         }
-        if (auto && vmReading(config, returned).wake) await readModels(summary, n)
+        if (startRequested && vmReading(config, returned).follow) await readModels(summary, n)
         else show({ summary, busy: false })
       } catch (e) {
         if (n === epoch)
@@ -135,14 +136,22 @@ export function isolationDraft(
         listeners.delete(fn)
       }
     },
+    setAutoStart: (enabled: boolean) => {
+      startRequested = enabled
+      const config = view.summary?.prepared?.config
+      if (enabled && !disposed && !view.busy && vmReading(config, values[environmentId]).follow)
+        return connect()
+      return queue
+    },
     refresh: () => {
       disposed = false
       return prepare(true)
     },
     connect,
-    select: (id: string, value: string | boolean, auto = false) => {
+    select: (id: string, value: string | boolean, auto = startRequested) => {
+      if (id === environmentId) startRequested = auto
       if (!view.busy && view.summary?.prepared?.config.find((o) => o.id === id)?.value === value) {
-        if (id === environmentId && auto && vmReading(view.summary.prepared.config, value).wake)
+        if (id === environmentId && auto && vmReading(view.summary.prepared.config, value).follow)
           return connect()
         return queue
       }
@@ -151,7 +160,7 @@ export function isolationDraft(
       else if (id === 'model') values = { ...values, model: value, effort: 'auto' }
       else if (id === 'effort') values = { ...values, effort: value }
       else return
-      return prepare(false, id === environmentId && auto)
+      return prepare()
     },
     dispose: () => {
       ++epoch

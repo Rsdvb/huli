@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import type { Target } from './dock-state'
 import { panelSession } from '@renderer/stores/view'
@@ -65,31 +66,40 @@ export function BrowserAccess({ target }: { target: Target }) {
       className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs"
       data-browser-route={mode}
     >
+      <i
+        aria-hidden
+        className={
+          'size-2 shrink-0 rounded-full ' +
+          (active ? 'bg-success' : mode === 'paused' ? 'bg-warning' : 'bg-border-strong')
+        }
+      />
       <span className="min-w-24 flex-1 text-muted-foreground">
         {confirm
           ? t(active ? 'isolation.toolHostHint' : 'isolation.toolGuestHint')
           : t(`isolation.route.${mode}`)}
       </span>
       {confirm && (
-        <button
+        <Button
           type="button"
-          className="rounded px-2 py-1 hover:bg-muted"
+          variant="quiet"
+          size="sm"
           disabled={busy}
           onClick={() => setConfirm(false)}
         >
           {t('isolation.cancel')}
-        </button>
+        </Button>
       )}
-      <button
+      <Button
         type="button"
+        variant={confirm ? 'default' : 'outline'}
+        size="sm"
         disabled={busy}
-        className="rounded-md border px-2 py-1 font-medium hover:bg-muted disabled:opacity-50"
         onClick={() => (confirm ? void toggle() : setConfirm(true))}
       >
         {confirm
           ? t('isolation.changeTools')
           : t(active ? 'isolation.hostTools' : 'isolation.guestTools')}
-      </button>
+      </Button>
     </div>
   )
 }

@@ -75,6 +75,8 @@ static class Platform {
     [STAThread]
     static int Main(string[] args) {
         try {
+            // Without this Windows draws the dialogs' controls in its oldest style.
+            Application.EnableVisualStyles();
             if (args.Length == 0) return OpenClone();
             if (args.Length == 1 && args[0] == "--ssh-routes") return DirectLink.Routes();
             if (args.Length == 1 && args[0] == "--session-access") return DirectLink.Access();

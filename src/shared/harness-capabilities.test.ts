@@ -75,3 +75,19 @@ describe('resolveHarnessCapabilities for ZCode MCP', () => {
     })
   })
 })
+
+describe('rewind of an ACP agent', () => {
+  it('is supported once the connection says it can rewind', () => {
+    const rewind = (runtime: { rewind?: boolean }) =>
+      resolveHarnessCapabilities('plugin', {
+        forkSession: true,
+        forkAtMessage: true,
+        forkAtMessageFallback: true,
+        prompt: null,
+        mcpHttp: null,
+        ...runtime,
+      }).find((item) => item.id === 'rewind')?.status
+    expect(rewind({ rewind: true })).toBe('supported')
+    expect(rewind({})).toBe('unavailable')
+  })
+})

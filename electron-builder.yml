@@ -122,10 +122,25 @@ mac:
       filter:
         - adapter.mjs
         - direct-ssh.mjs
+        - host-calls.mjs
+        - host-files.mjs
+        - host-image.mjs
+        - host-tasks.mjs
+        - handover.mjs
+        - branches.mjs
+        - engine.mjs
+        - host-commands.mjs
+        - host-pdf.mjs
+        - rooms.mjs
+        - task-board.mjs
+        - image-shrink.mjs
         - host-ssh.mjs
         - surfaces.mjs
         - usage.mjs
         - models.mjs
+        - messages.mjs
+        - activity.mjs
+        - tasks.mjs
         - workspaces.mjs
         - access-panel.mjs
         - LICENSE
@@ -180,12 +195,42 @@ win:
       to: Cage.exe
     - from: tools/isolation/adapter.mjs
       to: kite-isolation/adapter.mjs
+    - from: tools/isolation/host-calls.mjs
+      to: kite-isolation/host-calls.mjs
+    - from: tools/isolation/host-files.mjs
+      to: kite-isolation/host-files.mjs
+    - from: tools/isolation/host-image.mjs
+      to: kite-isolation/host-image.mjs
+    - from: tools/isolation/host-tasks.mjs
+      to: kite-isolation/host-tasks.mjs
+    - from: tools/isolation/handover.mjs
+      to: kite-isolation/handover.mjs
+    - from: tools/isolation/branches.mjs
+      to: kite-isolation/branches.mjs
+    - from: tools/isolation/engine.mjs
+      to: kite-isolation/engine.mjs
+    - from: tools/isolation/host-commands.mjs
+      to: kite-isolation/host-commands.mjs
+    - from: tools/isolation/host-pdf.mjs
+      to: kite-isolation/host-pdf.mjs
+    - from: tools/isolation/rooms.mjs
+      to: kite-isolation/rooms.mjs
+    - from: tools/isolation/task-board.mjs
+      to: kite-isolation/task-board.mjs
+    - from: tools/isolation/image-shrink.mjs
+      to: kite-isolation/image-shrink.mjs
     - from: tools/isolation/direct-ssh.mjs
       to: kite-isolation/direct-ssh.mjs
     - from: tools/isolation/usage.mjs
       to: kite-isolation/usage.mjs
     - from: tools/isolation/models.mjs
       to: kite-isolation/models.mjs
+    - from: tools/isolation/activity.mjs
+      to: kite-isolation/activity.mjs
+    - from: tools/isolation/tasks.mjs
+      to: kite-isolation/tasks.mjs
+    - from: tools/isolation/messages.mjs
+      to: kite-isolation/messages.mjs
     - from: tools/isolation/workspaces.mjs
       to: kite-isolation/workspaces.mjs
     - from: tools/isolation/access-panel.mjs

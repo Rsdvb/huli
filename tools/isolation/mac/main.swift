@@ -85,7 +85,7 @@ func accessPanel() throws {
         return check
     }
     let choices = NSPopUpButton(frame: .zero, pullsDown: false)
-    choices.addItems(withTitles:["按勾选项授权","严格隔离（撤销授权）","智能融合（选定软件与浏览器）","完全开放（所有可用权限）"])
+    choices.addItems(withTitles:["按勾选项授权","全部撤销","部分访问这台电脑（选定软件与浏览器）","完全访问这台电脑"])
     let info = [account,project,remote,"本机工具会把操作结果传给模型。授权独立于虚拟机内的浏览器。"].filter { !$0.isEmpty }.joined(separator:"\n")
     guard dialog("设置隔离对话权限", info, "继续", [choices as NSView] + checks.map { $0 as NSView }) else { print("cancel"); return }
     var mode = 0
@@ -94,11 +94,12 @@ func accessPanel() throws {
     if preset == 1 { mode = 0 }
     if preset == 2 {
         guard connected else { print("cancel"); return }
-        mode = 24
+        mode = 24 | (mode & 3)
     }
+    // Full access also stops asking inside the VM and for the selected SSH target.
     if preset == 3 { mode = 5 | (connected ? 24 : 0) | (remote.isEmpty ? 0 : 2) }
     if mode == 0 {
-        guard dialog("恢复严格隔离？", account + "\n" + project + "\n清除已保存的权限并断开当前 SSH 目标。", "撤销") else { print("cancel"); return }
+        guard dialog("全部撤销？", account + "\n" + project + "\n清除已保存的权限并断开当前 SSH 目标。", "撤销") else { print("cancel"); return }
         print("0 -")
         return
     }

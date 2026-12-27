@@ -16,6 +16,7 @@ import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
 import type { SessionEvents } from './deps'
+import { asFullAccess } from './full-call'
 import {
   projectHooksFile,
   projectMcpFile,
@@ -330,5 +331,28 @@ describe("Claude Code's folder hooks in Kettu's gate tiers (#9135)", () => {
     expect(await full.gate.held(repo, HOOKS)).toBe(true)
     expect(await full.gate.hold(repo, HOOKS)).toBe(true)
     expect(await full.entries()).toEqual([])
+  })
+})
+
+describe('a call of an isolated session with full access to the computer', () => {
+  it('has the gates of a local session in Full access until it ends, and only for itself', async () => {
+    const { sessions, startFull } = await setup(['default', 'read-only'])
+    const id = await startFull('gemini')
+    const other = await startFull('gemini')
+    for (const session of [id, other]) {
+      await sessions.open(session)
+      await sessions.setConfigOption(session, 'mode', 'read-only')
+    }
+    const full = () => [id, other].map((s) => sessions.surfaceAccessOf(s).fullAccess)
+    let later = Promise.resolve<unknown>(null)
+    await asFullAccess(id, async () => {
+      await Promise.resolve()
+      expect(full()).toEqual([true, false])
+      expect(sessions.accessTier(id)).toBe('full')
+      expect(sessions.starterRank(other)).toBe(1)
+      later = new Promise((done) => setTimeout(done, 20)).then(full)
+    })
+    expect(full()).toEqual([false, false])
+    expect(await later).toEqual([false, false])
   })
 })

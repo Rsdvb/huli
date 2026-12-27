@@ -33,6 +33,8 @@ export interface PanelState extends PanelChange {
   programs: PanelRow[]
   targets: PanelRow[]
   savedTarget: boolean
+  /** The remembered grant could not be read. Saving replaces or clears it. */
+  damaged?: true
 }
 export interface PanelMethod {
   params: PanelRequest
@@ -112,28 +114,61 @@ export function panelDraft(s: PanelState): PanelChange {
     ...(s.autoReview ? { autoReview: true } : {}),
   }
 }
-export function presetChange(
-  s: PanelState,
-  c: PanelChange,
-  preset: 'strict' | 'smart' | 'full',
-): PanelChange {
+// Commands (4), the host browser (8) and host apps (16). Full access also stops asking inside the
+// VM (1) and for the selected SSH target (2), which guard nothing by then. The other presets keep
+// what was chosen for those two, which full access itself was not.
+const HOST_BITS = 28
+export type HostMode = 'strict' | 'smart' | 'full'
+export function hostMode(c: Pick<PanelChange, 'flags'>): HostMode {
+  return c.flags & 4 ? 'full' : c.flags & HOST_BITS ? 'smart' : 'strict'
+}
+export function presetChange(s: PanelState, c: PanelChange, preset: HostMode): PanelChange {
+  const own = s.flags & 4 ? 0 : s.flags & (c.target === s.target ? 3 : 1)
+  const kept = c.flags & 4 && preset !== 'full' ? own : c.flags & ~HOST_BITS
   if (preset === 'strict')
-    return { revision: s.revision, flags: 0, all: false, apps: [], target: '', remember: false }
+    return { ...c, flags: kept, all: false, apps: [], remember: !!kept && c.remember }
   const full = preset === 'full'
-  // Host presets must not silently approve guest tools or a selected SSH target.
   const scoped = !full && s.connected && !c.all && !!(c.flags & 16)
   const flags =
-    (c.flags & 3) |
-    (full ? 4 : 0) |
+    kept |
+    (full ? 5 | (c.target ? 2 : 0) : 0) |
     (s.connected ? 8 : 0) |
     ((full && s.connected) || scoped ? 16 : 0)
   return {
     ...c,
+    ...(full ? { autoReview: undefined } : {}),
     flags,
     apps: scoped ? c.apps : [],
     all: full && s.connected,
     remember: !!flags && c.remember,
   }
+}
+/** Nothing granted, remembered or selected. */
+export function revokeAll(s: PanelState): PanelChange {
+  return { revision: s.revision, flags: 0, all: false, apps: [], target: '', remember: false }
+}
+export function changed(s: PanelState, c: PanelChange) {
+  return (
+    !!s.damaged ||
+    s.flags !== c.flags ||
+    s.all !== c.all ||
+    s.target !== c.target ||
+    s.remember !== c.remember ||
+    !!s.autoReview !== !!c.autoReview ||
+    s.apps.length !== c.apps.length ||
+    c.apps.some((id) => !s.apps.includes(id))
+  )
+}
+/** Whether a draft allows more, or for longer, than what holds now. Only that needs a second look. */
+export function escalates(s: PanelState, c: PanelChange) {
+  return (
+    !!(c.flags & ~s.flags) ||
+    (c.all && !s.all) ||
+    (!c.all && !s.all && c.apps.some((id) => !s.apps.includes(id))) ||
+    (!!(c.flags & 2) && c.target !== s.target) ||
+    (!!c.autoReview && !s.autoReview && !(s.flags & 1)) ||
+    (c.remember && !s.remember)
+  )
 }
 export function toggleGrant(c: PanelChange, bit: number): PanelChange {
   const flags = c.flags ^ bit
@@ -169,6 +204,6 @@ export function panelIssue(s: PanelState, c: PanelChange) {
   return null
 }
 export function canApply(s: PanelState, c: PanelChange) {
-  return panelIssue(s, c) === null
+  return panelIssue(s, c) === null && changed(s, c)
 }
 export const panelBits = [1, 8, 16, 4, 2] as const

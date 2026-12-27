@@ -3199,6 +3199,7 @@ export class AgentHost {
       },
       libraryServer: (serverId) =>
         this.settings.marketplace.mcp.find((server) => server.id === serverId) ?? null,
+      libraryServers: () => this.settings.marketplace.mcp,
       builtinFilter: () => this.settings.mcp.kettu,
       disabledBuiltinSkills: () => this.settings.marketplace.disabledBuiltinSkills,
       cliAgents: {
@@ -10567,7 +10568,7 @@ export class AgentHost {
     if (target.kind === 'gone') {
       return { error: { code: 'unavailable', message: BROWSER_GONE } }
     }
-    if (request.cage && target.kind !== 'main')
+    if (request.cage && !request.cage.full && target.kind !== 'main')
       return { error: { code: 'not_allowed', message: '请先将浏览器切回本机。' } }
     const routeForCall = routeOfTarget(target, this.hub, this.options.hasMainBrowser === true)
     const left = this.browserTurns.used(caller, page, target)
@@ -10595,7 +10596,7 @@ export class AgentHost {
           this.sessions.requiresStrictBrowserOrigins(page)
     const enrichedRequest: BrowserCallRequest = {
       ...request,
-      strictOrigins: request.cage ? true : strictOrigins,
+      strictOrigins: request.cage && !request.cage.full ? true : strictOrigins,
     }
     if (asking) {
       this.browserAsksInFlight.set(page, (this.browserAsksInFlight.get(page) ?? 0) + 1)

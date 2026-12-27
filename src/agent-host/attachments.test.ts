@@ -188,9 +188,12 @@ describe('Attachments.addFolder', () => {
       type: 'resource',
       resource: { uri: 'kite-file:///spec.pdf', blob: Buffer.from(pdfBytes).toString('base64') },
     })
-    await expect(
-      sendAttachment(store, store.get(pdf.id), null, { guestFiles: true, remainingPromptBytes: 1 }),
-    ).rejects.toThrow()
+    const large = await sendAttachment(store, store.get(pdf.id), null, {
+      guestFiles: true,
+      remainingPromptBytes: 1,
+    })
+    expect(large.block).toMatchObject({ type: 'resource_link', name: 'spec.pdf' })
+    expect(large.changes.sent).toBe('linked')
     const sentPdf = await sendAttachment(store, store.get(pdf.id), agyPrompt)
     expect(sentPdf.block).toMatchObject({
       type: 'resource',

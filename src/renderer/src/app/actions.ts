@@ -1,3 +1,4 @@
+import { newSessionStart } from './new-session-start'
 import type { SnoozeUntil } from '@shared/session-tidy'
 import {
   REMOVED_WHILE_STARTING,
@@ -131,7 +132,6 @@ import {
   hasDraftBrowser,
   transferDraftBrowserToSession,
 } from '@renderer/stores/browser'
-import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import {
   claimPreparedForCreate,
   sessionStarted,
@@ -144,7 +144,7 @@ import {
   type OptionValues,
 } from '@renderer/stores/agent-options'
 import { setPendingSwitch, useAgentSwitchStore } from '@renderer/stores/agent-switch'
-import { agentName, useAgentsStore } from '@renderer/stores/agents'
+import { agentName } from '@renderer/stores/agents'
 import {
   draftAttachments,
   setDraftAttachments,
@@ -167,7 +167,6 @@ import {
 import {
   childSummaries,
   hostOfSession,
-  isScratchFolder,
   listedSubSessions,
   sessionArchived,
   sessionTitle,
@@ -359,69 +358,6 @@ export function newSessionInPlace(
   hostId?: string | null,
 ): void {
   placeNewSession(...newSessionStart(projectPath, noProject, hostId))
-}
-
-function newSessionStart(
-  projectPath: string | null,
-  noProject: boolean,
-  hostId?: string | null,
-): [string | null, AgentId | null, boolean, string | null | undefined] {
-  const { projectPath: selected, newSessionDraft, main } = useViewStore.getState()
-  const inScratch =
-    !newSessionDraft &&
-    projectPath === null &&
-    selected !== null &&
-    !useProjectsStore.getState().projects.some((project) => projectOwnsPath(project, selected)) &&
-    isScratchFolder(useSessionsStore.getState().byId, selected)
-  const resolvedHost =
-    hostId !== undefined
-      ? hostId
-      : inScratch && selected !== null
-        ? hostOfPath(selected)
-        : undefined
-  const draft = main.kind === 'new' ? { ...main, projectPath: selected } : newSessionDraft
-  const nextNoProject = noProject || inScratch || (projectPath === null && !!draft?.noProject)
-  const effectiveProject = projectPath ?? draft?.projectPath ?? selected
-  const targetHost = nextNoProject
-    ? (resolvedHost ?? draft?.hostId ?? null)
-    : effectiveProject !== null
-      ? hostOfPath(effectiveProject)
-      : (resolvedHost ?? draft?.hostId ?? null)
-  if (projectPath === null && hostId === undefined) {
-    const wsScope = activeWorkspaceNewSessionScope()
-    if (wsScope) {
-      const targetOffline =
-        targetHost !== null &&
-        wsScope.remoteHosts.some((host) => host.id === targetHost && !host.online)
-      if (!wsScope.memberHostIds.includes(targetHost) || (draft === null && targetOffline)) {
-        const defaultHost = wsScope.defaultHostId
-        if (nextNoProject) {
-          return [
-            null,
-            readHostDefaultAgent(defaultHost, useAgentsStore.getState()),
-            true,
-            defaultHost,
-          ]
-        }
-        const firstProject =
-          activeProjects(useProjectsStore.getState().projects).find(
-            (project) => hostOfPath(project.path) === defaultHost && !project.missing,
-          )?.path ?? null
-        return [
-          firstProject,
-          readHostDefaultAgent(defaultHost, useAgentsStore.getState()),
-          false,
-          firstProject === null ? defaultHost : undefined,
-        ]
-      }
-    }
-  }
-  return [
-    projectPath,
-    readHostDefaultAgent(targetHost, useAgentsStore.getState()),
-    noProject || inScratch,
-    resolvedHost,
-  ]
 }
 
 const promptText = (content: readonly UserContent[]): string =>

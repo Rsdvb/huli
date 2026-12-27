@@ -1,7 +1,13 @@
 import type { Project } from '@shared/agent-host'
 import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
+import { personalFolder } from '@renderer/stores/personal-folder'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { activeProjects, findProjectForPath, projectFolders } from '@renderer/stores/projects'
+import {
+  activeProjects,
+  findProjectForPath,
+  isFolderMissing,
+  projectFolders,
+} from '@renderer/stores/projects'
 import type { PaneView } from './layout'
 
 /**
@@ -16,12 +22,16 @@ export function newSessionProject(
   projects: readonly Project[],
 ): Project | null {
   if (view.noProject) return null
-  const listed = activeProjects(projects)
-  const onHost = (path: string) => view.hostId === undefined || hostOfPath(path) === view.hostId
-  const path = [view.projectPath, selected].find((p) => p && onHost(p)) ?? null
-  return path
-    ? (findProjectForPath(listed, path) ?? listed.find((p) => onHost(p.path)) ?? null)
-    : (listed.find((p) => onHost(p.path)) ?? null)
+  const listed = activeProjects(projects).filter((p) => !p.missing)
+  const target = view.projectPath ?? selected
+  const host = view.hostId === undefined ? (target ? hostOfPath(target) : null) : view.hostId
+  for (const path of [view.projectPath, selected]) {
+    if (!path || hostOfPath(path) !== host) continue
+    const p = findProjectForPath(listed, path)
+    if (p && !isFolderMissing(p, path)) return p
+  }
+  const fallback = personalFolder(listed, host)
+  return fallback ? (findProjectForPath(listed, fallback) ?? null) : null
 }
 
 /**
@@ -36,7 +46,8 @@ export function newSessionFolder(
   if (view.noProject || !project) return null
   const folders = projectFolders(project)
   for (const candidate of [view.projectPath, selected]) {
-    if (candidate && folders.includes(candidate)) return candidate
+    if (candidate && folders.includes(candidate) && !isFolderMissing(project, candidate))
+      return candidate
   }
   return project.path
 }

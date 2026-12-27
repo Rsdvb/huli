@@ -3,45 +3,40 @@ import { basename } from 'node:path'
 import { hostLabel, panelHelper, parseAccess } from './direct-ssh.mjs'
 import { resolveHost } from './host-ssh.mjs'
 
+// The same words as the panel: nothing, some or all of this computer.
 export function accessText(s) {
   const grant = s.access
   const labels = [
-    s.autoReview && '虚拟机内自动审查（本次会话）',
-    grant?.vm && '虚拟机内工具',
-    grant?.ssh && grant.ssh === s.direct && '当前 SSH 目标',
-    grant?.windows && hostLabel + ' 本地命令',
-    grant?.browser && '纸鸢本机浏览器',
+    grant?.vm && '虚拟机内自动允许',
+    s.autoReview && '虚拟机内自动审查（仅本次对话）',
+    grant?.windows && hostLabel + ' 命令和文件',
+    grant?.browser && '本机浏览器',
     grant?.apps &&
-      (grant.apps === '*'
-        ? '所有可控软件'
-        : '后台控制 ' + grant.apps.split(',').length + ' 个指定软件'),
+      (grant.apps === '*' ? '全部本机软件' : grant.apps.split(',').length + ' 个指定软件'),
+    grant?.ssh && grant.ssh === s.direct && '当前 SSH 目标',
   ].filter(Boolean)
   const savedSSH = grant?.ticket && grant.target !== '-' && (!grant.ssh || grant.ssh !== s.direct)
-  const info = s.local
-    ? '隔离浏览器可在当前对话的浏览器菜单中选择。'
-    : '纸鸢工具未连接，桌面和浏览器工具不可用。'
-  if (!labels.length && !savedSSH)
-    return (
-      (s.direct ? 'SSH 目标已选，每次需确认。' : '严格隔离。') +
-      info +
-      '点击输入框旁的「隔离权限」管理授权，也可以发送 /access。'
-    )
-  const mode =
-    grant?.windows && grant.browser && grant.apps === '*'
-      ? '完全访问本机'
-      : !grant?.windows && grant?.apps && grant.apps !== '*'
-        ? '受控访问'
-        : '自定义权限'
-  return (
-    mode +
-    ' · ' +
-    (grant?.ticket ? '此项目已记住授权。' : '仅本次会话授权。') +
-    (labels.length ? '已授权 ' + labels.join('、') + '。' : '') +
-    info +
-    (grant?.windows ? hostLabel + ' 命令可访问项目外的文件和凭据。' : '') +
-    (savedSSH ? '已记住的 SSH 权限仅在选回原目标后生效。' : '') +
-    '在「隔离权限」中选择严格隔离并保存，或发送 /access off 撤销。'
-  )
+  const mode = grant?.windows
+    ? '完全访问本机'
+    : grant?.browser || grant?.apps
+      ? '部分访问本机'
+      : '不访问本机'
+  return [
+    mode + '。',
+    labels.length
+      ? '已允许 ' +
+        labels.join('、') +
+        '，' +
+        (grant?.ticket ? '已为此项目记住。' : '仅本次对话有效。')
+      : '',
+    s.direct && grant?.ssh !== s.direct ? 'SSH 目标已选，每次连接需确认。' : '',
+    savedSSH ? '已记住的 SSH 权限在选回原目标后生效。' : '',
+    grant?.windows ? '可按原路径处理文件，包括项目以外的文件和凭据。' : '',
+    s.local ? '' : '纸鸢工具未连接，本机浏览器和软件不可用。',
+    labels.length || savedSSH
+      ? '在输入框旁的「隔离权限」中修改，或发送 /access off 全部撤销。'
+      : '在输入框旁的「隔离权限」中修改，或发送 /access。',
+  ].join('')
 }
 
 // Only the owner's window or a paired owner device can request this extension.
@@ -64,7 +59,21 @@ export async function accessPanel(bridge, s, p, ops) {
   check(!account.shared, '共用虚拟机不支持宿主机授权，请使用独立环境。')
   const dir = projectPath(s.dir, account.profile, bridge.runtime, bridge.collection)
   const scope = accessScope(account, dir)
-  const ticket = ticketAt(bridge.runtime, scope)
+  // An unreadable grant counts as none, so the owner can still replace it here.
+  let damaged = false
+  const readable = (error) => {
+    if (!error?.damaged) throw error
+    damaged = true
+    return null
+  }
+  const saved = () => {
+    try {
+      return ticketAt(bridge.runtime, scope)
+    } catch (error) {
+      return readable(error)
+    }
+  }
+  const ticket = saved()
   const initial = s.direct
   const turn = (s.turn = { cancelled: false, abort: new AbortController() })
   const signal = turn.abort.signal
@@ -81,13 +90,18 @@ export async function accessPanel(bridge, s, p, ops) {
             current,
             projectPath(s.dir, current.profile, bridge.runtime, bridge.collection),
           ) &&
-        ticketAt(bridge.runtime, scope) === ticket,
+        saved() === ticket,
       stale,
     )
   }
   try {
-    await bridge.refreshAccess(s, account, dir, signal)
+    await bridge.refreshAccess(s, account, dir, signal).catch(readable)
+    if (damaged) {
+      delete s.access
+      delete s.autoReview
+    }
     verify()
+    let held = ticket
     const { change, inventory } = p
     const section = inventory?.section
     const view = s.panel
@@ -203,6 +217,8 @@ export async function accessPanel(bridge, s, p, ops) {
       verifyView()
       bridge.dropIdle(s)
       saveTicket(bridge.runtime, scope, next)
+      held = next
+      damaged = false
       s.direct = direct
       s.autoReview = change.autoReview ? { scope, ticket: next } : undefined
       s.access = grant
@@ -218,7 +234,7 @@ export async function accessPanel(bridge, s, p, ops) {
       programs,
       access: a,
       direct: s.direct,
-      ticket: a?.ticket,
+      ticket: held,
       pendingLists,
       until: section ? view.until : Date.now() + 600000,
     }
@@ -239,6 +255,7 @@ export async function accessPanel(bridge, s, p, ops) {
       account: account.name,
       project: basename(dir),
       collection: ops.isCollection(dir, bridge.collection),
+      ...(damaged ? { damaged: true } : {}),
       ...(s.autoReview ? { autoReview: true } : {}),
       host: hostLabel,
       connected: !!s.local,

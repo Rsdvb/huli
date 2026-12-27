@@ -175,6 +175,7 @@ import { Icon } from '../../ui/session/Icon'
 import { StateView } from '../../ui/session/StateView'
 import { StatusLine } from '../../ui/session/StatusLine'
 import { SubagentBar } from '../../components/SubagentBar'
+import { isolationActivity } from '../../ui/session/isolationActivity'
 import { foldsIntoRun, latestPlan } from '../../ui/session/turns'
 import {
   askedText,
@@ -465,6 +466,15 @@ function Session() {
   )
   const planRunning = ownTurn && running
   const pinned = pinnedPlan(plan, planRunning)
+  const liveWork = useThreadSelector(
+    view,
+    useCallback(
+      (state: ThreadState | null) =>
+        !pinned && connected && agentId === ISOLATION_AGENT_ID ? isolationActivity(state) : null,
+      [pinned, connected, agentId],
+    ),
+  )
+  const showProgress = !!(pinned || liveWork)
 
   // What waits: the thread's own cards, and those on pages not read yet, oldest first. An entry
   // the thread holds is as the thread has it, so a request settled since the last read loses its
@@ -1223,6 +1233,18 @@ function Session() {
       case 'more-menu':
         return moreMenu()
       case 'plan':
+        if (liveWork)
+          return {
+            entries: [
+              { key: 'current', label: '当前任务', subtitle: liveWork, info: true },
+              {
+                key: 'background',
+                label: '后台任务',
+                icon: G.terminal,
+                onPress: () => router.push({ pathname: '/background/[id]', params: { id } }),
+              },
+            ],
+          }
         return planPage(pinned, planRunning)
       case 'attach':
         return attachPages.attach
@@ -1306,7 +1328,7 @@ function Session() {
   const linkDown = down && (hostState.kind === 'reconnecting' || hostState.kind === 'stopped')
   // Under the header the chips, a banner, the plan's pill and the recap's bar stack in turn.
   const bannerRoom = linkDown || (hasThread && view.error) ? 42 : 0
-  const planRoom = pinned && hasThread ? PLAN_PILL_ROOM : 0
+  const planRoom = showProgress && hasThread ? PLAN_PILL_ROOM : 0
   const recapBelow = recapShown && hasThread ? recapRoom : 0
 
   let body
@@ -1326,7 +1348,7 @@ function Session() {
           styles.outboxOnly,
           {
             paddingTop:
-              headerHeight + 12 + (chips ? CHIPS_HEIGHT : 0) + (pinned ? PLAN_PILL_ROOM : 0),
+              headerHeight + 12 + (chips ? CHIPS_HEIGHT : 0) + (showProgress ? PLAN_PILL_ROOM : 0),
             paddingBottom: dockHeight + 12,
           },
         ]}
@@ -1363,7 +1385,9 @@ function Session() {
         working={working}
         pending={outbox}
         fromParent={summary?.origin === 'user' && !!summary.parentId}
-        paddingTop={headerHeight + 12 + (chips ? CHIPS_HEIGHT : 0) + (pinned ? PLAN_PILL_ROOM : 0)}
+        paddingTop={
+          headerHeight + 12 + (chips ? CHIPS_HEIGHT : 0) + (showProgress ? PLAN_PILL_ROOM : 0)
+        }
         recapSlot={recapSlot}
         recapRoom={recapRoom}
         scrolling={scrolling}
@@ -1751,9 +1775,10 @@ function Session() {
       {summary && chips ? (
         <SessionChips summary={summary} top={headerHeight} onOpenSession={openSession} />
       ) : null}
-      {pinned && hasThread ? (
+      {showProgress && hasThread ? (
         <PlanPill
-          items={pinned}
+          activity={liveWork}
+          items={pinned ?? []}
           running={planRunning}
           top={headerHeight + 6 + (chips ? CHIPS_HEIGHT : 0) + (linkDown ? 42 : 0)}
           anchor={planAnchor}

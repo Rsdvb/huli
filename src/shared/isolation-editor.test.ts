@@ -1,7 +1,7 @@
 import { expect, test, vi } from 'vitest'
 import { editor } from './isolation-editor'
 import { controls } from './isolation-controls'
-import { canApply, panelDraft, type PanelState } from './isolation-panel'
+import { canApply, escalates, panelDraft, type PanelState } from './isolation-panel'
 import { guestRefusesMethod } from './remote/guest'
 import { forbiddenToDevices } from './remote/allow-list'
 import { HOST_METHODS_CLOSED } from './plugin-exposure'
@@ -66,21 +66,68 @@ test('VM tool review is separate from host access and requires a fresh decision'
   const full = controls(state, panelDraft(state)).modes[2].next
   const automatic = controls(state, full).reviews[1].next
   expect(automatic.autoReview).toBe(true)
+  expect(full.flags).toBe(29)
   expect(automatic.flags).toBe(28)
   expect(controls(state, automatic).reviews[2].next.autoReview).toBeUndefined()
-  expect(controls(state, automatic).modes[0].next).toEqual(panelDraft(state))
-  expect(controls({ ...state, connected: false }, panelDraft(state)).modes[2].next.flags).toBe(4)
+  // Closing this computer off is not a decision about tools inside the VM.
+  expect(controls(state, automatic).modes[0]!.next).toEqual({
+    ...panelDraft(state),
+    autoReview: true,
+  })
+  expect(controls(state, automatic).revoke).toEqual(panelDraft(state))
 })
-test('host presets preserve the chosen VM review and never turn a selected SSH target into consent', () => {
+test('without Kite tools limited access is unavailable instead of doing nothing', () => {
+  const offline = { ...state, connected: false }
+  const view = controls(offline, panelDraft(offline))
+  expect(view.modes.map((m) => !!m.disabled)).toEqual([false, true, false])
+  expect(view.offline).toBeTruthy()
+  expect(view.modes[2]!.next.flags).toBe(5)
+})
+test('only allowing more asks for a second look, and nothing changed cannot be saved', async () => {
+  const held = { ...state, flags: 29, all: true, remember: true }
+  const request = vi.fn(async () => held)
+  const saved = vi.fn()
+  const ui = editor(request, saved)
+  await ui.open()
+  expect(canApply(held, panelDraft(held))).toBe(false)
+  await ui.submit()
+  expect(request).toHaveBeenCalledTimes(1)
+  const less = controls(held, panelDraft(held)).modes[1]!.next
+  expect(escalates(held, less)).toBe(false)
+  expect(controls(held, less).review.removed).toEqual([
+    '虚拟机内自动允许',
+    '运行 Windows 命令并读写文件',
+    '全部本机软件',
+  ])
+  ui.change(less)
+  await ui.submit()
+  expect(request).toHaveBeenLastCalledWith(less)
+  expect(saved).toHaveBeenCalledOnce()
+  expect(ui.read().open).toBe(false)
+  const session = { ...held, remember: false }
+  expect(escalates(session, { ...panelDraft(session), remember: true })).toBe(true)
+  expect(escalates(held, { ...less, all: false, apps: ['prog'] })).toBe(false)
+})
+test('an unreadable remembered grant opens as nothing allowed and saves to clear it', () => {
+  const damaged = { ...state, damaged: true as const }
+  const view = controls(damaged, panelDraft(damaged))
+  expect(view.damaged).toBeTruthy()
+  expect(view.granted).toBe(true)
+  expect(canApply(damaged, view.revoke)).toBe(true)
+  expect(view.needsReview).toBe(false)
+})
+test('only full access also stops asking inside the VM and for the selected SSH target', () => {
   const selected = { ...panelDraft(state), target: '0', login: 'alice', autoReview: true as const }
   const full = controls(state, selected).modes[2].next
-  expect(full).toMatchObject({ flags: 28, target: '0', autoReview: true })
-  const limited = controls(state, full).modes[1].next
+  expect(full).toMatchObject({ flags: 31, target: '0' })
+  expect(escalates(state, full)).toBe(true)
+  expect(full.autoReview).toBeUndefined()
+  const limited = controls(state, selected).modes[1].next
   expect(limited).toMatchObject({ flags: 8, autoReview: true, all: false })
-  expect(controls(state, { ...limited, flags: 10 }).modes[2].next.flags).toBe(30)
-  const explicit = controls(state, full).reviews[2].next
-  expect(explicit.flags).toBe(29)
-  expect(controls(state, explicit).modes[1].next.flags).toBe(9)
+  expect(controls(state, { ...limited, flags: 10 }).modes[2].next.flags).toBe(31)
+  expect(controls(state, full).modes[1].next.flags).toBe(8)
+  expect(controls(state, full).reviews[0].next.flags).toBe(30)
+  expect(controls(state, panelDraft(state)).modes[2].next.flags).toBe(29)
 })
 test('load lists only on demand, keeping edits and ignoring late replies', async () => {
   const lazy = {
@@ -118,6 +165,7 @@ test('older hosts can still read settings without retrying any write', async () 
   const ui = editor(request)
   await ui.open()
   expect(ui.read().data?.state.account).toBe('guest')
+  ui.change({ ...panelDraft(state), flags: 1 })
   await ui.submit()
   await ui.submit()
   expect(request).toHaveBeenCalledTimes(3)
@@ -145,16 +193,15 @@ test('review does not grant, and a second device may revoke using the same UI', 
   const ui = editor(request)
   await ui.open()
   const full = controls(state, panelDraft(state)).modes[2].next
-  expect(full.flags).toBe(28)
+  expect(full.flags).toBe(29)
   ui.change({ ...full, remember: true })
   await ui.submit()
   expect(ui.read().confirm).toBe(true)
   expect(request).toHaveBeenCalledTimes(1)
   ui.back()
-  ui.change(controls(state, full).modes[0].next)
   await ui.submit()
   await ui.submit()
-  expect(request).toHaveBeenLastCalledWith(panelDraft(state))
+  expect(request).toHaveBeenLastCalledWith({ ...full, remember: true })
   expect(ui.read().open).toBe(false)
 })
 test('structured host failures explain the cause and allow a clean retry', async () => {
@@ -172,7 +219,7 @@ test('structured host failures explain the cause and allow a clean retry', async
   expect(ui.read().data?.state).toEqual(state)
 })
 test('scoped app access requires a selection and guest SSH needs a login', () => {
-  const apps = controls(state, panelDraft(state)).permissions[2].next
+  const apps = controls(state, panelDraft(state)).apps.next
   expect(canApply(state, apps)).toBe(false)
   expect(controls(state, apps).blockedReason).toContain('软件')
   const selected = controls(state, apps).programs[1].next
@@ -185,7 +232,7 @@ test('scoped app access requires a selection and guest SSH needs a login', () =>
   expect(controls(state, configured).blockedReason).toBe('')
   expect(controls(state, configured).targets[0].next.flags & 2).toBe(0)
   expect(canApply(state, { ...ssh, login: 'alice' })).toBe(true)
-  expect(controls(state, { ...ssh, flags: 31 }).modes[0].next).toEqual(panelDraft(state))
+  expect(controls(state, { ...ssh, flags: 31 }).revoke).toEqual(panelDraft(state))
 })
 test('closing a slow read ignores late data and a lost response forces a fresh read', async () => {
   const ui = editor(async (change) => {
@@ -197,8 +244,36 @@ test('closing a slow read ignores late data and a lost response forces a fresh r
   await pending
   expect(ui.read().open).toBe(false)
   await ui.open()
+  ui.change({ ...panelDraft(state), flags: 1 })
   await ui.submit()
   await ui.submit()
   expect(ui.read().error).toBe('offline')
   expect(ui.read().data).toBeUndefined()
+})
+
+test('new chat follows a starting VM or a confirmed choice with missing status', () => {
+  const key = 'cage-' + 'a'.repeat(24)
+  const vm = {
+    id: 'cage-environment',
+    value: key,
+    category: 'model_config' as const,
+    type: 'select' as const,
+    name: 'VM',
+  }
+  expect(vmReading([vm], key).follow).toBe(true)
+  expect(vmReading([{ ...vm, description: 'kite-vm:starting' }], key).follow).toBe(true)
+  expect(vmReading([{ ...vm, description: 'kite-vm:locked' }], key).follow).toBe(false)
+  expect(vmReading([vm], 'cage-' + 'b'.repeat(24)).follow).toBe(false)
+})
+
+test('leaving full access does not keep what only full access turned on', () => {
+  const selected = { ...state, target: '0' }
+  const pick = (from: PanelState, ...presses: number[]) =>
+    presses.reduce((draft, i) => controls(from, draft).modes[i]!.next, panelDraft(from)).flags
+  expect(pick(selected, 2)).toBe(31)
+  expect(pick(selected, 2, 0)).toBe(0)
+  expect(pick(selected, 2, 1) & 3).toBe(0)
+  // The owner's own choice for the VM and the server stays.
+  expect(pick({ ...selected, flags: 3 }, 2, 0)).toBe(3)
+  expect(pick({ ...selected, flags: 31, all: true }, 0)).toBe(0)
 })

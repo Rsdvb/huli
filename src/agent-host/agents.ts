@@ -11023,7 +11023,8 @@ export class AgentManager {
         ? (capabilities.forkAtMessage ?? false)
         : slot.def.id === 'antigravity' && agyVersionSupportsForkAtMessage(resolvedVersion)
     // Keep fallback enabled on Antigravity so cached pre-1.5.28 replies without messageId still fork.
-    const forkAtMessageFallback = slot.def.id === 'antigravity' && forkSession
+    const forkAtMessageFallback =
+      (slot.def.id === 'antigravity' || slot.id === ISOLATION_AGENT_ID) && forkSession
     const rewind =
       init?.capabilities !== undefined
         ? init.capabilities.rewind === true

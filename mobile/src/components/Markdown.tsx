@@ -804,7 +804,7 @@ const BlockItem = memo(function BlockItem(props: {
                   </Text>
                 )}
               </View>
-              <View style={{ flex: 1, minWidth: 0 }}>
+              <View style={look.chips ? styles.itemFit : styles.itemFill}>
                 <Blocks
                   blocks={item.blocks}
                   look={item.task ? { ...look, color: c.textSecondary } : look}
@@ -985,6 +985,10 @@ const styles = StyleSheet.create({
   codeMoreText: { fontSize: 12.5, fontWeight: '600' },
   quote: { borderLeftWidth: 3, paddingLeft: 12, borderRadius: 1 },
   item: { flexDirection: 'row' },
+  itemFill: { flex: 1, minWidth: 0 },
+  // A sent prompt's bubble is as wide as its text. From a basis of 0 a list counted for nothing
+  // there: the bubble took the width of its other lines, and the list wrapped past its end.
+  itemFit: { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0 },
   table: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, overflow: 'hidden' },
   tableContent: { flexGrow: 1 },
   tableFade: { position: 'absolute', top: 0, bottom: 0 },

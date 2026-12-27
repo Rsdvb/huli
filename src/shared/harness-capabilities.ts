@@ -450,6 +450,8 @@ function refineWithRuntime(
     }
   }
 
+  if (id === 'rewind' && entry === ACP_NO_REWIND && runtime.rewind === true) return SUPPORTED
+
   if (id === 'fork' && entry.note === 'dependsOnAcpAdapter' && observed) {
     if (runtime.forkSession === true) {
       if (runtime.forkAtMessage === true) return SUPPORTED

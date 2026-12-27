@@ -1,10 +1,13 @@
 import {
-  panelBits,
+  escalates,
+  hostMode,
   panelIssue,
   presetChange,
+  revokeAll,
   targetChange,
   toggleGrant,
   toggleProgram,
+  type HostMode,
   type PanelChange,
   type PanelState,
 } from './isolation-panel'
@@ -17,36 +20,72 @@ export type Control = {
   disabled?: boolean
   next: PanelChange
 }
+/** What the computer and the phone both show, in the same words. */
 export function controls(s: PanelState, c: PanelChange, zh = true) {
   const label = (cn: string, en: string) => (zh ? cn : en)
-  const modes = (['strict', 'smart', 'full'] as const).map((key, i) => {
-    const next = presetChange(s, c, key)
-    return {
-      id: key,
-      title: [
-        label('严格隔离', 'Isolated'),
-        label('受控访问', 'Controlled access'),
-        label('完全访问本机', 'Full host access'),
-      ][i],
-      next,
-      selected:
-        key === 'strict'
-          ? !c.flags && !c.autoReview && !c.target
-          : key === 'full'
-            ? !!(c.flags & 4)
-            : !(c.flags & 4) && !!(c.flags || c.autoReview || c.target),
-    }
-  })
-  const reviews: Control[] = [
-    label('按需询问', 'Ask as needed'),
-    label('自动审查', 'Auto review'),
-    label('完全访问', 'Full access'),
-  ].map((title, i) => {
+  const offline = s.connected
+    ? ''
+    : label(
+        '纸鸢工具未连接，暂时不能开放浏览器和软件。',
+        'Kite tools are disconnected, so the browser and apps cannot be allowed.',
+      )
+  const modeText: Record<HostMode, [string, string]> = {
+    strict: [
+      label('不访问', 'None'),
+      label(
+        '只在虚拟机里工作。已共享的项目仍可读写。',
+        'Works inside the VM only. Shared projects stay available.',
+      ),
+    ],
+    smart: [
+      label('部分访问', 'Limited'),
+      label('只开放下面打开的项目。', 'Only what is switched on below.'),
+    ],
+    full: [
+      label('完全访问', 'Full'),
+      label(
+        '和直接在这台电脑上运行的 Claude 一样：可以读写任何文件和凭据、运行命令、使用浏览器和软件、连接其他机器，不再逐次询问。',
+        'The same as a Claude running on this computer. Any file or credential, commands, the browser and apps, every Kite tool and other machines, without asking each time.',
+      ),
+    ],
+  }
+  const mode = hostMode(c)
+  const modes: Control[] = (['strict', 'smart', 'full'] as const).map((id) => ({
+    id,
+    title: modeText[id][0],
+    note: modeText[id][1],
+    selected: id === mode,
+    // It would grant nothing, so a press would look ignored.
+    disabled: id === 'smart' && !s.connected && id !== mode,
+    next: id === mode ? c : presetChange(s, c, id),
+  }))
+  const reviewText = [
+    [
+      label('按需询问', 'Ask'),
+      label('需要授权的操作由你逐次确认。', 'You confirm each action that needs approval.'),
+    ],
+    [
+      label('自动审查', 'Auto review'),
+      label(
+        '由模型判断是否放行，只在本次对话有效。需要当前模型和账号支持。',
+        'The model decides, for this chat only. Requires support from the model and account.',
+      ),
+    ],
+    [
+      label('自动允许', 'Allow'),
+      label('虚拟机里的常用工具不再询问。', 'Common tools inside the VM run without asking.'),
+    ],
+  ]
+  const reviews: Control[] = reviewText.map(([title, note], i) => {
     const flags = (c.flags & ~1) | (i === 2 ? 1 : 0)
     return {
       id: 'review-' + i,
+      title: title!,
+      note:
+        i === 1 && s.legacy
+          ? label('更新电脑端后可用自动审查。', 'Update the host for auto review.')
+          : note,
       disabled: i === 1 && !!s.legacy,
-      title,
       selected: i === (c.flags & 1 ? 2 : c.autoReview ? 1 : 0),
       next: {
         ...c,
@@ -56,60 +95,45 @@ export function controls(s: PanelState, c: PanelChange, zh = true) {
       },
     }
   })
-  const reviewHint = c.autoReview
-    ? label(
-        '仅本次会话。自动审查需要当前客户端、模型和账号支持。',
-        'Session only. Requires support from the client, model and account.',
-      )
-    : c.flags & 1
-      ? label(
-          '自动允许虚拟机内常用工具。本机操作仍按下方授权执行。',
-          'Auto-approve supported VM tools. Host access is separate.',
-        )
-      : label('需要授权时由你确认。', 'Confirm requests when prompted.')
-  const collection = s.collection
-    ? label(
-        '当前是项目总目录。虚拟机使用独立工作区，不会共享整个目录。本机命令可以访问工作区外的文件。',
-        'The VM uses a separate workspace for this project collection. Host commands can still reach other files.',
-      )
-    : ''
-  const titles = [
-    label('虚拟机内工具', 'VM tools'),
-    label('本机浏览器', 'Host browser'),
-    label('控制本机软件', 'Control host apps'),
-    s.host + label(' 本机命令', ' commands'),
-    label('允许使用所选 SSH 目标', 'Allow selected SSH target'),
-  ]
-  const notes = [
-    label('允许在虚拟机内自动使用工具。', 'Automatically use tools inside this VM.'),
-    label(
-      '可操作纸鸢的本机浏览器。虚拟机浏览器仍单独隔离。',
-      'Use the host browser. The VM browser stays separate.',
-    ),
-    label('允许查看和操作选中软件的窗口。', 'Read and interact with the selected windows.'),
-    label(
-      '可访问项目外的文件和凭据，也能操作未勾选的软件。',
-      'Can access files and credentials outside this project and control other apps.',
-    ),
-    label(
-      '关闭时每次连接仍需确认。宿主机 SSH 使用电脑上的身份，VM SSH 使用虚拟机密钥。',
-      'When off, confirm each connection. Host SSH uses the computer’s identity. VM SSH uses VM keys.',
-    ),
-  ]
-  const permissions: Control[] = panelBits.map((bit, i) => ({
+  const grant = (bit: number, title: string, note: string, disabled = false): Control => ({
     id: String(bit),
-    title: titles[i],
-    note: notes[i],
-    next: toggleGrant(c, bit),
+    title,
+    note,
+    disabled,
     selected: !!(c.flags & bit),
-    disabled: bit === 2 ? !c.target : !!(bit & 24) && !s.connected && !(c.flags & bit),
-  }))
+    next: toggleGrant(c, bit),
+  })
+  const away = (bit: number) => !s.connected && !(c.flags & bit)
+  const browser = grant(
+    8,
+    label('本机浏览器', 'Host browser'),
+    label(
+      '操作纸鸢里的浏览器。虚拟机浏览器不受影响。',
+      'Operate the browser in Kite. The VM browser is not affected.',
+    ),
+    away(8),
+  )
+  const apps = grant(
+    16,
+    label('本机软件', 'Host apps'),
+    label('查看并操作所选软件的窗口。', 'See and operate the windows of chosen apps.'),
+    away(16),
+  )
+  const guest = s.targets.find((t) => t.id === c.target)?.guest
+  const ssh = grant(
+    2,
+    label('连接时不再询问', 'Connect without asking'),
+    guest
+      ? label('使用虚拟机里的密钥。', 'Uses the key inside the VM.')
+      : label('使用这台电脑上的 SSH 身份。', 'Uses this computer’s SSH identity.'),
+    !c.target,
+  )
   const programs: Control[] =
     c.flags & 16
       ? [
           {
             id: 'all',
-            title: label('允许所有可控软件', 'Allow all supported apps'),
+            title: label('全部软件', 'All apps'),
             selected: c.all,
             next: { ...c, all: !c.all, apps: [] },
           },
@@ -124,102 +148,122 @@ export function controls(s: PanelState, c: PanelChange, zh = true) {
               }))),
         ]
       : []
-  const targets: Control[] = [{ id: '', name: label('不连接', 'No target') }, ...s.targets].map(
-    (t) => ({ id: t.id, title: t.name, selected: t.id === c.target, next: targetChange(c, t.id) }),
-  )
+  const targets: Control[] = [{ id: '', name: label('不连接', 'None') }, ...s.targets].map((t) => ({
+    id: t.id,
+    title: t.name,
+    selected: t.id === c.target,
+    next: targetChange(c, t.id),
+  }))
   const remember: Control = {
     id: 'remember',
-    title: label('永久记住此授权', 'Remember access'),
-    note: label(
-      '仅限这台电脑上的当前环境、账号和项目。自动审查只在本次会话生效。关闭并保存会清除已记住的授权。',
-      'Only for this computer, VM, account and project. Saving with this off clears stored grants.',
-    ),
+    title: label('记住授权', 'Remember access'),
+    note: !c.flags
+      ? label('选择一项权限后可以记住。', 'Choose something to allow first.')
+      : c.autoReview
+        ? label(
+            '下次打开此项目仍然有效，自动审查除外。仅限这台电脑和当前账号。',
+            'Applies the next time you open this project, except auto review. This computer and account only.',
+          )
+        : label(
+            '下次打开此项目仍然有效。仅限这台电脑和当前账号。',
+            'Applies the next time you open this project. This computer and account only.',
+          ),
     selected: c.remember,
     disabled: !c.flags && !c.remember,
     next: { ...c, remember: !c.remember },
   }
-  const guest = s.targets.find((t) => t.id === c.target)?.guest
   const issue = panelIssue(s, c)
   const hints = {
-    app: label(
-      '请选择要控制的软件，或关闭“控制本机软件”。',
-      'Select an app or turn off host app control.',
-    ),
+    app: label('请选择要开放的软件，或关闭「本机软件」。', 'Choose an app, or turn off host apps.'),
     target: label('请重新选择 SSH 目标。', 'Select the SSH target again.'),
     login: label(
       '请填写 SSH 用户名，以小写字母或下划线开头，最多 32 个字符。',
       'Enter an SSH username starting with a lowercase letter or underscore, up to 32 characters.',
     ),
     connection: label(
-      '请重新连接纸鸢工具，或关闭本机浏览器和软件控制。',
-      'Reconnect the host tools or turn off host browser and app control.',
+      '纸鸢工具未连接。请关闭本机浏览器和本机软件，或重新连接后再保存。',
+      'Kite tools are disconnected. Turn off the browser and apps, or reconnect before saving.',
     ),
-    remember: label(
-      '请关闭永久授权，或选择要记住的权限。',
-      'Turn off persistent access or select a permission to remember.',
-    ),
+    remember: label('请先选择要记住的权限。', 'Choose something to remember first.'),
   }
-  const summary = [
-    s.account + ' · ' + s.project,
-    ...(collection ? [collection] : []),
-    label('虚拟机内审批 · ', 'VM review · ') + reviews.find((r) => r.selected)?.title,
-    reviewHint,
-    ...permissions
-      .slice(1)
-      .filter((p) => p.selected)
-      .map((p) => p.title),
-    ...programs.filter((p) => p.selected).map((p) => p.title),
-    ...(c.target ? [(guest ? c.login + '@' : '') + targets.find((t) => t.selected)?.title] : []),
-    !c.flags && !c.autoReview
-      ? label('撤销工具授权', 'Revoke tool access')
-      : c.remember
-        ? label('永久授权', 'Persistent access')
-        : label('仅本次会话', 'This session only'),
-  ]
-  if (c.flags & 4) summary.push(notes[3])
-  if (s.remember && (!c.remember || s.savedTarget))
-    summary.push(
-      label('将替换或清除原有的永久授权。', 'Previous saved grants will be replaced or removed.'),
-    )
+  // The access in words, for the difference between what holds now and the draft.
+  const names = (x: PanelChange) => {
+    const target = s.targets.find((t) => t.id === x.target)
+    return [
+      ...(x.flags & 1 ? [label('虚拟机内自动允许', 'Allow tools inside the VM')] : []),
+      ...(x.autoReview ? [label('虚拟机内自动审查', 'Auto review inside the VM')] : []),
+      ...(x.flags & 4
+        ? [label('运行 ', 'Run ') + s.host + label(' 命令并读写文件', ' commands and change files')]
+        : []),
+      ...(x.flags & 8 ? [browser.title] : []),
+      ...(x.flags & 16
+        ? x.all
+          ? [label('全部本机软件', 'All host apps')]
+          : x.apps.map((id) => s.programs.find((p) => p.id === id)?.name ?? id.slice(0, 6))
+        : []),
+      ...(target
+        ? [
+            (x.flags & 2 ? 'SSH · ' : label('SSH（每次询问） · ', 'SSH (ask each time) · ')) +
+              (target.guest && x.login ? x.login + '@' : '') +
+              target.name,
+          ]
+        : []),
+    ]
+  }
+  const before = names(s)
+  const after = names(c)
   return {
-    hostHint:
-      c.flags & 4
-        ? notes[3]
-        : c.flags & 24
-          ? label(
-              '本机浏览器和软件按下方开关授权。SSH 连接需单独选择。',
-              'Host browser and app access follow the switches below. Configure SSH separately.',
-            )
-          : label('本机命令、软件和浏览器均未授权。', 'Host commands, apps and browser are off.'),
-    reviews,
-    reviewHint,
-    collection,
-    permissions,
-    blockedReason: issue ? hints[issue] : '',
-    programs,
+    mode,
     modes,
+    modeHint: modeText[mode][1],
+    reviews,
+    reviewHint: reviews.find((r) => r.selected)!.note!,
+    browser,
+    apps,
+    ssh,
+    programs,
     targets,
     guest,
     remember,
-    summary,
-    offline: s.connected
-      ? ''
-      : label(
-          '纸鸢工具未连接，浏览器和软件控制暂不可用。',
-          'Host tools are disconnected. Browser and app control are unavailable.',
-        ),
-    pending: s.savedTarget
+    revoke: revokeAll(s),
+    /** Anything there is to take back. */
+    granted: !!(s.flags || s.autoReview || s.target || s.remember || s.savedTarget || s.damaged),
+    needsReview: escalates(s, c),
+    review: {
+      added: after.filter((n) => !before.includes(n)),
+      removed: before.filter((n) => !after.includes(n)),
+      kept: after.filter((n) => before.includes(n)),
+      lasts: c.remember
+        ? label(
+            '记住授权，下次打开此项目仍然有效',
+            'Remembered for the next time you open this project',
+          )
+        : label('仅本次对话有效', 'This chat only'),
+      warning: c.flags & 4 ? modeText.full[1] : '',
+    },
+    blockedReason: issue ? hints[issue] : '',
+    collection: s.collection
       ? label(
-          '已记住的 SSH 目标未连接。保存前请重新选择，否则会清除该授权。',
-          'Reselect the saved SSH target before saving to keep its grant.',
+          '这是项目总目录，虚拟机使用独立工作区，不会共享整个目录。',
+          'This is a project collection. The VM uses a separate workspace and does not share the whole folder.',
         )
       : '',
-    appsHint: label(
-      '最多选择 16 个软件。重新打开面板可刷新。',
-      'Choose up to 16 running apps. Reopen to refresh.',
-    ),
+    offline,
+    damaged: s.damaged
+      ? label(
+          '已记住的授权无法读取，目前按未授权处理。保存后会清除旧记录。',
+          'The remembered access could not be read, so nothing is allowed now. Saving clears it.',
+        )
+      : '',
+    pending: s.savedTarget
+      ? label(
+          '之前记住的 SSH 目标需要重新选择，否则保存后会失效。',
+          'Select the remembered SSH target again, or saving will clear it.',
+        )
+      : '',
+    appsHint: label('最多选 16 个。重新打开可刷新列表。', 'Up to 16. Reopen to refresh the list.'),
     sshHint: label(
-      '未发现可用的 SSH 配置或在线的 Tailscale 设备。',
+      '没有找到可用的 SSH 配置或在线的 Tailscale 设备。',
       'No SSH profiles or online Tailscale devices found.',
     ),
   }

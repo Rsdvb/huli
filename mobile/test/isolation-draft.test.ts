@@ -198,3 +198,35 @@ test('a late reply cannot repopulate a different VM and a dropped link never lea
   await draft.refresh()
   expect(draft.read()).toEqual({ busy: false, error: 'offline' })
 })
+
+test('environment names are never translated as reasoning or permission choices', async () => {
+  const { optionName } = await import('../src/ui/session/optionText')
+  for (const name of ['Max', 'Auto', 'High', 'Full Access']) expect(optionName(name, vm)).toBe(name)
+  expect(optionName('Max', 'effort')).toBe('最高')
+})
+
+test('mobile honors the latest auto-start choice while the selected VM is still being confirmed', async () => {
+  for (const enabled of [true, false]) {
+    const request = vi.fn(async (method: string, p: unknown) => {
+      if (method === 'sessions.isolationConnect')
+        return response({ agentId, projectPath: null, options: { [vm]: choiceA } }).prepared.config
+      const next = response(p as Params)
+      return {
+        ...next,
+        prepared: {
+          ...next.prepared,
+          config: next.prepared.config.map((o) =>
+            o.id === vm ? { ...o, description: 'kite-vm:starting' } : o,
+          ),
+        },
+      }
+    })
+    const draft = isolationDraft({ request }, { projectPath: null })
+    const pending = draft.select(vm, choiceA, !enabled)
+    await draft.setAutoStart(enabled)
+    await pending
+    expect(
+      request.mock.calls.filter(([method]) => method === 'sessions.isolationConnect'),
+    ).toHaveLength(enabled ? 1 : 0)
+  }
+})

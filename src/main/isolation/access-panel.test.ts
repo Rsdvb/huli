@@ -1,9 +1,9 @@
 import { test, expect, vi } from 'vitest'
 import { accessPanel } from '../../../tools/isolation/access-panel.mjs'
-import { check } from '../../../tools/isolation/workspaces.mjs'
+import { accessScope, check } from '../../../tools/isolation/workspaces.mjs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { Bridge, choices } from '../../../tools/isolation/adapter.mjs'
 import { isPanelRequest, type PanelChange } from '@shared/isolation-panel'
 import { ISOLATION_AGENT_ID } from '@shared/isolation'
@@ -204,7 +204,21 @@ test('only a fresh owner decision for this project, account and session can chan
   expect(grant.flags).toBe(1)
   expect(grant.remember).toBe(false)
   await expect(read(ok)).rejects.toThrow()
-  const strict = await read({ ...change, revision: grant.revision, flags: 0 })
+  // A remembered grant this computer cannot read allows nothing, and can be replaced here.
+  const access = join(root, 'isolation', 'acp', 'access')
+  mkdirSync(access, { recursive: true })
+  const receipt = join(
+    access,
+    accessScope({ value: choice, profile: join(dir, 'config.json') }, cwd),
+  )
+  writeFileSync(receipt, 'broken')
+  const damaged = await read()
+  expect(damaged).toMatchObject({ damaged: true, flags: 0, remember: false })
+  const cleared = await read({ ...change, revision: damaged.revision, flags: 0 })
+  expect(cleared.damaged).toBeUndefined()
+  expect(existsSync(receipt)).toBe(false)
+  expect((await read({ ...ok, revision: cleared.revision })).flags).toBe(1)
+  const strict = await read({ ...change, revision: (await read()).revision, flags: 0 })
   expect(strict.flags).toBe(0)
   const auto = await read({ ...change, revision: strict.revision, flags: 0, autoReview: true })
   expect(auto.autoReview).toBe(true)

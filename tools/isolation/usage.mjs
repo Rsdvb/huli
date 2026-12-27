@@ -1,3 +1,5 @@
+import { guestID } from './branches.mjs'
+
 // Only numeric metering and bounded model/window identifiers cross the VM boundary.
 // Claude's result.usage is per turn. modelUsage and total_cost_usd are running totals.
 const count = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 1e12
@@ -245,11 +247,17 @@ export function turnMeter(session, publish, displayName = '') {
       ? { 'kite/account': { key: session.choice, name: label } }
       : {}
   let previousQuota
+  let segments
+  function addSegment(result) {
+    const part = own(result.usage)
+    if (part) segments = segments ? tokens(...fields.map((key) => segments[key] + part[key])) : part
+    return segments
+  }
   let selected, lastMessage, lastReading
   const update = (data) => publish({ sessionUpdate: 'usage_update', ...data })
   return {
     observe(msg) {
-      if (msg.parent_tool_use_id || (msg.session_id && msg.session_id !== session.id)) return
+      if (msg.parent_tool_use_id || (msg.session_id && msg.session_id !== guestID(session))) return
       if (msg.type === 'rate_limit_event') {
         const event = quota(msg.rate_limit_info)
         if (!event) return
@@ -282,8 +290,9 @@ export function turnMeter(session, publish, displayName = '') {
         _meta: { 'kite/request': reading },
       })
     },
+    segment: addSegment,
     finish(result) {
-      const usage = own(result.usage)
+      const usage = addSegment(result)
       const now = snapshot(result.modelUsage)
       if (!selected && now.size === 1) selected = now.keys().next().value
       const last = session.metering ? snapshot(session.metering) : session.used ? null : new Map()

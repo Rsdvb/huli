@@ -1066,7 +1066,9 @@ import {
   rewindForkAnchor,
   rewindSessionStart,
   type RewindCut,
+  usageAfterCut,
 } from './sessions/fork'
+import { carriesRewind, cutsInside, forksInside } from './sessions/vm-branch'
 import {
   isSyntheticOnlyConfig,
   modeOptionId,
@@ -1146,6 +1148,7 @@ import { PlanNotes, unfinishedPlan } from './sessions/plan-notes'
 import { ToolReminders } from './sessions/tool-reminders'
 import { PluginSteering } from './sessions/plugin-steering'
 import { FollowedBrowser } from './sessions/followed-browser'
+import { fullCallRank } from './sessions/full-call'
 import type { StartFromToolParams } from './sessions/start-from-tool'
 import {
   opensWithSlash,
@@ -31555,9 +31558,11 @@ export class SessionManager {
         )
         return await this.forkAntigravityCarried(source, kept, worktree, assertSourceStable)
       }
-      const capable = (await this.deps.agents.ensureReady(source.record.agentId)).init.capabilities
+      const { init, connection } = await this.deps.agents.ensureReady(source.record.agentId)
+      const capable = init.capabilities
+      const inside = await forksInside(connection, source.record, cut, worktree)
       assertSourceStable()
-      if (!capable.forkSession || (cut && !capable.forkAtMessage && !isAgy)) {
+      if (!capable.forkSession || !inside || (cut && !capable.forkAtMessage && !isAgy)) {
         const entries = cut?.entries ?? threadEntries(source.thread)
         return await this.forkToEarlier(
           source,
@@ -38481,6 +38486,11 @@ export class SessionManager {
           throw this.rewindAbortedError(sessionId, live)
         }
       }
+      const inside = await cutsInside(
+        this.deps.agents,
+        live.record,
+        afterPriorBefore && priorBefore ? priorBefore.point : point,
+      )
       // One plugins changed is edited as the user wrote it.
       const typed = entry.rewritten ? asWritten(entry.content, entry.rewritten) : entry.content
       const content = await this.composerCopy(live, typed)
@@ -38538,6 +38548,7 @@ export class SessionManager {
       live.historyGeneration++
       this.emit(live, [{ op: 'thread.truncate', id: entryId }])
       const native =
+        inside &&
         this.deps.agents.status(live.record.agentId).capabilities.rewind === true &&
         !live.record.noRewind
       const marked = carry?.rewound === true && live.thread.byId[carry.entryId] !== undefined
@@ -38570,21 +38581,7 @@ export class SessionManager {
         if (carry) live.record.rewound.carry = carry
         else delete live.record.rewound.carry
       }
-      const used = usedAtEnd(live.thread)
-      const usage = live.thread.session.usage
-      const nextUsage =
-        usage && used !== null
-          ? {
-              used,
-              size: usage.size,
-              ...(usage.autoCompactWindow !== undefined
-                ? { autoCompactWindow: usage.autoCompactWindow }
-                : {}),
-              cost: usage.cost,
-              tokens: usage.tokens,
-              ...(usage.cache ? { cache: usage.cache } : {}),
-            }
-          : null
+      const nextUsage = usageAfterCut(live.thread.session.usage, usedAtEnd(live.thread))
       if (nextUsage) live.usageVersion++
       live.lastBreakdown = null
       live.contextRevision++
@@ -38977,7 +38974,10 @@ export class SessionManager {
     // Huli: an agent that cannot cut its own session leaves it, and a new one carries on.
     const runtime = from === '' ? null : await this.deps.agents.ensureReady(record.agentId)
     const native =
-      !!runtime?.init.capabilities.rewind && !!runtime.connection.rewindSession && !record.noRewind
+      !!runtime?.init.capabilities.rewind &&
+      !!runtime.connection.rewindSession &&
+      !record.noRewind &&
+      !carriesRewind(record)
     if (runtime && !native) cut = { sessionId: '' }
     const rewindSession = native
       ? runtime?.connection.rewindSession?.bind(runtime.connection)
@@ -44599,7 +44599,7 @@ export class SessionManager {
     ) {
       return workflowPermissionRank(policy.level)
     }
-    return liveRank
+    return fullCallRank(sessionId)?.rank ?? liveRank
   }
 
   /** Reads the saved mode rank from `record.config` and reports whether a mode key was persisted. */
@@ -44785,7 +44785,7 @@ export class SessionManager {
    * off, its helpers included, never has more than that turn's level.
    */
   private modeRankOf(sessionId: string): { rank: ModeRank | null; planning: boolean } {
-    const { rank, planning } = this.ownModeRankOf(sessionId)
+    const { rank, planning } = fullCallRank(sessionId) ?? this.ownModeRankOf(sessionId)
     const live = this.live.get(sessionId)
     return { rank: this.outsideTurns.capRank(live && this.rootOf(live), rank), planning }
   }

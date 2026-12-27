@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { createProfile, loadProfile, parseRequest } from './profile'
 import { removeProfile } from './remove'
+import { clipboardPolicy, setClipboardPolicy, localClipboard } from './clipboard-policy'
 import { ensureTransfers } from './transfers'
 
 async function fixture() {
@@ -151,4 +152,35 @@ it('restores the slot after trash failure and keeps old downloads out of a recre
   expect(await realpath(slot)).not.toBe(target)
   expect(await readFile(join(target, 'file'), 'utf8')).toBe('keep')
   await expect(readFile(join(slot, 'file'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('remembers a clipboard choice only for this incarnation of a local VM', async () => {
+  const { root, id, profile } = await fixture()
+  const config = join(profile, 'config.json')
+  const before = await clipboardPolicy(config)
+  expect(before.mode).toBe('ask')
+  const action = { action: 'clipboard', id, mode: 'allow', token: before.token }
+  expect(parseRequest(action)).toEqual(action)
+  for (const patch of [{ id: 'legacy' }, { mode: true }, { token: '' }])
+    expect(() => parseRequest({ ...action, ...patch })).toThrow()
+  await setClipboardPolicy(config, before.token, 'allow')
+  expect((await clipboardPolicy(config)).mode).toBe('allow')
+  await setClipboardPolicy(config, before.token, 'deny')
+  expect((await clipboardPolicy(config)).mode).toBe('deny')
+  await setClipboardPolicy(config, before.token, 'ask')
+  expect((await clipboardPolicy(config)).mode).toBe('ask')
+  await setClipboardPolicy(config, before.token, 'allow')
+  await rename(profile, profile + '-old')
+  await createProfile(root, 'kyc pro')
+  expect((await clipboardPolicy(config)).mode).toBe('ask')
+  await expect(setClipboardPolicy(config, before.token, 'allow')).rejects.toThrow()
+})
+
+it('never reuses a local clipboard decision on another connection or a remote target', () => {
+  const connection = 'a'.repeat(64)
+  const context = { mode: 'local', connection_id: connection }
+  expect(localClipboard(context, connection)).toBe(true)
+  expect(localClipboard({ ...context, mode: 'remote' }, connection)).toBe(false)
+  expect(localClipboard(context, 'b'.repeat(64))).toBe(false)
+  expect(localClipboard({ mode: 'local', connection_id: '' }, '')).toBe(false)
 })

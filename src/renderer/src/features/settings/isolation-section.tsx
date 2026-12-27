@@ -14,7 +14,8 @@ export function useIsolationSection(): SectionDef {
       {
         id: 'spaces',
         setting: 'isolation.spaces',
-        group: { id: 'spaces', label: t('isolation.group') },
+        // It draws cards of its own.
+        group: { id: 'spaces', label: t('sections.isolation'), plain: true, unlabeled: true },
         layout: 'custom',
         render: () => <IsolationPanel />,
       },

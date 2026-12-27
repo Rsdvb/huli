@@ -12,6 +12,7 @@ import { sections, showSettings } from './navigation'
 import { desktopFile } from '../desktop-output'
 import { isDocument } from './policy'
 import { supportsDedicatedVM } from '@shared/isolation'
+import { clipboardPolicy, setClipboardPolicy } from './clipboard-policy'
 import { nativeWorkbench } from './bridge'
 import { closeListener, listenForClones } from './platform'
 import { Surface, type DockTarget } from './surface'
@@ -85,6 +86,9 @@ async function list(root: string): Promise<IsolationSpace[]> {
       return {
         id,
         name: profile.name,
+        ...(!id.startsWith('legacy')
+          ? { clipboard: await clipboardPolicy(profile.config).catch(() => undefined) }
+          : {}),
         opened,
         ...(!opened && (await external(profile))
           ? { state: 'external' as const }
@@ -332,6 +336,13 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
     const profile = await load(root, id)
     const legacy = id.startsWith('legacy')
     if (!profile.shared && !supportsDedicatedVM(activeRuntime()?.macEngine)) throw Error('invalid')
+    // This writes only Kite's local preference, even while a controller owns the VM.
+    if (action.action === 'clipboard') {
+      if (!owner || owner.isDestroyed() || legacy || token !== undefined) throw Error('invalid')
+      await setClipboardPolicy(profile.config, action.token, action.mode)
+      windows.get(id)?.onClipboardChange()
+      return
+    }
     if (!windows.has(id) && (await external(profile))) throw Error('legacyBusy')
     if (action.action === 'remove') {
       if (!owner || legacy || owner.isDestroyed()) throw Error('invalid')
