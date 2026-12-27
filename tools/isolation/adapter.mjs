@@ -226,7 +226,7 @@ export function selectAccount(profile, choice, hint = '') {
   check(
     choice !== DEFAULT,
     roster.length
-      ? '请先在新对话选择已授权的纸鸢隔离环境'
+      ? '请先在输入框的选项里选择已授权的隔离环境，再重新发送'
       : '请在设置的「隔离环境」中打开目标虚拟机并登录账号。共用虚拟机还需点击「允许对话使用」。旧账号请在原工作台使用。',
   )
   const chosen = roster.find((a) => a.value === choice)

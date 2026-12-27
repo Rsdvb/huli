@@ -10,3 +10,9 @@ export function draftEnvironment(agent: AgentId | null, config: readonly ConfigO
   const selected = choices.find((c) => c.value === option?.value)?.value
   return { choices, selected }
 }
+
+/** Whether an isolated agent has VMs to choose from and none is chosen, so nothing can be sent. */
+export function lacksEnvironment(agent: AgentId | null, config: readonly ConfigOption[] | null) {
+  const environment = draftEnvironment(agent, config)
+  return environment !== null && !environment.selected && environment.choices.length > 0
+}

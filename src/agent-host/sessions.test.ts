@@ -2967,6 +2967,30 @@ describe('Huli: snoozed and settled sessions', () => {
     sessions.shutdown()
   })
 
+  it('shows a session out of the archive in its project, whatever parked it before', async () => {
+    const old = NOW - 30 * 86_400_000
+    const settled = { settled: { at: old, by: 'idle' as const } }
+    const sessions = await loaded(
+      [
+        record('settled', { updatedAt: old, archivedAt: old, tidy: settled }),
+        record('idle', { updatedAt: old, archivedAt: old }),
+        record('root', { updatedAt: old, tidy: settled }),
+        record('child', { updatedAt: old, archivedAt: old, parentId: 'root' }),
+      ],
+      { tidy: { autoSettle: true, idleDays: 7, merged: true } },
+    )
+    for (const id of ['settled', 'idle', 'child']) {
+      await sessions.unarchive(id)
+      expect(sessions.summary(id).archivedAt ?? null).toBeNull()
+    }
+    for (const id of ['settled', 'idle', 'root']) {
+      // Any later change of the session looks at the rules again.
+      sessions.rename(id, `${id}!`)
+      expect(sessions.summary(id).settled).toBeUndefined()
+    }
+    sessions.shutdown()
+  })
+
   it('shows nothing of it while the feature is off', async () => {
     const sessions = await loaded(
       [record('a', { tidy: { snooze: { until: NOW + 60_000 }, never: true } })],

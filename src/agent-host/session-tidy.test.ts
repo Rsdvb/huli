@@ -8,6 +8,7 @@ import {
   tidySummary,
   withActivity,
   withNever,
+  withRestored,
   withSettled,
   withSnooze,
   type StoredTidy,
@@ -119,6 +120,25 @@ describe('Huli: a session tidy state over time', () => {
     expect(withActivity(parked, false)).toEqual({ keptAt: 4, merged: PR })
     expect(withActivity({ settled: { at: 1, by: 'user' }, keptAt: 4 }, true)).toBeUndefined()
     expect(withActivity(undefined, true)).toBeUndefined()
+  })
+
+  it('puts a session out of the archive in the active list, however long it was idle', () => {
+    const now = 90 * DAY
+    for (const tidy of [
+      undefined,
+      { settled: { at: 1, by: 'idle' } },
+      { settled: { at: 1, by: 'user' } },
+      { snooze: { until: 91 * DAY } },
+    ] satisfies (StoredTidy | undefined)[]) {
+      const restored = withRestored(tidy, now)
+      expect(restored).toEqual({ keptAt: now })
+      expect(tidyStep(restored, facts({ merged: PR }), DEFAULT_TIDY, now).tidy).toEqual(restored)
+    }
+    expect(withRestored({ never: true, merged: PR }, now)).toEqual({
+      never: true,
+      merged: PR,
+      keptAt: now,
+    })
   })
 
   it('shows only what is set', () => {

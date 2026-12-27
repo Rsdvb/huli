@@ -2943,6 +2943,7 @@ its turn fails. 额度恢复后 snoozes until a minute after the agent's used-up
 the stopped turn's pause or the agent's limits; the host refuses it while no reset is known.
 Settled sessions sit in 已收起, closed by default; 移回列表 brings one back and keeps the rules off
 it until the user's next message, and writing to a snoozed or settled session brings it back too.
+A session taken out of the archive comes back to its project the same way, however long it was idle.
 Only the user's own top-level sessions are snoozed or settled.
 
 Settings › 通用 › 会话 holds the rules (`tidy` in the settings, on by default): settle a session

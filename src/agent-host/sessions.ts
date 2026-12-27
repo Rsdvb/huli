@@ -600,6 +600,7 @@ import {
   tidySummary,
   withActivity,
   withNever,
+  withRestored,
   withSettled,
   withSnooze,
   type TidyFacts,
@@ -8762,6 +8763,7 @@ export class SessionManager {
     delete record.bot
     if (options.unarchive) {
       delete record.archivedAt
+      this.tidyRestored(record)
       this.syncRecordWaitingDecision(record)
       this.syncSessionBusy(record.id)
       this.takeBackSubSessions(record)
@@ -48553,6 +48555,19 @@ export class SessionManager {
     if (root?.tidy) this.tidy.apply(root, (tidy) => withActivity(tidy, message))
   }
 
+  /**
+   * The session left the archive: it shows in its project again, not in a parked group, and a
+   * parked session it is under comes back with it. The caller saves the record itself.
+   */
+  private tidyRestored(record: SessionRecord): void {
+    const root = this.tidyRoot(record.id)
+    if (root === null || root.id === record.id) {
+      if (record.origin === 'user') record.tidy = withRestored(record.tidy, this.now())
+    } else if (root.archivedAt === undefined && (root.tidy?.settled || root.tidy?.snooze)) {
+      this.tidy.apply(root, (tidy) => withRestored(tidy, this.now()))
+    }
+  }
+
   /** Tells of what needs the user, and brings back a snoozed or settled session it is in. */
   private attention(...args: Parameters<SessionEvents['attention']>): void {
     const [sessionId, kind] = args
@@ -49045,6 +49060,7 @@ export class SessionManager {
     this.pluginSessions.keep(record.id, this.lastSummaries.has(record.id))
     delete record.archivedAt
     record.unarchivedAt = this.now()
+    this.tidyRestored(record)
     this.syncRecordWaitingDecision(record)
     this.syncSessionBusy(record.id)
     this.takeBackSubSessions(record)

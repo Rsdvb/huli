@@ -114,6 +114,7 @@ import {
   type ProviderModelSelection,
   type UnifiedModelPick,
 } from '@renderer/features/agents/agent-model-picker'
+import { lacksEnvironment } from '@renderer/features/session/new-session/draft-environment'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { suggestedRoleValues } from '@renderer/features/session/new-session/role-choice'
 import {
@@ -180,7 +181,7 @@ import {
   pairedHostTargets,
 } from './cross-host-delegation'
 import { carriedProvider, useLastProviderChoice } from './carried-provider'
-import { canOfferDelegation, isDelegatableAgentStatus, setDraftDelegateTarget } from './delegation'
+import { canOfferDelegation, setDraftDelegateTarget } from './delegation'
 import { draftQuotes, serializeComposerQuotes } from './draft-quotes'
 import { deletedSessionMentionIds } from './session-mentions'
 import { mentionSurfacesOf } from './mention-surfaces'
@@ -244,6 +245,7 @@ import { useTrafficHint } from './traffic-actions'
 import { HandoffOffer, PauseStrips, QuotaNote } from './session-strips'
 import { WorkflowEditStrip } from './workflow-edit-strip'
 import { ComposerFoot } from './composer-foot'
+import { useNoDelegates } from './use-no-delegates'
 import { useOutOfCredit } from './use-out-of-credit'
 import { useSharedAccount } from './use-shared-account'
 import { pickScopeKey, type Select } from './use-pick'
@@ -1398,18 +1400,7 @@ function ComposerInner({
     activeDelegate ? agentsOn(s, hostId).byId[activeDelegate.agentId]?.name : undefined,
   )
   const delegateName = activeDelegate ? (delegateLiveName ?? activeDelegate.name) : null
-  const delegatableCount = useAgentsStore((s) => {
-    const hostAgents = agentsOn(s, hostId)
-    let count = 0
-    for (const id of hostAgents.order) {
-      const candidate = hostAgents.byId[id]
-      if (candidate && isDelegatableAgentStatus(candidate)) count++
-    }
-    return count
-  })
-  const agentsLoaded = useAgentsStore((s) => hostId !== null || s.loaded)
-  const delegateDisabled =
-    agentsLoaded && delegatableCount === 0 ? t('delegation.noAgents') : undefined
+  const delegateDisabled = useNoDelegates(hostId) ? t('delegation.noAgents') : undefined
   const [delegating, setDelegating] = useState(false)
   const signedInAccountId = useAccountStore((s) =>
     s.status?.state === 'signed-in' ? s.status.account.id : null,
@@ -1439,6 +1430,11 @@ function ComposerInner({
     setCrossHostInitialTask(serializeComposerQuotes(raw, draftQuotes(sessionId)))
     setCrossHostOpen(true)
   }
+  // An isolated session runs in the VM picked for it, so with none picked its message waits here.
+  const missingEnvironment = lacksEnvironment(
+    pending?.agentId ?? session.agentId,
+    pendingConfig ?? (mustSwitch ? null : session.config),
+  )
   /** Whether a message can go now, as it is or into the queue. */
   const can = (holds: boolean, blocked: AttachmentsBlock | null) => ({
     canDelegateSend:
@@ -1449,6 +1445,7 @@ function ComposerInner({
         ? !mustSwitch || pending !== null
         : canSwitchAgent &&
           (pending !== null || (!mustSwitch && providerSwitch?.mode === 'handoff'))) &&
+      !missingEnvironment &&
       holds &&
       !blocked,
     // During an active turn the primary shortcut queues or steers by setting; while idle-waiting
@@ -1526,7 +1523,9 @@ function ComposerInner({
       ? tSession('newSession.chooseAgentFirst')
       : starting
         ? t('prompt.waitForStart', { agent: agentName })
-        : (blocked?.message ?? null)
+        : missingEnvironment && !activeDelegate
+          ? tSession('newSession.chooseEnvironment')
+          : (blocked?.message ?? null)
   const primaryKey = sendKey === 'enter' ? 'Enter' : 'Mod+Enter'
   const secondaryKey = sendKey === 'enter' ? 'Mod+Enter' : 'Mod+Shift+Enter'
   const queueKey = steerDefault ? secondaryKey : primaryKey

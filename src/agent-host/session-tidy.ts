@@ -21,7 +21,7 @@ export interface StoredTidy {
   settled?: SessionSettled
   /** The user's 永不收起: no rule settles it. */
   never?: true
-  /** The user brought it back from settled: no rule settles it again until their next message. */
+  /** The user brought it back, from settled or the archive: no rule settles it again until their next message. */
   keptAt?: number
   /** The pull request whose merge settled it, which never settles it again. */
   merged?: string
@@ -128,6 +128,17 @@ export function withSettled(
     next.keptAt = now
   }
   return tidyOrNone(next)
+}
+
+/**
+ * The state of a session taken out of the archive: back in the active list, however long it was
+ * idle, with the rules off it until the user's next message.
+ */
+export function withRestored(tidy: StoredTidy | undefined, now: number): StoredTidy {
+  const next: StoredTidy = { ...tidy, keptAt: now }
+  delete next.snooze
+  delete next.settled
+  return next
 }
 
 /** The state with 永不收起 set or cleared; setting it brings back a session a rule settled. */
