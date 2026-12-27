@@ -445,6 +445,10 @@
   cursor: pointer;
   transition: background-color 140ms ease;
 }
+/* Huli: four kinds while the community is off, so the second row holds two wide ones as well. */
+.mkt .mkt-kind:where(:nth-child(3):nth-last-child(2), :nth-child(4):last-child) {
+  grid-column: span 3;
+}
 .mkt .mkt-kind:hover:not(:has(.mkt-art-item:hover)) {
   background: var(--bg-subtle);
 }
