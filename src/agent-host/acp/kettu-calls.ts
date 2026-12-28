@@ -32,6 +32,8 @@ interface NamingRow {
 const NAMINGS: ReadonlyMap<string, NamingRow> = new Map([
   // fake-agent 0.1.0 titles its calls as Claude Code names them.
   ['fake-agent', { since: '0.1.0', naming: 'claude' }],
+  // Huli: Kite's bridge to Claude Code in a VM titles them the same way.
+  ['cage-direct', { since: '0.3.1', naming: 'claude' }],
   // agy 1.5.9 names the tool beside each call, in a field ACP does not have.
   ['Antigravity ACP Server', { since: '1.5.9', naming: 'agy' }],
   // OpenCode 2.0.32 reaches the MCP servers a client gives only through its Code Mode.
@@ -176,7 +178,7 @@ export function peekAskedCall<T extends acp.ToolCallUpdate>(
   return naming === null ? update : release(ctx, update, true)
 }
 
-/** The `_meta` key fake-agent sends a write's arguments in while they stream. */
+/** The `_meta` key fake-agent and Kite's VM bridge send a write's arguments in. */
 const STREAMED_ARGUMENTS = 'kettu/streamedArguments'
 const PHASES = new Set(['delta', 'done', 'failed'])
 

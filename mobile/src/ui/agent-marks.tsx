@@ -2,6 +2,7 @@
 // keeps its source and license as the desktop file names it; harnesses without a port here fall
 // back to the agent's initial.
 
+import { markAgent } from '@shared/isolation'
 import { useId, type ReactNode } from 'react'
 import {
   Circle,
@@ -269,13 +270,16 @@ export function harnessOf(agentId: string): string {
   return tilde < 0 ? agentId : agentId.slice(0, tilde)
 }
 
+// Kite's isolated chats run Claude Code in a VM, so they wear its mark and color.
+const brandOf = (agentId: string) => harnessOf(markAgent(agentId))
+
 export function markFor(agentId: string): Mark | null {
-  return MARKS[harnessOf(agentId)] ?? null
+  return MARKS[brandOf(agentId)] ?? null
 }
 
 /** The color that stands for an agent in charts: its brand's, else a series slot by its order. */
 export function agentColor(agentId: string, fallback: string): string {
-  switch (harnessOf(agentId)) {
+  switch (brandOf(agentId)) {
     case 'claude-code':
       return brand.claude
     case 'codex':

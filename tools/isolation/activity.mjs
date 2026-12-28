@@ -78,6 +78,46 @@ function output(block, structured) {
   return typeof all === 'string' && all.trim() ? fenced(all) : ''
 }
 
+// The writes whose arguments show in the open artifact while they stream, and how often.
+const streamedTools = new Map([['mcp__kettu__update_artifact', 'update_artifact']])
+const STREAM_MS = 120
+const STREAM_CHARS = 5 * 1024 * 1024
+const FIELD_CHARS = 20_000
+
+/** The arguments of one of Kite's own tools as its card shows them, without whole documents. */
+function argumentsOf(input) {
+  const short = (value) =>
+    typeof value === 'string' && value.length > FIELD_CHARS
+      ? value.slice(0, FIELD_CHARS) + '…'
+      : value
+  return JSON.parse(JSON.stringify(input, (_, value) => short(value)))
+}
+
+/** What one of Kite's own tools answered: text as it is, JSON and failures as written, images. */
+function ownContent(block, failed) {
+  const parts = Array.isArray(block?.content)
+    ? block.content
+    : typeof block?.content === 'string'
+      ? [{ type: 'text', text: block.content }]
+      : []
+  const text = parts
+    .flatMap((b) => (b?.type === 'text' && typeof b.text === 'string' ? [b.text] : []))
+    .join('\n')
+    .trim()
+  const images = parts.flatMap((b) =>
+    b?.type === 'image' && typeof b.source?.data === 'string'
+      ? [
+          {
+            type: 'content',
+            content: { type: 'image', data: b.source.data, mimeType: b.source.media_type },
+          },
+        ]
+      : [],
+  )
+  const written = failed || /^[[{]/.test(text)
+  return [...(text ? textContent(written ? fenced(text) : text) : []), ...images]
+}
+
 // One Claude tool can start as a partial stream block, be repeated in a full
 // assistant message and then be submitted for permission. Use one ACP row.
 // `full` is for a chat that may do everything here: its commands in the VM show whole, as on this
@@ -100,6 +140,32 @@ export function createActivity({
   const board = backgroundTasks(report)
   const agents = trackAgents({ session, publish, progress })
   // `parent` is the call of the subagent that uses the tool.
+  /** A tool of Kite's own shows its own card, as in a chat that runs on this computer. */
+  const ownTool = (id, call, input) => {
+    const given = input && typeof input === 'object' && Object.keys(input).length > 0
+    if (call.title && (!given || call.given)) return
+    call.given = !!given
+    publish(
+      {
+        sessionUpdate: call.title ? 'tool_call_update' : 'tool_call',
+        toolCallId: id,
+        title: call.own,
+        kind: 'other',
+        ...(given ? { rawInput: argumentsOf(input) } : {}),
+        status: 'in_progress',
+      },
+      call.room,
+    )
+    call.title = call.own
+    call.kind = 'other'
+  }
+  /** Tells the viewers of an open artifact where the agent writes, as Kite's own chats do. */
+  const written = ({ id, write: tool, json }, phase) =>
+    publish({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: id,
+      _meta: { 'kettu/streamedArguments': { tool, json, phase } },
+    })
   const tool = (id, name, input, parent) => {
     if (!id || typeof id !== 'string' || typeof name !== 'string' || !name || finished.has(id))
       return
@@ -126,7 +192,8 @@ export function createActivity({
       const does = file ? fileKind(file) : local ? 'execute' : undefined
       const shell = !!local && !file
       const plan = isPlanTool(name)
-      call = { name, special, does, shell, plan, agent: isAgentTool(name) }
+      const own = surface?.own?.(name)
+      call = { name, special, does, shell, plan, own, agent: isAgentTool(name) }
       calls.set(id, call)
     }
     if (parent) {
@@ -142,6 +209,7 @@ export function createActivity({
       if (input && typeof input === 'object' && Object.keys(input).length) call.input = input
       return
     }
+    if (call.own) return ownTool(id, call, input)
     // What a command on this computer is for, in the agent's words. The command itself follows
     // once it runs.
     const about = call.shell && label(input?.description)
@@ -181,6 +249,24 @@ export function createActivity({
     // Kite's own chats with Claude do not show these calls either, whatever came of them.
     if (call.agent) agents.result(id, failed, block, structured, cut || !!denied)
     if ((call.plan || call.agent) && !call.approval) return
+    if (call.own) {
+      const structuredContent = failed ? undefined : surface.structured?.(id)
+      const content = ownContent(block, failed)
+      if (call.wrote && failed) written(call.wrote, 'failed')
+      return publish(
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: id,
+          status: failed ? 'failed' : 'completed',
+          ...(cut || denied
+            ? { _meta: { 'kite/cut': true, ...(denied ? { 'kite/denied': denied } : {}) } }
+            : {}),
+          ...(content.length ? { content } : {}),
+          ...(structuredContent ? { rawOutput: { structuredContent } } : {}),
+        },
+        call.room,
+      )
+    }
     const printed = full && !call.special && (failed || call.name === 'Bash')
     const summary =
       (printed && output(block, structured)) || (!failed && resultSummary(call.name, structured))
@@ -198,15 +284,19 @@ export function createActivity({
     )
   }
   const cut = (id) => finishTool(id, true, undefined, undefined, { cut: true })
-  const interrupt = (all = false) => {
+  const drop = () => {
+    for (const b of blocks.values()) if (b.write && b.json) written(b, 'failed')
     blocks.clear()
+  }
+  const interrupt = (all = false) => {
+    drop()
     // A subagent in the background works on while the turn waits for its connection.
     for (const [id, call] of [...calls]) if (all || !agents.apart(call.room)) cut(id)
   }
   const stream = (e) => {
     if (!e) return
     if (e.type === 'message_start') {
-      blocks.clear()
+      drop()
       // The CLI asks again after a lost connection. What it dropped never becomes a message.
       for (const [id, call] of [...calls]) if (call.partial) cut(id)
     }
@@ -215,7 +305,8 @@ export function createActivity({
       tool(id, name, input)
       if (calls.has(id)) {
         calls.get(id).partial = true
-        blocks.set(e.index, { id, name, json: '' })
+        const write = streamedTools.get(calls.get(id).own)
+        blocks.set(e.index, { id, name, json: '', write })
       }
     }
     const b = blocks.get(e.index)
@@ -225,11 +316,21 @@ export function createActivity({
       e.delta?.type === 'input_json_delta' &&
       typeof e.delta.partial_json === 'string'
     ) {
-      if (b.json.length + e.delta.partial_json.length > 65536) blocks.delete(e.index)
+      const most = b.write ? STREAM_CHARS : 65536
+      if (b.json.length + e.delta.partial_json.length > most) blocks.delete(e.index)
       else b.json += e.delta.partial_json
+      // Each update holds the whole of it so far, so a long one is sent less often.
+      if (b.write && Date.now() - (b.sent ?? 0) >= Math.max(STREAM_MS, b.json.length / 200)) {
+        b.sent = Date.now()
+        written(b, 'delta')
+      }
     }
     if (e.type === 'content_block_stop') {
       blocks.delete(e.index)
+      if (b.write && b.json) {
+        written(b, 'done')
+        if (calls.has(b.id)) calls.get(b.id).wrote = b
+      }
       if (b.json) {
         let input
         try {

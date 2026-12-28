@@ -4,7 +4,7 @@ import { createActivity } from '../../../tools/isolation/activity.mjs'
 import { kiteTasks } from '../../agent-host/acp/kite-tasks'
 import { hostPreview, windowsTool } from '../../../tools/isolation/direct-ssh.mjs'
 
-function fixture(session = { choice: 'a' }) {
+function fixture(session = { choice: 'a' }, surface: object | null = null) {
   const updates: SessionUpdate[] = []
   const reports: unknown[][] = []
   const activity = createActivity({
@@ -13,7 +13,7 @@ function fixture(session = { choice: 'a' }) {
     report: (tasks: unknown[]) => reports.push(tasks),
     windows: true,
     direct: null,
-    surface: null,
+    surface,
     authorized: false,
   })
   const observe = activity.observe
@@ -208,7 +208,7 @@ test('keeps the host tool label and the direct authorization correlation intact'
   expect(JSON.stringify(f.updates)).not.toContain('private')
 })
 
-test('Kite background task notifications are read only, bounded to the stream, and never overwrite the plan', () => {
+test('background tasks of the VM can be stopped and read while its CLI runs, and never overwrite the plan', () => {
   const f = fixture()
   f.system('task_started', { task_id: 'a', description: '核验', task_type: 'local_bash' })
   f.system('task_started', { task_id: 'b', description: '前台', is_backgrounded: false })
@@ -223,13 +223,17 @@ test('Kite background task notifications are read only, bounded to the stream, a
           kind: 'shell',
           progress: '进行中',
           status: 'running',
-          stopCapability: 'none',
-          outputReadable: false,
         },
       ],
     },
     { kind: 'backgroundRunning', running: true },
   ])
+  const task = () => {
+    const [tasks] = read()!
+    return tasks?.kind === 'tasks' ? tasks.tasks[0] : undefined
+  }
+  expect(task()).not.toHaveProperty('stopCapability')
+  expect(task()).not.toHaveProperty('outputReadable')
   f.system('task_notification', { task_id: 'a', status: 'failed', summary: '未找到文件' })
   expect(read()).toMatchObject([
     { tasks: [{ status: 'failed', summary: '未找到文件' }] },
@@ -239,5 +243,70 @@ test('Kite background task notifications are read only, bounded to the stream, a
   expect(read()?.[1]).toMatchObject({ running: true })
   f.activity.close()
   expect(read()?.[1]).toMatchObject({ running: false })
+  // Its output went with the process.
+  expect(task()).toMatchObject({ id: 'a', status: 'failed', outputReadable: false })
   expect(f.plan()).toBeUndefined()
+})
+
+test("Kite's own tools show the cards they have in a chat that runs on this computer", () => {
+  const f = fixture(undefined, {
+    own: (name: string) => name.replace('mcp__kite_direct__', 'mcp__kettu__'),
+    label: () => '纸鸢工具',
+    structured: (id: string) => (id === 'flow' ? { suggestion: 1 } : undefined),
+  })
+  f.tool('chat', 'mcp__kite_direct__start_session', {})
+  f.tool('chat', 'mcp__kite_direct__start_session', { prompt: '检查'.repeat(20_000) })
+  f.result('chat', undefined, false, '{"id":"abc"}')
+  expect(f.updates).toMatchObject([
+    { sessionUpdate: 'tool_call', title: 'mcp__kettu__start_session', kind: 'other' },
+    { sessionUpdate: 'tool_call_update', status: 'in_progress' },
+    { status: 'completed', content: [{ content: { text: '```\n{"id":"abc"}\n```' } }] },
+  ])
+  expect((f.updates[1] as { rawInput: { prompt: string } }).rawInput.prompt).toHaveLength(20_001)
+  f.updates.length = 0
+  f.tool('flow', 'mcp__kite_direct__suggest_workflow', { title: '发布' })
+  f.observe({
+    type: 'user',
+    message: {
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: 'flow',
+          content: [
+            { type: 'text', text: '好' },
+            { type: 'image', source: { data: 'AA==', media_type: 'image/png' } },
+          ],
+        },
+      ],
+    },
+  })
+  expect(f.updates.at(-1)).toMatchObject({
+    rawOutput: { structuredContent: { suggestion: 1 } },
+    content: [{ content: { text: '好' } }, { content: { type: 'image', mimeType: 'image/png' } }],
+  })
+})
+
+test('a write to an artifact streams to its viewers until it is done or dropped', () => {
+  const f = fixture(undefined, { own: () => 'mcp__kettu__update_artifact', label: () => 'x' })
+  const start = (id: string) =>
+    f.stream({ type: 'content_block_start', content_block: { type: 'tool_use', id, name: 'w' } })
+  const part = (partial_json: string) =>
+    f.stream({ type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json } })
+  const phases = () =>
+    f.updates.flatMap((u) => {
+      const sent = (u as { _meta?: Record<string, { phase: string; json: string }> })._meta
+      return sent?.['kettu/streamedArguments'] ?? []
+    })
+  start('a')
+  part('{"html":"<p>')
+  part('一"}')
+  f.stream({ type: 'content_block_stop' })
+  expect(phases()[0]).toMatchObject({ phase: 'delta', tool: 'update_artifact' })
+  expect(phases().at(-1)).toMatchObject({ phase: 'done', json: '{"html":"<p>一"}' })
+  f.result('a', undefined, true, 'no')
+  expect(phases().at(-1)).toMatchObject({ phase: 'failed' })
+  start('b')
+  part('{"html":')
+  f.stream({ type: 'message_start' })
+  expect(phases().at(-1)).toMatchObject({ phase: 'failed', json: '{"html":' })
 })

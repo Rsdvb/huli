@@ -6,7 +6,6 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import {
   cutToolOutput,
-  RECALL_CONTENT_CHARS,
   RECALL_MEMORIES_MAX,
   type BackgroundTaskView,
   type ForegroundTaskView,
@@ -90,6 +89,7 @@ import type {
   UserMessage,
 } from './sdk'
 import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
+import { recalledMemories } from '../recalled-memories'
 import { SERVICE_NAME } from '../service-name'
 import { workflowToolStructured } from '../workflow/tools'
 import { backgroundKind, readsOutput } from './background-kind'
@@ -3079,25 +3079,6 @@ function putNotice(ctx: MapperContext, out: MapperOutput, id: string, changes: N
   } else {
     addEntry(ctx, out, { kind: 'notice', id, ...changes })
   }
-}
-
-/** Huli: the memories of a `memory_recall`, checked and cut to size. */
-function recalledMemories(value: unknown): RecalledMemory[] {
-  if (!Array.isArray(value)) return []
-  const memories: RecalledMemory[] = []
-  for (const item of value) {
-    if (memories.length >= RECALL_MEMORIES_MAX) break
-    const memory = inputOf(item)
-    if (typeof memory.path !== 'string' || memory.path === '') continue
-    const scope =
-      memory.scope === 'team' || memory.scope === 'organization' ? memory.scope : 'personal'
-    const content =
-      typeof memory.content === 'string' && memory.content.trim() !== ''
-        ? clip(toLf(memory.content).trim(), RECALL_CONTENT_CHARS)
-        : null
-    memories.push({ path: memory.path, scope, ...(content !== null ? { content } : {}) })
-  }
-  return memories
 }
 
 function oneLine(text: string): string {

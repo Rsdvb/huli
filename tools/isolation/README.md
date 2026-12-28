@@ -234,9 +234,10 @@ settings. A finished list gives way when a later turn starts a new one.
 With no plan, the phone shows the running operation below the title. The
 bridge sends tool categories, short descriptions, guest filenames and counts.
 It does not import guest file contents, shell output or host file links for
-progress. Approval requests still show the proposed action. Running background
-tasks reported by the CLI are visible while the stream is connected. The board
-cannot stop those or read their logs.
+progress. Approval requests still show the proposed action. Background tasks of
+the VM are on the board while its CLI runs, which stops them and gives their
+output when asked (`guest-control.mjs`). They end with the reply, since the CLI
+does.
 
 When the CLI repeats a request, the chat says that it is reconnecting. When the
 CLI gives up because the connection dropped, the bridge sends it one message to
@@ -253,21 +254,26 @@ with `forwardSubagentText` in the `initialize` request. Questions and plans of
 the VM's Claude use the cards of Kite's own chats with Claude
 (`guest-asks.mjs`, `src/agent-host/acp/isolation-cards.ts`). Nothing answers a
 request for the person, however long it waits. Compaction, refused calls, a
-changed model and warnings of the CLI appear in the chat (`guest-notices.mjs`).
+changed model, a goal, failed hooks, recalled memories and warnings of the CLI
+appear in the chat (`guest-notices.mjs`).
 
 Work done through the host tools appears as in a local session. A command shows
 what the agent says it is for, itself and its output, and a changed file shows
 its lines before and after, up to 1 MiB of text. With full access, commands in
-the VM show their text and output too. Background commands on the host are listed on the same board,
-which can read their output and stop them. Thinking is shown when Kite asks for
-it and the model provides it.
+the VM show their text and output too, and the calls of Kite's own tools use the
+names and so the cards they have in a local session, such as a started session or
+a workflow. Background commands on the host are listed on the same board, which
+can read their output and stop them. Thinking is shown when Kite asks for it and
+the model provides it.
 
 The context card fills in while a turn runs (`usage.mjs`). Each request of the
 VM's Claude is reported as it starts, with the context it sent, and as it ends,
 with what it wrote. The size of the context window comes with a turn's result,
 so the bridge asks the running CLI for it with `get_context_usage` when it has
 not seen one for that account and model yet. That sends no message. A turn that
-was stopped counts by the requests that finished.
+was stopped counts by the requests that finished. What fills the context is asked
+the same way while a turn runs and as it ends, so an idle chat still shows it.
+Kite reads it with `_kite/isolation/context`.
 
 ## Going back and branching
 
@@ -350,7 +356,9 @@ The same grant offers the slash commands of the host: those in
 `~/.claude/commands` and the project's `.claude/commands`, skills, and the
 commands and skills of enabled plugins. The adapter fills in the arguments and
 sends the text. A command that runs a shell line by itself (`!`) leaves that to
-the model. `/compact` runs in the VM.
+the model. `/compact` runs in the VM, and so do the commands Claude Code in the VM
+brings or has installed. It lists them as it starts, and the adapter keeps the
+list per account (`offers.mjs`). Those Kite's own controls replace are left out.
 
 Open **Isolation permissions** beside the chat input after choosing a VM,
 or choose the conversation under **Settings → Isolation**. The desktop and
@@ -400,6 +408,15 @@ or stops it. It can outlive the reply that started it. Every three seconds the
 adapter checks that the grant, account and project still hold, and ends it
 otherwise. Stop ends only the reply. Closing the chat or quitting Kite ends the
 task as well.
+
+A command a reply waits for can be sent to the background from the chat. It keeps
+running under a task id, past the limit of ten minutes, and the reply goes on.
+
+When a background command ends that nobody stopped, the model is told: in the
+running reply at its next step, else in a turn the chat starts by itself, as
+Claude Code does on the host (`self-turn.mjs`). Kite hears of that turn with
+`_kite/turn`. It never starts or unlocks a VM. A message sent at that moment
+follows it.
 
 `host_bash` is there when Git for Windows is installed. It runs Git Bash on the
 host, as the Bash tool of Claude Code does on Windows, and otherwise works like

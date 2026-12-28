@@ -50,7 +50,7 @@ export async function hostCall(s, { name, input, about = '', background, run, si
       })
     return done
   }
-  s.hostTasks ??= new HostTasks({ run, output: clippedOutput, changed: ops.tasks })
+  s.hostTasks ??= new HostTasks({ run, output: clippedOutput, changed: ops.tasks, over: ops.wake })
   if (name === taskSchema.name) {
     await monitor()
     return s.hostTasks.read(input, signal)
@@ -72,9 +72,13 @@ export async function hostCall(s, { name, input, about = '', background, run, si
     show(started.text)
     return started
   }
-  const output = await run({ command: input, dir, signal, validate: monitor, ...how })
+  const output = await s.hostTasks.attend({
+    ...{ call: ops.call, command: input, dir, title, holds, signal, validate: monitor },
+    ...how,
+  })
   await settle()
   show(output.text)
+  if (output.moved) return output
   const { folder } = output
   const moved = folder && folder !== dir
   if (moved) s.hostFolder = { project: s.dir, at: folder }

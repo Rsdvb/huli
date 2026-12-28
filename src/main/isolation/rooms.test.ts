@@ -6,6 +6,7 @@ import { PassThrough } from 'node:stream'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { Bridge, choices } from '../../../tools/isolation/adapter.mjs'
 import { Rooms } from '../../../tools/isolation/rooms.mjs'
+import { wake } from '../../../tools/isolation/self-turn.mjs'
 
 type Run = { cwd: string; text: string; answer: () => void; finish: () => void }
 
@@ -344,4 +345,50 @@ test('a line keeps its order past one that gave up or waited too long', async ()
   mine!()
   expect(await rooms.enter('a', { signal: abort.signal })).toBeNull()
   expect(await rooms.enter('a')).toBeTypeOf('function')
+})
+
+test('a chat goes on by itself once a command ended, and a message then waits its turn', async () => {
+  const f = vm()
+  const id = await f.open(f.project('甲'))
+  const first = f.say(id, '一')
+  const run = await f.running('一')
+  run.answer()
+  run.finish()
+  expect(await first).toMatchObject(end)
+  const s = f.bridge.sessions.get(id)
+  let news = 'h1 · 已结束，退出码 0'
+  s.hostTasks = { due: () => news, tell: () => (news = ''), rows: () => [], held: () => [] }
+  s.hostTasks.close = () => {}
+  // A VM that was locked meanwhile is left alone.
+  f.vmState.asleep = 'locked'
+  wake(f.bridge, s, 1)
+  await pause()
+  expect(f.runs).toHaveLength(0)
+  expect(f.vmState.starts).toBe(0)
+  f.vmState.asleep = ''
+  wake(f.bridge, s, 1)
+  await vi.waitFor(() => expect(f.runs).toHaveLength(1))
+  const own = f.runs[0]!
+  expect(own.text).toContain('h1 · 已结束，退出码 0')
+  own.answer()
+  const second = f.say(id, '二')
+  await pause()
+  expect(f.runs).toHaveLength(1)
+  own.finish()
+  const next = await f.running('二')
+  next.answer()
+  next.finish()
+  expect(await second).toMatchObject(end)
+  expect(s.self).toBeUndefined()
+
+  // Stop ends the turn of the chat's own, and the message that waited for it.
+  news = 'h2 · 已结束'
+  wake(f.bridge, s, 1)
+  await vi.waitFor(() => expect(f.runs).toHaveLength(1))
+  f.runs[0]!.answer()
+  const third = f.say(id, '三')
+  await pause()
+  await f.bridge.request('session/cancel', { sessionId: id })
+  expect(await third).toEqual({ stopReason: 'cancelled' })
+  expect(f.runs).toHaveLength(0)
 })

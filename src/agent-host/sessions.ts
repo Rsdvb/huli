@@ -160,7 +160,12 @@ import { botDeliveryOver } from '@shared/bot-delivery'
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import { readStartValues } from '@shared/bot-read-agents'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
-import { ISOLATION_AGENT_ID, isolationSummary, vmListsModels } from '@shared/isolation'
+import {
+  environmentOf,
+  ISOLATION_AGENT_ID,
+  isolationSummary,
+  vmListsModels,
+} from '@shared/isolation'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
 import {
   classifyProtectedPath,
@@ -45239,6 +45244,7 @@ export class SessionManager {
     for (const [id, value] of Object.entries(remembered)) {
       if (allowed.has(id)) options[id] = value
     }
+    if (vmListsModels({ agentId })) Object.assign(options, environmentOf(remembered))
     return options
   }
 
@@ -45256,6 +45262,11 @@ export class SessionManager {
     for (const option of config) {
       if (option.category !== 'model' && option.category !== 'thought_level') continue
       options[option.id] = option.value
+    }
+    // Huli: a chat that runs in a VM starts the next one in the same VM, else it could not run.
+    if (vmListsModels({ agentId })) {
+      const all = Object.fromEntries(config.map((option) => [option.id, option.value]))
+      Object.assign(options, environmentOf(all))
     }
     return options
   }

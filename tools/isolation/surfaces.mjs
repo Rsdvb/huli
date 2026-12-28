@@ -3,6 +3,10 @@ import { request } from 'node:http'
 import { randomUUID } from 'node:crypto'
 
 const prefix = 'mcp__kite_direct__'
+// How Kite's own chats with Claude name the same tools, which is what its cards go by.
+const native = 'mcp__kettu__'
+// Tools whose card shows the structured part of the answer.
+const cards = new Set(['suggest_workflow', 'create_workflow', 'report_step', 'pick_step_agents'])
 const pages = new Map(
   Object.entries({
     navigate: '打开网页',
@@ -129,6 +133,7 @@ export function surfaces(post, clone, grant, signal) {
   if (!post || !/^[a-f0-9]{10}$/.test(clone)) return
   const full = isFull(grant)
   const entries = new Map()
+  const answers = new Map()
   function add(kind, name, description, inputSchema) {
     const alias = kind === 'guest' ? 'guest_' + name : kind === 'host' ? 'host_' + name : name
     const label = kind === 'guest' ? '隔离浏览器' : kind === 'host' ? '本机浏览器' : '本机桌面'
@@ -208,6 +213,20 @@ export function surfaces(post, clone, grant, signal) {
         ? entries.get(tool.slice(prefix.length))?.label
         : undefined
     },
+    /** A tool of Kite itself, by the name it has in a chat that runs on this computer. */
+    own(tool) {
+      const entry =
+        typeof tool === 'string' && tool.startsWith(prefix)
+          ? entries.get(tool.slice(prefix.length))
+          : undefined
+      return entry?.full ? native + entry.name : undefined
+    },
+    /** What the call answered besides its text, once. */
+    structured(call) {
+      const answer = answers.get(call)
+      answers.delete(call)
+      return answer
+    },
     async list() {
       loading ??= load().catch(() => {})
       await loading
@@ -261,6 +280,9 @@ export function surfaces(post, clone, grant, signal) {
           abort,
         )
         abort.throwIfAborted()
+        const call = params._meta?.['claudecode/toolUseId']
+        if (entry.full && cards.has(name) && typeof call === 'string' && result.structuredContent)
+          answers.set(call, result.structuredContent)
         const content = result.content.flatMap((c) => {
           if (c?.type === 'text' && typeof c.text === 'string')
             return [{ type: 'text', text: c.text }]

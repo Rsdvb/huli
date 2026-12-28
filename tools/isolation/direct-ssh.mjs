@@ -96,7 +96,7 @@ export const windowsInstruction = [
     ' if needed. Quote paths with spaces. The file tools always resolve relative paths from the original project.',
   'Independent calls can run at the same time. For servers, long builds and anything over a few minutes set background to true and follow it with ' +
     taskTool +
-    '. Wait for a background result you need before you end your turn, and stop servers you no longer need.',
+    '. You are told when one ends by itself, also after your reply, so do not poll. Stop servers you no longer need.',
   'Inspect, process and verify local files in place. Keep large data on the host and return short summaries. Do not ask the user to copy files to a share, upload them, or enable SSH for local work.',
   'Only use guest tools for work explicitly in the VM or for guest attachments. Do not assume a host path is mounted. Do not transfer files between host and VM without a user request.',
   'You have the same access as a Claude that runs on this computer. That covers any folder, network paths, installed programs and command line tools such as git, gh, docker, ssh and other agents (codex exec, agy -p) with the sign-ins already set up here, and other computers reached that way. CLAUDE.md files of the project and the user come with the first message. Follow them, and read AGENTS.md when a project has only that.',
@@ -112,7 +112,7 @@ export function guestInstruction(separate) {
     (separate
       ? 'Your current directory is a separate VM workspace. The original project is not mounted. For tasks requiring direct host files, ask the owner to enable host commands in Isolation permissions.'
       : 'Work in the mounted project at the current directory.') +
-    ' Do not SSH back to the host computer for local work. The VM shell runs inside the guest.'
+    ' Do not SSH back to the host computer for local work. The VM shell runs inside the guest. Its background commands end with your reply, so wait for a result you need.'
   )
 }
 export const remoteInstruction =
@@ -570,7 +570,9 @@ export async function authorizeSession({
 // One noninteractive call in the host user's context. No listener, shared
 // shell state, tokens of Kite itself, profile scripts or elevation request.
 /**
- * @param {{ command: string, dir: string, signal: AbortSignal, validate: () => Promise<unknown>, limit?: number, bash?: boolean, onOutput?: (chunk: string) => void }} options
+ * `onOutput` takes the output instead of the result. `tap` hears it as well, and `started` gets
+ * what lets the command go on past its limit and tidies what `tap` heard.
+ * @param {{ command: string, dir: string, signal: AbortSignal, validate: () => Promise<unknown>, limit?: number, bash?: boolean, onOutput?: (chunk: string) => void, tap?: (chunk: string) => void, started?: (controls: { lift: () => void, clean: (text: string) => string }) => void }} options
  * @returns {Promise<{ text: string, failed?: boolean, code?: number, folder?: string }>}
  */
 export async function runWindows({
@@ -580,6 +582,8 @@ export async function runWindows({
   validate,
   limit = hostTimeout,
   onOutput,
+  tap,
+  started,
   bash = false,
 }) {
   command = hostCommand({ command })
@@ -626,6 +630,8 @@ export async function runWindows({
     signal,
     limit,
     onOutput,
+    tap,
+    started: (lift) => started?.({ lift, clean: (text) => track?.read(text).text ?? text }),
   })
   const { text: shown, folder } = track ? track.read(stdout) : { text: stdout }
   const text = [shown, stderr && '[错误输出]\n' + stderr].filter(Boolean).join('\n')
@@ -667,7 +673,7 @@ export function clippedOutput(head = 16000, tail = 48000) {
   }
 }
 
-function hostProcess(exe, args, { cwd, env, signal, limit, onOutput }) {
+function hostProcess(exe, args, { cwd, env, signal, limit, onOutput, tap, started }) {
   return new Promise((resolve, reject) => {
     const child = spawn(exe, args, {
       cwd,
@@ -728,8 +734,13 @@ function hostProcess(exe, args, { cwd, env, signal, limit, onOutput }) {
       resolve({ code, stdout: stdout.text(), stderr: stderr.text().trim(), stopped })
     }
     signal.addEventListener('abort', cancel, { once: true })
-    child.stdout.setEncoding('utf8').on('data', onOutput ?? stdout.add)
-    child.stderr.setEncoding('utf8').on('data', onOutput ?? stderr.add)
+    const heard = (add) => (chunk) => {
+      add(chunk)
+      tap?.(chunk)
+    }
+    child.stdout.setEncoding('utf8').on('data', heard(onOutput ?? stdout.add))
+    child.stderr.setEncoding('utf8').on('data', heard(onOutput ?? stderr.add))
+    started(() => clearTimeout(timer))
     child.once('error', (error) => {
       done()
       reject(error)

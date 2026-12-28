@@ -72,3 +72,52 @@ it('keeps only numeric legacy counters and isolates live session call totals', (
   expect(calls.take('a').tokens).toBeNull()
   expect(calls.take('b').tokens?.total).toBe(1)
 })
+
+it("shows a turn an isolated chat's agent runs by itself, and what fills its context", async () => {
+  const usage = { totalTokens: 12, inputTokens: 9, outputTokens: 3 }
+  let tell: (params: object) => Promise<void> = async () => {}
+  const app = agent()
+    .onRequest(methods.agent.initialize, (ctx) => {
+      tell = (params) => ctx.client.notify('_kite/turn', params)
+      return { protocolVersion: 1, agentCapabilities: {} }
+    })
+    .onRequest(methods.agent.session.new, () => ({ sessionId: 's1' }))
+    .onRequest(
+      '_kite/isolation/context',
+      (params: unknown) => params,
+      () => ({ context: { categories: [{ name: 'Messages', tokens: 5 }], maxTokens: 10 } }),
+    )
+  const connection = AcpConnection.connect(inProcessTransport(app), {
+    name: 'Claude',
+    agentId: ISOLATION_AGENT_ID,
+    traffic: () => {},
+    account: () => {},
+    ignored: () => {},
+    log: () => {},
+  })
+  try {
+    await connection.initialize('0.1.108')
+    await connection.newSession('/repo')
+    const effects: { kind: string; phase?: string }[] = []
+    connection.register('s1', {
+      apply: (out: { effects: typeof effects }) => effects.push(...out.effects),
+    } as never)
+    const sessionId = 's1'
+    // One that ends without having started belongs to a message, which ends its own turn.
+    await tell({ sessionId, phase: 'ended', response: { stopReason: 'end_turn' } })
+    await tell({ sessionId, phase: 'started' })
+    await tell({ sessionId, phase: 'ended', response: { stopReason: 'end_turn', usage } })
+    await tell({ sessionId, phase: 'started' })
+    await tell({ sessionId, phase: 'failed', message: '虚拟机没有响应' })
+    expect(await connection.readContext!('s1', '/repo', {} as never)).toMatchObject({ size: 10 })
+    expect(effects).toMatchObject([
+      { phase: 'started' },
+      { phase: 'ended', result: { stopReason: 'end_turn', tokens: { total: 12 } } },
+      { phase: 'started' },
+      { phase: 'failed', error: { message: '虚拟机没有响应' } },
+    ])
+    await tell({ sessionId, phase: 'started' })
+  } finally {
+    connection.close()
+  }
+})

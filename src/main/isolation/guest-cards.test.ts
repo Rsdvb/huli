@@ -157,6 +157,39 @@ test('compaction, refused calls and warnings are passed on once', () => {
   ])
 })
 
+test('goals, recalled memories, failed hooks and refusals are told as in a local chat', () => {
+  const sent: Update[] = []
+  const notices = createNotices({ publish: (u: Update) => sent.push(u), deny: () => {} })
+  const system = (subtype: string, more: object) =>
+    notices.observe({ type: 'system', subtype, ...more })
+  const goal = (value: object | null) => notices.observe({ type: 'active_goal', value })
+  goal(null)
+  goal({ condition: '测试通过', iterations: 0 })
+  goal({ condition: '测试通过', iterations: 0 })
+  goal({ condition: '测试通过', iterations: 1, last_reason: '还差一项' })
+  goal(null)
+  expect(sent).toMatchObject([
+    { title: '目标：测试通过' },
+    { title: '目标：测试通过', description: '已检查 1 次 · 尚未达成：还差一项' },
+    { title: '目标已结束：测试通过' },
+  ])
+  sent.length = 0
+  system('memory_recall', { memories: [{ path: '/m/a.md', scope: 'personal' }, { scope: 'x' }] })
+  system('hook_response', { hook_event: 'Stop', outcome: 'success', exit_code: 0 })
+  system('hook_response', { hook_event: 'Stop', outcome: 'error', stderr: '没有权限' })
+  system('session_title_changed', { title: '新标题' })
+  notices.observe({ type: 'user', refusal_retry: true, message: { content: [] } })
+  system('model_refusal_no_fallback', { content: 'API Error: 原因' })
+  notices.refusal('')
+  expect(sent).toMatchObject([
+    { title: '想起了 1 条记忆', _meta: { 'kite/recall': [{ path: '/m/a.md' }] } },
+    { severity: 'warning', title: 'Stop Hook 出错', description: '没有权限' },
+    { sessionUpdate: 'session_info_update', title: '新标题' },
+    { title: expect.stringContaining('正在重试') },
+    { title: 'Claude 拒绝了这次请求', description: '原因' },
+  ])
+})
+
 test('a finished turn the CLI calls an error is not reported as one', () => {
   const wrong = { subtype: 'success', is_error: true, result: '做完了', stop_reason: 'end_turn' }
   const reply = { texts: ['做完了'], tools: false }

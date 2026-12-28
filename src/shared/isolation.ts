@@ -1,6 +1,23 @@
 export const ISOLATION_OWNER = 'pca9e00000001'
 export const ISOLATION_AGENT_ID = `plugin~${ISOLATION_OWNER}-isolated` as const
 
+/** The mark an agent wears: an isolated chat's is Claude Code, in a VM. */
+export const markAgent = <T extends string>(agentId: T): T | 'claude-code' =>
+  agentId === ISOLATION_AGENT_ID ? 'claude-code' : agentId
+
+/** The option that says which VM and account a chat runs in. */
+const ENVIRONMENT = 'cage-environment'
+
+/** The VM of a chat, or the one last chosen, for another chat to start in; none without a choice. */
+export function environmentOf(
+  values: Readonly<Record<string, unknown>>,
+): Record<string, string | boolean> {
+  const choice = values[ENVIRONMENT]
+  return typeof choice === 'string' && /^cage-[a-f0-9]{24}$/.test(choice)
+    ? { [ENVIRONMENT]: choice }
+    : {}
+}
+
 /**
  * Each VM lists its own models. A hidden session has no VM, so its presets must never
  * replace the list of a chat.

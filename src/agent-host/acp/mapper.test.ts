@@ -3099,3 +3099,19 @@ it('shows a call of an isolated chat that got no result as cancelled, not failed
   expect(status(ISOLATION_AGENT_ID)).toMatchObject({ status: 'failed' })
   expect(status('opencode', { 'kite/cut': true })).toMatchObject({ status: 'failed' })
 })
+
+it('shows the memories an isolated chat recalled as a chat that runs here does', () => {
+  const recall = (agentId: AgentId, memories: unknown) => {
+    const _meta = { 'kite/recall': memories }
+    const update = { sessionUpdate: 'notice', severity: 'info', title: '记忆', _meta } as const
+    const { thread } = run([update], { session: { agentId } })
+    return Object.values(thread.byId)[0]
+  }
+  const memories = [{ path: '/m/a.md', scope: 'nobody', content: 'x' }, 7]
+  expect(recall(ISOLATION_AGENT_ID, memories)).toMatchObject({
+    kind: 'recall',
+    memories: [{ path: '/m/a.md', scope: 'personal', content: 'x' }],
+  })
+  expect(recall(ISOLATION_AGENT_ID, 'none')).toMatchObject({ kind: 'notice', title: '记忆' })
+  expect(recall('opencode', memories)).toMatchObject({ kind: 'notice' })
+})

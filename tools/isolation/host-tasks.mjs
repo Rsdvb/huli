@@ -6,6 +6,8 @@ const KEPT = 20
 // As long as a timer can wait. A task ends by itself, on request, or with its chat.
 const LONGEST = 2 ** 31 - 1
 const CHECK_MS = 3000
+// A command that ends sooner is not worth a button.
+const SHOWN_MS = 2000
 
 export const taskSchema = {
   name: 'host_task',
@@ -74,12 +76,45 @@ export class HostTasks {
   #tasks = new Map()
   #count = 0
   #timer
-  /** `changed` hears of every start and end, for the list the user sees. */
-  constructor({ run, output, changed = () => {}, check = CHECK_MS, longest = LONGEST }) {
-    Object.assign(this, { run, output, changed, check, longest })
+  #held = new Set()
+  /**
+   * `changed` hears of every start and end, for the list the user sees, and `over` of a command
+   * that ended by itself.
+   */
+  constructor({
+    run,
+    output,
+    changed = () => {},
+    over = () => {},
+    check = CHECK_MS,
+    longest = LONGEST,
+    shown = SHOWN_MS,
+  }) {
+    Object.assign(this, { run, output, changed, over, check, longest, shown })
   }
   get #live() {
     return [...this.#tasks.values()].filter((t) => !t.ended)
+  }
+  #task(about) {
+    return { ...about, since: Date.now(), fresh: this.output(), shown: this.output() }
+  }
+  /** Lists a command among the background ones, new or already running. */
+  #keep(task) {
+    task.id = 'h' + ++this.#count
+    this.#tasks.set(task.id, task)
+    for (const old of this.#tasks.values())
+      if (this.#tasks.size > KEPT && old.ended) this.#tasks.delete(old.id)
+    this.#timer ??= setInterval(() => this.#verify(), this.check)
+    this.changed()
+  }
+  #finished(task, { failed, code } = { failed: true }) {
+    task.failed = !!failed
+    task.code = code
+    task.ended = Date.now()
+    if (!task.id) return
+    if (!this.#live.length) this.#timer = clearInterval(this.#timer)
+    this.changed()
+    if (!task.reason) this.over()
   }
   /** `holds` says whether the owner still allows this. It is asked for as long as it runs. */
   start({ command, dir, title, holds, ...how }) {
@@ -88,16 +123,12 @@ export class HostTasks {
         failed: true,
         text: '已有 ' + RUNNING + ' 个后台任务在运行。请先等待或停止其中一个。',
       }
-    const id = 'h' + ++this.#count
     const abort = new AbortController()
-    const task = { id, title, command, holds, abort, since: Date.now() }
-    Object.assign(task, { fresh: this.output(), shown: this.output() })
-    this.#tasks.set(id, task)
-    for (const old of this.#tasks.values())
-      if (this.#tasks.size > KEPT && old.ended) this.#tasks.delete(old.id)
+    const task = this.#task({ title, command, holds, abort })
     task.done = (async () => {
+      let result
       try {
-        const result = await this.run({
+        result = await this.run({
           ...how,
           command,
           dir,
@@ -111,18 +142,91 @@ export class HostTasks {
             task.shown.add(chunk)
           },
         })
-        task.failed = !!result.failed
-        task.code = result.code
       } catch {
-        task.failed = true
+        // It could not start, or the owner no longer allows it.
       }
-      task.ended = Date.now()
-      if (!this.#live.length) this.#timer = clearInterval(this.#timer)
-      this.changed()
+      this.#finished(task, result)
     })()
-    this.#timer ??= setInterval(() => this.#verify(), this.check)
-    this.changed()
-    return { text: '后台任务 ' + id + ' 已启动。用 host_task 查看输出、等待结束或停止。' }
+    this.#keep(task)
+    return { text: '后台任务 ' + task.id + ' 已启动。用 host_task 查看输出、等待结束或停止。' }
+  }
+  /**
+   * Runs a command the reply waits for. The user can still send it to the background, and the
+   * reply then goes on without it. `call` is the tool call that asked for it.
+   */
+  async attend({ call, command, dir, title, holds, signal, validate, ...how }) {
+    const abort = new AbortController()
+    const task = this.#task({ title, command, holds, abort })
+    const stop = () => abort.abort()
+    if (signal.aborted) stop()
+    signal.addEventListener('abort', stop, { once: true })
+    let leave
+    const left = new Promise((done) => (leave = done))
+    const held = {
+      call,
+      task,
+      move: () => {
+        if (task.id || task.ended || !task.lift || this.#live.length >= RUNNING) return false
+        signal.removeEventListener('abort', stop)
+        task.lift()
+        this.#held.delete(held)
+        this.#keep(task)
+        leave()
+        return true
+      },
+    }
+    const running = this.run({
+      ...how,
+      command,
+      dir,
+      signal: abort.signal,
+      validate,
+      tap: (chunk) => {
+        task.fresh.add(chunk)
+        task.shown.add(chunk)
+      },
+      started: (controls) => Object.assign(task, controls),
+    })
+    task.done = running.then(
+      (result) => this.#finished(task, result),
+      () => this.#finished(task),
+    )
+    const show = setTimeout(() => {
+      this.#held.add(held)
+      this.changed()
+    }, this.shown)
+    try {
+      const output = await Promise.race([running, left])
+      if (output) return output
+      return {
+        moved: true,
+        text:
+          '用户把这条命令转到了后台，它仍在运行，编号 ' +
+          task.id +
+          '。先做别的事，需要时用 host_task 查看输出、等待结束或停止。',
+      }
+    } finally {
+      clearTimeout(show)
+      signal.removeEventListener('abort', stop)
+      if (this.#held.delete(held)) this.changed()
+    }
+  }
+  /** The commands replies wait for, as Kite's board takes them. */
+  held() {
+    return [...this.#held]
+      .filter(({ call, task }) => call && task.lift)
+      .map(({ call, task }) => ({
+        toolCallId: call,
+        taskId: call,
+        kind: 'shell',
+        title: task.title,
+        startedAt: task.since,
+      }))
+  }
+  /** Sends the command of one call to the background, or all of them. */
+  move(call) {
+    const chosen = [...this.#held].filter((held) => call === undefined || held.call === call)
+    return chosen.map((held) => held.move()).includes(true)
   }
   #verify() {
     for (const task of this.#live)
@@ -172,16 +276,32 @@ export class HostTasks {
       signal.removeEventListener('abort', stopWaiting)
       signal.throwIfAborted()
     }
-    const text = task.fresh.text()
+    const text = this.#text(task.fresh, task)
     task.fresh = this.output()
     if (task.ended) task.told = true
     return { text: id + ' · ' + this.#state(task) + '\n' + (text || '没有新的输出。') }
   }
+  /** Without the line that says in which folder a command ended. */
+  #text(output, task) {
+    return task.clean ? task.clean(output.text()) : output.text()
+  }
+  get #untold() {
+    return [...this.#tasks.values()].filter((t) => t.ended && !t.told)
+  }
+  tell() {
+    for (const task of this.#untold) task.told = true
+  }
   /** Tasks that ended since the model last heard of them, for the end of another reply. */
   news() {
-    const ended = [...this.#tasks.values()].filter((t) => t.ended && !t.told)
-    for (const task of ended) task.told = true
-    return ended.map((t) => '[后台任务 ' + t.id + ' ' + this.#state(t) + ']').join('\n')
+    const lines = this.#untold.map((t) => '[后台任务 ' + t.id + ' ' + this.#state(t) + ']')
+    this.tell()
+    return lines.join('\n')
+  }
+  /** What the model has yet to hear, once a command ended that nobody stopped. */
+  due() {
+    const ended = this.#untold
+    if (ended.every((t) => t.reason)) return ''
+    return ended.map((t) => t.id + ' · ' + this.#state(t) + ' · ' + t.title).join('\n')
   }
   /** The tasks as Kite's board takes them. */
   rows() {
@@ -199,7 +319,8 @@ export class HostTasks {
   }
   /** All of the output so far, apart from what the model already read. */
   peek(id) {
-    return this.#tasks.get(id)?.shown.text()
+    const task = this.#tasks.get(id)
+    return task && this.#text(task.shown, task)
   }
   async stop(id) {
     const task = this.#tasks.get(id)

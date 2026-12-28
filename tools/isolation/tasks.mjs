@@ -108,8 +108,8 @@ export function planResult(session, name, input, block, result, publish, turn) {
   publish({ sessionUpdate: 'plan', entries: [...tasks.values()] })
 }
 
-// Publish real CLI background tasks over Kite's existing read-only notification.
-// The isolated CLI cannot service host task control requests or tail guest files.
+// Publish real CLI background tasks over Kite's task notification. The CLI stops them and gives
+// their output for as long as it runs, which is until the turn ends.
 export function backgroundTasks(report) {
   const rows = new Map()
   const send = () => report([...rows.values()])
@@ -149,8 +149,7 @@ export function backgroundTasks(report) {
       status: 'running',
       summary: null,
       ...(old?.progress ? { progress: old.progress } : {}),
-      stopCapability: 'none',
-      outputReadable: false,
+      outputReadable: old?.outputReadable ?? (kind === 'shell' || kind === 'monitor'),
     })
     return id
   }
@@ -188,11 +187,12 @@ export function backgroundTasks(report) {
       // A closed stream cannot tell us the outcome. Drop running indicators
       // rather than pinning this session forever or inventing a completion.
       let changed = false
-      for (const [id, row] of rows)
-        if (row.status === 'running') {
-          rows.delete(id)
-          changed = true
-        }
+      for (const [id, row] of rows) {
+        if (row.status !== 'running' && !row.outputReadable) continue
+        changed = true
+        if (row.status === 'running') rows.delete(id)
+        else rows.set(id, { ...row, outputReadable: false })
+      }
       if (changed) send()
     },
   }

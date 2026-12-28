@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { agentColorVar, agentDotGeometry } from '@shared/agent-color'
 import type { AgentColor } from '@shared/settings'
 import { externalProvider } from '@shared/external-bots'
+import { markAgent } from '@shared/isolation'
 import { harnessOf, type AgentId } from '@shared/thread'
 import { cn } from '@renderer/lib/utils'
 import { useAgentDot } from './use-agent-dot'
@@ -97,7 +98,7 @@ function resolveAgentId(agent: unknown): AgentId | null {
 
 function resolveAgentMark(agent: AgentId | null): AgentMarkModule | null {
   if (agent === null) return null
-  const key = harnessOf(agent)
+  const key = harnessOf(markAgent(agent))
   return Object.hasOwn(AGENT_MARKS, key) ? AGENT_MARKS[key] : null
 }
 

@@ -28,6 +28,9 @@ export const KITE_TASKS = {
   agent: '_kite/tasks/agent',
 } as const
 
+/** A turn the agent starts by itself, as once a command it left running has ended. */
+export const KITE_TURN = '_kite/turn'
+
 const MAX_TASKS = 50
 const MAX_ID = 256
 const MAX_TITLE = 300

@@ -40,6 +40,7 @@ import type { ModelTokens } from '../connection'
 import { currentLocale, t } from '../i18n'
 import { extractMutationInputPaths } from '../patch-paths'
 import { normalizeLocalPath } from '../paths'
+import { recalledMemories } from '../recalled-memories'
 import { parseAutoReview } from './agy-auto-review'
 import {
   appendContent,
@@ -1414,7 +1415,16 @@ export function mapSessionUpdate(
       out.effects.push(...rateLimitEffects(rateLimit, ctx.now))
       break
     }
-    case 'notice':
+    case 'notice': {
+      // Huli: memories Claude Code surfaced in an isolated chat, which show as in one that runs here.
+      const memories =
+        ctx.thread.session.agentId === ISOLATION_AGENT_ID
+          ? recalledMemories(update._meta?.['kite/recall'])
+          : []
+      if (memories.length > 0) {
+        addEntry(ctx, out, { kind: 'recall', id: ctx.nextId(), action: 'recalled', memories })
+        break
+      }
       addEntry(ctx, out, {
         kind: 'notice',
         id: ctx.nextId(),
@@ -1423,6 +1433,7 @@ export function mapSessionUpdate(
         ...(update.description ? { description: update.description } : {}),
       })
       break
+    }
     case 'compaction_update':
       mapCompaction(ctx, out, update)
       break

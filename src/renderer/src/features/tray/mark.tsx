@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'react'
 import { agentColorVar, agentDotGeometry } from '@shared/agent-color'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
+import { markAgent } from '@shared/isolation'
 import type { AgentColor } from '@shared/settings'
 import type { AgentMarkModule } from '@renderer/components/agents/marks'
 
@@ -85,7 +86,7 @@ export function Mark({
   size: number
   dot: AgentColor | null
 }) {
-  const mark = useMark(harnessOf(agent))
+  const mark = useMark(harnessOf(markAgent(agent)))
   const svg = mark ? (
     <svg width={size} height={size} viewBox={mark.viewBox} aria-hidden className="block shrink-0">
       <mark.Body mono={false} />

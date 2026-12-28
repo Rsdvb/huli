@@ -301,3 +301,86 @@ test('the board lists host commands, reads all of their output and stops them', 
   // The model still hears of it.
   expect(s.hostTasks.news()).toContain('用户已停止')
 })
+
+test('a command a reply waits for can go to the background, where it is followed and announced', async () => {
+  const { runs, run } = commands()
+  const over = vi.fn()
+  const lifted = vi.fn()
+  const start = (options: Run & { started?: (controls: object) => void }) => {
+    options.started?.({ lift: lifted, clean: (text: string) => text.replace('@@', '') })
+    return run(options)
+  }
+  const s = { id: 's', dir: folder(), hostTasks: undefined as HostTasks | undefined }
+  const lists: Record<string, unknown[]>[] = []
+  const bridge = { emit: (m: { params: never }) => lists.push(m.params) }
+  s.hostTasks = new HostTasks({
+    run: start as never,
+    output: clippedOutput,
+    changed: () => publishTasks(bridge, s),
+    over,
+    shown: 1,
+  })
+  onTestFinished(() => s.hostTasks!.close())
+  let turn = new AbortController()
+  const ops = {
+    call: 'tool-1',
+    update: () => {},
+    monitor: async () => {},
+    settle: async () => {},
+    holds: () => true,
+  }
+  const call = () =>
+    hostCall(s, {
+      name: shellTool,
+      input: 'build',
+      background: false,
+      run,
+      signal: turn.signal,
+      ops,
+    })
+  const first = call()
+  await vi.waitFor(() =>
+    expect(lists.at(-1)!.foreground).toMatchObject([{ toolCallId: 'tool-1', kind: 'shell' }]),
+  )
+  ;(runs[0] as unknown as { tap: (chunk: string) => void }).tap('一@@')
+  const move = (toolCallId?: string) =>
+    boardRequest(bridge, s, '_kite/tasks/background', { taskId: undefined, toolCallId })
+  expect(await move('other')).toEqual({ moved: false })
+  expect(await move()).toEqual({ moved: true })
+  expect((await first).text).toContain('h1')
+  expect(lifted).toHaveBeenCalledOnce()
+  expect(lists.at(-1)).toMatchObject({ foreground: [], tasks: [{ id: 'h1', status: 'running' }] })
+  // It no longer ends with the reply.
+  turn.abort()
+  expect(runs[0]!.signal.aborted).toBe(false)
+  expect(s.hostTasks.peek('h1')).toBe('一')
+  expect(s.hostTasks.due()).toBe('')
+  runs[0]!.finish(2)
+  await vi.waitFor(() => expect(over).toHaveBeenCalledOnce())
+  expect(s.hostTasks.due()).toContain('退出码 2')
+  s.hostTasks.tell()
+  expect(s.hostTasks.due()).toBe('')
+  // One that was not moved still does.
+  turn = new AbortController()
+  const second = call()
+  turn.abort()
+  expect(runs[1]!.signal.aborted).toBe(true)
+  expect(await second).toMatchObject({ failed: true })
+  expect(await move()).toEqual({ moved: false })
+})
+
+onWindows('a real command goes on past its time limit once it is in the background', async () => {
+  const dir = folder()
+  let lift = () => {}
+  let heard = ''
+  const command = "'一'; Start-Sleep -Milliseconds 2500; '二'"
+  const running = runWindows({
+    ...{ command, dir, signal: live(), validate: async () => {}, limit: 2000 },
+    tap: (chunk) => (heard += chunk),
+    started: (controls) => (lift = controls.lift),
+  })
+  await vi.waitFor(() => expect(heard).toContain('一'), 1900)
+  lift()
+  expect(await running).toMatchObject({ code: 0 })
+  expect(heard).toContain('二')
+})

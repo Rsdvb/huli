@@ -6,7 +6,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -36,6 +35,7 @@ import {
   serverName,
   toolName,
 } from './direct-ssh.mjs'
+import { choices, DEFAULT, digest, selectAccount } from './accounts.mjs'
 import { isFull, localEndpoint, surfaces } from './surfaces.mjs'
 import { callLane, hostCall, hostTools } from './host-calls.mjs'
 import { createQueue } from './host-tasks.mjs'
@@ -60,7 +60,10 @@ import {
   savedBranch,
   trackReplies,
 } from './branches.mjs'
-import { expandCommand, hostCommands } from './host-commands.mjs'
+import { expandCommand } from './host-commands.mjs'
+import { contextRequest, guestControl, readContext } from './guest-control.mjs'
+import { commandsOf, learnCommands } from './offers.mjs'
+import { joinSelf, wake } from './self-turn.mjs'
 import { boardRequest, publishTasks } from './task-board.mjs'
 import {
   guestFiles,
@@ -70,7 +73,7 @@ import {
   spareTools,
   withNotes,
 } from './handover.mjs'
-export { promptContent, validateStatus }
+export { choices, promptContent, selectAccount, validateStatus }
 import {
   callCage,
   chatArguments,
@@ -105,6 +108,7 @@ import {
   readModels,
   refreshCatalog,
   applyCatalog,
+  asleep,
   awake,
 } from './models.mjs'
 
@@ -114,148 +118,7 @@ const nativeGrants =
   (process.env.KITE_ISOLATION_MAC === 'direct' &&
     !!process.env.KITE_ISOLATION_HELPER &&
     /^[0-9a-f]{64}$/.test(process.env.KITE_ISOLATION_HELPER_PIN ?? ''))
-const digest = (text) => createHash('sha256').update(text).digest('hex')
-const DEFAULT = 'cage-default'
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
-
-function accounts(profile) {
-  const file = path.join(path.dirname(profile), 'claude-accounts.json')
-  if (!existsSync(file)) return []
-  let data
-  try {
-    data = JSON.parse(readFileSync(file, 'utf8'))
-  } catch {
-    throw new UserError('无法读取 隔离账号列表，请检查工作台')
-  }
-  check(Array.isArray(data.accounts) || data.accounts == null, '隔离账号列表格式无效')
-  return (data.accounts ?? [])
-    .filter(
-      (a) =>
-        a?.status === 'ready' &&
-        !a.code_unlinked &&
-        /^[a-f0-9]{24}$/.test(a.id) &&
-        Number.isSafeInteger(a.number) &&
-        a.number > 0,
-    )
-    .map((a) => ({
-      selector: a.id,
-      number: a.number,
-      value: 'cage-' + digest(profile + '\0' + a.id).slice(0, 24),
-      name: '纸鸢虚拟机 #' + a.number,
-    }))
-}
-
-// Only native, local Cage clone metadata. Do not accept profile paths from messages.
-// A selection hint is only an index into a fresh directory listing. Re-read
-// every binding, account and consent file of that clone on each check.
-export function choices(profile, hint = '') {
-  const all = []
-  const root = path.dirname(profile)
-  if (
-    !existsSync(root) ||
-    lstatSync(root).isSymbolicLink() ||
-    realpathSync(root).toLowerCase() !== root.toLowerCase()
-  )
-    return all
-  const base = path.join(path.dirname(profile), 'clones')
-  if (!existsSync(base) || lstatSync(base).isSymbolicLink()) return all
-  for (const child of readdirSync(base, { withFileTypes: true })) {
-    if (!child.isDirectory() || !/^[0-9a-f]{10}$/.test(child.name)) continue
-    if (hint && path.join(base, child.name, 'config.json') !== hint) continue
-    const dir = path.join(base, child.name),
-      config = path.join(dir, 'config.json')
-    try {
-      const meta = path.join(dir, 'clone.json')
-      const binding = path.join(dir, 'account-space.json')
-      if (
-        [dir, meta, config, path.join(dir, 'claude-accounts.json')].some((f) =>
-          lstatSync(f).isSymbolicLink(),
-        )
-      )
-        continue
-      const desc = JSON.parse(readFileSync(meta, 'utf8'))
-      const shared = !Object.hasOwn(desc, 'single_account')
-      if (shared) {
-        if (
-          lstatSync(binding, { throwIfNoEntry: false }) ||
-          existsSync(path.join(root, 'acp', 'bindings', digest(config)))
-        )
-          continue
-      } else {
-        if (process.platform === 'darwin' && process.env.KITE_ISOLATION_MAC === 'standard') continue
-        if (desc.single_account !== true || lstatSync(binding).isSymbolicLink()) continue
-        const bound = JSON.parse(readFileSync(binding, 'utf8'))
-        if (bound.version !== 1 || !/^[a-f0-9]{64}$/.test(bound.subject)) continue
-      }
-      if (digest(desc.name.toLowerCase().normalize('NFC')).slice(0, 10) !== child.name) continue
-      if (
-        desc.id !== child.name ||
-        typeof desc.name !== 'string' ||
-        !/^[A-Za-z0-9\u3400-\u9fff][A-Za-z0-9\u3400-\u9fff _.-]{0,31}$/.test(desc.name)
-      )
-        continue
-      const roster = accounts(config)
-      if (!shared) {
-        if (roster.length === 1) all.push({ ...roster[0], profile: config, name: desc.name })
-        continue
-      }
-      const stat = lstatSync(dir, { bigint: true })
-      if (
-        new Set(roster.map((item) => item.number)).size !== roster.length ||
-        new Set(roster.map((item) => item.selector)).size !== roster.length
-      )
-        continue
-      for (const account of roster) {
-        const token = digest(
-          [
-            child.name,
-            String(stat.dev),
-            String(stat.ino),
-            account.selector,
-            String(account.number),
-          ].join(':'),
-        )
-        const file = path.join(dir, 'kite-chat-' + token + '.allow')
-        const receipt = lstatSync(file, { throwIfNoEntry: false })
-        if (
-          !receipt?.isFile() ||
-          receipt.isSymbolicLink() ||
-          receipt.size > 128 ||
-          readFileSync(file, 'utf8') !== token
-        )
-          continue
-        all.push({
-          ...account,
-          profile: config,
-          shared: true,
-          value: 'cage-' + digest('shared:' + token).slice(0, 24),
-          name: desc.name + ' · 共用虚拟机 #' + account.number,
-        })
-      }
-    } catch {
-      /* Incomplete or not initialized. Never fall back to a different profile. */
-    }
-  }
-  return all
-}
-
-export function selectAccount(profile, choice, hint = '') {
-  const roster = choices(profile, hint)
-  check(
-    choice !== DEFAULT,
-    roster.length
-      ? '请先在输入框的选项里选择已授权的隔离环境，再重新发送'
-      : '请在设置的「隔离环境」中打开目标虚拟机并登录账号。共用虚拟机还需点击「允许对话使用」。旧账号请在原工作台使用。',
-  )
-  const chosen = roster.find((a) => a.value === choice)
-  check(chosen, '原账号不可用，请在原虚拟机中检查账号登录和对话授权')
-  check(
-    roster.filter((a) => a.value === chosen.value).length === 1 &&
-      (chosen.shared || roster.filter((a) => a.profile === chosen.profile).length === 1),
-    '同一环境有多个账号，请先将账号分到独立环境',
-  )
-  return chosen
-}
 
 function destination(direct) {
   return direct
@@ -343,35 +206,6 @@ function configure(s, roster, { configId, value }) {
     s.choice = value
   }
 }
-
-const localCommands = [
-  {
-    name: 'access',
-    description: '管理本机、浏览器和 SSH 权限。虚拟机内自动审查请在「隔离权限」中设置',
-    input: { hint: '直接发送以授权 | status | off' },
-  },
-  {
-    name: 'host-ssh',
-    description: '打开本机 SSH 配置和 Tailscale 设备选择器',
-    input: { hint: '直接发送以选择目标 | off' },
-  },
-  {
-    name: 'direct-ssh',
-    description: '选择本次对话的 SSH 直连目标或关闭直连',
-    input: { hint: '用户名@IPv4[:端口] [密钥文件名] | off' },
-  },
-  { name: 'compact', description: '压缩较早的对话，腾出上下文空间' },
-  {
-    name: 'model',
-    description: '查看或切换工作台模型',
-    input: { hint: '查看当前环境的模型' },
-  },
-  {
-    name: 'effort',
-    description: '查看或切换思考强度（本地）',
-    input: { hint: '查看当前模型的思考强度' },
-  },
-]
 
 function localChoice(s, text) {
   const remote = /^\/direct-ssh(?:\s+([\s\S]*))?$/i.exec(text.trim())
@@ -488,6 +322,7 @@ export class Bridge {
       connect,
       client: defaultClient,
       windows: new Map(),
+      guestCommands: new Map(),
     })
   }
 
@@ -508,18 +343,7 @@ export class Bridge {
 
   /** Tells Kite the slash commands, those of this computer too once a chat may use it. */
   offerCommands(s) {
-    let host = []
-    if (this.hostAvailable && this.mayUseHost(s))
-      host = [...hostCommands(s.dir, this.workspaceHome).values()].map((c) => ({
-        name: c.name,
-        description: c.description,
-        ...(c.hint ? { input: { hint: c.hint } } : {}),
-      }))
-    const own = this.hostAvailable
-      ? localCommands
-      : localCommands.filter(({ name }) => ['model', 'effort', 'compact'].includes(name))
-    const taken = new Set(own.map(({ name }) => name))
-    const availableCommands = [...own, ...host.filter(({ name }) => !taken.has(name))]
+    const availableCommands = commandsOf(this, s, this.hostAvailable && this.mayUseHost(s))
     const offered = JSON.stringify(availableCommands)
     if (s.offered === offered) return
     s.offered = offered
@@ -531,6 +355,16 @@ export class Bridge {
       const account = selectAccount(this.profile, s.choice, s.hint)
       const project = projectPath(s.dir, account.profile, this.runtime, this.collection)
       return !account.shared && !!ticketAt(this.runtime, accessScope(account, project))
+    } catch {
+      return false
+    }
+  }
+
+  /** Whether the VM of a chat runs and is unlocked. Asking never starts it. */
+  async reachable(s) {
+    try {
+      const { profile } = selectAccount(this.profile, s.choice, s.hint)
+      return !asleep(await this.call(this.cli, profile, 'status'))
     } catch {
       return false
     }
@@ -616,6 +450,7 @@ export class Bridge {
       return resume ? config : { sessionId: id, ...config }
     }
     if (method === '_kite/isolation/limits') return { plans: await readPlans(this, choices) }
+    if (method === '_kite/isolation/context') return contextRequest(this.sessions.get(p.sessionId))
     if (method === '_kite/isolation/connect') {
       const s = this.sessions.get(p.sessionId)
       check(
@@ -676,6 +511,8 @@ export class Bridge {
       }
       return {}
     }
+    if (method === 'session/prompt' && s.self && !(await joinSelf(this, s)))
+      return { stopReason: 'cancelled' }
     check(!s.turn, '正在处理上一条消息')
     if (method === 'session/set_config_option') {
       const roster = choices(this.profile)
@@ -802,6 +639,7 @@ export class Bridge {
   }
   cancel(s) {
     this.dropIdle(s)
+    if (s.self) s.self.cancelled = true
     if (s.turn) {
       s.turn.cancelled = true
       s.turn.abort.abort()
@@ -1348,6 +1186,7 @@ export class Bridge {
         partial = '',
         emitted = false,
         ended = false,
+        late = false,
         timer
       const direct = turn.direct
       const windows = turn.extra?.windows === true
@@ -1389,6 +1228,7 @@ export class Bridge {
       })
       let errorLine = ''
       const control = new Map()
+      const asks = guestControl((data) => write(data))
       const stop = (turn.stop = () => {
         stopCalls()
         proc.stdin.destroy()
@@ -1511,7 +1351,9 @@ export class Bridge {
               run: this.windowsRun,
               signal: abort.signal,
               ops: {
+                call: id,
                 tasks: () => publishTasks(this, s),
+                wake: () => wake(this, s),
                 update,
                 monitor,
                 settle: async () => {
@@ -1681,11 +1523,13 @@ export class Bridge {
               ...options(s, choices(this.profile)),
             })
           }
+          learnCommands(this, s, msg.response.response?.commands)
           ready = true
           reset()
           sendPrompt()
           return
         }
+        if (asks.take(msg)) return
         if (msg.type === 'control_request')
           return void respond(msg).catch(() => fail('权限确认失败'))
         if (msg.type === 'control_cancel_request') {
@@ -1790,9 +1634,18 @@ export class Bridge {
             proc.stdin.writable &&
             !proc.killed
           ) {
-            settle(0, true)
+            // The kept process must be quiet, so the answer comes first.
+            void readContext(s, asks, 1500).then(() => {
+              if (ended) return
+              if (!late) return settle(0, true)
+              proc.stdin.end()
+              clearTimeout(timer)
+              timer = setTimeout(stop, 5000)
+            })
             return
           }
+          // The CLI answers what was asked before its input ended, so nobody waits for it.
+          if (!msg.is_error) void readContext(s, asks)
           proc.stdin.end()
           clearTimeout(timer)
           timer = setTimeout(stop, 5000)
@@ -1809,7 +1662,11 @@ export class Bridge {
       const outputError = () => fail('隔离引擎输出管道已断开')
       const lineHandler = (line) => {
         turn.started?.()
-        if (turn.cancelled || result || failure || ended || !line.trim()) return
+        if (turn.cancelled || failure || ended || !line.trim()) return
+        if (result) {
+          if (!asks.hear(line)) late = true
+          return
+        }
         reset()
         try {
           handle(JSON.parse(line))
@@ -1823,6 +1680,8 @@ export class Bridge {
         stopCalls()
         ended = true
         delete turn.steer
+        if (s.guest === asks) delete s.guest
+        asks.close()
         clearTimeout(timer)
         recovery.stop()
         this.clear(s)
@@ -1882,6 +1741,7 @@ export class Bridge {
         message: { role: 'user', content: input },
       })
       const sendPrompt = () => {
+        s.guest = asks
         // As in Kite's own chats with Claude. A CLI that does not know it answers with an error.
         if (turn.thoughts && !reuse)
           write({
@@ -1924,8 +1784,15 @@ export class Bridge {
           hooks: {},
           sdkMcpServers,
           forwardSubagentText: true,
+          agentProgressSummaries: true,
         }
-        write({ type: 'control_request', request_id: init ?? randomUUID(), request })
+        if (init) write({ type: 'control_request', request_id: init, request })
+        else {
+          const { subtype, ...more } = request
+          void asks
+            .ask(subtype, more, 60_000)
+            .then((answer) => learnCommands(this, s, answer?.commands))
+        }
       }
       if (services && !reuse) {
         clearTimeout(timer)

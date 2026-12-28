@@ -250,3 +250,22 @@ it('the connection of an isolated chat offers what the adapter declares', async 
   ])
   connection.close()
 })
+
+it('a chat started by an isolated one runs in the same VM', async () => {
+  const value = `cage-${'a'.repeat(24)}`
+  const vm = (id: string, category: ConfigOption['category'], value: string): ConfigOption => ({
+    ...{ id, name: id, category, type: 'select', value, choices: [{ value, name: value }] },
+  })
+  const { sessions, id } = await chat([
+    vm('model', 'model', 'opus'),
+    vm('cage-environment', 'model_config', value),
+  ])
+  expect(sessions.carriedOptions(id, ISOLATION_AGENT_ID)).toEqual({
+    model: 'opus',
+    'cage-environment': value,
+  })
+  expect(sessions.carriedOptions(id, 'codex')).not.toHaveProperty('cage-environment')
+  // A chat without a choice has none to hand on.
+  const draft = await chat([vm('cage-environment', 'model_config', 'cage-default')])
+  expect(draft.sessions.carriedOptions(draft.id, ISOLATION_AGENT_ID)).toEqual({})
+})

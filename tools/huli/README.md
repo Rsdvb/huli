@@ -4507,6 +4507,11 @@ one once upstream fixes the same thing:
   On Windows and macOS `src/agent-host/known-lists.ts` answers `unchanged` for a list the caller
   holds without listing again, while a watcher of the folder told of nothing that could change it,
   for 5 minutes at most. Shares, Linux and whatever is in doubt are listed as before.
+- An isolated chat matches one that runs here in more places. Its agent wears Claude Code's mark
+  (`markAgent` in `src/shared/isolation.ts`), a session it starts runs in the same VM
+  (`carriedOptions`), and calls of Kite's tools keep their cards (`cage-direct` in
+  `acp/kettu-calls.ts`). `_kite/turn` tells of a turn the agent starts by itself and
+  `_kite/isolation/context` of what fills its context. See `tools/isolation/README.md`.
 - A `*` that multiplies stays (`src/shared/markdown-times.ts`): `2/8*0+6/8*1` read as italics and
   hid its signs in the message box, the conversation, the phone and an exported session. One between
   digits, letters or their brackets opens no emphasis now, and still closes one.

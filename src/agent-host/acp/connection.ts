@@ -51,7 +51,9 @@ import {
   type TokenTotals,
   type ToolEntry,
 } from '@shared/thread'
-import { agentDetail, kiteTasks, KITE_TASKS, KITE_TASKS_META } from './kite-tasks'
+import { mapContextUsage } from '../claude/reports'
+import type { ContextUsageAnswer } from '../claude/sdk'
+import { agentDetail, kiteTasks, KITE_TASKS, KITE_TASKS_META, KITE_TURN } from './kite-tasks'
 import {
   AgentRequestError,
   optionAnswer,
@@ -1175,6 +1177,8 @@ export class AcpConnection implements AgentConnection {
   private readonly configQueues = new Map<string, Promise<void>>()
   /** 正在执行 `session/prompt` 前置准备（配置等待、模型校验、指标基线预热）的待发送回合守卫集合（按 sessionId 索引）。 */
   private readonly pendingPrompts = new Map<string, Set<PendingPrompt>>()
+  /** Huli: the sessions whose agent runs a turn of its own. */
+  private readonly selfTurns = new Set<string>()
   /** 当前会话进行中的取消耗时追踪记录（按 sessionId 索引），供退出 prompt 时输出结构化日志。 */
   private readonly cancelTraces = new Map<string, AcpCancelTrace>()
   /** agy 根会话（及其子智能体共享）的「本会话总是允许」授权记忆。 */
@@ -1780,6 +1784,11 @@ export class AcpConnection implements AgentConnection {
           target.apply({ patches: [], effects: listed.effects })
         },
       )
+      .onNotification(
+        KITE_TURN,
+        (params: unknown) => params,
+        (ctx) => this.selfTurn(ctx.params),
+      )
       // Only its per-call usage is read; its status, context and voice updates are not shown.
       .onNotification(
         GOOSE_SESSION_UPDATE,
@@ -1798,7 +1807,24 @@ export class AcpConnection implements AgentConnection {
     this.connection = app.connect(this.tap(transport.stream))
     void this.connection.closed.then(() => {
       this.rejectAllPendingPrompts()
+      const error = new AgentRequestError('closed', 'The agent connection closed')
+      for (const id of this.selfTurns) {
+        const effects: MapperEffect[] = [{ kind: 'agentTurn', phase: 'failed', error }]
+        this.targets.get(id)?.apply({ patches: [], effects })
+      }
+      this.selfTurns.clear()
     })
+    if (hooks.agentId === ISOLATION_AGENT_ID) {
+      this.readContext = async (sessionId) => {
+        const answer = await this.call(() =>
+          this.connection.agent.request<{ context?: ContextUsageAnswer | null }>(
+            '_kite/isolation/context',
+            { sessionId },
+          ),
+        )
+        return answer?.context ? mapContextUsage(answer.context, Date.now()) : null
+      }
+    }
     if (!this.agy) {
       this.acpMetrics = new AcpMetrics({
         target: (id) => this.targets.get(id),
@@ -2470,7 +2496,10 @@ export class AcpConnection implements AgentConnection {
       : { patches: [], effects: [] }
     if (call && this.agy) this.agyRow(update, ctx, out)
     const write =
-      (this.hooks.agentId === 'fake-agent' || this.fakeAgentProcess) && !ctx.replaying
+      (this.hooks.agentId === 'fake-agent' ||
+        this.fakeAgentProcess ||
+        this.hooks.agentId === ISOLATION_AGENT_ID) &&
+      !ctx.replaying
         ? streamedWrite(update)
         : null
     if (write) out.effects.push(write)
@@ -3768,6 +3797,31 @@ export class AcpConnection implements AgentConnection {
       void this.connection.closed.then(() => wait.stop())
     }
     return result
+  }
+
+  /** Huli: a turn an isolated chat's agent runs by itself, which shows as Claude Code's do. */
+  private selfTurn(params: unknown): void {
+    const { sessionId, phase, response, message } = (params ?? {}) as Record<string, unknown>
+    const target = typeof sessionId === 'string' ? this.targets.get(sessionId) : undefined
+    if (this.hooks.agentId !== ISOLATION_AGENT_ID || !target || typeof sessionId !== 'string') {
+      this.hooks.ignored(null, `${KITE_TURN} for no session`)
+      return
+    }
+    const tell = (effect: MapperEffect): void => target.apply({ patches: [], effects: [effect] })
+    if (phase === 'started') this.selfTurns.add(sessionId)
+    else if (!this.selfTurns.delete(sessionId)) return
+    if (phase === 'started' || phase === 'joined') tell({ kind: 'agentTurn', phase })
+    else if (phase === 'ended') {
+      const answer = response as PromptResponse
+      const stopReason = isStopReason(answer?.stopReason) ? answer.stopReason : 'end_turn'
+      const tokens = mapTokenTotals(completionUsage(answer))
+      const models = mapModelUsage(answer?._meta)
+      tell({ kind: 'agentTurn', phase: 'ended', result: { stopReason, tokens, models } })
+    } else {
+      const said = typeof message === 'string' ? message : 'The turn failed'
+      const error = new AgentRequestError('agent_error', said)
+      tell({ kind: 'agentTurn', phase: 'failed', error })
+    }
   }
 
   /** Huli: the calls of Kite's task extension, for an agent that declared it. */

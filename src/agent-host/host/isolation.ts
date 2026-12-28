@@ -11,6 +11,7 @@ export async function setIsolationRuntime(agents: AgentManager, runtime: Isolati
   await agents.addPluginAgent(ISOLATION_AGENT_ID, {
     id: 'plugin',
     name: '纸鸢虚拟机',
+    readsContext: true,
     registryId: '',
     plugin: { id: ISOLATION_OWNER, name: 'Kite', icon: null },
     launch: { kind: 'node-script', script: adapter },

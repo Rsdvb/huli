@@ -146,6 +146,10 @@ mac:
         - guest-notices.mjs
         - guest-asks.mjs
         - guest-agents.mjs
+        - guest-control.mjs
+        - offers.mjs
+        - self-turn.mjs
+        - accounts.mjs
         - image-shrink.mjs
         - host-ssh.mjs
         - surfaces.mjs
@@ -251,6 +255,14 @@ win:
       to: kite-isolation/guest-asks.mjs
     - from: tools/isolation/guest-agents.mjs
       to: kite-isolation/guest-agents.mjs
+    - from: tools/isolation/guest-control.mjs
+      to: kite-isolation/guest-control.mjs
+    - from: tools/isolation/offers.mjs
+      to: kite-isolation/offers.mjs
+    - from: tools/isolation/self-turn.mjs
+      to: kite-isolation/self-turn.mjs
+    - from: tools/isolation/accounts.mjs
+      to: kite-isolation/accounts.mjs
     - from: tools/isolation/image-shrink.mjs
       to: kite-isolation/image-shrink.mjs
     - from: tools/isolation/direct-ssh.mjs
