@@ -17,6 +17,7 @@ import type { PortDevice } from '@shared/remote/device'
 import type { BotGrantLevel } from '@shared/bots'
 import type { PermissionScope } from '@shared/routines'
 import type { SandboxChoice } from '@shared/sandbox'
+import type { SteerRoom } from './steer-room'
 import type {
   AgentId,
   BackgroundTaskView,
@@ -201,6 +202,8 @@ export interface Turn {
   promptDispatched?: boolean
   /** Queued item ids that asked to steer before `promptDispatched` became true. */
   deferredSteers?: Set<string>
+  /** Huli: moves what the user's latest message into the turn waits for out of its way. */
+  steerRoom?: SteerRoom
   /** What must finish before the agent gets the prompt; the turn fails when it does. */
   ready?: Promise<void>
   /** Whether its message goes to the agent (`giving`) or got there (`given`); unset before. */

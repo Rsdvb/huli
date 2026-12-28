@@ -501,7 +501,11 @@ export class Bridge {
     const s = this.sessions.get(p.sessionId)
     check(s, '找不到此会话')
     if (method.startsWith('_kite/tasks/')) return boardRequest(this, s, method, p)
-    if (method === '_session/steering') return steer(s, p)
+    if (method === '_session/steering') {
+      const answer = steer(s, p)
+      if (answer.outcome === 'injected') s.hostTasks?.hurry()
+      return answer
+    }
     if (method === 'session/cancel' || method === 'session/close') {
       // Stopping a turn leaves background commands alone, which the board stops one by one.
       this.cancel(s)

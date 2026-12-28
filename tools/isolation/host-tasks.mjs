@@ -77,6 +77,7 @@ export class HostTasks {
   #count = 0
   #timer
   #held = new Set()
+  #waits = new Set()
   /**
    * `changed` hears of every start and end, for the list the user sees, and `over` of a command
    * that ended by itself.
@@ -201,7 +202,7 @@ export class HostTasks {
       return {
         moved: true,
         text:
-          '用户把这条命令转到了后台，它仍在运行，编号 ' +
+          '这条命令已转到后台，仍在运行，编号 ' +
           task.id +
           '。先做别的事，需要时用 host_task 查看输出、等待结束或停止。',
       }
@@ -227,6 +228,10 @@ export class HostTasks {
   move(call) {
     const chosen = [...this.#held].filter((held) => call === undefined || held.call === call)
     return chosen.map((held) => held.move()).includes(true)
+  }
+  /** Ends the waits for a command, so the model reads what the user just sent. */
+  hurry() {
+    for (const done of this.#waits) done()
   }
   #verify() {
     for (const task of this.#live)
@@ -269,10 +274,12 @@ export class HostTasks {
         new Promise((done) => {
           timer = setTimeout(done, wait * 1000)
           stopWaiting = done
+          this.#waits.add(done)
           signal.addEventListener('abort', done, { once: true })
         }),
       ])
       clearTimeout(timer)
+      this.#waits.delete(stopWaiting)
       signal.removeEventListener('abort', stopWaiting)
       signal.throwIfAborted()
     }

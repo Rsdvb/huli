@@ -57,6 +57,7 @@ async function createSteeringHarness() {
   const targets = new Map<string, SessionTarget>()
   const prompts: { acpSessionId: string; text: string; done: Deferred<PromptResult> }[] = []
   const steers: { acpSessionId: string; blocks: readonly PromptBlock[]; text: string }[] = []
+  const toBackground = vi.fn(async () => true)
 
   const makeConfig = (): ConfigOption[] => [
     {
@@ -84,6 +85,7 @@ async function createSteeringHarness() {
       return 'injected' as const
     },
     cancel: async () => {},
+    toBackground,
     register: (acpId, target) => {
       targets.set(acpId, target)
     },
@@ -157,6 +159,7 @@ async function createSteeringHarness() {
     target: targets.get(prompts[0]!.acpSessionId)!,
     prompts,
     steers,
+    toBackground,
     finishOpening(stopReason: StopReason = 'end_turn') {
       prompts[0]!.done.resolve({ stopReason, tokens: null, models: [] })
     },
@@ -296,4 +299,48 @@ describe('SessionManager channel quoted text in direct and queued steering (#596
 
     h.finishOpening()
   })
+})
+
+// Huli: the user's message does not wait for a build to end.
+it('moves the command a running turn waits for to the background as the user steers', async () => {
+  const h = await createSteeringHarness()
+  h.target.apply({
+    patches: [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'tool',
+          id: 'build',
+          title: 'build',
+          toolKind: 'execute',
+          status: 'in_progress',
+          content: [],
+          locations: [],
+          permission: null,
+          permissionResult: null,
+          startedAt: 1,
+          endedAt: null,
+        } as never,
+      },
+    ],
+    effects: [
+      {
+        kind: 'foreground',
+        tasks: [
+          {
+            toolCallId: 'build',
+            taskId: 't',
+            kind: 'shell',
+            title: 'build',
+            startedAt: Date.now(),
+          },
+        ],
+      },
+    ],
+  })
+  expect(h.toBackground).not.toHaveBeenCalled()
+  const queued = await h.sessions.queue(h.sessionId, [{ type: 'text', text: 'Stop at the tests' }])
+  await h.sessions.steer(h.sessionId, queued.itemId!)
+  await vi.waitFor(() => expect(h.toBackground).toHaveBeenCalledWith(h.acpSessionId, 'build'))
+  h.finishOpening()
 })

@@ -451,6 +451,11 @@ background so the turn goes on (转到后台), and cleans the list.
   folder of Claude Code's own (`<config>/projects/<project>/memory/*.md`, the index left out) one
   `saved` line a turn (保存了 N 条记忆). `active_goal` is a notice like Codex's goal: 目标：…,
   how many checks it took and why the last found it unmet, and 目标已结束 once it is null.
+- A message the user sends into a running turn moves what it waits for by itself
+  (`sessions/steer-room.ts`): the calls under way as it was sent, or, sent while the agent was
+  writing, the first ones that come of that. A subagent gets three seconds to end first; an agent
+  that cannot move a task yet is asked again for 15 seconds. What the agent starts once it read the
+  message stays. The queue, reports and other messages Kite sends move nothing.
 - Codex: `thread/backgroundTerminals/list` gives the board its tasks with their process, CPU and
   memory (read only with the processes, as no notification lists them), `/terminate` stops one
   and `/clean`, Codex's own `/clean`, stops them all, so Clean reads 全部停止 there. A Codex
@@ -463,9 +468,9 @@ background so the turn goes on (转到后台), and cleans the list.
 - Phone: 后台任务 in the session's ⋯ menu (`mobile/src/app/background/[id].tsx`), read on open,
   on a pull and after an action: what holds up the turn with 转到后台, running tasks with their
   stats, ports, output and 停止, ended ones, and Clean.
-- Tests: `claude/connection.test.ts` (foreground, moves, progress, Clean, recalls, saves, goals),
-  `codex/connection.test.ts` (terminals listed, ended, missing), `acp/kite-tasks.test.ts`,
-  `validate.test.ts`.
+- Tests: `sessions/steer-room.test.ts`, `claude/connection.test.ts` (foreground, moves, progress,
+  Clean, recalls, saves, goals), `codex/connection.test.ts` (terminals listed, ended, missing),
+  `acp/kite-tasks.test.ts`, `validate.test.ts`.
 
 ### A workflow's agents on the board (工作流、子智能体)
 

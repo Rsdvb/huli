@@ -1073,6 +1073,7 @@ import {
   sessionPullRequests,
 } from './sessions/pull-requests'
 import { RunRetention } from './sessions/run-retention'
+import { SteerRoom } from './sessions/steer-room'
 import {
   workDir,
   claudeDriveCwd,
@@ -14760,6 +14761,7 @@ export class SessionManager {
         break
       case 'foreground':
         this.update(live, { foreground: effect.tasks })
+        live.turn?.steerRoom?.check()
         break
       case 'agentTurn':
         this.agentTurn(live, effect)
@@ -30750,6 +30752,7 @@ export class SessionManager {
           ...(added ? { attached: added.attached } : {}),
         }
         this.emit(live, [{ op: 'entry.add', entry: steered }])
+        if (isUserMessage) this.makeRoom(live, steered.id)
         this.keepOrigin(live, steered)
         commentBatches.bindTurnCommentBatch(live, item.commentBatch, this.deps.commentBatches)
         this.commitAttachments(live, resolved)
@@ -39876,6 +39879,22 @@ export class SessionManager {
             : null,
       ...(error !== undefined ? { error } : {}),
     }
+  }
+
+  /** Huli: lets the agent read a message the user just sent into the running turn. */
+  private makeRoom(live: Live, entryId: string): void {
+    const { turn, connection } = live
+    if (!turn || turn.ended || !connection?.toBackground) return
+    turn.steerRoom = new SteerRoom({
+      entryId,
+      thread: () => live.thread,
+      held: () =>
+        live.turn === turn && !turn.ended && !turn.cancelRequested && live.connection === connection
+          ? (live.thread.session.foreground ?? [])
+          : null,
+      move: (toolCallId) => connection.toBackground!(live.record.acpSessionId, toolCallId),
+    })
+    turn.steerRoom.check()
   }
 
   /**

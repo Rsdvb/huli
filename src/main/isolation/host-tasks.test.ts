@@ -369,6 +369,16 @@ test('a command a reply waits for can go to the background, where it is followed
   expect(await move()).toEqual({ moved: false })
 })
 
+test('a wait for a command ends as the user sends something', async () => {
+  const { run } = commands()
+  const tasks = new HostTasks({ run: run as never, output: clippedOutput })
+  onTestFinished(() => tasks.close())
+  tasks.start({ command: 'build', dir: folder(), title: 'build', holds: () => true })
+  const read = tasks.read({ id: 'h1', wait: 600 }, live())
+  tasks.hurry()
+  expect((await read).text).toContain('运行中')
+})
+
 onWindows('a real command goes on past its time limit once it is in the background', async () => {
   const dir = folder()
   let lift = () => {}

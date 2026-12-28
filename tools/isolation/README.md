@@ -411,6 +411,8 @@ task as well.
 
 A command a reply waits for can be sent to the background from the chat. It keeps
 running under a task id, past the limit of ten minutes, and the reply goes on.
+Kite does the same when the user sends a message into the reply, and a
+`host_task` that waits returns then, so the model reads the message at once.
 
 When a background command ends that nobody stopped, the model is told: in the
 running reply at its next step, else in a turn the chat starts by itself, as
