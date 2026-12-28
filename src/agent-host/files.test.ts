@@ -45,6 +45,7 @@ import { createExec, type Exec } from './git/exec'
 import { FILE_LINKS, linkFolder } from './testing/links'
 import { encodeAs } from './testing/encode'
 import { tempFolder } from './testing/temp'
+import { zipFile } from './testing/zip'
 import { NO_CHOICE } from './text-encoding/decode'
 
 it('reads from the requested position even across short reads', async () => {
@@ -306,6 +307,18 @@ describe('FilesService.readBytes', () => {
       files.readBytes(root, 'out/report.pdf', { offset: 1001, length: 1 }),
       'invalid_params',
     )
+  })
+
+  it('lists what a zip holds, also one too large to read', async () => {
+    const { root, files } = await setup()
+    const zip = zipFile([{ name: 'src/a.ts', data: 'hello' }])
+    await writeFile(path.join(root, 'a.zip'), zip)
+    await writeFile(path.join(root, 'a.bin'), zip)
+    await writeFile(path.join(root, 'big.zip'), Buffer.concat([Buffer.alloc(FILE_READ_LIMIT), zip]))
+    const archive = { files: [{ path: 'src/a.ts', size: 5 }], count: 1, unpacked: 5 }
+    expect(await files.read(root, 'a.zip')).toMatchObject({ kind: 'binary', archive })
+    expect(await files.read(root, 'a.bin')).not.toHaveProperty('archive')
+    expect(await files.read(root, 'big.zip')).toMatchObject({ kind: 'too-large', archive })
   })
 
   it('reads nothing of a file larger than the limit', async () => {

@@ -1,5 +1,6 @@
 // A project's files as the Files pane lists, reads and searches them through the agent host.
 
+import type { MayBeArchive } from './archive-listing'
 import { preserveEditorLineBreaks } from './editor-text'
 import type { MediaFile, MediaGrant } from './media'
 import type { Platform } from './platform'
@@ -118,9 +119,9 @@ export type FileContent =
   // Named as media or a document and its first bytes say which kind: not read, but granted on the
   // media scheme.
   | { kind: 'media'; path: string; grant: MediaGrant }
-  | { kind: 'binary'; path: string; size: number; encoding?: ShownEncoding }
+  | ({ kind: 'binary'; path: string; size: number; encoding?: ShownEncoding } & MayBeArchive)
   // Larger than `limit`, which is FILE_READ_LIMIT (or HTML_PREVIEW_LIMIT for HTML files); not read.
-  | { kind: 'too-large'; path: string; size: number; limit: number }
+  | ({ kind: 'too-large'; path: string; size: number; limit: number } & MayBeArchive)
 
 /**
  * `files.read` as a paired device gets it: a media file is described, not granted, since only

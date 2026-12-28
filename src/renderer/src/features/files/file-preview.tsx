@@ -30,6 +30,7 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
+import type { ArchiveListing } from '@shared/archive-listing'
 import { officeFormatOf } from '@shared/artifact-office-file'
 import {
   filePreviewHeaderNoteState,
@@ -138,6 +139,7 @@ import {
 } from '@renderer/stores/file-reviews'
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
+import { ArchiveFiles } from './archive-files'
 import { ChangeBadge } from './change-badge'
 import { OfficeOpenBar } from './office-open'
 import { PathCopy, PreviewEditToggle } from './file-header'
@@ -1229,8 +1231,15 @@ function Body({
     )
   }
   if (!content) return <Lines />
-  if (content.kind === 'binary') {
-    return <BinaryFile projectPath={projectPath} file={file} size={content.size} />
+  if (content.kind === 'binary' || (content.kind === 'too-large' && content.archive)) {
+    return (
+      <BinaryFile
+        projectPath={projectPath}
+        file={file}
+        size={content.size}
+        archive={content.archive}
+      />
+    )
   }
   if (content.kind === 'too-large') {
     return (
@@ -1339,10 +1348,12 @@ function BinaryFile({
   projectPath,
   file,
   size,
+  archive,
 }: {
   projectPath: string
   file: OpenFile
   size: number
+  archive?: ArchiveListing
 }) {
   const { t } = useTranslation('files')
   const fileTarget = resolveOpenFileTarget(projectPath, file)
@@ -1367,11 +1378,8 @@ function BinaryFile({
       </Notice>
     )
   }
-  return (
-    <Notice
-      title={t('preview.binaryTitle')}
-      description={t('preview.binaryDescription', { size: bytes(size) })}
-    >
+  const steps = (
+    <>
       {local && (
         <button
           type="button"
@@ -1386,6 +1394,21 @@ function BinaryFile({
           {t('transfer.download')}
         </button>
       )}
+    </>
+  )
+  if (archive) {
+    return (
+      <ArchiveFiles archive={archive} size={size}>
+        {steps}
+      </ArchiveFiles>
+    )
+  }
+  return (
+    <Notice
+      title={t('preview.binaryTitle')}
+      description={t('preview.binaryDescription', { size: bytes(size) })}
+    >
+      {steps}
     </Notice>
   )
 }

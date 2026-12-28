@@ -48,6 +48,7 @@ import {
 } from '@shared/files'
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
+import { isArchiveName, listArchive } from './archive-listing'
 import { HostError, invalidParams, notFound } from './errors'
 import { GIT_OTHERS, readAhead, readDeleted } from './file-list-git'
 import { commandFailureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './git/exec'
@@ -1644,9 +1645,11 @@ export class FilesService {
         )
       }
       const size = Number(current.size)
+      // Huli: A zip is shown as the files it holds, whatever its size.
+      const archive = isArchiveName(shown) ? await listArchive(handle, size) : null
       if (size > limit) {
         const version = await oversizeVersionFromHandle(handle, current)
-        return { kind: 'too-large', path: shown, size, limit, version }
+        return { kind: 'too-large', path: shown, size, limit, version, ...(archive && { archive }) }
       }
       let bytes = await readBytes(handle, size)
       // Re-check for growth during the read so we never hash a truncated prefix.
@@ -1665,7 +1668,14 @@ export class FilesService {
       if (choice) {
         const read = decodeText(bytes, choice)
         const file = { path: shown, size: bytes.byteLength, version: versionOf(bytes) }
-        if (!read) return { kind: 'binary', ...file, encoding: { used: null, chosen: choice.file } }
+        if (!read) {
+          return {
+            kind: 'binary',
+            ...file,
+            encoding: { used: null, chosen: choice.file },
+            ...(archive && { archive }),
+          }
+        }
         return {
           kind: 'text',
           ...file,
@@ -1680,7 +1690,13 @@ export class FilesService {
         }
       }
       if (isBinary(bytes)) {
-        return { kind: 'binary', path: shown, size: bytes.byteLength, version: versionOf(bytes) }
+        return {
+          kind: 'binary',
+          path: shown,
+          size: bytes.byteLength,
+          version: versionOf(bytes),
+          ...(archive && { archive }),
+        }
       }
       return {
         kind: 'text',

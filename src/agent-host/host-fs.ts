@@ -20,6 +20,7 @@ import {
 } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import type { ArchiveListing } from '@shared/archive-listing'
 import {
   fileReadLimit,
   type DeviceFileContent,
@@ -33,6 +34,7 @@ import {
 } from '@shared/files'
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
+import { isArchiveName, listArchive } from './archive-listing'
 import { HostError, invalidParams, notFound } from './errors'
 import { isAbsolutePath, pathKey } from './paths'
 import { decodeText, NO_CHOICE } from './text-encoding/decode'
@@ -401,12 +403,21 @@ export class HostFsService {
     }
 
     const limit = fileReadLimit(target)
+    const archive = isArchiveName(target) ? await this.archive(target, info.size) : null
     if (info.size > limit) {
-      return { kind: 'too-large', path: target, size: info.size, limit }
+      return {
+        kind: 'too-large',
+        path: target,
+        size: info.size,
+        limit,
+        ...(archive && { archive }),
+      }
     }
     const bytes = await this.readBounded(target, info.size)
     const read = decodeText(bytes, NO_CHOICE)
-    if (!read) return { kind: 'binary', path: target, size: info.size }
+    if (!read) {
+      return { kind: 'binary', path: target, size: info.size, ...(archive && { archive }) }
+    }
     return {
       kind: 'text',
       path: target,
@@ -414,6 +425,17 @@ export class HostFsService {
       text: read.text,
       editable: read.encoding === 'utf-8' && read.exact,
       version: sha256Hex(bytes),
+    }
+  }
+
+  /** Huli: What a zip holds; null when it cannot be read, which reading the file itself reports. */
+  private async archive(target: string, size: number): Promise<ArchiveListing | null> {
+    const handle = await open(target, 'r').catch(() => null)
+    if (!handle) return null
+    try {
+      return await listArchive(handle, size)
+    } finally {
+      await handle.close()
     }
   }
 
