@@ -2,6 +2,8 @@
 // agents write (headings, nested lists with tasks, quotes, fenced code, tables, rules, emphasis,
 // code spans, links), forgiving about the half-written text a reply streams in.
 
+import { multiplies } from '@shared/markdown-times'
+
 export type Inline =
   | { t: 'text'; v: string }
   | { t: 'code'; v: string }
@@ -583,7 +585,11 @@ const RULES: Rule[] = [
     re: /https?:\/\/[^\s<>()（）\u3000-\u303f\uff00-\uffef]+[^\s<>()（）.,;:!?'"\u3000-\u303f\uff00-\uffef]/g,
     make: (m) => ({ t: 'link', href: m[0], c: [{ t: 'text', v: m[0] }] }),
   },
-  { re: /\*\*(?=\S)([\s\S]+?)\*\*/g, make: (m) => ({ t: 'strong', c: inline(m[1]!) }) },
+  {
+    re: /\*\*(?=\S)([\s\S]+?)\*\*/g,
+    ok: (text, index) => !multiplies(text[index - 1] ?? '', 2, text[index + 2] ?? ''),
+    make: (m) => ({ t: 'strong', c: inline(m[1]!) }),
+  },
   {
     re: /__(?=\S)([\s\S]+?)__(?![A-Za-z0-9_])/g,
     ok: (text, index) => index === 0 || !WORD.test(text[index - 1]!),
@@ -592,6 +598,7 @@ const RULES: Rule[] = [
   { re: /~~(?=\S)([\s\S]+?)~~/g, make: (m) => ({ t: 'del', c: inline(m[1]!) }) },
   {
     re: /\*(?=[^\s*])((?:[^*\n]|\*\*[^*\n]+\*\*)+?)\*(?!\*)/g,
+    ok: (text, index) => !multiplies(text[index - 1] ?? '', 1, text[index + 1] ?? ''),
     make: (m) => ({ t: 'em', c: inline(m[1]!) }),
   },
   {

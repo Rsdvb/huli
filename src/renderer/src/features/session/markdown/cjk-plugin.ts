@@ -1,5 +1,6 @@
 import { cjk, type CjkPlugin } from '@streamdown/cjk'
 import { defaultRemarkPlugins, type StreamdownProps } from 'streamdown'
+import { timesSigns } from '@shared/markdown-times'
 import { remarkCjkAutolinkBoundary } from './cjk-autolink'
 
 type RemarkPlugins = NonNullable<StreamdownProps['remarkPlugins']>
@@ -127,6 +128,8 @@ export function createSingleTildeSafeCjkPlugin(base: CjkPlugin = cjk): CjkPlugin
   const remarkPluginsAfter = [
     remarkCjkAutolinkBoundary as unknown as Pluggable,
     ...base.remarkPluginsAfter.map(wrap),
+    // Huli: after the emphasis of the plugins above, whose reading of a `*` it goes before.
+    timesSigns as unknown as Pluggable,
   ]
 
   if (!matchedStrikethrough) {

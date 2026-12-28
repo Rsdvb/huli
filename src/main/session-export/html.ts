@@ -9,6 +9,7 @@
 
 import { GFM, parser, type InlineContext, type MarkdownConfig } from '@lezer/markdown'
 import katex from 'katex'
+import { TimesSign } from '@shared/markdown-times'
 import { EXPORT_IMAGE_NAME } from '@shared/session-export'
 // The conversation's own pass, pure text to text, so a `\[...\]` display reads the same here.
 import { fenceBracketMath } from '../../renderer/src/features/session/markdown/maths'
@@ -115,7 +116,7 @@ const MathSyntax: MarkdownConfig = {
   ],
 }
 
-const markdown = parser.configure([GFM, MathSyntax])
+const markdown = parser.configure([GFM, MathSyntax, TimesSign])
 type SyntaxNode = ReturnType<typeof markdown.parse>['topNode']
 
 // As the conversation draws maths (the renderer's markdown/tex.ts): nothing that reaches outside
