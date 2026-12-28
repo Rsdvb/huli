@@ -100,6 +100,7 @@ import {
   ACCOUNT_ATTACH_FEATURE,
   AGENT_LIST_KNOWN_FEATURE,
   ARCHIVED_SESSIONS_LAZY_FEATURE,
+  DEMO_FEATURE,
   GUEST_FEATURE,
   GUEST_FOLDER_FEATURE,
   GUEST_WATCH_FEATURE,
@@ -2627,8 +2628,13 @@ class DeviceSession {
         SESSION_LIST_EPOCH_FEATURE,
         AGENT_LIST_KNOWN_FEATURE,
         // Huli: a guest lists its archived sessions with sessions.list, which the agent host
-        // filters; sessions.listArchived and archivedStats are every session's.
-        ...(this.device.guest ? [GUEST_FEATURE] : [ARCHIVED_SESSIONS_LAZY_FEATURE]),
+        // filters; sessions.listArchived and archivedStats are every session's. The review demo
+        // computer refuses those two as well.
+        ...(this.server.options.demo
+          ? [DEMO_FEATURE]
+          : this.device.guest
+            ? [GUEST_FEATURE]
+            : [ARCHIVED_SESSIONS_LAZY_FEATURE]),
         ...(this.guest?.limit
           ? [this.guest.limit.kind === 'folder' ? GUEST_FOLDER_FEATURE : GUEST_WATCH_FEATURE]
           : []),

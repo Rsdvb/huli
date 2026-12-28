@@ -3,7 +3,10 @@
 
 import { describe, expect, it } from 'vitest'
 import { ISOLATION_AGENT_ID } from '@shared/isolation'
+import { demoAllows } from '@shared/remote/demo'
+import type { HostLink } from '@shared/remote/link'
 import {
+  DEMO_FEATURE,
   GUEST_FEATURE,
   GUEST_FOLDER_FEATURE,
   GUEST_WATCH_FEATURE,
@@ -13,6 +16,7 @@ import type { ThreadEntry } from '@shared/thread'
 import { answersHere, readsFiles } from '../src/answers'
 import { pairedHost, welcomePatch } from '../src/hostRecord'
 import { environmentId, isolationDraft } from '../src/isolationDraft'
+import { queueOnce, requestOnce } from '../src/sendOnce'
 
 const entry = (kind: string, fields: object = {}) =>
   ({ id: 'e', kind, ...fields }) as unknown as ThreadEntry
@@ -108,4 +112,46 @@ it('takes the VM the computer holds a guest to for a draft that names none', asy
     ['sessions.prepare', 'cage-default'],
     ['sessions.prepare', own],
   ])
+})
+
+describe('a phone on the review demo computer', () => {
+  it('sends messages and starts sessions as that computer takes them', async () => {
+    const sent: [string, unknown][] = []
+    const link = {
+      state: { kind: 'connecting' },
+      onState: () => () => {},
+      request: async (method: string, params: unknown) => {
+        sent.push([method, params])
+        return {}
+      },
+    } as unknown as Pick<HostLink, 'request' | 'onState' | 'state'>
+    const text = [{ type: 'text' as const, text: 'Fix the date bug' }]
+    await queueOnce(link, { sessionId: 's', content: text })
+    await requestOnce(link, 'sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: '/demo',
+      prompt: text,
+    })
+    expect(sent.map(([method]) => method)).toEqual(['sessions.queue', 'sessions.create'])
+    for (const [method, params] of sent) expect(demoAllows(method, params, '/demo')).toBe(true)
+  })
+
+  it('offers what that computer takes alone', () => {
+    const { guest } = pairedHost({
+      id: 'h',
+      hostKey: 'k',
+      welcome: {
+        host: { name: 'Kite Demo', platform: 'linux', version: '1' },
+        device: { id: 'd', name: 'iPhone' },
+        features: [DEMO_FEATURE],
+        addresses: [],
+      } as unknown as Welcome,
+      addresses: [],
+      now: 0,
+    })
+    expect(guest).toBe('demo')
+    expect(answersHere(allow, 'demo', undefined)).toBe(true)
+    expect(answersHere(entry('settings_change'), 'demo', undefined)).toBe(false)
+    expect(readsFiles('demo', undefined)).toBe(true)
+  })
 })

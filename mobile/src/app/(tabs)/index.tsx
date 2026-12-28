@@ -1092,7 +1092,8 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
   }
 
   // Huli: the chosen sessions of the user's own snooze or settle together, with Undo (会话整理).
-  const tidyOn = useEntryOn('phone.snooze')
+  const maySnooze = useMay('sessions.snooze')
+  const tidyOn = useEntryOn('phone.snooze') && (maySnooze || allComputers)
   const tidyChosen = (
     what: string,
     request: (link: HostLink, s: SessionSummary) => Promise<unknown>,

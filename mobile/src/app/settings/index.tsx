@@ -54,6 +54,7 @@ const GUEST_TEXT: Record<GuestKind, string> = {
   full: '你可以用这台电脑开自己的会话，看不到主人的会话和设置。',
   folder: '你可以在主人指定的一个文件夹里开会话，会话只在虚拟机里运行。',
   watch: '你可以看主人共享给你的会话，不能自己开会话。',
+  demo: '这是演示用的电脑，里面的 Agent 按写好的剧本回复，每天晚上会重置。',
 }
 
 /** The computer's Huli Cloud account, as far as the phone can learn it. */
@@ -144,7 +145,10 @@ export default function Settings() {
     }
     if (guest !== null) {
       const name = computerName(host.host)
-      return { title: `「${name}」的访客`, body: GUEST_TEXT[guest] }
+      return {
+        title: guest === 'demo' ? name : `「${name}」的访客`,
+        body: GUEST_TEXT[guest],
+      }
     }
     return { title: '纸鸢', body: `${ON_DEVICE}看你电脑上的 Agent 在做什么，随时接着聊。` }
   })()

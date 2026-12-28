@@ -12,6 +12,7 @@ describe('Huli: what a guest’s own device shows', () => {
     expect(guestKindOf(['guest'])).toBe('full')
     expect(guestKindOf(['guest', 'guest-folder'])).toBe('folder')
     expect(guestKindOf(['guest', 'guest-watch'])).toBe('watch')
+    expect(guestKindOf(['review-demo'])).toBe('demo')
   })
 
   it('leaves the owner’s devices everything', () => {
@@ -31,6 +32,12 @@ describe('Huli: what a guest’s own device shows', () => {
     for (const method of ['terminals.list', 'git.status', 'sessions.fork', 'sessions.rewind']) {
       expect(takes(method), method).toEqual(['full'])
     }
+  })
+
+  it('shows on the review demo computer what that takes', () => {
+    expect(guestMay('demo', 'sessions.create')).toBe(true)
+    expect(guestMay('demo', 'usage.summary')).toBe(false)
+    expect(guestMay('demo', 'routines.list')).toBe(false)
   })
 
   it('offers a shared session what the owner shared of it', () => {

@@ -57,6 +57,22 @@ function only(params: Record<string, unknown>, keys: readonly string[]): boolean
   return Object.keys(params).every((key) => keys.includes(key))
 }
 
+/**
+ * The ids a phone sends with a message or a new session, so that one asked again after a dropped
+ * connection runs once (`mobile/src/sendOnce.ts`); they name nothing on the computer.
+ */
+const SEND_IDS = ['clientId', 'requestId'] as const
+
+function sends(params: Record<string, unknown>, keys: readonly string[]): boolean {
+  return (
+    only(params, [...keys, ...SEND_IDS]) &&
+    SEND_IDS.every((key) => {
+      const id = params[key]
+      return id === undefined || (typeof id === 'string' && id.length <= 128)
+    })
+  )
+}
+
 const DEMO_METHODS: Partial<Record<HostMethod, Check>> = {
   'agents.list': ANY,
   'agents.options': ANY,
@@ -71,7 +87,7 @@ const DEMO_METHODS: Partial<Record<HostMethod, Check>> = {
   // In the demo project, with the fake agent, and nothing more: no worktree, manager, sandbox,
   // profile, role or bot.
   'sessions.create': (params, project) =>
-    only(params, ['agentId', 'projectPath', 'options', 'prompt']) &&
+    sends(params, ['agentId', 'projectPath', 'options', 'prompt']) &&
     params.agentId === DEMO_AGENT_ID &&
     inProject(params, project) &&
     (params.prompt === undefined || plainContent(params.prompt)),
@@ -94,9 +110,11 @@ const DEMO_METHODS: Partial<Record<HostMethod, Check>> = {
   'sessions.runningWork': ANY,
   'sessions.blob': ANY,
   'sessions.prompt': (params) =>
-    only(params, ['sessionId', 'content']) && plainContent(params.content),
+    sends(params, ['sessionId', 'content']) && plainContent(params.content),
   'sessions.queue': (params) =>
-    only(params, ['sessionId', 'content']) && plainContent(params.content),
+    sends(params, ['sessionId', 'content']) && plainContent(params.content),
+  // Whether one of its own sends arrived.
+  'sessions.checkSend': ANY,
   'sessions.unqueue': ANY,
   'sessions.steer': ANY,
   'sessions.sendNow': ANY,
@@ -198,6 +216,11 @@ const DEMO_REMOTE: ReadonlySet<string> = new Set([
 
 export function demoAllowsRemote(method: string): boolean {
   return DEMO_REMOTE.has(method)
+}
+
+/** Whether a demo device gets any request of the method through; the phone hides the rest. */
+export function demoTakes(method: string): boolean {
+  return Object.hasOwn(DEMO_METHODS, method) || demoAllowsAdmin(method) || demoAllowsRemote(method)
 }
 
 /**

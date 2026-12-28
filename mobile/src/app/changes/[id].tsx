@@ -67,13 +67,16 @@ export default function ChangesScreen() {
   const projectName = useProjects().find((p) => p.path === summary?.projectPath)?.name
   const folder = summary && !summary.scratch ? sessionFolder(summary) : null
   const mayWorktree = useMaySession(id, 'worktrees.inspect')
+  // Huli: a computer whose changes the phone may read alone, as the review demo computer.
+  const mayWrite = useMaySession(id, 'git.commit')
+  const mayReview = useMaySession(id, 'sessions.reviewStart')
   const changes = useChanges(link, folder)
   const { status, files, error } = changes
   const pull = usePullRefresh(changes.reload)
   const connected = useConnected()
-  const tools = useGitTools(link, connected)
+  const tools = useGitTools(link, connected && mayWrite)
   const gh = tools?.gh.state ?? null
-  const current = useCurrentPr(link, status?.repo ? status : null)
+  const current = useCurrentPr(link, status?.repo && mayWrite ? status : null)
   const running = useGitRunning(folder)
   const steps = useGitSteps(link, folder, status, current.pr !== null)
   // Huli: a review of these changes by the session's agent, whose findings show on each diff.
@@ -162,7 +165,7 @@ export default function ChangesScreen() {
                 onPress: () => previewFile({ sessionId: id, path: file.path }, 'share'),
               },
             ]),
-        ...(blocked || file.status === 'conflicted'
+        ...(blocked || !mayWrite || file.status === 'conflicted'
           ? []
           : [
               {
@@ -173,7 +176,7 @@ export default function ChangesScreen() {
               },
             ]),
       ],
-      running
+      running || !mayWrite
         ? []
         : [
             {
@@ -229,24 +232,28 @@ export default function ChangesScreen() {
             {summary.worktree && mayWorktree ? (
               <WorktreeCard sessionId={id} worktree={summary.worktree} />
             ) : null}
-            <SyncCard
-              status={status}
-              gh={gh}
-              running={running}
-              onSwitch={() => router.push({ pathname: '/branches/[id]', params: { id } })}
-              onPull={() => void steps.run({ kind: 'pull' })}
-              onPush={() => steps.pushNow()}
-            />
-            <IncomingPart link={link} status={status} />
-            <PrPart
-              status={status}
-              pr={current.pr}
-              loading={current.loading}
-              error={current.error}
-              gh={gh}
-              onRetry={current.reload}
-              onCreate={() => steps.setSheet({ kind: 'createPr' })}
-            />
+            {mayWrite ? (
+              <>
+                <SyncCard
+                  status={status}
+                  gh={gh}
+                  running={running}
+                  onSwitch={() => router.push({ pathname: '/branches/[id]', params: { id } })}
+                  onPull={() => void steps.run({ kind: 'pull' })}
+                  onPush={() => steps.pushNow()}
+                />
+                <IncomingPart link={link} status={status} />
+                <PrPart
+                  status={status}
+                  pr={current.pr}
+                  loading={current.loading}
+                  error={current.error}
+                  gh={gh}
+                  onRetry={current.reload}
+                  onCreate={() => steps.setSheet({ kind: 'createPr' })}
+                />
+              </>
+            ) : null}
             <View style={styles.changesHead}>
               <Text style={[styles.changesTitle, { color: c.text }]}>更改</Text>
               {files.length > 0 ? (
@@ -258,15 +265,17 @@ export default function ChangesScreen() {
                 </>
               ) : null}
               <View style={styles.flex} />
-              {files.length > 0 ? (
+              {files.length > 0 && mayReview ? (
+                <PillButton
+                  label="审查改动"
+                  icon={G.eye}
+                  disabled={!connected}
+                  busy={reviewing}
+                  onPress={() => void startReview()}
+                />
+              ) : null}
+              {files.length > 0 && mayWrite ? (
                 <>
-                  <PillButton
-                    label="审查改动"
-                    icon={G.eye}
-                    disabled={!connected}
-                    busy={reviewing}
-                    onPress={() => void startReview()}
-                  />
                   <PillButton
                     label="全部丢弃"
                     icon={GI.discard}
@@ -304,7 +313,7 @@ export default function ChangesScreen() {
         }
         ListFooterComponent={
           <View style={styles.footer}>
-            <CommitsPart link={link} status={status} sessionId={id} />
+            {mayWrite ? <CommitsPart link={link} status={status} sessionId={id} /> : null}
             <FolderFooter status={status} />
           </View>
         }
@@ -325,7 +334,7 @@ export default function ChangesScreen() {
             : null
         }
         right={
-          status?.repo ? (
+          status?.repo && mayWrite ? (
             <RoundButton
               tone="glass"
               size={44}

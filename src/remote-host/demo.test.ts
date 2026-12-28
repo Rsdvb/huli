@@ -7,8 +7,10 @@ import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { deviceId } from '@shared/remote/device'
+import { guestKindOf } from '@shared/remote/guest-may'
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
 import { parsePairingLink, type PairingState } from '@shared/remote/pairing'
+import { ARCHIVED_SESSIONS_LAZY_FEATURE } from '@shared/remote/protocol'
 import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { startTestHost, type TestHost } from '../agent-host/testing/harness'
 import { ActivityLog } from './activity'
@@ -337,6 +339,29 @@ describe("Huli: a demo device's requests", () => {
       expect.objectContaining({ method: 'projects.list' }),
       { admin: 'host.info' },
     ])
+  })
+
+  it('take a phone’s message and new session, with the ids it sends them under', async () => {
+    const t = await setup()
+    const phone = await t.pairWith(t.secret, await generateKeyPair())
+    const welcome = (await phone.first) as { features: string[] }
+    expect(guestKindOf(welcome.features)).toBe('demo')
+    // Refused the calls that list the archived ones apart, it gets them with the others.
+    expect(welcome.features).not.toContain(ARCHIVED_SESSIONS_LAZY_FEATURE)
+    const prompt = [{ type: 'text', text: 'Fix the date bug' }] as const
+    const session = (await phone.port.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: t.project,
+      clientId: 'c1',
+      requestId: 'c1',
+    })) as { id: string }
+    await phone.port.request('sessions.queue', {
+      sessionId: session.id,
+      content: [...prompt],
+      clientId: 'c2',
+      requestId: 'c2',
+    })
+    expect(t.logs.filter((line) => line.includes('may not call'))).toEqual([])
   })
 
   it('hear nothing of the other devices, which would name the other reviewers', async () => {

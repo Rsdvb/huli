@@ -177,6 +177,9 @@ export const GUEST_FEATURE = 'guest'
 export const GUEST_FOLDER_FEATURE = 'guest-folder'
 export const GUEST_WATCH_FEATURE = 'guest-watch'
 
+/** Huli: the review demo computer, which refuses all but the list in `demo.ts`. */
+export const DEMO_FEATURE = 'review-demo'
+
 /**
  * Explicit device list polling capability: hosts advertise this in `welcome.features` to indicate
  * support for `devices.watchList` / `devices.unwatchList`, and clients advertising it in

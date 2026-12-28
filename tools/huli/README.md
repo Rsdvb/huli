@@ -4867,7 +4867,13 @@ sandbox, profile or role), send text and pictures (no file, terminal, page, sess
 references, no Kite commands), queue, cancel, answer the agent's requests, rename, pin, archive or
 delete sessions, restore from the recycle bin, read the demo project's files and git status, read
 artifacts and the slash commands, and read `settings.get`, `host.info` and `themes.get`.
-Everything else is refused with `forbidden`, among it:
+A message and a new session may carry the ids the phone sends them under (`clientId`, `requestId`,
+`mobile/src/sendOnce.ts`); a field the phone comes to add there needs a place in the list too, or
+the reviewer can send nothing, which `mobile/test/guest-phone.test.ts` checks with the phone's own
+code. The welcome says `review-demo` (`DEMO_FEATURE`), so the phone leaves out the tabs and buttons
+the list refuses, as it does for a guest (`src/shared/remote/guest-may.ts`). The server's demo must
+be deployed again before a review of a newer phone app: the one of 2026-11-30 refuses every message
+of a phone app from 2026-12-25 on. Everything else is refused with `forbidden`, among it:
 
 | Refused                                                                     | How                                                                                                                                                                                                                                                                                                                                                     |
 | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -4987,7 +4993,7 @@ on a closed port, and against a local Huli Cloud (`cloud/dist/huli-cloud.mjs ser
 127.0.0.1): a Node.js phone paired with the demo code with nobody asked, played turns, answered the
 agent's request, was refused every request above, and a rotated code and a reset behaved as said.
 Tests: `src/shared/remote/demo.test.ts`, `src/remote-host/demo.test.ts`,
-`src/agent-host/demo-host.test.ts`, `src/daemon/demo.test.ts`, `cloud/test/demo-account.test.ts`,
+`src/agent-host/integration/demo-host.test.ts`, `src/daemon/demo.test.ts`, `cloud/test/demo-account.test.ts`,
 `tools/fake-agent/demo.test.ts`.
 
 ## Workflows

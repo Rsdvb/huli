@@ -35,7 +35,8 @@ const ANSWERED_BY: Partial<Record<ThreadEntry['kind'], string>> = {
  * own sessions alone, which all work there, and one who may only watch none.
  */
 export function readsFiles(guest: GuestKind | null, shared: SharedAccess | undefined): boolean {
-  return guest === null || guest === 'full' || (guest === 'folder' && !shared)
+  if (guest === 'folder') return !shared
+  return guest !== 'watch'
 }
 
 /** Whether the phone may answer the entry; a kind it has no buttons for says so on its own card. */

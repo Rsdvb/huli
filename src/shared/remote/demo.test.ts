@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { HOST_METHODS } from '../agent-host'
-import { demoAllows, demoAllowsAdmin, demoAllowsRemote } from './demo'
+import { demoAllows, demoAllowsAdmin, demoAllowsRemote, demoTakes } from './demo'
 
 const PROJECT = '/var/lib/kite-demo/demo/project'
 
@@ -145,6 +145,28 @@ describe('Huli: what a device of the review demo computer may ask', () => {
     expect(
       demoAllows('sessions.queue', { sessionId: 's', content: [], comments: {} }, PROJECT),
     ).toBe(false)
+  })
+
+  it('takes the ids a phone sends with a message and a new session, and nothing beside them', () => {
+    const ids = { clientId: 'c1', requestId: 'c1' }
+    const message = { sessionId: 's', content: [{ type: 'text', text: 'Hello' }] }
+    const create = { agentId: 'fake-agent', projectPath: PROJECT }
+    expect(demoAllows('sessions.queue', { ...message, ...ids }, PROJECT)).toBe(true)
+    expect(demoAllows('sessions.prompt', { ...message, ...ids }, PROJECT)).toBe(true)
+    expect(demoAllows('sessions.create', { ...create, ...ids }, PROJECT)).toBe(true)
+    for (const extra of [{ requestId: {} }, { clientId: 'x'.repeat(200) }, { worktree: true }]) {
+      expect(demoAllows('sessions.queue', { ...message, ...ids, ...extra }, PROJECT)).toBe(false)
+      expect(demoAllows('sessions.create', { ...create, ...ids, ...extra }, PROJECT)).toBe(false)
+    }
+  })
+
+  it('names the methods a phone shows buttons for', () => {
+    for (const method of ['sessions.create', 'sessions.queue', 'git.changes', 'settings.get']) {
+      expect(demoTakes(method), method).toBe(true)
+    }
+    for (const method of ['routines.list', 'usage.summary', 'terminals.list', 'git.commit']) {
+      expect(demoTakes(method), method).toBe(false)
+    }
   })
 
   it('reads files of the demo project alone', () => {
