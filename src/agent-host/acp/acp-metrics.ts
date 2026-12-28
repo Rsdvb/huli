@@ -444,11 +444,15 @@ export class AcpMetrics {
       timed && output > 0 ? timeRequest(output, sentAt, firstOutputAt, endedAt, hidden) : null
     const previous = session.speed ?? this.states.get(sessionId)?.held
     const speed = sample && addSpeedSample(previous, sample, turnSince)
+    const running =
+      !isTurnSummary && session.lastRequest?.output === null ? session.lastRequest : null
     const hasUsefulRequest =
       tokens.input > 0 || (tokens.cacheRead !== null && tokens.cacheRead > 0) || output > 0
     const lastRequest: LastRequest | undefined = hasUsefulRequest
       ? {
-          at: sentAt ?? endedAt,
+          // Huli: an isolated chat shows a request as it starts. Its end is of that same request,
+          // so it keeps the time the turn's totals know it by.
+          at: running?.at ?? sentAt ?? endedAt,
           input: tokens.input,
           cacheRead: tokens.cacheRead,
           cacheWrite: tokens.cacheWrite,

@@ -3,8 +3,9 @@
 
 import type { AgentAccount, PlanLimit } from './agent-host'
 import { harnessOf, type AgentId } from './agents'
+import { ISOLATION_AGENT_ID } from './isolation'
 import type { TurnUsageDisplay } from './settings'
-import type { SessionUsage, SessionUsageCost } from './thread'
+import type { SessionUsage, SessionUsageCost, SessionView, TokenTotals } from './thread'
 
 /** Per-model token and cost breakdown for one completed turn. */
 export interface TurnModelUsage {
@@ -549,4 +550,29 @@ export function isUsageExemptWorkflowContainer(
   if (usage && usage.used > 0) return false
   const children = subagentChildrenByParent.get(member.id)
   return Boolean(children && children.length > 0)
+}
+
+/**
+ * Huli: the session's tokens with those of the turn that runs. Claude's own come only with a
+ * turn's result, so a long turn, and all of the first, showed no totals and no traffic; until
+ * then its requests are counted as they end. Other agents' totals already move during a turn.
+ */
+export function liveTokens(
+  session: Pick<SessionView, 'agentId' | 'usage' | 'turnCache' | 'turnStartedAt'>,
+): TokenTotals | null {
+  const tokens = session.usage?.tokens ?? null
+  const turn = session.turnCache
+  const claude =
+    session.agentId === ISOLATION_AGENT_ID || harnessOf(session.agentId) === 'claude-code'
+  if (!claude || !turn || turn.since === null || turn.since !== session.turnStartedAt) return tokens
+  const output = turn.output ?? 0
+  const cacheWrite = turn.cacheWrite ?? 0
+  return {
+    total: (tokens?.total ?? 0) + turn.input + turn.cacheRead + cacheWrite + output,
+    input: (tokens?.input ?? 0) + turn.input,
+    output: (tokens?.output ?? 0) + output,
+    thought: tokens?.thought ?? null,
+    cacheRead: (tokens?.cacheRead ?? 0) + turn.cacheRead,
+    cacheWrite: (tokens?.cacheWrite ?? 0) + cacheWrite,
+  }
 }

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { guestID } from './branches.mjs'
 
 // Only numeric metering and bounded model/window identifiers cross the VM boundary.
@@ -154,6 +155,14 @@ function tokens(inputTokens, outputTokens, cachedReadTokens = 0, cachedWriteToke
   return { inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens, totalTokens }
 }
 
+const counters = [
+  'input_tokens',
+  'output_tokens',
+  'cache_read_input_tokens',
+  'cache_creation_input_tokens',
+]
+const pick = (u) => Object.fromEntries(counters.flatMap((k) => (count(u?.[k]) ? [[k, u[k]]] : [])))
+
 function own(u) {
   return (
     u &&
@@ -236,7 +245,29 @@ function quota(info) {
   return event.rateLimitType || event.unifiedWindows ? event : null
 }
 
-export function turnMeter(session, publish, displayName = '') {
+// The model's id in the running totals may carry the suffix of its 1M window, a message's not.
+function windowOf(raw, now, selected, wanted) {
+  const plain = (name) => name.replace(/\[1m\]$/i, '')
+  const names = [...now.keys()].filter((name) => plain(name) === plain(selected))
+  const name =
+    names.find((n) => n !== plain(n) && /\[1m\]$/i.test(wanted ?? '')) ??
+    names.sort((a, b) => now.get(b).totalTokens - now.get(a).totalTokens)[0]
+  const size = name && raw[name].contextWindow
+  return count(size) && size > 0 ? size : null
+}
+
+/**
+ * Reports a turn's use while it runs: each request as it starts and as it ends, and the context's
+ * window, which Claude Code tells only with a turn's result unless asked. `ask` writes to the CLI
+ * and `sizes` keeps the windows it told, by account and chosen model.
+ */
+export function turnMeter(
+  session,
+  publish,
+  displayName = '',
+  ask = /** @type {((message: object) => void) | undefined} */ (undefined),
+  sizes = /** @type {Map<string, number>} */ (new Map()),
+) {
   // A public picker id and label, supplied by the host, never guest authentication data.
   const label = displayName
     .replace(/\p{Cc}/gu, ' ')
@@ -253,10 +284,23 @@ export function turnMeter(session, publish, displayName = '') {
     if (part) segments = segments ? tokens(...fields.map((key) => segments[key] + part[key])) : part
     return segments
   }
-  let selected, lastMessage, lastReading
+  let selected, lastMessage, lastReading, asked
+  // The request being streamed, and the last one that was.
+  let live, streamed
+  let reported = false
+  const sizeKey = session.choice + '\0' + session.model
   const update = (data) => publish({ sessionUpdate: 'usage_update', ...data })
   return {
     observe(msg) {
+      if (msg.type === 'control_response') {
+        if (!asked || msg.response?.request_id !== asked) return
+        const answer = msg.response.response
+        const size = answer?.rawMaxTokens ?? answer?.maxTokens
+        if (msg.response.subtype !== 'success' || !count(size) || !size) return
+        sizes.set(sizeKey, size)
+        update({ size })
+        return
+      }
       if (msg.parent_tool_use_id || (msg.session_id && msg.session_id !== guestID(session))) return
       if (msg.type === 'rate_limit_event') {
         const event = quota(msg.rate_limit_info)
@@ -267,14 +311,29 @@ export function turnMeter(session, publish, displayName = '') {
         update({ _meta: { 'kite/limits': event, ...account } })
         return
       }
-      const m =
-        msg.type === 'assistant'
-          ? msg.message
-          : msg.type === 'stream_event' && msg.event?.type === 'message_start'
-            ? msg.event.message
-            : null
+      const event = msg.type === 'stream_event' ? msg.event : null
+      if (event?.type === 'message_delta' && live) live = { ...live, ...pick(event.usage) }
+      if (event?.type === 'message_stop' && live) {
+        const usage = own(live)
+        live = undefined
+        if (!usage || usage.totalTokens === usage.outputTokens) return
+        reported = true
+        publish({ sessionUpdate: 'token_usage', usage, ...(selected ? { model: selected } : {}) })
+        return
+      }
+      const start = event?.type === 'message_start'
+      const m = msg.type === 'assistant' ? msg.message : start ? event.message : null
       if (!m) return
       if (modelName(m.model)) selected = m.model
+      if (start) {
+        live = pick(m.usage)
+        streamed = m.id
+        if (ask && !asked && !sizes.has(sizeKey)) {
+          asked = randomUUID()
+          const request = { subtype: 'get_context_usage', detail: 'summary' }
+          ask({ type: 'control_request', request_id: asked, request })
+        }
+      } else if (m.id && m.id === streamed) return
       const reading = own(m.usage)
       if (!reading || reading.totalTokens === reading.outputTokens) return
       if (
@@ -285,10 +344,18 @@ export function turnMeter(session, publish, displayName = '') {
         return
       lastMessage = m.id
       lastReading = reading
+      // What a request writes is known at its end.
+      const { outputTokens, ...sent } = reading
+      const size = sizes.get(sizeKey)
       update({
-        used: reading.totalTokens - reading.outputTokens,
-        _meta: { 'kite/request': reading },
+        used: reading.totalTokens - outputTokens,
+        ...(size ? { size } : {}),
+        _meta: { 'kite/request': start ? sent : reading },
       })
+    },
+    /** A stopped turn counts by its requests. The next one then starts a new baseline. */
+    stopped() {
+      if (reported) session.metering = undefined
     },
     segment: addSegment,
     finish(result) {
@@ -311,10 +378,13 @@ export function turnMeter(session, publish, displayName = '') {
               },
             ]),
           )
-      const size = selected && now.has(selected) ? result.modelUsage[selected].contextWindow : null
+      const size = selected ? windowOf(result.modelUsage, now, selected, session.model) : null
       const amount = result.total_cost_usd
       const data = {}
-      if (count(size) && size > 0) data.size = size
+      if (size) {
+        data.size = size
+        sizes.set(sizeKey, size)
+      }
       if (Number.isFinite(amount) && amount >= 0) data.cost = { amount, currency: 'USD' }
       if (Object.keys(data).length) update(data)
       const response = { stopReason: 'end_turn' }

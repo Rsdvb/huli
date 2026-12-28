@@ -167,6 +167,8 @@ export interface TurnCacheStep {
   input: number
   cacheRead: number
   cacheWrite: number | null
+  /** Huli: tokens the request wrote; absent while it runs. */
+  output?: number
 }
 
 /**
@@ -185,6 +187,8 @@ export interface TurnCacheTotals {
   cacheRead: number
   /** Sum of cache-write tokens across requests in the turn, or null when unreported. */
   cacheWrite: number | null
+  /** Huli: sum of the tokens the turn's finished requests wrote; absent before the first ends. */
+  output?: number
   /** Distinct model requests folded into this turn. */
   requests: number
   /** Latest folded step so in-flight patches for the same `at` replace instead of double-counting. */
@@ -285,6 +289,16 @@ export function shownCacheHitShare(
   return cacheHitShare(lastRequest) ?? (lastRequest.output === null ? shownBefore : null)
 }
 
+/** Huli: the turn's output with this request's, left out until a request told what it wrote. */
+function writtenSoFar(
+  base: number,
+  previous: TurnCacheTotals,
+  step: TurnCacheStep,
+): { output?: number } {
+  if (previous.output === undefined && step.output === undefined) return {}
+  return { output: Math.max(0, base) + (step.output ?? 0) }
+}
+
 /**
  * Folds a main-thread request into the turn's cumulative cache totals, replacing the previous
  * contribution when an incremental update arrives for the same request (`at`). Returns null when
@@ -302,6 +316,7 @@ export function addTurnCacheSample(
     input: hit.uncachedInput,
     cacheRead: hit.cacheRead,
     cacheWrite: hit.cacheWrite,
+    ...(typeof request.output === 'number' ? { output: request.output } : {}),
   }
   // 仅当 turnSince 非空且与前序统计相同时才归入同一回合，避免 null === null 误合并无关回合。
   const sameTurn =
@@ -316,6 +331,7 @@ export function addTurnCacheSample(
       input: step.input,
       cacheRead: step.cacheRead,
       cacheWrite: step.cacheWrite,
+      ...(step.output !== undefined ? { output: step.output } : {}),
       requests: 1,
       lastStep: step,
     }
@@ -337,6 +353,7 @@ export function addTurnCacheSample(
       input: baseInput + step.input,
       cacheRead: baseRead + step.cacheRead,
       cacheWrite: nextWrite,
+      ...writtenSoFar((previous.output ?? 0) - (previous.lastStep.output ?? 0), previous, step),
       requests: previous.requests,
       lastStep: step,
     }
@@ -351,6 +368,7 @@ export function addTurnCacheSample(
     input: previous.input + step.input,
     cacheRead: previous.cacheRead + step.cacheRead,
     cacheWrite: nextWrite,
+    ...writtenSoFar(previous.output ?? 0, previous, step),
     requests: previous.requests + 1,
     lastStep: step,
   }

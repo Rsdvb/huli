@@ -3756,6 +3756,9 @@ And as the 2026-11-28 merge settled it:
   the administrator waiting card and a workflow's agents ("a workflow · 12 sub-agents") are rows and
   text of the dock (`live-dock-model.ts`, `session-live-dock.tsx`); its dots are Kite's stepped Web
   Animations. The status label's shimmer is left off, since it repaints all turn long.
+- `liveTokens` (`src/shared/turn-usage.ts`): Claude's totals come only with a turn's result, so the
+  context card of the desktop and the phone adds the finished requests of the turn that runs, from
+  the turn's cache totals (`TurnCacheTotals.output` is Kite's). Its traffic showed dashes until then.
 - The context popover (#2739) is Kettu's compact parts with Kite's traffic, image traffic, Compact
   link and plan rules; the plan cards (#2937) are Kettu's wave fill with Kite's pace tick as a line
   across each card and its end line.

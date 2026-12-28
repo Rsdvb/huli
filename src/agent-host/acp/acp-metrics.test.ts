@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SpeedSample } from '@shared/output-speed'
+import { patchTurnCache } from '@shared/prompt-cache'
 import { applyPatches, threadFromSnapshot, type TokenTotals } from '@shared/thread'
 import { OmpRequestLog } from '../omp/request-log'
 import { folderName } from '../pi/session-files'
@@ -58,6 +59,7 @@ function session(log?: RequestLog) {
   const metrics = new AcpMetrics({ target: () => target, now: () => now, ...(log ? { log } : {}) })
   return {
     metrics,
+    update,
     view: () => thread.session,
     at: (next: number) => {
       now = next
@@ -298,5 +300,28 @@ describe('the requests OMP records', () => {
     run.end(20_000, 'end_turn', tokens(0))
     await vi.waitFor(() => expect(run.view().speed).toBeNull())
     expect(run.view().lastRequest).toMatchObject({ output: 400 })
+  })
+})
+
+it('counts a request shown as it started once when its end comes', () => {
+  const run = session()
+  run.start(1_000)
+  const lastRequest = {
+    at: 1_500,
+    input: 1_000,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: null,
+    ms: null,
+  }
+  run.update({ lastRequest, turnCache: patchTurnCache(null, lastRequest, 1_000) })
+  run.at(4_000)
+  run.metrics.onStepTokens('s', { ...tokens(null), cacheRead: 0, cacheWrite: 0 })
+  const { lastRequest: ended, turnStartedAt } = run.view()
+  expect(ended).toMatchObject({ at: 1_500, output: 400, ms: 3_000 })
+  expect(patchTurnCache(run.view().turnCache, ended, turnStartedAt!)).toMatchObject({
+    requests: 1,
+    input: 1_000,
+    output: 400,
   })
 })

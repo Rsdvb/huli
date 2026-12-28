@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import { ISOLATION_AGENT_ID } from './isolation'
+import { patchTurnCache } from './prompt-cache'
 import type { SessionUsage, TokenTotals } from './thread'
 import {
   formatTurnUsageTrigger,
   hasReportedSessionCost,
   isPlaceholderSessionCost,
+  liveTokens,
   mergeMemberUsageSource,
   resolveSessionUsageCost,
   rollupSessionCosts,
@@ -629,5 +632,35 @@ describe('formatTurnUsageTrigger', () => {
         ...formatters,
       }),
     ).toBeNull()
+  })
+})
+
+describe('liveTokens', () => {
+  const step = { at: 5, input: 10, cacheRead: 80, cacheWrite: 6 }
+  const run = (output: number | null, at = 5) => ({ ...step, at, output, ms: null })
+  const usage = { used: 0, size: 0, cost: null, tokens: null }
+
+  it('adds the requests of the turn that runs, each once, until its result has them', () => {
+    let turnCache = patchTurnCache(null, run(null), 1)!
+    turnCache = patchTurnCache(turnCache, run(4), 1)!
+    turnCache = patchTurnCache(turnCache, run(null, 9), 1)!
+    turnCache = patchTurnCache(turnCache, run(6, 9), 1)!
+    const session = { agentId: 'claude-code' as const, usage, turnCache, turnStartedAt: 1 }
+    const live = {
+      total: 202,
+      input: 20,
+      output: 10,
+      thought: null,
+      cacheRead: 160,
+      cacheWrite: 12,
+    }
+    expect(liveTokens(session)).toEqual(live)
+    expect(liveTokens({ ...session, agentId: ISOLATION_AGENT_ID })).toEqual(live)
+    expect(liveTokens({ ...session, usage: { ...usage, tokens: live } })?.total).toBe(404)
+    // The turn ended, and its totals are in the session's.
+    const ended = { ...session, usage: { ...usage, tokens: live }, turnStartedAt: null }
+    expect(liveTokens(ended)).toBe(live)
+    // Codex moves its totals itself.
+    expect(liveTokens({ ...session, agentId: 'codex' })).toBeNull()
   })
 })

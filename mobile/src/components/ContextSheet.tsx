@@ -11,6 +11,7 @@ import { expiryOf, knownExpiry, modelOption } from '@shared/prompt-cache'
 import type { HostLink } from '@shared/remote/link'
 import { compactPrompt, type SessionView } from '@shared/thread'
 import { requestSize, sessionTraffic } from '@shared/traffic'
+import { liveTokens } from '@shared/turn-usage'
 import { hostErrorText } from '../hostErrors'
 import { BottomSheet } from '../ui/BottomSheet'
 import { Skeleton } from '../ui/Skeleton'
@@ -187,7 +188,8 @@ export function ContextSheet(props: {
   const usage = session?.usage ?? null
   // Huli: estimated from the tokens and the images in the context, as the desktop's card does.
   const images = session?.images ?? null
-  const traffic = sessionTraffic(usage?.tokens, images)
+  const totals = session ? liveTokens(session) : null
+  const traffic = sessionTraffic(totals, images)
   const used = usage && usage.used > 0 ? usage.used : (breakdown?.used ?? 0)
   const request = requestSize(used, images)
   const perRequest = request.text + request.images
@@ -472,13 +474,13 @@ export function ContextSheet(props: {
               )}
             </>
           )}
-          {usage?.tokens || usage?.cost ? (
+          {totals || usage?.cost ? (
             <View style={styles.limitRow}>
               <Text style={[styles.limitName, { color: c.textSecondary }]}>本会话</Text>
               <Text style={[styles.limitValue, { color: c.text }]}>
                 {[
-                  usage.tokens ? `${tokensText(usage.tokens.total)} token` : null,
-                  usage.cost ? `≈ ${moneyText(usage.cost.amount, usage.cost.currency)}` : null,
+                  totals ? `${tokensText(totals.total)} token` : null,
+                  usage?.cost ? `≈ ${moneyText(usage.cost.amount, usage.cost.currency)}` : null,
                 ]
                   .filter(Boolean)
                   .join(' · ')}

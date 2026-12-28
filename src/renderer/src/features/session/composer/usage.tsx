@@ -45,8 +45,8 @@ import {
   type KnownExpiry,
   type TurnCacheTotals,
 } from '@shared/prompt-cache'
-import type { AgentId, ContextImages, SessionUsage } from '@shared/thread'
-import { requestSize, sessionTraffic } from '@shared/traffic'
+import type { AgentId, SessionUsage } from '@shared/thread'
+import { liveTokens } from '@shared/turn-usage'
 import { Button } from '@renderer/components/ui/button'
 import {
   Collapsible,
@@ -90,7 +90,6 @@ import {
   money,
   planAmount,
   tokens,
-  traffic,
   windowLabel,
 } from '@renderer/lib/format'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
@@ -137,6 +136,7 @@ import {
   type PlanLimitItem,
 } from './plan-limit-groups'
 import { compactContext } from './traffic-actions'
+import { TrafficBlock } from './traffic-block'
 
 const glideServers = rowGlide('.kettu-ctx__mcp-row', ':has(.kettu-ctx__mcp-more[data-popup-open])')
 
@@ -1515,7 +1515,8 @@ function UsageLines({ sessionId, usage }: { sessionId: string; usage: SessionUsa
   const view = useSessionView(sessionId)
   const last = view?.lastRequest
   const images = view?.images ?? null
-  const totals = usage?.tokens ?? null
+  // Huli: with the requests of the turn that runs, whose totals come only at its end.
+  const totals = usage && view ? liveTokens({ ...view, usage }) : (usage?.tokens ?? null)
   const session = usage && (totals || usage.cost)
   if (!session && !last) return null
   const sessionInput = totals
@@ -1561,7 +1562,7 @@ function UsageLines({ sessionId, usage }: { sessionId: string; usage: SessionUsa
       ) : (
         sessionBlock
       )}
-      {usage && <TrafficBlock usage={usage} images={images} />}
+      {usage && <TrafficBlock usage={usage} totals={totals} images={images} />}
       {last && (
         <UsageBlock
           label={t('usage.lastRequest.title')}
@@ -1577,59 +1578,6 @@ function UsageLines({ sessionId, usage }: { sessionId: string; usage: SessionUsa
             hit: lastHit,
           }}
         />
-      )}
-    </div>
-  )
-}
-
-/**
- * Huli: the session's traffic, estimated from its tokens and the images in its context since
- * neither its agent nor its SDK reports the requests' sizes, and what one request uploads at the
- * context it has now, its images apart.
- */
-function TrafficBlock({ usage, images }: { usage: SessionUsage; images: ContextImages | null }) {
-  const { t } = useTranslation('composer')
-  const spent = sessionTraffic(usage.tokens, images)
-  const request = requestSize(usage.used, images)
-  const perRequest = request.text + request.images
-  if (!spent && perRequest <= 0) return null
-  const about = (bytes: number) => t('usage.traffic.about', { value: traffic(bytes) })
-  return (
-    <div className="kettu-ctx__block" title={t('usage.traffic.hint')}>
-      <div className="kettu-ctx__block-head">
-        <span>{t('usage.traffic.title')}</span>
-        <span className="tabular">{spent ? about(spent.up + spent.down) : '—'}</span>
-      </div>
-      <dl className="kettu-ctx__figures tabular">
-        <div>
-          <dt>{t('usage.traffic.up')}</dt>
-          <dd>{spent ? traffic(spent.up) : '—'}</dd>
-        </div>
-        <div>
-          <dt>{t('usage.traffic.down')}</dt>
-          <dd>{spent ? traffic(spent.down) : '—'}</dd>
-        </div>
-        <div>
-          <dt>{t('usage.traffic.perRequest')}</dt>
-          <dd>{perRequest > 0 ? traffic(perRequest) : '—'}</dd>
-        </div>
-      </dl>
-      {request.count > 0 && (
-        <p className="kettu-ctx__block-note tabular">
-          {t('usage.traffic.images', {
-            count: request.count,
-            size: traffic(perRequest),
-            images: traffic(request.images),
-          })}
-          {images && images.sentBytes > 0 && (
-            <>
-              {' · '}
-              <span className="whitespace-nowrap">
-                {t('usage.traffic.imagesSent', { size: traffic(images.sentBytes) })}
-              </span>
-            </>
-          )}
-        </p>
       )}
     </div>
   )

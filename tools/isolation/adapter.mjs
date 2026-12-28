@@ -487,6 +487,7 @@ export class Bridge {
       confirm,
       connect,
       client: defaultClient,
+      windows: new Map(),
     })
   }
 
@@ -1320,7 +1321,8 @@ export class Bridge {
 
   run(s, turn, args, content, profile, displayName = '') {
     return new Promise((resolve, reject) => {
-      const meter = turnMeter(s, (update) => this.update(s, update), displayName)
+      const report = (update) => this.update(s, update)
+      const meter = turnMeter(s, report, displayName, (ask) => write(ask), this.windows)
       const idle = this.idle
       const reuse =
         idle?.session === s &&
@@ -1840,6 +1842,7 @@ export class Bridge {
         const held = replies.end(done)
         if (held && turn.notes) s.notes = turn.notes
         const kept = held || s.used
+        if (turn.cancelled) meter.stopped()
         if (kept && (!done || turn.cancelled || failure))
           try {
             this.remember(s)

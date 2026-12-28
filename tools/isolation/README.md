@@ -259,6 +259,13 @@ the VM show their text and output too. Background commands on the host are liste
 which can read their output and stop them. Thinking is shown when Kite asks for
 it and the model provides it.
 
+The context card fills in while a turn runs (`usage.mjs`). Each request of the
+VM's Claude is reported as it starts, with the context it sent, and as it ends,
+with what it wrote. The size of the context window comes with a turn's result,
+so the bridge asks the running CLI for it with `get_context_usage` when it has
+not seen one for that account and model yet. That sends no message. A turn that
+was stopped counts by the requests that finished.
+
 ## Going back and branching
 
 Editing an earlier message or branching keeps the conversation inside the VM. The bridge

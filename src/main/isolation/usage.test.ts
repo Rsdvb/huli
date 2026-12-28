@@ -117,6 +117,13 @@ const usage = {
   cache_read_input_tokens: 80,
   cache_creation_input_tokens: 6,
 }
+const reading = (outputTokens: number) => ({
+  inputTokens: 10,
+  outputTokens,
+  cachedReadTokens: 80,
+  cachedWriteTokens: 6,
+  totalTokens: 96 + outputTokens,
+})
 const primary = {
   inputTokens: 10,
   outputTokens: 4,
@@ -269,4 +276,70 @@ it('never imports old lifetime totals, unknown credentials, or foreign readings'
       total_cost_usd: NaN,
     }),
   ).toEqual({ stopReason: 'end_turn' })
+})
+
+it('reports each streamed request as it starts and ends, and asks for the window once', () => {
+  const session = { id: 's', choice: 'cage-1', model: 'opus', used: true, metering: {} as unknown }
+  const sizes = new Map<string, number>()
+  const seen: Record<string, unknown>[] = []
+  const asked: { request_id: string; request: { subtype: string } }[] = []
+  const open = () =>
+    turnMeter(
+      session,
+      (x: Record<string, unknown>) => seen.push(x),
+      '',
+      (x) => asked.push(x as (typeof asked)[number]),
+      sizes,
+    )
+  const stream = (event: object) => ({ type: 'stream_event', event })
+  const start = { ...assistant.message, usage: { ...usage, output_tokens: 8 } }
+  const request = (meter: ReturnType<typeof open>) => {
+    meter.observe(stream({ type: 'message_start', message: start }))
+    meter.observe({
+      type: 'assistant',
+      message: { ...start, usage: { ...usage, output_tokens: 9 } },
+    })
+    meter.observe(stream({ type: 'message_delta', usage: { output_tokens: 700 } }))
+    meter.observe(stream({ type: 'message_stop' }))
+  }
+  const meter = open()
+  request(meter)
+  expect(seen).toEqual([
+    {
+      sessionUpdate: 'usage_update',
+      used: 96,
+      _meta: { 'kite/request': { ...reading(0), outputTokens: undefined, totalTokens: 104 } },
+    },
+    { sessionUpdate: 'token_usage', model: 'claude-opus-4-6', usage: reading(700) },
+  ])
+  expect(asked.map((a) => a.request.subtype)).toEqual(['get_context_usage'])
+
+  const answer = (request_id: string, rawMaxTokens: unknown) => ({
+    type: 'control_response',
+    response: { request_id, subtype: 'success', response: { rawMaxTokens, secret: 'private' } },
+  })
+  meter.observe(answer('other', 5))
+  meter.observe(answer(asked[0]!.request_id, 'x'))
+  expect(seen).toHaveLength(2)
+  meter.observe(answer(asked[0]!.request_id, 1_000_000))
+  expect(seen[2]).toEqual({ sessionUpdate: 'usage_update', size: 1_000_000 })
+
+  const next = open()
+  request(next)
+  expect(asked).toHaveLength(1)
+  expect(seen[3]).toMatchObject({ used: 96, size: 1_000_000 })
+  // Its totals never came, so the turn after it must not count them again.
+  next.stopped()
+  expect(session.metering).toBeUndefined()
+})
+
+it('finds the window under a name with the suffix of the 1M context', () => {
+  const seen: unknown[] = []
+  const meter = turnMeter({ id: 's', model: 'default' }, (x: unknown) => seen.push(x))
+  meter.observe(assistant)
+  meter.finish({
+    ...data,
+    modelUsage: { 'claude-opus-4-6[1m]': { ...primary, contextWindow: 1_000_000 } },
+  })
+  expect(seen.at(-1)).toMatchObject({ size: 1_000_000 })
 })
