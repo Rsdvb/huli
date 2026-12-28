@@ -1264,8 +1264,24 @@
     "failed": "没能从这里重新编辑：{{error}}",
     "noRoom_other": "先从输入框移除 {{count}} 个附件，才能编辑这条消息。一条消息最多带 {{max}} 个"
   },
+  "alsoAsk": {
+    "action": "也发给别的智能体",
+    "title": "把这条消息也发给别的智能体",
+    "hint": "每个智能体各开一个新会话，从同样的话和附件开始，方便比较结果。这个会话照常进行。",
+    "add": "再加一个",
+    "remove": "去掉",
+    "worktree": "各用独立的工作树",
+    "worktreeHint": "从 {{base}} 各切一个新分支，互不影响；还没提交的改动不会带过去。",
+    "cancel": "取消",
+    "go": "发送",
+    "sent_other": "已发给 {{count}} 个智能体",
+    "beside": "并排看"
+  },
   "replyFooter": {
     "copyReply": "复制回复",
+    "readAloud": "朗读",
+    "stopReading": "停止朗读",
+    "noVoice": "这台电脑没有能读这段文字的本地语音",
     "fork": "从这里另开会话",
     "forkCarried": "从这里另开会话（携带截断上下文）",
     "forking": "正在另开会话…",

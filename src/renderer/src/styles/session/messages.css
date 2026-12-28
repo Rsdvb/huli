@@ -298,6 +298,10 @@
 .ks-user__meta .ui-mac.ks-user__actions--rewind {
   width: calc(28px * 3 + 2px * 2);
 }
+/* Huli: and with Ask other agents too. */
+.ks-user__meta .ui-mac.ks-user__actions--ask {
+  width: calc(28px * 4 + 2px * 3);
+}
 .ks-user:hover .ks-user__meta,
 .ks-user__meta:focus-within {
   opacity: 1;

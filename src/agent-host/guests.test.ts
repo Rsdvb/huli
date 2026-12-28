@@ -226,6 +226,7 @@ describe('Huli: what else a guest sees and may do', () => {
       ['terminals.revokeAccess', { sessionId: 'owners', terminalId: 'x' }],
       ['devices.revokeAccess', { sessionId: 'owners', deviceId: 'x' }],
       ['sessions.rewindPreview', { sessionId: 'owners' }],
+      ['sessions.copyMessage', { sessionId: 'owners' }],
       ['workflows.suggestions', { sessionId: 'owners' }],
     ] as const) {
       expect(t.guests.refuses(guestPhone, method, params), method).toBe(true)

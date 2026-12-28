@@ -335,6 +335,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.fork': AGENT_MS,
   'sessions.handoff': AGENT_MS,
   'sessions.rewindPreview': AGENT_MS,
+  'sessions.copyMessage': AGENT_MS,
   'sessions.restoreFiles': AGENT_MS,
   'sessions.undoRewindFiles': AGENT_MS,
   'sessions.copyBotWork': AGENT_MS,

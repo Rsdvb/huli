@@ -12969,6 +12969,7 @@ export class AgentHost {
       },
       'sessions.rewindPreview': ({ sessionId, entryId }) =>
         sessions.rewindPreview(sessionId, entryId),
+      'sessions.copyMessage': ({ sessionId, entryId }) => sessions.copyMessage(sessionId, entryId),
       'sessions.restoreFiles': ({ sessionId, entryId, token }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.restoreFiles(sessionId, entryId, token)

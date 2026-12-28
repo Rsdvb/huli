@@ -928,6 +928,7 @@ export const HOST_METHODS_CLOSED = {
     'sessions.cleanTasks',
     'sessions.handoff',
     'sessions.rewindPreview',
+    'sessions.copyMessage',
     'sessions.restoreFiles',
     'sessions.undoRewindFiles',
     'sessions.review',

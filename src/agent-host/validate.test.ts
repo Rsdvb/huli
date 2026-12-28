@@ -5694,6 +5694,14 @@ describe('worktree requests', () => {
     rejects(() => posix['sessions.fork']({ sessionId: 's', worktree: 'other' }))
   })
 
+  it('copies one message of a session', () => {
+    expect(posix['sessions.copyMessage']({ sessionId: 's', entryId: 'e:4', x: 1 })).toEqual({
+      sessionId: 's',
+      entryId: 'e:4',
+    })
+    rejects(() => posix['sessions.copyMessage']({ sessionId: 's' }))
+  })
+
   it('previews a rewind, and restores files only with a preview token', () => {
     const token = 'a'.repeat(64)
     expect(posix['sessions.rewindPreview']({ sessionId: 's', entryId: 'e:4', x: 1 })).toEqual({

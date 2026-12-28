@@ -3,8 +3,11 @@ import {
   ArrowTurnBackwardIcon,
   ArrowTurnDownIcon,
   Copy01Icon,
+  SentIcon,
+  StopIcon,
   Tick02Icon,
   Undo03Icon,
+  VolumeHighIcon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -29,9 +32,12 @@ import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { canReadAloud, toggleReadAloud, useReadAloud } from '../read-aloud'
 import { useReplyHover } from '../reply-hover'
 import { lastUserEntryId } from '../turn-phase'
 import { useEntry, useEntryAnimation } from '../use-thread'
+import { AlsoAskDialog } from './also-ask'
+import { useAlsoAsk } from './also-ask-start'
 import { ChangesCard } from './changes-card'
 import { useEditable, useEditFrom, useSteeredEditable } from './edit-from-here'
 import { forkBlocked, forkEntry, isCarriedForkEntry } from './helpers'
@@ -65,6 +71,7 @@ export function UserActions({
   device,
   steered,
   notice,
+  first = false,
   end,
 }: {
   sessionId: string
@@ -75,6 +82,8 @@ export function UserActions({
   steered?: boolean
   /** A card or a terminal wrote it for the user, as a notice to the agent. */
   notice?: boolean
+  /** The session starts with it, so it says all another agent needs to do the same. */
+  first?: boolean
   /** How the turn ended, when it got no reply: it stands in this row, the actions left of it. */
   end?: { stopReason: StopReason; durationMs: number }
 }) {
@@ -88,6 +97,8 @@ export function UserActions({
   const rewind = useEditFrom(sessionId, entryId, 'rewind')
   // Its first question is the fork itself, and a side chat is short: a new one starts over.
   const inSide = useSideChat() !== null
+  const alsoAsk = useAlsoAsk(sessionId, first && !notice && !inSide)
+  const [asking, setAsking] = useState(false)
   const [timeOpen, setTimeOpen] = useState(false)
   const row = useRef<HTMLSpanElement>(null)
   const cancelled = useRef<HTMLButtonElement>(null)
@@ -112,6 +123,7 @@ export function UserActions({
       {t('userActions.steered')}
     </span>
   ) : null
+  const buttons = [showHoverEdit || showSteeredEdit, rewindable, alsoAsk].filter(Boolean).length
   const meta = (
     <span
       ref={row}
@@ -154,11 +166,7 @@ export function UserActions({
         labels={labels}
         copyIcon={COPY_ICON}
         className={
-          showHoverEdit && rewindable
-            ? 'ks-user__actions--rewind'
-            : showHoverEdit || rewindable
-              ? 'ks-user__actions--edit'
-              : undefined
+          buttons > 0 ? `ks-user__actions--${['edit', 'rewind', 'ask'][buttons - 1]}` : undefined
         }
         leadingActions={[
           ...(showHoverEdit
@@ -195,11 +203,25 @@ export function UserActions({
                 },
               ]
             : []),
+          ...(alsoAsk
+            ? [
+                {
+                  key: 'also-ask',
+                  tip: t('alsoAsk.action'),
+                  label: t('alsoAsk.action'),
+                  icon: <Glyph icon={SentIcon} />,
+                  onClick: () => setAsking(true),
+                },
+              ]
+            : []),
         ]}
         slot={<MessageSlot sessionId={sessionId} from="user" text={() => userText(content)} />}
       />
       {edit.popover}
       {rewind.popover}
+      {asking && (
+        <AlsoAskDialog sessionId={sessionId} entryId={entryId} onClose={() => setAsking(false)} />
+      )}
     </span>
   )
   if (!end) return meta
@@ -290,6 +312,7 @@ export const ReplyFooter = memo(
     const [timeOpen, setTimeOpen] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const hovered = useReplyHover((s) => s.key === replyKey)
+    const reading = useReadAloud((s) => s.key === replyKey)
     const labels = useCopyLabels(t('replyFooter.copyReply'))
     // Joined when copied, not on every change of the thread.
     const replyText = () => {
@@ -369,7 +392,8 @@ export const ReplyFooter = memo(
           metaNode
         )
       ) : undefined
-    const shown = inSide || hovered || forking || costOpen || timeOpen || Boolean(error)
+    const shown = inSide || hovered || forking || reading || costOpen || timeOpen || Boolean(error)
+    const readLabel = t(reading ? 'replyFooter.stopReading' : 'replyFooter.readAloud')
     const changes = toolIds.length > 0 && (
       <ChangesCard sessionId={sessionId} projectPath={projectPath} toolIds={toolIds} />
     )
@@ -404,8 +428,19 @@ export const ReplyFooter = memo(
               label={t('replyFooter.label')}
               labels={labels}
               copyIcon={COPY_ICON}
-              extraActions={
-                showFork
+              extraActions={[
+                ...(canReadAloud() && !inSide
+                  ? [
+                      {
+                        key: 'read',
+                        tip: readLabel,
+                        label: readLabel,
+                        icon: <Glyph icon={reading ? StopIcon : VolumeHighIcon} />,
+                        onClick: () => void toggleReadAloud(replyKey, sessionId, replyText()),
+                      },
+                    ]
+                  : []),
+                ...(showFork
                   ? [
                       {
                         key: 'fork',
@@ -416,8 +451,8 @@ export const ReplyFooter = memo(
                         onClick: () => void fork(),
                       },
                     ]
-                  : []
-              }
+                  : []),
+              ]}
               slot={slot}
               after={after}
             />

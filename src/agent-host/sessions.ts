@@ -32081,6 +32081,24 @@ export class SessionManager {
     }
   }
 
+  /**
+   * Huli: a message the user sent, to start another agent's session with: its attachments get
+   * records of their own, and a command stands as typed, for that agent's session to expand.
+   */
+  async copyMessage(sessionId: string, entryId: string): Promise<{ content: UserContent[] }> {
+    const live = await this.revive(sessionId)
+    await this.ensureWhole(live)
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'user' || entry.kettu) throw notFound(t('session.messageGone'))
+    const typed = entry.rewritten ? asWritten(entry.content, entry.rewritten) : entry.content
+    const content = await this.composerCopy(live, typed)
+    return {
+      content: content.map((item) =>
+        item.type === 'text' ? { type: 'text', text: item.text } : item,
+      ),
+    }
+  }
+
   private async rewindFilesPreview(live: Live, cut: RewindCut): Promise<RewindFiles> {
     const folders = this.checkpointFolders(live.record)
     const busy = this.busyIn(live, folders)
@@ -38651,7 +38669,7 @@ export class SessionManager {
     }
     if (!attachment.uri) return null
     const kind = attachment.type === 'folder' ? 'folder' : 'file'
-    return store.addPath(fileURLToPath(attachment.uri), kind, attachment.thumb)
+    return store.addPath(fileURLToPath(attachment.uri), kind, attachment.thumb, attachment.name)
   }
 
   /**

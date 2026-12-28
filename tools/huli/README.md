@@ -840,6 +840,47 @@ their alt text, and hands the file to the share sheet.
   `features/session/markdown/maths.ts`), so `$5 to $10` stays text in both.
 - Tests: `src/main/session-export/session-export.test.ts`.
 
+### After a crash or a shutdown (重启后自动继续会话)
+
+`general.autoResumeAfterUpdate` (重启后自动继续会话) covers more than updates: a reply cut off when
+the app crashed, was killed, or when the computer shut down goes on by itself at the next start,
+within a day. `src/agent-host/sessions/unplanned-end.ts` decides from the last snapshot of the
+running sessions and the note `src/main/system-ended.ts` leaves in `state/system-ended.json` as the
+system ends the app. Not resumed: one that waited for an answer, any after the user quit the app
+themselves (they may have meant to stop it), and one that had just gone on this way and was cut off
+again within 10 minutes, as it may be what brings the app down. Those keep 继续 on their row.
+
+### Recent sessions (Ctrl+Tab 切最近会话)
+
+Ctrl+Tab goes to the session used before this one, and on through the last nine while Ctrl is
+held; Shift goes back, Esc stays (`src/renderer/src/app/recent-sessions.ts`). The list shows only
+once Ctrl is held for 120 ms. First come the sessions this window has shown since it opened, the
+latest first, then the others by their last activity.
+
+### The same message to other agents (也发给别的智能体)
+
+The message a session starts with has 也发给别的智能体 beside Copy: up to three agents with their
+models, each in a new session with the same words and attachments, each in a worktree of its own
+cut from the current branch where the project can have one (what is not committed stays behind).
+并排看 on the toast opens them beside the first. `sessions.copyMessage` gives the message with
+records of their own for its attachments; `sessions.create` then starts each as New session does,
+so its checks, a guest's among them, are the same.
+
+### Read aloud (朗读)
+
+Under a reply, 朗读 reads its words with a voice of the computer, passing over code blocks,
+pictures and web addresses (`src/shared/spoken-text.ts`). Only a voice that runs on the computer is
+used (`localService`): some that Chrome lists send the text to Google. The language goes by the
+script of the reply. One reply is read at a time, and it stops when its session leaves the window.
+
+### What an archive holds (压缩包预览)
+
+The file panel lists the files in a zip, jar, apk, whl, vsix and the like with their sizes, in
+place of 二进制文件, whatever the archive's size: `src/agent-host/archive-listing.ts` reads only the
+list at its end, at most 16 MiB of it, and names the first 1,000 files. Nothing is unpacked. Names
+not marked as UTF-8 are read as GBK when they are no UTF-8, as Windows in Chinese writes them.
+tar, 7z and rar stay 二进制文件.
+
 ### Agent reset
 
 Settings › Agents › an agent › Reset environment… puts an agent back the way a fresh install finds

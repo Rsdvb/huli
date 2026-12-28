@@ -203,6 +203,10 @@ export function sessionsValidators(
   platform: Platform,
 ): ValidatorsOf<'sessions' | 'commands' | 'permissions'> {
   const { session, queueItem } = requestShapes(platform)
+  const sentMessage = (params: unknown): { sessionId: string; entryId: string } => {
+    const o = fields(params)
+    return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }
+  }
   return {
     'sessions.list': (params) => {
       const o = params === undefined || params === null ? {} : fields(params)
@@ -1907,10 +1911,8 @@ export function sessionsValidators(
     },
     'sessions.suggestTitle': session,
     'sessions.handoff': session,
-    'sessions.rewindPreview': (params) => {
-      const o = fields(params)
-      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }
-    },
+    'sessions.rewindPreview': sentMessage,
+    'sessions.copyMessage': sentMessage,
     'sessions.restoreFiles': (params) => {
       const o = fields(params)
       if (typeof o.token !== 'string' || !/^[0-9a-f]{64}$/.test(o.token)) {

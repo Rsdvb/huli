@@ -4551,6 +4551,12 @@ export interface HostContract
     params: { sessionId: string; entryId: string }
     result: RewindPreview
   }
+  // Huli: a message the user sent, to start another agent's session with: its attachments get
+  // records of their own, and a command stands as typed.
+  'sessions.copyMessage': {
+    params: { sessionId: string; entryId: string }
+    result: { content: UserContent[] }
+  }
   // Huli: puts the files of the session's folders back as they were when `entryId` was sent, while
   // they are as the preview's `token` found them, keeping a backup of them as they are.
   'sessions.restoreFiles': {
@@ -6451,6 +6457,7 @@ export const HOST_METHODS = [
   'sessions.fork',
   'sessions.handoff',
   'sessions.rewindPreview',
+  'sessions.copyMessage',
   'sessions.restoreFiles',
   'sessions.undoRewindFiles',
   'sessions.branches',

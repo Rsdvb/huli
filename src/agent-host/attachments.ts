@@ -618,9 +618,14 @@ export class Attachments {
    * A granted file or folder, or a project's one an `@` mention named once it passed the project's
    * containment. An image a model takes is read now, as its thumbnail is made from this read; a
    * text file is read once more when it is sent, so the agent gets it as it is then.
+   * Huli: `name` for a copy Kettu keeps of a sent file, which is named by its bytes.
    */
-  async addPath(added: string, kind: 'file' | 'folder', thumb: string | null): Promise<Attachment> {
-    const name = path.basename(added) || added
+  async addPath(
+    added: string,
+    kind: 'file' | 'folder',
+    thumb: string | null,
+    name = path.basename(added) || added,
+  ): Promise<Attachment> {
     const resolved = await resolvePath(added, kind, name)
     let record: AttachmentRecord
     if (kind === 'folder') {
@@ -638,7 +643,7 @@ export class Attachments {
       this.records.set(record.id, record)
       this.save()
     } else {
-      const extension = path.extname(name).toLowerCase()
+      const extension = path.extname(added).toLowerCase()
       const named = OTHER_TYPES[extension] ?? null
       const read =
         resolved.size <=

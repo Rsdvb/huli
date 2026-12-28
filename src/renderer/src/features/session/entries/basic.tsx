@@ -251,6 +251,7 @@ export const UserEntry = memo(function UserEntry({
       device={entry.device}
       steered={entry.steered}
       notice={runNotice !== null || genuiNotice !== null}
+      first={first && !entry.from && !entry.kettu && !routine}
       end={end?.stopReason === 'refusal' ? undefined : end}
     />
   )
