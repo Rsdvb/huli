@@ -4,7 +4,7 @@ import { copyFile, lstat, readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { IsolationResult } from '@shared/isolation'
 import { archiveName, archiveBytes, folderName, installComponents } from './components'
-import { controllerIdentity, legacyAccess } from './legacy'
+import { controllerIdentity, foreignGateway, legacyAccess } from './legacy'
 import { privateDirectory, profileIds, loadProfile } from './profile'
 import {
   activeRuntime,
@@ -134,7 +134,11 @@ async function restore() {
     const { root } = shippingRuntime()
     for (const id of await profileIds(root)) {
       const profile = await loadProfile(root, id)
-      if (await controllerIdentity(profile.config, true)) throw Error('legacyBusy')
+      // After a quick restart the gateway of the Kite before this one is still leaving.
+      for (let tries = 0; await foreignGateway(profile.config); tries++) {
+        if (tries >= 12) throw Error('legacyBusy')
+        await new Promise((resolve) => setTimeout(resolve, 500))
+      }
     }
     await start()
     publishRuntime(true)

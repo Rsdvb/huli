@@ -153,6 +153,9 @@ Use a dedicated VM per identity for separate storage and guest configuration.
 Settings opens a docked workbench. Its pop-out control moves the same page
 into a separate window. Choose Show in Kite to bring it back. Closing the view
 may leave a running VM active. Use Stop to stop an environment explicitly.
+The engine then also keeps the desktop gateway of that VM. Kite knows the ones
+it opened, so the workbench opens again from Settings. Only a gateway of
+another running program shows the VM as in use elsewhere.
 
 The session browser menu opens an isolated workbench inside the side panel.
 Verified environments also start a guest browser tab. Locked or unconfigured

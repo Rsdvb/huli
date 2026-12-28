@@ -51,6 +51,37 @@ export async function controllerIdentity(config: string, desktopOnly = false) {
   return ids.join('/')
 }
 
+function running(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== 'ESRCH'
+  }
+}
+
+// The desktop gateways Kite itself opened. One outlives its window for as long
+// as its VM runs, and leaves within seconds of the process that opened it.
+const claimed = new Map<string, string>()
+
+export async function claimGateway(config: string) {
+  claimed.set(config, await controllerIdentity(config, true))
+}
+
+/** Whether a desktop gateway of this VM belongs to another program that runs. */
+export async function foreignGateway(config: string) {
+  const identity = await controllerIdentity(config, true)
+  if (!identity || identity === claimed.get(config)) return false
+  try {
+    // After a power cut the record stays without its process.
+    const record = await readFile(join(dirname(config), 'desktop-entry', 'control.json'), 'utf8')
+    const { pid } = JSON.parse(record) as { pid?: unknown }
+    return !Number.isSafeInteger(pid) || (pid as number) < 2 || running(pid as number)
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== 'ENOENT'
+  }
+}
+
 async function locations(base: string) {
   const clones = await present(join(base, 'clones'))
   if (!clones) return []

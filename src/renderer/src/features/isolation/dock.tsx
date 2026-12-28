@@ -124,6 +124,11 @@ export function IsolationDock({
       )
       if (!response || (response.error && response.error !== 'stale')) throw Error('failed')
       forget(key)
+      if (!popup)
+        toast(t('isolation.closed'), {
+          label: t('isolation.manage'),
+          onClick: () => openSettings('isolation'),
+        })
     } catch {
       toast(t('isolation.error.failed'), undefined, { tone: 'warning' })
     } finally {

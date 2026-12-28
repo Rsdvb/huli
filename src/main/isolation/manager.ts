@@ -17,7 +17,7 @@ import { nativeWorkbench } from './bridge'
 import { closeListener, listenForClones } from './platform'
 import { Surface, type DockTarget } from './surface'
 import { dockRequest, viewKey } from './dock-policy'
-import { legacyAccess, controllerIdentity } from './legacy'
+import { claimGateway, controllerIdentity, foreignGateway, legacyAccess } from './legacy'
 import { changeEngine, checkAlerts, setAlerts, updateInfo } from './update'
 import { guestMode, restoreHost, checkSession } from './browser-route'
 import { attachBrowser } from './guest-browser'
@@ -38,12 +38,14 @@ const windows = new Map<string, Surface>()
 const busy = new Set<string>()
 const stopping = new Set<string>()
 const renewals = new Map<string, Set<Promise<URL>>>()
+// What a closed workbench still settles with its engine.
+const releases = new Map<string, Promise<unknown>>()
 const ownedControllers = new Map<string, string>()
 
 async function external({ id, config }: Profile) {
   // A VM may keep running without a workbench. Never take over the other
   // edition's live desktop gateway when both editions share the same VM root.
-  if (!id.startsWith('legacy')) return !!(await controllerIdentity(config, true))
+  if (!id.startsWith('legacy')) return foreignGateway(config)
   const identity = await controllerIdentity(config)
   if (!identity) ownedControllers.delete(config)
   return !!identity && identity !== ownedControllers.get(config)
@@ -121,7 +123,7 @@ async function launch(profile: Profile) {
   if (profile.id.startsWith('legacy')) {
     const identity = await controllerIdentity(profile.config)
     if (identity) ownedControllers.set(profile.config, identity)
-  }
+  } else await claimGateway(profile.config)
   return target
 }
 
@@ -230,9 +232,13 @@ async function open(
       windows.delete(profile.id)
       if (!busy.has(profile.id)) {
         busy.add(profile.id)
-        void callEngine(profile.config, 'release')
+        const release = callEngine(profile.config, 'release')
           .catch(() => {})
-          .finally(() => busy.delete(profile.id))
+          .finally(() => {
+            busy.delete(profile.id)
+            releases.delete(profile.id)
+          })
+        releases.set(profile.id, release)
       }
     }
     space.webRequest.onBeforeRequest(null)
@@ -329,6 +335,8 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
     token === undefined || !owner ? null : { parent: owner, key: viewKey(token), rect: null }
   const id =
     action.action === 'create' ? await createProfile(root, action.name, action.shared) : action.id
+  // Opening a workbench again right after it was closed waits for that.
+  await releases.get(id)
   if (busy.has(id)) throw Error('busy')
   busy.add(id)
   let navigating = false

@@ -119,6 +119,7 @@
     "workbench": "Isolated workspace",
     "popout": "Move to separate window",
     "close": "Close workspace view",
+    "closed": "Workspace closed. A running VM keeps running. Reopen it in Settings → Isolation.",
     "expand": "Expand workspace",
     "split": "Show side by side",
     "legacy": "Existing Cage data",

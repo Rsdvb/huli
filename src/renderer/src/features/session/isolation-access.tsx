@@ -26,6 +26,7 @@ import {
 } from '@renderer/components/ui/select'
 import { Switch } from '@renderer/components/ui/switch'
 import { toast } from '@renderer/components/ui/toast'
+import { openSettings } from '@renderer/stores/view'
 
 /** One of three, with what the chosen one means under it. */
 function Choice({
@@ -396,20 +397,34 @@ export function IsolationAccess({
             </p>
           )}
           <DialogFooter>
-            {!confirm && view?.granted && (
-              <Button
-                type="button"
-                variant="ghost"
-                className="mr-auto text-danger hover:text-danger"
-                disabled={busy || !!loadingList}
-                onClick={() => {
-                  edit.change(view.revoke)
-                  void edit.submit()
-                }}
-              >
-                {tr('全部撤销', 'Revoke all')}
-              </Button>
-            )}
+            <div className="mr-auto flex gap-2">
+              {!confirm && hostId === null && window.kettu.app.isolation && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    edit.close()
+                    openSettings('isolation')
+                  }}
+                >
+                  {tr('管理虚拟机', 'Manage VMs')}
+                </Button>
+              )}
+              {!confirm && view?.granted && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="text-danger hover:text-danger"
+                  disabled={busy || !!loadingList}
+                  onClick={() => {
+                    edit.change(view.revoke)
+                    void edit.submit()
+                  }}
+                >
+                  {tr('全部撤销', 'Revoke all')}
+                </Button>
+              )}
+            </div>
             <Button
               type="button"
               variant="outline"

@@ -15,6 +15,7 @@ import { createProfile, loadProfile, parseRequest } from './profile'
 import { removeProfile } from './remove'
 import { clipboardPolicy, setClipboardPolicy, localClipboard } from './clipboard-policy'
 import { ensureTransfers } from './transfers'
+import { claimGateway, foreignGateway } from './legacy'
 
 async function fixture() {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'kite-management-')))
@@ -183,4 +184,27 @@ it('never reuses a local clipboard decision on another connection or a remote ta
   expect(localClipboard({ ...context, mode: 'remote' }, connection)).toBe(false)
   expect(localClipboard(context, 'b'.repeat(64))).toBe(false)
   expect(localClipboard({ mode: 'local', connection_id: '' }, '')).toBe(false)
+})
+
+it('tells the desktop gateway Kite opened from one of another running program', async () => {
+  const { profile } = await fixture()
+  const config = join(profile, 'config.json')
+  const entry = join(profile, 'desktop-entry')
+  const record = join(entry, 'control.json')
+  await mkdir(entry)
+  expect(await foreignGateway(config)).toBe(false)
+  await writeFile(record, JSON.stringify({ pid: process.pid }))
+  expect(await foreignGateway(config)).toBe(true)
+  // It stays after its window closed, for as long as the VM runs.
+  await claimGateway(config)
+  expect(await foreignGateway(config)).toBe(false)
+  // Another one took its place.
+  await rename(record, record + '.old')
+  await writeFile(record, JSON.stringify({ pid: process.pid }))
+  expect(await foreignGateway(config)).toBe(true)
+  // A record left by a power cut has no process, and an unreadable one is not ours to judge.
+  await writeFile(record, JSON.stringify({ pid: 2147483646 }))
+  expect(await foreignGateway(config)).toBe(false)
+  await writeFile(record, '{')
+  expect(await foreignGateway(config)).toBe(true)
 })
