@@ -3,6 +3,8 @@
 // (src/shared/locales/zh-CN/host.json) has the words for the others. Anything else stays as the
 // agent gave it.
 
+import { ENVIRONMENT_OPTION } from '@shared/isolation-connect'
+
 const NAMES: Record<string, string> = {
   // Claude Code (agent-host/claude/config.ts).
   'ask before edits': '编辑前询问',
@@ -69,8 +71,10 @@ const key = (text: string) =>
 /** An option's or a choice's name in Chinese, or as given. */
 export function optionName(name: string, optionId?: string): string {
   // A VM name is chosen by the user, even when it looks like a reasoning level.
-  if (optionId === 'cage-environment') return name
-  return NAMES[key(name)] ?? name
+  if (optionId === ENVIRONMENT_OPTION) return name
+  // A stand-in for a list the VM has not given yet. The line over the box says so once.
+  const plain = name.replace('（预设）', '')
+  return NAMES[key(plain)] ?? plain
 }
 
 /** A choice's description in Chinese, or as given. */

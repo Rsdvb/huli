@@ -8,6 +8,7 @@
 
 import { SessionIsolation } from '../../components/SessionIsolation'
 import { ISOLATION_AGENT_ID, isolationPlanFor, isolationSelection } from '@shared/isolation'
+import { ENVIRONMENT_OPTION, lacksEnvironment } from '@shared/isolation-connect'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import {
   ActivityIndicator,
@@ -48,6 +49,7 @@ import {
   updatePendingSwitch,
   usePendingSwitch,
 } from '../../agentSwitch'
+import { AlsoAskDialog } from '../../components/AlsoAskDialog'
 import { AttachPages, sentMessages, useAttachPages } from '../../components/AttachMenu'
 import { useSessionChanges } from '../../components/ChangesButton'
 import {
@@ -58,6 +60,7 @@ import {
 } from '../../components/Composer'
 import {
   CacheNotice,
+  NeedNote,
   PromptSuggestionChip,
   QuotaSuggestion,
   SwitchStrip,
@@ -65,10 +68,12 @@ import {
 import {
   agentModelsPage,
   agentsPage,
+  canPickEnvironment,
   modeLook,
   modePage,
   modelPage,
   moreModelsPage,
+  openNeed,
   optionPage,
   profileLabel,
   profilesPage,
@@ -146,6 +151,7 @@ import { sessionMuted, useMuted } from '../../push/muted'
 import { platform as pushPlatform } from '../../push/platform'
 import { backgroundLine, backgroundOnly, folder, sessionTitle } from '../../sessions'
 import { hostErrorText } from '../../hostErrors'
+import { readVmLimits } from '../../limitsRead'
 import { sessionTerminals, useTerminalAllowed } from '../../terminals'
 import { useThread, useThreadSelector } from '../../thread'
 import { useComputer } from '../../ui/session/computer'
@@ -190,6 +196,7 @@ import { BackgroundRow, WorkingRow } from '../../ui/session/Working'
 import { devMode } from '../../dev/devMode'
 import { FrameMeter } from '../../dev/FrameMeter'
 import { openUrl } from '../../system/openUrl'
+import { reading, stopReadAloud } from '../../readAloud'
 import { queueOnce, requestOnce } from '../../sendOnce'
 import { openSession as openSessionScreen } from '../../openSession'
 
@@ -218,6 +225,8 @@ const DEV = devMode()
 // What the screen reads of the thread, each apart, so a token appended to a reply changes none.
 const selectSession = (thread: ThreadState | null) => thread?.session
 const selectHasThread = (thread: ThreadState | null) => thread !== null
+const selectFirstMessage = (thread: ThreadState | null) =>
+  thread?.order.find((entryId) => thread.byId[entryId]?.kind === 'user') ?? null
 const selectTurn = (thread: ThreadState | null) => ({
   ...turnDoing(thread),
   modelWait: thread?.session.modelWait,
@@ -425,7 +434,10 @@ function Session() {
   // push transition settles (and immediately from cache when prewarmed on Home).
   const agentOptions = useAgentOptions(
     link,
-    (NATIVE_MENUS && transitionSettled) || menu.openId === 'model' || pendingSwitch !== null,
+    (NATIVE_MENUS && transitionSettled) ||
+      menu.openId === 'model' ||
+      menu.openId === 'agents' ||
+      pendingSwitch !== null,
   )
   const pendingEntry = pendingSwitch
     ? agentOptions.options?.find((o) => o.agentId === pendingSwitch.agentId)
@@ -602,6 +614,18 @@ function Session() {
     })
   }
 
+  // A session that could not be opened, or whose agent wants a sign-in, takes no message until it
+  // is tried again, which the desktop offers over the box too.
+  const [retrying, setRetrying] = useState(false)
+  const reopen = (method: 'sessions.retry' | 'sessions.startOver') => {
+    if (retrying) return
+    setRetrying(true)
+    link
+      .request(method, { sessionId: id })
+      .catch((error: unknown) => Alert.alert('没能重试', hostErrorText(error)))
+      .finally(() => setRetrying(false))
+  }
+
   const forkAtMessage = !!agent?.capabilities.forkAtMessage
   const canFork = forkAtMessage || !!agent?.capabilities.forkSession
   const forking = useRef(false)
@@ -751,6 +775,31 @@ function Session() {
       ])
     }
   }
+  // Huli: the message the session began with can be asked of other agents too.
+  const firstMessage = useThreadSelector(view, selectFirstMessage)
+  const [alsoAsking, setAlsoAsking] = useState<string | null>(null)
+  const asksOthers =
+    summary?.origin === 'user' && !summary.shared && !summary.archivedAt && !view.hasOlder
+  const alsoAsk = useMemo(
+    () =>
+      asksOthers && firstMessage
+        ? { entryId: firstMessage, open: () => setAlsoAsking(firstMessage) }
+        : null,
+    [asksOthers, firstMessage],
+  )
+  const alsoAsked = (sessions: SessionSummary[]) => {
+    setAlsoAsking(null)
+    haptic.success()
+    const first = sessions[0]
+    showNotice({
+      text: `已发给 ${sessions.length} 个智能体`,
+      tone: 'success',
+      ...(first ? { action: { label: '打开', onPress: () => openSession(first.id) } } : {}),
+    })
+  }
+  // A reply being read aloud goes quiet with its session.
+  const readingHere = useSelector(reading, (now) => now?.sessionId === id)
+  useEffect(() => stopReadAloud, [id])
   // New session opens under this one, in its project, as the desktop's 新建子会话 does.
   const newChild = () => router.push({ pathname: '/new', params: { parent: id } })
   const openSession = (sessionId: string) => openSessionScreen(sessionId, { pane })
@@ -800,6 +849,7 @@ function Session() {
       commands: commandNames,
       command: putCommand,
       rewind,
+      alsoAsk,
     }),
     [
       id,
@@ -814,6 +864,7 @@ function Session() {
       commandNames,
       putCommand,
       rewind,
+      alsoAsk,
     ],
   )
 
@@ -1043,6 +1094,17 @@ function Session() {
       : null
 
   const starting = status === 'starting'
+  // What the host takes a switch in: between turns, and where the session could not go on.
+  const stuck = status === 'failed' || status === 'auth_required'
+  const betweenTurns = status === 'ready' || status === 'closed' || stuck
+  const pickEnvironment = canPickEnvironment(pendingConfig ?? session?.config)
+    ? () =>
+        menu.open(`option:${ENVIRONMENT_OPTION}`, modelAnchor, {
+          placement: 'above',
+          align: 'end',
+          width: 300,
+        })
+    : null
   const awaiting = status === 'awaiting_permission'
   const steering = !!agent?.capabilities.steering
   const selectedPlan =
@@ -1052,8 +1114,7 @@ function Session() {
   const sessionLimits = agent?.id === ISOLATION_AGENT_ID ? selectedPlan?.limits : agent?.limits
   const readsVM = agent?.id === ISOLATION_AGENT_ID && agent.capabilities.reports && !agent.disabled
   useEffect(() => {
-    if (connected && readsVM)
-      void link.request('agents.refreshLimits', { agentId: ISOLATION_AGENT_ID }).catch(() => {})
+    if (connected && readsVM) readVmLimits(link)
   }, [link, connected, readsVM, id])
   const reached = useMemo(
     () =>
@@ -1117,7 +1178,14 @@ function Session() {
         ? `等 ${shownName} 启动后再发送`
         : heldOutside
           ? '等那边运行完再发送'
-          : null
+          : lacksEnvironment(
+                pendingSwitch?.agentId ?? (agentId || null),
+                pendingConfig ?? session?.config ?? null,
+              )
+            ? '先选择虚拟机'
+            : stuck && !pendingSwitch
+              ? '先点上面的「重试」'
+              : null
 
   const titlePages = summary
     ? sessionMenuPages({
@@ -1277,7 +1345,7 @@ function Session() {
           agent,
           c,
           switchAgent: switchable
-            ? status === 'ready' || status === 'closed'
+            ? betweenTurns
               ? { disabled: false }
               : { disabled: true, hint: '在两轮之间才能换' }
             : null,
@@ -1289,12 +1357,7 @@ function Session() {
           profile: profileShown
             ? {
                 label: profileShown,
-                ...(status === 'ready' ||
-                status === 'closed' ||
-                status === 'failed' ||
-                status === 'auth_required'
-                  ? {}
-                  : { disabled: true, hint: '在两轮之间才能换' }),
+                ...(betweenTurns ? {} : { disabled: true, hint: '在两轮之间才能换' }),
               }
             : null,
         })
@@ -1535,22 +1598,61 @@ function Session() {
               stall ||
               heldOutside ||
               openOutside ||
+              stuck ||
+              readingHere ||
               suggestion ||
               (cacheNoticeShown && holds) ||
               (predicted && !holds) ? (
                 <>
-                  {agentId === ISOLATION_AGENT_ID && (
+                  {readingHere && (
+                    <NeedNote
+                      text="正在朗读回复"
+                      action={{ label: '停止', onPress: stopReadAloud }}
+                    />
+                  )}
+                  {stuck && !pendingSwitch && connected && (
+                    <NeedNote
+                      text={
+                        status === 'auth_required'
+                          ? `${shownName} 需要登录，登录后点「重试」接着聊。`
+                          : (session?.error?.message ?? `${shownName} 没能接着这个会话。`)
+                      }
+                      action={{
+                        label: '重试',
+                        busy: retrying,
+                        onPress: () => reopen('sessions.retry'),
+                      }}
+                      {...(status === 'auth_required' && agent
+                        ? { extra: { label: '去登录', onPress: () => openNeed(agent, 'sign-in') } }
+                        : session?.error?.canStartOver
+                          ? {
+                              extra: {
+                                label: '新开对话接着聊',
+                                onPress: () => reopen('sessions.startOver'),
+                              },
+                            }
+                          : switchable
+                            ? {
+                                extra: {
+                                  label: '换 Agent',
+                                  onPress: () =>
+                                    menu.open('agents', modelAnchor, {
+                                      placement: 'above',
+                                      align: 'end',
+                                      width: 340,
+                                    }),
+                                },
+                              }
+                            : {})}
+                    />
+                  )}
+                  {agentId === ISOLATION_AGENT_ID && !pendingSwitch && (
                     <SessionIsolation
                       key={id}
                       sessionId={id}
                       config={session?.config}
-                      disabled={
-                        !connected ||
-                        config.setting !== null ||
-                        running ||
-                        starting ||
-                        !!pendingSwitch
-                      }
+                      disabled={!connected || config.setting !== null || running || starting}
+                      onPick={pickEnvironment}
                     />
                   )}
                   {hasNotes && computerId ? (
@@ -1591,6 +1693,7 @@ function Session() {
                     <SwitchStrip
                       agentName={shownName}
                       config={pendingConfig ?? []}
+                      onEnvironment={pickEnvironment}
                       summarize={pendingSwitch.summarize}
                       onSummarize={(on) => updatePendingSwitch(id, { summarize: on })}
                       onUndo={() => setPendingSwitch(id, null)}
@@ -1871,6 +1974,14 @@ function Session() {
         onClose={() => setRewinding(null)}
         onDone={rewound}
       />
+      {alsoAsking && summary ? (
+        <AlsoAskDialog
+          summary={summary}
+          entryId={alsoAsking}
+          onClose={() => setAlsoAsking(null)}
+          onSent={alsoAsked}
+        />
+      ) : null}
       {DEV ? <FrameMeter label="session" top={headerHeight + 4} /> : null}
     </SessionRows.Provider>
   )

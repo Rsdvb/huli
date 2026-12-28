@@ -41,6 +41,7 @@ import { stripLeadingBotMention } from '@shared/mention-menu'
 import { botModeAllowedByCeiling, CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
 import { isGeminiUntrustedFolderError } from '@shared/project-config-consent'
 import { continueResends } from '@shared/continue-turn'
+import { lacksEnvironment } from '@shared/isolation-connect'
 import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/prompt-cache'
 import { isUsableExistingWorktree, runningSessionsInWorktree } from '@shared/existing-worktree'
 import { visibleRewoundTurns } from '@shared/rewound-header'
@@ -113,7 +114,6 @@ import {
   type UnifiedModelPick,
 } from '@renderer/features/agents/agent-model-picker'
 import { switchTargetLabel } from '@renderer/features/agents/model-origins'
-import { lacksEnvironment } from '@renderer/features/session/new-session/draft-environment'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { suggestedRoleValues } from '@renderer/features/session/new-session/role-choice'
 import {

@@ -278,6 +278,9 @@ function restoreRecord(s, file) {
   s.used = true
 }
 
+/** ACP's code for something the agent does not have. */
+const NO_CHAT = -32002
+
 export class Bridge {
   sessions = new Map()
   pending = new Map()
@@ -392,11 +395,12 @@ export class Bridge {
         this.emit({
           id: msg.id,
           error: {
-            code: error.code === -32601 ? -32601 : -32602,
+            code: [-32601, NO_CHAT].includes(error.code) ? error.code : -32602,
             message:
               error instanceof UserError
                 ? error.message
                 : '本机隔离操作失败，请检查程序、配置和文件夹权限',
+            ...(error.code === NO_CHAT ? { data: { sessionId: msg.params?.sessionId } } : {}),
           },
         })
     }
@@ -439,7 +443,12 @@ export class Bridge {
       if (resume) {
         s.dir = folder(p.cwd)
         const file = this.record(s)
-        check(existsSync(file), '此目录或隔离环境没有该会话，请新建会话')
+        // A chat whose first message never reached the VM has no record. Kite opens another in its
+        // place, with the thread so far, for this code alone.
+        if (!existsSync(file))
+          throw Object.assign(new UserError('此目录或隔离环境没有该会话，请新建会话'), {
+            code: NO_CHAT,
+          })
         restoreRecord(s, file)
       }
       s.local = localEndpoint(p.mcpServers)

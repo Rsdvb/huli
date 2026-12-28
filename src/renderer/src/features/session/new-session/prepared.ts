@@ -6,12 +6,12 @@ import { useEffect, useRef } from 'react'
 import type { SessionSummary } from '@shared/agent-host'
 import { providerEffortOptionId } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
+import { draftEnvironment } from '@shared/isolation-connect'
 import type { SandboxChoice } from '@shared/sandbox'
 import { CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
 import { peerSpeedOptionIds } from '@shared/speed-option'
 import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
-import { draftEnvironment } from './draft-environment'
 import {
   agentKey,
   clearModePick,

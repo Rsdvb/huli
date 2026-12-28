@@ -55,11 +55,12 @@ export const UserMessage = memo(function UserMessage(props: {
 }) {
   const { content } = props
   const { c, s } = useSessionTokens()
-  const { sessionId, commands, command, rewind } = useSessionRows((r) => ({
+  const { sessionId, commands, command, rewind, alsoAsk } = useSessionRows((r) => ({
     sessionId: r.sessionId,
     commands: r.commands,
     command: r.command,
     rewind: r.rewind ?? null,
+    alsoAsk: props.id !== undefined && r.alsoAsk?.entryId === props.id ? r.alsoAsk : null,
   }))
   const refs = useFileRefs()
   const text = textOf(content)
@@ -212,6 +213,16 @@ export const UserMessage = memo(function UserMessage(props: {
       onPress: () => void copyText(text),
     },
     ...rewindItems,
+    ...(alsoAsk
+      ? [
+          {
+            key: 'also-ask',
+            label: '也发给别的智能体',
+            icon: 'person.2' as const,
+            onPress: alsoAsk.open,
+          },
+        ]
+      : []),
   ]
 
   return (

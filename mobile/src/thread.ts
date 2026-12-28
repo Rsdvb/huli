@@ -5,7 +5,7 @@
 // Huli: pages are lean (`lean`): a tool call carries what its folded step shows, and its card reads
 // the rest when it opens (fullEntry.ts). A read again names the thread the phone holds (`known`),
 // which a computer that has nothing new for it answers without entries; an older computer ignores
-// both and sends the page whole.
+// both and sends the page whole. So does the first read of a session gone back to (heldThreads.ts).
 //
 // The thread lives in a store, not in the screen's state: the screen selects what it needs (its
 // session, the turn's phase, what waits) and only the conversation list follows every patch.
@@ -31,6 +31,7 @@ import {
 } from '@shared/thread'
 import { dropThread, readThread, recentThread, writeThread } from './cache'
 import { useComputerId } from './host'
+import { heldThread, holdThread } from './heldThreads'
 import { hostErrorText } from './hostErrors'
 import { createStore, useSelector, type Store } from './select'
 import { viewsOf } from './sessionViews'
@@ -94,7 +95,10 @@ const WATCH_BACKGROUND_GRACE_MS = 25_000
 export function useThread(link: HostLink, sessionId: string, state: LinkState): ThreadView {
   const computer = useComputerId()
   // A copy still in memory shows on the first frame; the file's, a moment later.
+  // Huli: one left in this run shows as it was, and its first read names where it stood.
+  const [left] = useState(() => (computer ? heldThread(computer, sessionId) : null))
   const [first] = useState(() => {
+    if (left) return left.thread
     const copy = computer ? recentThread(computer, sessionId) : null
     return copy
       ? threadFromSnapshot({ session: copy.session, entries: copy.entries, seq: -1 })
@@ -221,6 +225,28 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
     [computer, cancelSave],
   )
 
+  // Huli: before the effects below let go of the batches not applied yet, which `seq` counts.
+  const planRef = useRef(plan)
+  planRef.current = plan
+  useEffect(
+    () => () => {
+      const thread = store.get()
+      if (!computer || !live.current || dropped.current || !thread || !epoch.current) return
+      holdThread(
+        computer,
+        {
+          thread,
+          epoch: epoch.current,
+          seq: seq.current,
+          older: olderRef.current,
+          plan: planRef.current,
+        },
+        queued.current,
+      )
+    },
+    [computer, store],
+  )
+
   const requestsTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const reloadRequests = useCallback(() => {
     if (requestsTimer.current) return
@@ -277,9 +303,12 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
     try {
       // Only the computer's own copy is named, never the cache's.
       const held = live.current && store.get() !== null && epoch.current !== null
+      const back = live.current ? null : left
       const known: KnownThread | undefined = held
         ? { epoch: epoch.current!, seq: seq.current }
-        : undefined
+        : back
+          ? { epoch: back.epoch, seq: back.seq }
+          : undefined
       await viewsOf(link).ensureWatched(sessionId)
       const snapshot = (await link.request('sessions.open', {
         sessionId,
@@ -299,6 +328,13 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
           seq.current = batch.seq
         }
         pending.current = null
+        if (back) {
+          live.current = true
+          cachedRef.current = false
+          setCached(false)
+          setOlder(back.older)
+          setPlan(back.plan)
+        }
         setThread({ ...kept, session: { ...kept.session, ...snapshot.session } })
         setError(null)
         setGone(false)
@@ -309,9 +345,15 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
         return
       }
       // Pages read before this one stay when the snapshot reaches back to them.
-      const merged = live.current
-        ? keepOlderPages(current, threadFromSnapshot(snapshot), olderRef.current, snapshot.older)
-        : { thread: threadFromSnapshot(snapshot), older: snapshot.older }
+      const merged =
+        live.current || back
+          ? keepOlderPages(
+              current,
+              threadFromSnapshot(snapshot),
+              back ? back.older : olderRef.current,
+              snapshot.older,
+            )
+          : { thread: threadFromSnapshot(snapshot), older: snapshot.older }
       let next = merged.thread
       seq.current = snapshot.seq
       for (const batch of pending.current ?? []) {
@@ -356,6 +398,7 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
     link,
     sessionId,
     computer,
+    left,
     reloadRequests,
     setThread,
     store,

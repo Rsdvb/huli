@@ -10,6 +10,7 @@ import { router } from 'expo-router'
 import { needsNode } from '../manage/agents'
 import type { AgentOptions, AgentStatus } from '@shared/agent-host'
 import { isFullAccessMode } from '@shared/agents'
+import { ENVIRONMENT_OPTION } from '@shared/isolation-connect'
 import { limitsForModel } from '@shared/plan-limits'
 import { planQuota } from '@shared/plan-quota'
 import { booleanConfigValue, configValueFor, type ConfigOption } from '@shared/thread'
@@ -253,6 +254,22 @@ export function otherOptions(config: readonly ConfigOption[]): SelectOption[] {
   )
 }
 
+/** The adapter's stand-in while no VM is chosen. */
+const NO_ENVIRONMENT = 'cage-default'
+
+/** Huli: whether the VM can still be chosen: a chat that has begun lists only its own. */
+export function canPickEnvironment(config: readonly ConfigOption[] | undefined): boolean {
+  const option = config?.find((o) => o.id === ENVIRONMENT_OPTION)
+  return !!option?.choices?.some((c) => c.value === NO_ENVIRONMENT) && option.choices.length > 1
+}
+
+/** Huli: the name of the VM an isolated chat runs in, or null while none is chosen. */
+export function environmentName(config: readonly ConfigOption[] | undefined): string | null {
+  const option = config?.find((o) => o.id === ENVIRONMENT_OPTION)
+  if (!option || option.value === NO_ENVIRONMENT) return null
+  return option.choices?.find((c) => c.value === option.value)?.name ?? null
+}
+
 /** The model the effort's default stands for: its id where the agent names one. */
 function modelKey(config: readonly ConfigOption[]): string | undefined {
   const model = optionOf(config, 'model')
@@ -277,6 +294,19 @@ export function modelPage(control: ConfigControl, context: ModelMenuContext): Me
   }
   const entries: MenuEntry[] = []
   const lead = <AgentGlyph agentId={context.agentId} harness={context.agent?.harnessId} size={18} />
+
+  // Huli: an isolated chat starts in a VM, whose own models follow.
+  const vms = others.find((o) => o.id === ENVIRONMENT_OPTION)
+  if (vms && canPickEnvironment(control.config)) {
+    entries.push({
+      key: 'environment',
+      label: '虚拟机',
+      icon: G.devServer,
+      detail: environmentName(control.config) ?? '请选择',
+      page: `option:${vms.id}`,
+    })
+    if (model) entries.push({ kind: 'divider', key: 'environment-rule' })
+  }
 
   if (model) {
     const locked = !!model.idleOnly && control.running
@@ -467,6 +497,8 @@ function optionEntries(control: ConfigControl): MenuEntry[] {
     })
   }
   for (const option of otherOptions(control.config)) {
+    // It has a row of its own on the first page.
+    if (option.id === ENVIRONMENT_OPTION) continue
     const locked = !!option.idleOnly && control.running
     const choice = shownChoice(option)
     entries.push({
@@ -499,9 +531,9 @@ export function optionPage(control: ConfigControl, id: string): MenuPage | null 
   const locked = !!option.idleOnly && control.running
   const current = shownChoice(option)?.value
   return {
-    title: optionName(option.name),
+    title: id === ENVIRONMENT_OPTION ? '选择虚拟机' : optionName(option.name),
     entries: option.choices
-      .filter((choice) => !choice.shownAs)
+      .filter((choice) => !choice.shownAs && choice.value !== NO_ENVIRONMENT)
       .map((choice) => ({
         key: choice.value,
         label: optionName(modelName(choice.name), option.id),

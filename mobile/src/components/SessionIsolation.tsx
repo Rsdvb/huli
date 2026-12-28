@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
-import { RefreshCw } from 'lucide-react-native'
+import { ChevronDown, RefreshCw } from 'lucide-react-native'
 import { vmReading } from '@shared/isolation-connect'
 import type { ConfigOption } from '@shared/thread'
 import { useLink } from '../host'
@@ -59,10 +59,13 @@ export function SessionIsolation({
   sessionId,
   config,
   disabled,
+  onPick,
 }: {
   sessionId: string
   config?: readonly ConfigOption[]
   disabled: boolean
+  /** Opens the VMs, where the chat has not begun in one. */
+  onPick: (() => void) | null
 }) {
   const { c } = useSessionTokens()
   const link = useLink()
@@ -87,9 +90,27 @@ export function SessionIsolation({
   return (
     <View style={styles.bar}>
       <View style={styles.name}>
-        <Text numberOfLines={1} style={[typeScale.subhead, { color: c.text }]}>
-          {vm?.choices?.find((o) => o.value === choice)?.name ?? '隔离环境'}
-        </Text>
+        <Pressable
+          accessibilityRole={onPick ? 'button' : 'text'}
+          accessibilityHint={onPick ? '选择这个对话用的虚拟机' : undefined}
+          disabled={!onPick || disabled || busy}
+          hitSlop={8}
+          onPress={onPick ?? undefined}
+          style={({ pressed }) => [styles.pick, pressed && styles.off]}
+        >
+          <Text
+            numberOfLines={1}
+            style={[
+              typeScale.subhead,
+              styles.pickText,
+              { color: onPick && !isVM(choice) ? c.accent : c.text },
+            ]}
+          >
+            {(isVM(choice) && vm?.choices?.find((o) => o.value === choice)?.name) ||
+              (onPick ? '选择虚拟机' : '隔离环境')}
+          </Text>
+          {onPick && <ChevronDown size={14} color={c.textTertiary} strokeWidth={2} />}
+        </Pressable>
         {!!status && (
           <Text
             numberOfLines={2}
@@ -122,6 +143,8 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   name: { flex: 1, gap: 1 },
+  pick: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 4 },
+  pickText: { flexShrink: 1 },
   off: { opacity: 0.4 },
   button: {
     flexDirection: 'row',

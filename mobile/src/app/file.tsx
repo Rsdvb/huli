@@ -16,6 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Stack, useLocalSearchParams } from 'expo-router'
 import { useProjectFile } from '../files'
 import { canEditFile } from '../fileEdit'
+import { ArchiveFiles } from '../components/ArchiveFiles'
 import { ProjectFileEditor, type EditSession } from '../components/ProjectFileEditor'
 import { formatBytes } from '../attachments'
 import { Button } from '../manage/kit'
@@ -162,6 +163,7 @@ export default function FileScreen() {
       </ScrollView>
     )
   } else {
+    const archived = content.kind !== 'media' && content.archive ? content : null
     const text =
       content.kind === 'too-large'
         ? `这个文件有 ${formatBytes(content.size)}，超过了 ${formatBytes(content.limit)}，这里不显示，可以用系统的预览打开。`
@@ -170,7 +172,11 @@ export default function FileScreen() {
           : '这是一个媒体文件，可以用系统的预览打开。'
     body = (
       <View style={styles.other}>
-        <StateView text={text} icon={G.file} />
+        {archived?.archive ? (
+          <ArchiveFiles archive={archived.archive} size={archived.size} />
+        ) : (
+          <StateView text={text} icon={G.file} />
+        )}
         <View style={[styles.otherButtons, { paddingBottom: insets.bottom + 24 }]}>
           <Button
             label="预览"

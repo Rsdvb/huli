@@ -15,6 +15,7 @@ import { Directory, File, Paths } from 'expo-file-system'
 import type { CachedLists } from './fleetCore'
 export type { CachedLists } from './fleetCore'
 import type { SessionView, ThreadEntry, ThreadState } from '@shared/thread'
+import { dropHeld } from './heldThreads'
 import { pageEncoder } from './threadPage'
 import { isRemoved } from './removedComputers'
 
@@ -112,6 +113,7 @@ function remember(computer: string, sessionId: string, thread: CachedThread): vo
 /** Huli: forgets the copies in memory, as when the system runs short of it; the files stay. */
 export function dropRecentThreads(): void {
   recent.clear()
+  dropHeld()
   encodePage = pageEncoder()
 }
 
@@ -179,6 +181,7 @@ export function writeThread(computer: string, thread: ThreadState): Promise<void
 /** Forgets one session, as when it was deleted on the computer. */
 export function dropThread(computer: string, sessionId: string): Promise<void> {
   recent.delete(`${computer}/${sessionId}`)
+  dropHeld(computer, sessionId)
   return serial(computer, async () => {
     const file = threadFile(computer, sessionId)
     if (file.exists) file.delete()
@@ -190,6 +193,7 @@ export function dropThread(computer: string, sessionId: string): Promise<void> {
 /** Deletes everything kept for a computer, as when it is unpaired. */
 export function clearComputer(computer: string): Promise<void> {
   for (const key of [...recent.keys()]) if (key.startsWith(`${computer}/`)) recent.delete(key)
+  dropHeld(computer)
   return serial(computer, async () => {
     const dir = folderOf(computer)
     if (dir.exists) dir.delete()

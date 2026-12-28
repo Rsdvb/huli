@@ -285,6 +285,12 @@ back. Kite falls back to a new chat that carries the earlier text when the VM
 does not know the reply, as in chats from before this version, or when the
 branch gets a worktree of its own.
 
+A chat whose first message never reached a VM has no record there, for example
+one that was moved to the VM agent with no environment picked. The bridge answers
+its resume with ACP's code for something it does not have (-32002). Kite then
+opens a new chat in the environment the session is set to and carries the thread
+so far. The message that failed waits, and **Retry** sends it.
+
 ## Direct SSH in a dedicated VM
 
 The workbench starts a session over internal SSH to the local VM and shares

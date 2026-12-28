@@ -6,6 +6,8 @@ import { memo, useMemo, useRef, type ReactNode } from 'react'
 import { Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native'
 import type { ArtifactAction, ThreadEntry, ToolEntry } from '@shared/thread'
 import { openArtifact } from '../artifacts'
+import { reading, toggleReadAloud } from '../readAloud'
+import { useSelector } from '../select'
 import { countRender } from '../ui/renders'
 import { useSessionRows } from '../ui/session/context'
 import { useDisclosure } from '../ui/session/disclosure'
@@ -79,14 +81,16 @@ function Reply(props: { entry: Of<'agent'>; writing: boolean; part?: ReplyPart }
   const part = props.part
   const text = part ? part.text : entry.markdown
   const last = part ? part.last : true
-  const { fork, forkAtMessage } = useSessionRows((r) => ({
+  const { fork, forkAtMessage, sessionId } = useSessionRows((r) => ({
     fork: r.fork,
     forkAtMessage: r.forkAtMessage,
+    sessionId: r.sessionId,
   }))
   // A reply still being written has no menu yet; its text is not done. Built once per text, so
   // a redraw of the row hands the system's menu the same items.
   const markdown = entry.markdown
   const entryId = entry.id
+  const spoken = useSelector(reading, (now) => now?.entryId === entryId)
   const menu = useMemo<MenuNode[]>(
     () =>
       markdown && !writing
@@ -110,6 +114,12 @@ function Reply(props: { entry: Of<'agent'>; writing: boolean; part?: ReplyPart }
                 icon: 'doc.plaintext',
                 onPress: () => void copyText(markdown),
               },
+              {
+                key: 'read-aloud',
+                label: spoken ? '停止朗读' : '朗读',
+                icon: spoken ? 'stop.circle' : 'speaker.wave.2',
+                onPress: () => void toggleReadAloud(sessionId, entryId, markdown),
+              },
             ],
             fork
               ? [
@@ -123,7 +133,7 @@ function Reply(props: { entry: Of<'agent'>; writing: boolean; part?: ReplyPart }
               : [],
           ])
         : NO_MENU,
-    [markdown, writing, fork, forkAtMessage, entryId],
+    [markdown, writing, fork, forkAtMessage, entryId, sessionId, spoken],
   )
   if (!entry.markdown && !writing && entry.attachments.length === 0) return null
   return (

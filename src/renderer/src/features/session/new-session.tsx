@@ -31,6 +31,7 @@ import type {
 import type { BotView } from '@shared/bots'
 import type { GitStatus, RepositorySummary } from '@shared/git'
 import { harnessOf } from '@shared/agents'
+import { draftEnvironment } from '@shared/isolation-connect'
 import { resolveBotHomeHost } from '@shared/new-session-targets'
 import {
   providerEffortOptionId,
@@ -310,7 +311,6 @@ import {
 import { useStartConfig } from './new-session/use-start-config'
 import { BranchLabel } from './new-session/branch-label'
 import { IsolationChoice } from './new-session/isolation-choice'
-import { draftEnvironment } from './new-session/draft-environment'
 import { openTask } from './new-session/open-task'
 import {
   chooseWorkflowPermissionMode,

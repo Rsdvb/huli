@@ -25,7 +25,7 @@ import { G, Icon } from '../ui/session/icons'
 import { useSessionTokens } from '../ui/session/palette'
 import { space } from '../ui/tokens'
 import { optionName, shortModelName } from '../ui/session/optionText'
-import { modelName, optionOf, shownChoice } from './ConfigMenus'
+import { environmentName, modelName, optionOf, shownChoice } from './ConfigMenus'
 
 function shown(config: readonly ConfigOption[], category: 'model' | 'mode'): string | null {
   const option = optionOf(config, category)
@@ -39,12 +39,15 @@ export function SwitchStrip(props: {
   agentName: string
   /** The options it will start with, as the menus show them. */
   config: readonly ConfigOption[]
+  /** Huli: opens the VMs an isolated chat can start in. */
+  onEnvironment: (() => void) | null
   summarize: boolean
   onSummarize(on: boolean): void
   onUndo(): void
 }) {
   const { c, s } = useSessionTokens()
-  const settings = [shown(props.config, 'model'), shown(props.config, 'mode')]
+  const vm = environmentName(props.config)
+  const settings = [vm, shown(props.config, 'model'), shown(props.config, 'mode')]
     .filter(Boolean)
     .join(' · ')
   return (
@@ -84,6 +87,24 @@ export function SwitchStrip(props: {
           />
           <Text style={[styles.small, { color: c.textSecondary }]}>先总结再接着做</Text>
         </Pressable>
+        {props.onEnvironment && (
+          <Pressable
+            onPress={() => {
+              haptic.tap()
+              props.onEnvironment?.()
+            }}
+            hitSlop={8}
+            accessibilityRole="button"
+            style={({ pressed }) => [
+              styles.undo,
+              { borderColor: c.border, backgroundColor: pressed ? c.fill : 'transparent' },
+            ]}
+          >
+            <Text style={[styles.undoText, { color: vm ? c.text : c.accent }]}>
+              {vm ? '换虚拟机' : '选虚拟机'}
+            </Text>
+          </Pressable>
+        )}
         <Pressable
           onPress={props.onUndo}
           hitSlop={8}

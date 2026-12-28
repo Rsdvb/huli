@@ -864,7 +864,8 @@ models, each in a new session with the same words and attachments, each in a wor
 cut from the current branch where the project can have one (what is not committed stays behind).
 并排看 on the toast opens them beside the first. `sessions.copyMessage` gives the message with
 records of their own for its attachments; `sessions.create` then starts each as New session does,
-so its checks, a guest's among them, are the same.
+so its checks, a guest's among them, are the same. On the phone it is in the first message's
+long-press menu (`mobile/src/components/AlsoAskDialog.tsx`), without 并排看.
 
 ### Read aloud (朗读)
 
@@ -872,6 +873,8 @@ Under a reply, 朗读 reads its words with a voice of the computer, passing over
 pictures and web addresses (`src/shared/spoken-text.ts`). Only a voice that runs on the computer is
 used (`localService`): some that Chrome lists send the text to Google. The language goes by the
 script of the reply. One reply is read at a time, and it stops when its session leaves the window.
+On the phone it is in the reply's long-press menu, with a voice of the phone that works offline
+(`mobile/src/readAloud.ts`, `expo-speech`); 停止 is above the composer while it reads.
 
 ### What an archive holds (压缩包预览)
 
@@ -879,7 +882,16 @@ The file panel lists the files in a zip, jar, apk, whl, vsix and the like with t
 place of 二进制文件, whatever the archive's size: `src/agent-host/archive-listing.ts` reads only the
 list at its end, at most 16 MiB of it, and names the first 1,000 files. Nothing is unpacked. Names
 not marked as UTF-8 are read as GBK when they are no UTF-8, as Windows in Chinese writes them.
-tar, 7z and rar stay 二进制文件.
+tar, 7z and rar stay 二进制文件. The phone's file page shows the same list
+(`mobile/src/components/ArchiveFiles.tsx`).
+
+### A session that failed, on the phone (失败后接着聊)
+
+Over the composer of a session that failed or needs a sign-in stands why, with 重试, and beside it
+去登录, 新开对话接着聊 (where the agent may no longer have the session) or 换 Agent, which the model
+menu allows there too. Send waits until then. A session of the VM names its environment above the
+composer, and a tap changes it. A switch to the VM agent sends nothing before an environment is
+picked: `lacksEnvironment` in `src/shared/isolation-connect.ts`, which the desktop uses too.
 
 ### Agent reset
 
@@ -2245,7 +2257,11 @@ was asked for again on each reconnect.
 - **Nothing new, no entries.** Every snapshot names its `epoch` (the host's run, the store's changes
   made outside the sessions such as clearing pictures, the session's token, live or stored). A
   reader that names `known: { epoch, seq }` of the thread it holds gets `unchanged: true` and no
-  entries when it is still the same; it keeps its own and takes `session` and `seq`.
+  entries when it is still the same; it keeps its own and takes `session` and `seq`. The phone
+  names it for the six sessions closed latest as well (`mobile/src/heldThreads.ts`), so going back
+  to one that did not change sends no page.
+- **VM limits.** The phone asks for them once in five minutes, not with each session that shows
+  (`mobile/src/limitsRead.ts`): a read starts work in the VM and sends the agents to every device.
 - **Sub-agents' rows.** `sessions.stats` tells up to 100 sessions' tool calls and latest run,
   from the live thread or the store's kind index, so no client reads a child's thread for two
   numbers.

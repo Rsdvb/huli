@@ -30,6 +30,7 @@ function vm() {
   const saved = new Map<string, { uuid: string; text: string }[]>()
   const updates: Update[] = []
   const settings: unknown[] = []
+  const sent: { id?: string; error?: { code: number } }[] = []
   let count = 0
   /** What the CLI does with a message: answers, or waits with or without having begun to. */
   const state = { mode: 'answer' as 'answer' | 'begin' | 'silent' }
@@ -41,6 +42,7 @@ function vm() {
     hostAvailable: true,
     discover: (async () => null) as never,
     send: (msg: { method?: string; id?: string; params?: { update?: Update } }) => {
+      sent.push(msg)
       if (msg.params?.update) updates.push(msg.params.update)
       if (msg.method === 'session/request_permission')
         void bridge.receive({
@@ -141,6 +143,7 @@ function vm() {
     updates,
     settings,
     saved,
+    sent,
     state,
   }
 }
@@ -206,6 +209,24 @@ test('a chat goes on after its first message was stopped, begun or not', async (
     await f.say(id, '还在')
     expect(f.told('还在')?.slice(-3)).toEqual(['答继续', '还在', '答还在'])
   }
+})
+
+test('a chat that never reached the VM is told apart from one that could not go on', async () => {
+  const f = vm()
+  const sessionId = '00000000-0000-4000-8000-000000000404'
+  const answer = async (params: object) => {
+    f.sent.length = 0
+    await f.bridge.receive({ jsonrpc: '2.0', id: 'q', method: 'session/resume', params })
+    return f.sent.find((msg) => msg.id === 'q')?.error
+  }
+  // The host opens another chat in its place for this alone.
+  expect(await answer({ sessionId, cwd: f.project })).toMatchObject({
+    code: -32002,
+    data: { sessionId },
+  })
+  const elsewhere = await answer({ sessionId, cwd: join(f.project, 'missing') })
+  expect(elsewhere).toMatchObject({ code: -32602 })
+  expect(elsewhere).not.toHaveProperty('data')
 })
 
 test('thinking is asked for and shown apart, and the index holds no text', async () => {

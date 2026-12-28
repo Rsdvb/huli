@@ -1,5 +1,6 @@
 import { IsolationAccess } from '../isolation-access'
 import { ISOLATION_AGENT_ID } from '@shared/isolation'
+import type { draftEnvironment } from '@shared/isolation-connect'
 import { preparedFor, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { StartOnSelect, IsolationConnection } from '../isolation-connection'
 import { useStartOnSelect } from '../use-start-on-select'
@@ -15,7 +16,6 @@ import {
   SelectValue,
 } from '@renderer/components/ui/select'
 import { useModelRefresh } from '@renderer/features/agents/use-model-refresh'
-import type { draftEnvironment } from './draft-environment'
 
 export function IsolationChoice({
   hostId,

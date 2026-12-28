@@ -45,6 +45,8 @@ export interface SessionRowsContext {
    * while turns come and go.
    */
   rewind?: ((entryId: string, mode: 'edit' | 'rewind') => void) | null
+  /** Huli: the session's first message, and how to ask it of other agents too; null for none. */
+  alsoAsk?: { entryId: string; open: () => void } | null
 }
 
 const EMPTY: SessionRowsContext = {
