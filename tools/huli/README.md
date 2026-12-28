@@ -4501,6 +4501,9 @@ one once upstream fixes the same thing:
   reads these two at a time per computer, once per reconnect, and skips for the focus a list read
   in the last 10 s, or for longer (up to 2 min) when it was slow. A change that is known, on disk,
   by a turn's end or by the user, is still read at once.
+- Listing a project is quicker on Windows (`src/agent-host/file-list-git.ts`): a folder outside git is
+  read 16 folders at a time, and files gone from disk come from `git diff-files`, which looks at many
+  at once, except in a conflict. The list itself is the same.
 
 ## Kept from Kettu
 

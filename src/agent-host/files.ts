@@ -49,7 +49,7 @@ import {
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
-import { GIT_OTHERS } from './file-list-git'
+import { GIT_OTHERS, readAhead, readDeleted } from './file-list-git'
 import { commandFailureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './git/exec'
 import { t } from './i18n'
 import { mapLimit } from './map-limit'
@@ -110,6 +110,8 @@ const COPY_NAMES = 1_000
 // Folders one `git check-ignore` is asked about, short of any command line's limit.
 const IGNORE_BATCH = 100
 const NESTED_REPO_CONCURRENCY = 4
+/** Huli: folders a walk reads at once. One after another, 19,000 took over 5 s on Windows. */
+const WALK_READS = 16
 const MAX_NESTED_REPO_DEPTH = 4
 
 export interface FilesServiceDeps {
@@ -1106,10 +1108,11 @@ export class FilesService {
     limit: number,
     depth: number,
   ): Promise<InternalFileList | null> {
+    const index = this.git(root, ['ls-files', '-z', '--stage'])
     const [staged, others, deleted, untracked, excluded] = await Promise.all([
-      this.git(root, ['ls-files', '-z', '--stage']),
+      index,
       this.git(root, [...GIT_OTHERS]),
-      this.git(root, ['ls-files', '-z', '--deleted']),
+      readDeleted((args) => this.git(root, args), index),
       // Untracked folders, each once as `name/` however much it holds, where empty ones may be.
       this.git(root, [...GIT_OTHERS, '--directory']),
       // An ignored folder once as `name/`, which git does not go into.
@@ -2508,8 +2511,18 @@ export class FilesService {
       level.sort(byCodeUnit)
       const next: string[] = []
       const levelNestedRepos: string[] = []
+      const read = readAhead(
+        level,
+        WALK_READS,
+        (directory) =>
+          readdir(this.paths.join(root, directory), { withFileTypes: true }).then(
+            (entries) => ({ entries }),
+            (error: unknown) => ({ error }),
+          ),
+        (directory) => directory !== '' && overflowDirGroups.has(directoryGroupKey(directory)),
+      )
 
-      for (const directory of level) {
+      for (const [at, directory] of level.entries()) {
         const groupKey = directoryGroupKey(directory)
         if (directory !== '') {
           if (overflowDirGroups.has(groupKey)) {
@@ -2523,14 +2536,13 @@ export class FilesService {
           }
         }
 
-        let entries
-        try {
-          entries = await readdir(this.paths.join(root, directory), { withFileTypes: true })
-        } catch (error) {
+        const found = await read(at)
+        if ('error' in found) {
           // Only the project folder itself must be readable.
-          if (directory === '') throw this.fsError(error, root)
+          if (directory === '') throw this.fsError(found.error, root)
           continue
         }
+        const { entries } = found
         if (entries.length === 0 && directory !== '' && folders.length < this.limits.folders) {
           folders.push(directory)
           continue
