@@ -4973,19 +4973,31 @@ deploy in the ops log: what was installed, the user, the units, the paths and ho
   `rm -r /opt/kite-demo /opt/kite-demo.prev /etc/kite-demo /var/lib/kite-demo`, `userdel kitedemo`,
   `systemctl daemon-reload`, and remove the account (`huli-cloud.mjs user remove kite-demo`, run as in cloud/README.md).
 
-**Review notes** (App Store Connect › TestFlight › Test Information › Beta App Review; attach the
-QR code PNG, and put `kite-demo` and its password in the sign-in fields):
+**Review notes** (App Store Connect › TestFlight › Test Information › Beta App Review; put
+`kite-demo` and its password in the sign-in fields, and the demo pairing link where the notes say
+so: TestFlight's review information takes no attachment, so the QR code only goes with a reply to
+App Review, or with an App Store version's review information):
 
 > Kite is a companion app for the Kite desktop app, which runs AI coding agents on a person's own
 > computer: the phone shows that computer's coding sessions, sends it messages and approves what
-> the agent asks to do. Since you have no computer to pair with, we run a demo computer for you.
-> On the first screen, tap 用 Kite Cloud 账号登录 (Sign in with Kite Cloud account) and sign in
-> with the demo account below, then tap 扫描二维码 (Scan QR code) and scan the attached QR code (or
-> tap 改用配对链接 and paste the link below); it connects at once. Open one of the sessions in the
-> kite-demo-app project, or start a new one, and send a message such as "Fix the date bug" or "Add
-> a greeting". The agent on the demo computer is a scripted demo agent, not a real AI model: it
-> shows its reasoning, reads a file, edits it, runs a command (sometimes asking you to allow it)
-> and replies. Nothing runs for real, and the demo resets every night.
+> the agent asks to do. It connects only to computers its user has paired. Since you have no
+> computer to pair with, we run a demo computer for you.
+>
+> 1. On the first screen, tap 用 Kite Cloud 账号登录 (Sign in with Kite Cloud account) and sign in
+>    with the account in the sign-in fields.
+> 2. Tap 改用配对链接 (Use a pairing link instead), paste the link below and tap 用链接配对 (Pair with
+>    link). It connects at once.
+> 3. Open a session of the kite-demo-app project, or start a new one, and send a message such as
+>    "Fix the date bug" or "Add a greeting".
+>
+> The agent on the demo computer is a scripted demo agent, not a real AI model: it shows its
+> reasoning, reads a file, edits it, runs a command (sometimes asking you to allow it) and replies.
+> Nothing runs for real, and the demo resets every night. The demo computer leaves out the tabs and
+> buttons it does not offer.
+>
+> Account deletion: Settings › 账号 (Account) › 注销账号 (Delete account). The demo account is shared
+> by all reviewers, so that page keeps it; we can give you a one-time invite code for an account to
+> delete.
 
 **Check by hand without the server** (WSL, Node.js 24): the end-to-end scripts of this change ran
 the built daemon in demo mode on 127.0.0.1 alone (`KITE_DEMO_LOOPBACK_PORT`) with every service URL

@@ -243,7 +243,32 @@ ${
     ? '<p class="gap"><a href="/account/admin/">账号和邀请码</a></p><p class="muted">改密码和两步验证：在服务器上运行 <b>huli-cloud passwd</b> 或 <b>huli-cloud totp</b>（见服务端的说明）。</p>'
     : `<p class="muted gap">${input.account.totp ? '忘了密码或换了手机' : '忘了密码'}：请机主重设你的账号，再用新的邀请码重新设密码。</p>`
 }
-<form method="post" action="/account/signout">${hidden('csrf', input.csrf)}<div class="row"><button>退出网页登录</button></div></form>`,
+<form method="post" action="/account/signout">${hidden('csrf', input.csrf)}<div class="row"><button>退出网页登录</button></div></form>
+${input.account.owner ? '' : '<p class="gap"><a href="/account/delete/">注销账号</a></p>'}`,
+  )
+}
+
+/** Where an account deletes itself, its password typed again; `kept` says why this one cannot. */
+export function deleteAccountPage(input: {
+  csrf: string
+  username: string
+  computers: number
+  kept: string | null
+  error?: string
+}): string {
+  const back = '<p class="gap"><a href="/account/devices/">返回已登录的设备</a></p>'
+  const about = `<h1>注销账号</h1><p class="muted">账号 <b>${escape(input.username)}</b></p>`
+  if (input.kept) return page('注销账号', `${about}<p>${escape(input.kept)}</p>${back}`)
+  const computers = input.computers > 0 ? `，包括 ${input.computers} 台电脑的登记` : ''
+  return page(
+    '注销账号',
+    `${about}
+<p>注销后，服务器上这个账号的资料会立刻删掉：用户名、密码、已登录的设备、推送标识和共享关系${computers}。所有设备都会退出登录，删掉后不能恢复。</p>
+<p class="muted">会话和文件一直在你自己的电脑上，不受影响。备份里的旧资料随备份轮换删掉，一般不超过 60 天。</p>
+<form method="post" action="/account/delete/">${hidden('csrf', input.csrf)}
+<label for="password">输入密码确认</label><input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+${errorLine(input.error)}
+<div class="row"><button class="danger">注销账号</button></div></form>${back}`,
   )
 }
 

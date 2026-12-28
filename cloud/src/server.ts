@@ -34,6 +34,7 @@ const PAGE_FORMS = new Set([
   '/device',
   '/account/devices/revoke',
   '/account/signout',
+  '/account/delete/',
   '/account/admin/',
 ])
 
@@ -236,6 +237,10 @@ export function makeServer(
         return await auth.revokeDevice(request, response)
       case 'POST /account/signout':
         return await auth.webSignOut(request, response)
+      case 'GET /account/delete/':
+        return auth.deletePage(request, response)
+      case 'POST /account/delete/':
+        return await auth.deleteAccount(request, response)
       case 'GET /account/admin/':
         return owner.page(request, response)
       case 'POST /account/admin/':

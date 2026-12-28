@@ -23,6 +23,7 @@ import { randomInt } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { clientInfo, DAEMON_CLIENT, DESKTOP_CLIENT, WEB_CLIENT } from '@shared/account-api'
 import {
+  ACCOUNT_DELETE_PATH,
   MOBILE_CLIENT,
   MOBILE_REDIRECT,
   WEB_CALLBACK_PATH,
@@ -47,6 +48,7 @@ import {
   describeClient,
   deviceConfirmPage,
   devicePage,
+  deleteAccountPage,
   devicesPage,
   loginPage,
   messagePage,
@@ -106,6 +108,8 @@ const NO_PASSWORD =
 
 /** The one answer to every wrong password, whether or not the account exists or has a code. */
 const WRONG_LOGIN = '用户名或密码不对。'
+/** The account App Review signs in with (tools/huli/demo), which every reviewer shares. */
+const REVIEW_DEMO_USERNAME = 'kite-demo'
 const WRONG_CODE = '验证码不对：看验证器里这个账号最新的验证码，或输入一个没用过的恢复码。'
 const TOO_MANY = '尝试次数太多，请过一会儿再试。'
 const DISABLED = '这个账号已停用，请联系机主。'
@@ -1221,6 +1225,83 @@ export class Auth {
       headers['set-cookie'] = this.endSession(request)
     }
     redirect(response, this.secure, '/account/devices/', headers)
+  }
+
+  /** Why an account cannot delete itself; null when it can. */
+  private kept(account: Account): string | null {
+    if (account.owner) return '机主账号不能在网页上注销，要在服务器上处理。'
+    return account.username === REVIEW_DEMO_USERNAME
+      ? '这是审核用的公共演示账号，不能注销。自己注册的账号可以在这一页注销。'
+      : null
+  }
+
+  /** GET /account/delete/ */
+  deletePage(request: IncomingMessage, response: ServerResponse): void {
+    const web = this.webSession(request)
+    if (!web) {
+      return sendHtml(
+        response,
+        this.secure,
+        200,
+        loginPage({
+          action: '/web/login',
+          fields: { next: ACCOUNT_DELETE_PATH },
+          purpose: '登录后注销账号',
+        }),
+      )
+    }
+    this.sendDeletePage(response, 200, web)
+  }
+
+  private sendDeletePage(
+    response: ServerResponse,
+    status: number,
+    web: { session: Session; account: Account },
+    error?: string,
+  ): void {
+    const { session, account } = web
+    sendHtml(
+      response,
+      this.secure,
+      status,
+      deleteAccountPage({
+        csrf: session.csrf,
+        username: account.username,
+        computers: this.store.computers(account.id).length,
+        kept: this.kept(account),
+        ...(error ? { error } : {}),
+      }),
+    )
+  }
+
+  /**
+   * POST /account/delete/: removes the session's own account and everything of it, its password
+   * typed again. A code it takes besides was asked when the session began.
+   */
+  async deleteAccount(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const form = await readForm(request)
+    const web = this.webSession(request)
+    if (!web || !this.csrfOk(form, web.session) || this.kept(web.account)) {
+      return redirect(response, this.secure, ACCOUNT_DELETE_PATH)
+    }
+    const { username, id } = web.account
+    const checked = await this.checkPassword(request, username, form.get('password') ?? '')
+    if (checked.kind === 'failed') {
+      const message = checked.message === WRONG_LOGIN ? '密码不对。' : checked.message
+      return this.sendDeletePage(response, checked.status, web, message)
+    }
+    if (checked.account.id !== id || !this.store.removeAccount(id)) {
+      return redirect(response, this.secure, ACCOUNT_DELETE_PATH)
+    }
+    this.log('huli-cloud: an account deleted itself')
+    this.options.revoked?.()
+    sendHtml(
+      response,
+      this.secure,
+      200,
+      messagePage('账号已注销', '服务器上这个账号的资料已经删掉，可以关掉这个页面了。'),
+      { 'set-cookie': this.endSession(request) },
+    )
   }
 
   // ---- API --------------------------------------------------------------------------------

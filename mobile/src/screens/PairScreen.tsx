@@ -20,6 +20,7 @@ import { CameraView, useCameraPermissions } from 'expo-camera'
 import type { KeyPair } from '@shared/remote/noise'
 import type { Paired, PairFailure } from '@shared/remote/pair'
 import type { PairingPayload } from '@shared/remote/pairing'
+import { PRIVACY_URL } from '../about'
 import { SIGN_IN_FAILURES, signIn, useCloudStatus } from '../cloud'
 import { AccountComputers } from '../components/AccountComputers'
 import { pairWith, parseScanned } from '../connection'
@@ -27,6 +28,7 @@ import { ROUTE_NAMES } from '../linkInfo'
 import { failureText, type RouteAttempt } from '../routeDiag'
 import { offerPairing, onPairing, takePairing } from '../pairLink'
 import type { SavedHost } from '../store'
+import { openUrl } from '../system/openUrl'
 import { GlassBackdrop } from '../ui/Glass'
 import { haptic } from '../ui/haptics'
 import { Icon } from '../ui/Icon'
@@ -285,6 +287,19 @@ export function PairScreen(props: {
                 </Press>
               )}
               <AccountOption />
+              {/* Huli: what Apple asks of an app whose words reach an AI provider: said before. */}
+              <Text style={[typeScale.footnote, { color: c.textTertiary }]}>
+                {
+                  '你发给 Agent 的消息、图片和它读取的文件，会由你电脑上的 AI 工具（如 Claude Code、Codex）发给它们的服务商处理。配对即表示同意。'
+                }
+                <Text
+                  accessibilityRole="link"
+                  onPress={() => openUrl(PRIVACY_URL)}
+                  style={{ color: c.tint }}
+                >
+                  隐私政策
+                </Text>
+              </Text>
             </>
           )}
         </ScrollView>

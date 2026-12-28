@@ -275,19 +275,35 @@ cat >/var/www/huli-static/privacy.html <<'EOF'
 <style>body{font:16px/1.7 -apple-system,"PingFang SC",sans-serif;max-width:680px;margin:40px auto;padding:0 20px;color:#222}</style>
 </head><body>
 <h1>纸鸢 Kite 隐私政策</h1>
-<p>纸鸢（Kite）是开发者自用的工具：桌面端在自己的电脑上运行 AI 编程助手，手机端用来查看和操作这台电脑上的会话。</p>
-<h2>收集的信息</h2>
-<p>纸鸢不收集、不出售、不分享任何个人信息，不含广告和第三方统计。</p>
-<h2>数据去向</h2>
+<p>更新日期：2026 年 12 月 29 日</p>
+<p>纸鸢（Kite）的桌面端在你自己的电脑上运行 AI 编程助手，手机端用来查看和操作这台电脑上的会话。</p>
+<h2>会话和文件</h2>
 <ul>
-<li>手机、浏览器和电脑之间的内容经端到端加密，在两者之间直接传输（局域网或 Tailscale）；不在同一网络时经开发者自己的中转服务器（Kite Cloud）转发，中转只传递加密后的数据，看不到内容。</li>
-<li>登录和推送由开发者自己的服务器（Kite Cloud）处理：只保存账号、已登录设备和推送所需的设备标识；推送内容在电脑上加密，只有手机能解开，服务器和 Apple 都看不到。</li>
+<li>会话、文件和设置都存在你自己的电脑上。纸鸢没有广告和第三方统计，也不出售任何信息。</li>
+<li>手机、浏览器和电脑之间的内容经端到端加密，在两者之间直接传输（局域网或 Tailscale）；不在同一网络时经中转服务器（Kite Cloud）转发，中转只传递加密后的数据，看不到内容。</li>
 <li>拍照、相册和文件只在你主动选择后发送到你自己的电脑。</li>
 </ul>
+<h2>发给 AI 服务商的内容</h2>
+<p>你发给助手的消息、图片和它读取的文件，由你电脑上安装的 AI 编程工具（例如 Claude Code、Codex）发给它们各自的服务商（例如 Anthropic、OpenAI），用的是你自己在电脑上登录的账号，并受这些服务商的隐私政策约束。用哪个工具由你选择，手机端和 Kite Cloud 不会另外把内容发给 AI 服务商。</p>
+<h2>Kite Cloud 账号</h2>
+<ul>
+<li>账号是可选的。登录后，服务器保存：用户名、加密处理过的密码、已登录设备和电脑的名称、系统、版本与最近使用时间、推送所需的设备标识，以及你把电脑共享给了谁。</li>
+<li>推送内容在电脑上加密，只有手机能解开，服务器和 Apple 都看不到。</li>
+<li>服务器日志会记下访问时间和 IP 地址，只用来排查故障和防止滥用，定期删除。</li>
+</ul>
+<h2>保留和删除</h2>
+<p>在手机端「设置 › 账号」点「注销账号」，或在网页的账号页里点「注销账号」，服务器上的账号资料会立刻删掉；备份里的旧资料随备份轮换删掉，一般不超过 60 天。不想注销时，也可以随时让某台设备退出登录。电脑上的会话和文件由你自己删除。</p>
 <h2>联系</h2>
 <p>a2768811@icloud.com</p>
 <h1 lang="en" style="margin-top:48px">Privacy Policy (English)</h1>
-<p lang="en">Kite collects no personal data and has no ads or analytics. What the phone and the computer exchange is end-to-end encrypted and travels between them directly, or, when they are on different networks, through the developer's own relay, which passes on only encrypted data it cannot read. The developer's own server handles sign-in, the relay and push only, storing the account, signed-in devices and push tokens; push contents are encrypted for the phone alone. Photos and files are sent only when you choose them, to your own computer.</p>
+<div lang="en">
+<p>Last updated: December 29, 2026</p>
+<p>The Kite desktop app runs AI coding agents on your own computer; the phone app views and drives the sessions on that computer.</p>
+<p><b>Sessions and files.</b> Sessions, files and settings are stored on your own computer. Kite has no ads or third-party analytics and sells no data. What the phone and the computer exchange is end-to-end encrypted and travels between them directly or, when they are on different networks, through Kite Cloud's relay, which passes on only encrypted data it cannot read. Photos and files are sent only when you choose them, to your own computer.</p>
+<p><b>What goes to AI providers.</b> The messages, pictures and files you give an agent are sent by the AI coding tool installed on your computer (such as Claude Code or Codex) to its own provider (such as Anthropic or OpenAI), under the account you signed in with there and under that provider's privacy policy. You choose the tool. The phone app and Kite Cloud send nothing to AI providers themselves.</p>
+<p><b>Kite Cloud account.</b> An account is optional. With one, the server stores your username, a hash of your password, the names, systems, versions and last use of your signed-in devices and computers, push tokens, and whom you share a computer with. Push contents are encrypted for the phone alone. Server logs record times and IP addresses, for troubleshooting and against abuse only, and are deleted regularly.</p>
+<p><b>Retention and deletion.</b> Delete your account in the phone app under Settings › Account › Delete account (注销账号) or on the account web page: its data on the server is removed at once, and from backups as they rotate, normally within 60 days. You can also sign out any single device at any time. You delete sessions and files on your own computer yourself.</p>
+</div>
 </body></html>
 EOF
 chmod 644 /var/www/huli-static/privacy.html

@@ -38,6 +38,8 @@ export const ACCOUNT_DEVICES_PATH = '/api/v1/account/devices'
 export const ACCOUNT_REVOKE_PATH = '/api/v1/account/devices/revoke'
 /** The account's web page: its signed-in devices and computers, and how its password is reset. */
 export const ACCOUNT_PAGE_PATH = '/account/devices/'
+/** The page an account deletes itself on. */
+export const ACCOUNT_DELETE_PATH = '/account/delete/'
 /**
  * The accounts a computer of the account is shared with: GET with `?computer=<id>` lists them,
  * POST `computer` and `username` adds one, POST to `/remove` with `computer` and `account` takes

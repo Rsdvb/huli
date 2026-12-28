@@ -14,6 +14,7 @@ import * as SecureStore from 'expo-secure-store'
 import * as WebBrowser from 'expo-web-browser'
 import { AccountApi, ACCOUNT_URL, type AccountFetch } from '@shared/account-api'
 import {
+  ACCOUNT_DELETE_PATH,
   ACCOUNT_PAGE_PATH,
   HuliCloudApi,
   type AccountComputer,
@@ -183,6 +184,9 @@ export function dismissSignedOut(): Promise<void> {
 
 /** The account's web page, where devices are managed and how passwords are changed is said. */
 export const ACCOUNT_PAGE_URL = `${ACCOUNT_URL}${ACCOUNT_PAGE_PATH}`
+
+/** The page an account deletes itself on, which Apple asks of an app one can sign up in. */
+export const ACCOUNT_DELETE_URL = `${ACCOUNT_URL}${ACCOUNT_DELETE_PATH}`
 
 export const SIGN_IN_FAILURES: Record<Exclude<SignInResult, 'signed-in' | 'cancelled'>, string> = {
   denied: '登录被取消了。',

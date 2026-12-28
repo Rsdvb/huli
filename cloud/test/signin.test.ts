@@ -413,3 +413,87 @@ describe('a wrong password', () => {
     for (const answer of seen) expect(answer).toEqual(seen[0])
   })
 })
+
+describe('an account that deletes itself', () => {
+  const at = '/account/delete/'
+  const login = async (fields: Record<string, string>, oneTime = '') => {
+    const answer = await signInSteps(post(fresh(), '/web/login'), { next: at, ...fields }, oneTime)
+    expect(answer.status).toBe(302)
+    expect(answer.headers.get('location')).toBe(at)
+    return answer.headers.get('set-cookie')!.split(';')[0]!
+  }
+  const open = async (cookie: string) => {
+    const html = await (await fetch(new URL(at, base), { headers: { cookie } })).text()
+    return { html, csrf: /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? '' }
+  }
+  const send = (cookie: string, fields: Record<string, string>) =>
+    fetch(new URL(at, base), {
+      method: 'POST',
+      body: new URLSearchParams(fields),
+      redirect: 'manual',
+      headers: { cookie, 'x-real-ip': fresh() },
+    })
+
+  it('is gone with its devices once its password is typed again, and no other', async () => {
+    makeMember(parts.store, 'gina', passwordOnly(await hashPassword(PASSWORD)))
+    const from = fresh()
+    const started = await start(from, MOBILE_CLIENT)
+    const tokens = await exchange(
+      await post(from)({
+        ticket: started.ticket,
+        action: 'allow',
+        username: 'gina',
+        password: PASSWORD,
+      }),
+      started,
+    )
+    expect((await me(tokens.accessToken)).email).toBe('gina')
+
+    const cookie = await login({ username: 'gina', password: PASSWORD })
+    const { html, csrf } = await open(cookie)
+    expect(html).toContain('账号 <b>gina</b>')
+    // Neither a forged form nor a wrong password deletes anything.
+    expect((await send(cookie, { csrf: 'forged', password: PASSWORD })).status).toBe(302)
+    const wrong = await send(cookie, { csrf, password: WRONG })
+    expect(wrong.status).toBe(401)
+    expect(await wrong.text()).toContain('密码不对')
+    expect(parts.store.findAccount('gina')).not.toBeNull()
+
+    const others = parts.store.accounts().length - 1
+    const done = await send(cookie, { csrf, password: PASSWORD })
+    expect(await done.text()).toContain('账号已注销')
+    expect(parts.store.findAccount('gina')).toBeNull()
+    expect(parts.store.accounts()).toHaveLength(others)
+    await expect(me(tokens.accessToken)).rejects.toThrow()
+    expect((await open(cookie)).html).toContain('登录后注销账号')
+  })
+
+  it('takes the password alone from one whose code its sign-in asked for', async () => {
+    makeMember(parts.store, 'tina', {
+      password: await hashPassword(PASSWORD),
+      totp: tessSecret,
+      totpLastStep: -1,
+      recovery: [],
+    })
+    nextStep()
+    const cookie = await login({ username: 'tina', password: PASSWORD }, code(tessSecret))
+    const { csrf } = await open(cookie)
+    expect((await send(cookie, { csrf, password: PASSWORD })).status).toBe(200)
+    expect(parts.store.findAccount('tina')).toBeNull()
+  })
+
+  it('is never the owner’s, nor the one App Review’s phones share', async () => {
+    makeMember(parts.store, 'kite-demo', passwordOnly(await hashPassword(PASSWORD)))
+    nextStep()
+    const owner = await login({ username: 'owner', password: PASSWORD }, code(ownerSecret))
+    const demo = await login({ username: 'kite-demo', password: PASSWORD })
+    for (const cookie of [owner, demo]) {
+      const { html, csrf } = await open(cookie)
+      expect(html).toContain('不能')
+      expect(html).not.toContain('name="password"')
+      expect((await send(cookie, { csrf, password: PASSWORD })).status).toBe(302)
+    }
+    expect(parts.store.owner()).not.toBeNull()
+    expect(parts.store.findAccount('kite-demo')).not.toBeNull()
+  })
+})

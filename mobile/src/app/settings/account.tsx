@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { StyleSheet, Text, View } from 'react-native'
 import type { AccountDevice, DeviceKind } from '@shared/huli-cloud'
 import {
+  ACCOUNT_DELETE_URL,
   ACCOUNT_PAGE_URL,
   revokeDevices,
   SIGN_IN_FAILURES,
@@ -241,6 +242,17 @@ export default function AccountSettings() {
           destructive
           disabled={busy !== null}
           onPress={() => void leave()}
+        />
+      </ListGroup>
+
+      <ListGroup footer="删掉 Kite Cloud 上的账号和它的资料，在网页里输密码确认。电脑上的会话和文件不受影响。">
+        <ListRow
+          title="注销账号"
+          icon="trash"
+          plainIcon
+          destructive
+          external
+          onPress={() => openUrl(ACCOUNT_DELETE_URL)}
         />
       </ListGroup>
     </ManagePage>

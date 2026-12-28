@@ -85,23 +85,24 @@ $H totp                      # 重新绑定机主的两步验证并换恢复码
 
 ## 接口
 
-| 路径                                               | 作用                                                                                                                 |
-| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `GET/POST /signin/app/`                            | 浏览器登录（PKCE）：桌面端回本机、网页版回 `HULI_WEB_ORIGIN`、手机回 `huli://signin`；`mode=register` 先用邀请码注册 |
-| `POST /web/login`                                  | 本站网页（`/device`、`/account/…`）的登录：先密码，开了两步验证的账号再输验证码                                      |
-| `POST /api/oauth/token`                            | 授权码、刷新（轮换，重放旧令牌整组作废；上次答复没送到时例外）、设备码                                               |
-| `POST /api/oauth/device`、`GET/POST /device`       | 设备码登录（验证码要手动输入，链接不预填；确认页显示发起的 IP 和时间）                                               |
-| `POST /api/oauth/revoke`                           | 退出登录                                                                                                             |
-| `GET /api/v1/me`                                   | 账号信息                                                                                                             |
-| `POST /api/v1/relay/token`                         | 用访问令牌换中转令牌（只能用来连中转，1 小时过期）                                                                   |
-| `GET /api/v1/account/devices`                      | 账号的已登录设备和电脑（登记表），只认访问令牌（不认中转令牌）                                                       |
-| `POST /api/v1/account/devices/revoke`              | `device=<id>` 让一台设备退出，`others=1` 让除自己外的都退出；它在中转上的连接立刻断开                                |
-| `GET /account/devices/`                            | 本账号已登录的设备和电脑，可踢出（踢出后它在中转上的主机和设备连接立刻断开）                                         |
-| `GET/POST /account/admin/`                         | 机主：账号（停用/启用）和邀请码（新建/撤销）                                                                         |
-| `POST /v1/push`                                    | 推送网关（只认电脑的登录，签名的钥匙要和电脑登记表一致，推送目标按账号分开）                                         |
-| `GET /v1`、`/v1/regions`、`/v1/ping`、`/v1/hosts`  | 中转站信息、签名区域列表、测延迟、本账号的主机                                                                       |
-| `WS /v1/hosts/<id>`、`/connect`、`/accept/<token>` | 中转的 WebSocket：主机控制连接、设备连接、主机接受连接                                                               |
-| `GET /healthz`                                     | 健康检查                                                                                                             |
+| 路径                                               | 作用                                                                                                                                                              |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET/POST /signin/app/`                            | 浏览器登录（PKCE）：桌面端回本机、网页版回 `HULI_WEB_ORIGIN`、手机回 `huli://signin`；`mode=register` 先用邀请码注册                                              |
+| `POST /web/login`                                  | 本站网页（`/device`、`/account/…`）的登录：先密码，开了两步验证的账号再输验证码                                                                                   |
+| `POST /api/oauth/token`                            | 授权码、刷新（轮换，重放旧令牌整组作废；上次答复没送到时例外）、设备码                                                                                            |
+| `POST /api/oauth/device`、`GET/POST /device`       | 设备码登录（验证码要手动输入，链接不预填；确认页显示发起的 IP 和时间）                                                                                            |
+| `POST /api/oauth/revoke`                           | 退出登录                                                                                                                                                          |
+| `GET /api/v1/me`                                   | 账号信息                                                                                                                                                          |
+| `POST /api/v1/relay/token`                         | 用访问令牌换中转令牌（只能用来连中转，1 小时过期）                                                                                                                |
+| `GET /api/v1/account/devices`                      | 账号的已登录设备和电脑（登记表），只认访问令牌（不认中转令牌）                                                                                                    |
+| `POST /api/v1/account/devices/revoke`              | `device=<id>` 让一台设备退出，`others=1` 让除自己外的都退出；它在中转上的连接立刻断开                                                                             |
+| `GET /account/devices/`                            | 本账号已登录的设备和电脑，可踢出（踢出后它在中转上的主机和设备连接立刻断开）                                                                                      |
+| `GET`、`POST /account/delete/`                     | 本人注销自己的账号：再输一次密码，效果同 `user remove`；机主和审核演示账号 `kite-demo` 不能注销。苹果要求能在 App 里注册就要能注销，手机的「设置 › 账号」链到这里 |
+| `GET/POST /account/admin/`                         | 机主：账号（停用/启用）和邀请码（新建/撤销）                                                                                                                      |
+| `POST /v1/push`                                    | 推送网关（只认电脑的登录，签名的钥匙要和电脑登记表一致，推送目标按账号分开）                                                                                      |
+| `GET /v1`、`/v1/regions`、`/v1/ping`、`/v1/hosts`  | 中转站信息、签名区域列表、测延迟、本账号的主机                                                                                                                    |
+| `WS /v1/hosts/<id>`、`/connect`、`/accept/<token>` | 中转的 WebSocket：主机控制连接、设备连接、主机接受连接                                                                                                            |
+| `GET /healthz`                                     | 健康检查                                                                                                                                                          |
 
 日志里 `huli-cloud: login failed from <IP>`（密码不对，或第二步的验证码不对）和 `huli-cloud: signup failed from <IP>`（邀请码不对）给 fail2ban 用（15 分钟 10 次封 1 小时）。客户端发来的设备名、系统等先去掉控制字符和换行再存、再记日志，伪造不出这一行。出错只记错误类型和调用栈，不记错误消息（可能带令牌）。中转只记事件（主机 id 前 8 位上线/下线/被拒、关闭码），不记令牌和转发的内容。
 
