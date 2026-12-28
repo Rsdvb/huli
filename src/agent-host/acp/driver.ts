@@ -9,6 +9,7 @@ import type { Platform } from '@shared/platform'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { STOP_TIMINGS } from '../agent-process'
 import type { AgentDefinition } from '../catalog'
+import { isolationClient } from '../claude/entrypoint'
 import type { ConnectionHooks } from '../connection'
 import {
   lazyCode,
@@ -48,18 +49,25 @@ function connect(
   extraHooks?: Pick<AcpHooks, 'agyGeminiDir' | 'stderr'>,
 ): DualAcpConnection {
   const { def, hooks, spec, env, home, platform, process } = context
+  // The built-in adapter has its own close-only option probe. Third-party
+  // plugin agents are binary launches and retain the generic policy.
+  const isolated = def.launch.kind === 'node-script' && def.plugin?.id === ISOLATION_OWNER
   const requestLog =
     harnessOf(def.id) === 'omp' && env && platform ? OmpRequestLog.of(env, home, platform) : null
   return code.get().DualAcpConnection.connect(transport, {
     ...hooks,
     ...(requestLog ? { requestLog } : {}),
     ...(extraHooks ?? {}),
-    // The built-in adapter has its own close-only option probe. Third-party
-    // plugin agents are binary launches and retain the generic policy.
-    agentId:
-      def.launch.kind === 'node-script' && def.plugin?.id === ISOLATION_OWNER
-        ? ISOLATION_AGENT_ID
-        : def.id,
+    agentId: isolated ? ISOLATION_AGENT_ID : def.id,
+    // Huli: Claude Code in the VM names Kite as the local one does. Read for every prompt, so a
+    // change of the setting needs no restart.
+    ...(isolated
+      ? {
+          promptMeta: () => ({
+            'kite/client': isolationClient(context.claudeTestEntrypoint?.() ?? null, env, platform),
+          }),
+        }
+      : {}),
     name: def.name,
     ...(def.movedAccounts ? { movedAccounts: def.movedAccounts } : {}),
     ...(def.stackableCommands ? { stackableCommands: def.stackableCommands } : {}),

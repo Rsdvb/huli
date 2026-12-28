@@ -628,6 +628,8 @@ export interface AcpOptions {
   stderr?: AcpStderrTracker
   /** Optional settle delay (ms) waiting for in-flight stderr on crow-cli `session/new` errors. */
   crowMcpStderrSettleMs?: number
+  /** Huli: what Kite's own adapter is told with each prompt. */
+  promptMeta?(): Record<string, unknown>
 }
 
 export type AcpHooks = ConnectionHooks & AcpOptions
@@ -5368,6 +5370,7 @@ export class AcpConnection implements AgentConnection {
       this.connection.agent.request(methods.agent.session.prompt, {
         sessionId,
         prompt: contentBlocks(prompt, this.agy),
+        ...(this.hooks.promptMeta ? { _meta: this.hooks.promptMeta() } : {}),
       }),
     )
   }

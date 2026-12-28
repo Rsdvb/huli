@@ -2379,9 +2379,9 @@
       "auto": "Auto",
       "testEntrypoint": {
         "name": "测试入口标识",
-        "description": "为本机新启动的 Claude Code 会话设置 CLAUDE_CODE_ENTRYPOINT。",
+        "description": "为新启动的 Claude Code 会话设置 CLAUDE_CODE_ENTRYPOINT，本机和隔离对话都适用。",
         "label": "测试标识",
-        "labelHint": "填什么就原样传给 Claude Code，例如 kite-dev、cli 或 sdk-ts。",
+        "labelHint": "填什么就原样传给 Claude Code，例如 kite-dev、cli 或 sdk-ts。隔离对话不使用 cli、sdk-ts 这类 Claude Code 自己的名称，会改用 kettu。",
         "invalid": "最多 1024 个字符，不能含空字符。"
       },
       "compact": {

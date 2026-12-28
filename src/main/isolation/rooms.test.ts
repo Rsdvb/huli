@@ -32,6 +32,7 @@ function vm(full = false) {
   const runs: Run[] = []
   const titles: string[] = []
   const removed: string[] = []
+  const labels: (string | undefined)[] = []
   const state = { answer: true, open: '' }
   const options = {
     cli: join(dir, 'config.json'),
@@ -72,7 +73,12 @@ function vm(full = false) {
         safety: { gate: { mode: 'open', policy_verified: true, until } },
       }
     },
-    start: ((_exe: string, _args: string[], { cwd }: { cwd: string }) => {
+    start: ((
+      _exe: string,
+      _args: string[],
+      { cwd, env }: { cwd: string; env: Record<string, string> },
+    ) => {
+      labels.push(env.CAGE_CLIENT_LABEL)
       const proc = Object.assign(new EventEmitter(), {
         stdin: new PassThrough(),
         stdout: new PassThrough(),
@@ -122,8 +128,8 @@ function vm(full = false) {
     bridge = new Bridge(options)
     return before
   }
-  const say = (sessionId: string, text: string) =>
-    bridge.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] })
+  const say = (sessionId: string, text: string, _meta?: object) =>
+    bridge.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }], _meta })
   const open = async (cwd: string) => {
     const { sessionId } = await bridge.request('session/new', { cwd })
     const value = choices(profile)[0].value
@@ -136,7 +142,10 @@ function vm(full = false) {
     await vi.waitFor(() => expect(runs.map((run) => run.text)).toEqual(texts))
     return runs.at(-1)!
   }
-  return { bridge, again, project, shares, runs, titles, removed, state, say, open, running }
+  return {
+    ...{ bridge, again, project, shares, runs, titles },
+    ...{ removed, labels, state, say, open, running },
+  }
 }
 const pause = () => new Promise((done) => setTimeout(done, 20))
 const end = { stopReason: 'end_turn' }
@@ -176,6 +185,25 @@ test('chats of one VM run at the same time, in one project and in others', async
   expect(f.removed).toEqual([b])
   for (const run of [...f.runs]) run.finish()
   await Promise.all([more, last])
+})
+
+test('Claude Code in the VM starts with the label the host gives for that message', async () => {
+  const f = vm()
+  const chat = await f.open(f.project('甲'))
+  for (const meta of [
+    undefined,
+    { 'kite/client': 'kite-dev' },
+    { 'kite/client': '纸鸢 dev' },
+    { 'kite/client': 'a\nb' },
+    { 'kite/client': 7 },
+  ]) {
+    const said = f.say(chat, '一', meta)
+    const run = await f.running('一')
+    run.answer()
+    run.finish()
+    expect(await said).toMatchObject(end)
+  }
+  expect(f.labels).toEqual(['kettu', 'kite-dev', '纸鸢 dev', 'kettu', 'kettu'])
 })
 
 test('Stop ends the wait for another start, and an open question holds up nobody', async () => {

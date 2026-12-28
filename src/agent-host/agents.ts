@@ -2522,6 +2522,7 @@ export class AgentManager {
       spec,
       env,
       platform: this.deps.platform,
+      claudeTestEntrypoint: () => this.deps.settings().claudeTestEntrypoint,
       ...(home ? { home } : {}),
     }
     if (driver.kind === 'process') {
@@ -2564,7 +2565,6 @@ export class AgentManager {
         platform: this.deps.platform,
         spawn: run.spawn,
         currentCli: this.currentCli(slot, spec),
-        claudeTestEntrypoint: () => this.deps.settings().claudeTestEntrypoint,
         claudeRun: () => this.deps.settings().claudeRuns[slot.id] ?? null,
         claudePromptSuggestions: () => this.deps.settings().promptSuggestions,
         cliVersion: slot.h.detection?.cli?.version ?? slot.h.binaryVersion,

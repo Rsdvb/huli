@@ -2395,9 +2395,9 @@
       "auto": "Auto",
       "testEntrypoint": {
         "name": "Test entrypoint identifier",
-        "description": "Sets CLAUDE_CODE_ENTRYPOINT for new local Claude Code sessions in Kite.",
+        "description": "Sets CLAUDE_CODE_ENTRYPOINT for new Claude Code sessions in Kite, both local and isolated.",
         "label": "Test label",
-        "labelHint": "Sent to Claude Code as you type it, such as kite-dev, cli or sdk-ts.",
+        "labelHint": "Sent to Claude Code as you type it, such as kite-dev, cli or sdk-ts. Isolated chats use kettu in place of a name of Claude Code’s own, such as cli or sdk-ts.",
         "invalid": "Use up to 1024 characters, with no NUL character."
       },
       "compact": {

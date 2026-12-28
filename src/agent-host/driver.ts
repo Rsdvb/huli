@@ -54,6 +54,8 @@ export interface DriverContext {
   platform?: Platform
   /** 启动该智能体主进程时的 PID 与启动时间戳，用于定向终止其后台子进程。 */
   process?: ProcessId
+  /** The label of the user's own for Claude Code's processes, as the settings say now; null for none. */
+  claudeTestEntrypoint?(): string | null
 }
 
 export interface StoredConfig {
@@ -121,7 +123,6 @@ export interface HostedContext extends DriverContext {
   spec: LaunchSpec
   env: Env
   spawn: HostedSpawn
-  claudeTestEntrypoint?(): string | null
   /** The agent's fallback model and budget as the settings hold them now; null for none. */
   claudeRun?(): ClaudeRunSettings | null
   /** Whether the user's sessions offer Claude Code's predicted next prompt, as the settings say now. */

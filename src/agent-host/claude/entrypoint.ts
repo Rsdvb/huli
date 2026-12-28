@@ -97,6 +97,18 @@ export function claudeEntrypoint(env: Env, platform: Platform): string {
   return set && !claudeCodeLabel(set) ? set : KETTU_ENTRYPOINT
 }
 
+/**
+ * Huli: the label for Claude Code in a VM: the one of the test setting, else as `claudeEntrypoint`
+ * does. A name of Claude Code's own clients is not Kite's to send from there, so it gives `kettu`.
+ */
+export function isolationClient(
+  own: string | null,
+  env: Env = {},
+  platform: Platform = process.platform as Platform,
+): string {
+  return claudeEntrypoint(own === null ? env : { [ENTRYPOINT_VARIABLE]: own }, platform)
+}
+
 export interface ApplyEntrypointOptions {
   /**
    * When true, the process targets a custom third-party endpoint or cloud backend, so Kettu

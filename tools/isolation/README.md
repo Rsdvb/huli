@@ -174,6 +174,19 @@ also needs explicit approval. Hiding the view stops microphone tracks. Moving
 it invalidates pending selections and clipboard consent. Chromium handles
 IME composition. The upstream desktop installer cannot replace Kite resources.
 
+## The client label
+
+Claude Code puts a client label on its requests. A chat in a VM uses the same
+one as a local chat: the test label of the Claude Code settings, else `kettu`.
+Names of Claude Code's own clients, such as `cli` or `sdk-ts`, are not sent
+from a VM and give `kettu`. The host sends the label with each prompt as
+`kite/client`, so a change applies from the next message, and a quiet process
+with another label is not reused. The adapter starts the engine with
+`CAGE_CLIENT_LABEL`, and the engine sets `CLAUDE_CODE_ENTRYPOINT` for that
+guest process and leaves Claude Code's Artifact tools off, as locally. The
+guest files stay as they are. An engine without this support, Direct.4 and
+earlier, ignores the variable and Claude Code keeps its `sdk-cli` label.
+
 ## Several chats in one VM
 
 Chats of one VM run side by side. A start reads and changes which folders the

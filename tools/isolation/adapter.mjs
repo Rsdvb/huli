@@ -71,7 +71,14 @@ import {
   withNotes,
 } from './handover.mjs'
 export { promptContent, validateStatus }
-import { callCage, childEnvironment, validateStatus } from './engine.mjs'
+import {
+  callCage,
+  chatArguments,
+  childEnvironment,
+  clientLabel,
+  defaultClient,
+  validateStatus,
+} from './engine.mjs'
 import { Rooms, turnShares } from './rooms.mjs'
 import { readPlans, turnMeter } from './usage.mjs'
 import { accessPanel, accessText } from './access-panel.mjs'
@@ -475,6 +482,7 @@ export class Bridge {
       pick,
       confirm,
       connect,
+      client: defaultClient,
     })
   }
 
@@ -673,6 +681,7 @@ export class Bridge {
       return options(s, choices(this.profile))
     }
     check(!s.turn, '请等待本轮结束再发送新消息')
+    this.client = clientLabel(p._meta?.['kite/client'])
     try {
       return await this.prompt(s, p.prompt)
     } catch (error) {
@@ -691,7 +700,7 @@ export class Bridge {
       s,
       {
         selectAccount,
-        env: childEnvironment,
+        env: (profile) => childEnvironment(profile, this.client),
         status: validateStatus,
         catalogFile: (choice) => this.catalogFile(choice),
         approved: (account, dir) => {
@@ -1159,26 +1168,7 @@ export class Bridge {
       turn.cwd = dir
       s.choice = value
       s.hint = profile
-      const args = [
-        'account',
-        'run',
-        selector,
-        '--',
-        '-p',
-        '--input-format',
-        'stream-json',
-        '--output-format',
-        'stream-json',
-        '--verbose',
-        '--include-partial-messages',
-        '--permission-prompt-tool',
-        'stdio',
-        '--permission-mode',
-        review && !extra?.vm ? 'auto' : 'default',
-        '--strict-mcp-config',
-        '--setting-sources',
-        'user',
-      ]
+      const args = chatArguments(selector, review && !extra?.vm ? 'auto' : 'default')
       validateSelection(s.model, s.effort)
       if (s.model !== 'default') args.push('--model', s.model)
       if (s.effort !== 'auto') args.push('--effort', s.effort)
@@ -1207,6 +1197,7 @@ export class Bridge {
           s.effort,
           !!extra?.vm,
           !!review,
+          this.client,
         ])
       turn.extra = extra
       if (direct || extra || turn.surfaces) {
@@ -1343,7 +1334,7 @@ export class Bridge {
             cwd: turn.cwd,
             windowsHide: true,
             shell: false,
-            env: childEnvironment(profile),
+            env: childEnvironment(profile, this.client),
             stdio: ['pipe', 'pipe', 'pipe'],
           })
       let failure,

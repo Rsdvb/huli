@@ -5,9 +5,20 @@ import {
   claudeEntrypoint,
   ENTRYPOINT_VARIABLE,
   isOfficialAnthropicEndpoint,
+  isolationClient,
   KETTU_ENTRYPOINT,
   usesCustomClaudeEndpoint,
 } from './entrypoint'
+
+describe('isolationClient', () => {
+  it('names Kite as a local process does, save for the names of Claude Code itself', () => {
+    expect(isolationClient(null, {}, 'win32')).toBe(KETTU_ENTRYPOINT)
+    expect(isolationClient('kite-dev', {}, 'win32')).toBe('kite-dev')
+    expect(isolationClient(null, { [ENTRYPOINT_VARIABLE]: 'my-label' }, 'darwin')).toBe('my-label')
+    for (const own of ['cli', 'sdk-ts', 'claude-desktop', ''])
+      expect(isolationClient(own, {}, 'win32')).toBe(KETTU_ENTRYPOINT)
+  })
+})
 
 describe('isOfficialAnthropicEndpoint', () => {
   it('recognizes the official Anthropic HTTPS API host', () => {

@@ -4,7 +4,23 @@ import { existsSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { check, inside, UserError } from './workspaces.mjs'
 
-export function childEnvironment(profile) {
+// What Kite's own local chats call themselves, until the host says otherwise.
+export const defaultClient = 'kettu'
+
+// The label for Claude Code in the VM. The engine applies the same limits.
+export function clientLabel(value) {
+  return typeof value === 'string' &&
+    value.trim() === value &&
+    value.length > 0 &&
+    value.length <= 1024 &&
+    ![...value].some((c) => /\p{Cc}/u.test(c))
+    ? value
+    : defaultClient
+}
+
+// Only a command that starts Claude Code takes a client label. An engine that
+// does not know the variable ignores it, and Claude Code keeps its own label.
+export function childEnvironment(profile, client) {
   // Pass only what the host CLI needs. Never forward the current agent's API
   // credentials, proxy overrides, command startup hooks or project settings.
   const keys = new Set(
@@ -15,7 +31,22 @@ export function childEnvironment(profile) {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => keys.has(key.toLowerCase())),
   )
-  return { ...env, CLAUDE_CAGE_CONFIG: profile }
+  return { ...env, CLAUDE_CAGE_CONFIG: profile, ...(client && { CAGE_CLIENT_LABEL: client }) }
+}
+
+// What every chat starts Claude Code with. The caller adds its own choices.
+export function chatArguments(selector, permissionMode) {
+  return [
+    ...['account', 'run', selector, '--', '-p'],
+    ...['--input-format', 'stream-json'],
+    ...['--output-format', 'stream-json'],
+    '--verbose',
+    '--include-partial-messages',
+    ...['--permission-prompt-tool', 'stdio'],
+    ...['--permission-mode', permissionMode],
+    '--strict-mcp-config',
+    ...['--setting-sources', 'user'],
+  ]
 }
 
 export function callCage(cli, profile, action, payload, signal) {
