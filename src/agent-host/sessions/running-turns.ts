@@ -157,6 +157,7 @@ export class RunningTurns {
     const channelMessage = entry?.from?.channelMessage
     const held = !turn.byAgent && turn.autoCompact === undefined && turn.handover !== 'given'
     return {
+      ...(isResume(entry?.from) ? { resumed: true as const } : {}),
       ...(turn.took ? { took: turn.took } : {}),
       ...(turn.unread?.length ? { unread: turn.unread } : {}),
       ...(channelMessage ? { channelMessage } : {}),

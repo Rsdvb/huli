@@ -307,9 +307,9 @@
       "description": "A split view comes back with its panes."
     },
     "autoResumeAfterUpdate": {
-      "name": "Auto-resume sessions after update restart",
-      "description": "On by default. Automatically resumes running sessions interrupted by an update restart, skipping sessions waiting for your approval or input. Turn off to flag them for manual continuation instead.",
-      "keywords": "update restart interrupt auto resume continue recover session"
+      "name": "Auto-resume sessions after a restart",
+      "description": "Goes on with sessions that an update, a crash or a shutdown of the computer cut off. Sessions that were waiting for your approval or input stay for you to continue, and so do all of them after you quit the app yourself.",
+      "keywords": "update restart crash shutdown power interrupt auto resume continue recover session"
     },
     "confirmQuit": {
       "name": "Ask before quitting",

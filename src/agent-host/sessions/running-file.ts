@@ -38,6 +38,8 @@ export interface RunningSessionSnapshot {
   channelMessage?: string
   /** A session not in the index yet, whose agent has not started. */
   starting?: SessionRecord
+  /** Huli: the turn itself went on after the app had ended under the session. */
+  resumed?: true
 }
 
 export interface HeldItem {
@@ -160,6 +162,7 @@ export function parseRunningSessionsFile(
         waitingForUser: item.waitingForUser,
         ...(waitingBackground ? { waitingBackground: true } : {}),
         ...(item.scheduled === true ? { scheduled: true } : {}),
+        ...(item.resumed === true ? { resumed: true as const } : {}),
         ...(origin ? { origin } : {}),
         ...(parentId ? { parentId } : {}),
         ...heldOf(item),

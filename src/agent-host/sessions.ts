@@ -1182,6 +1182,7 @@ import {
   interruptedResumePrompt,
   interruptedResumeFrom,
 } from './sessions/resume'
+import { unplannedEnds } from './sessions/unplanned-end'
 import {
   knownUsed,
   storedContext,
@@ -1736,6 +1737,8 @@ export class SessionManager {
   readonly runningTurns: RunningTurns
   /** Guards against double-click duplicate prompts while an interrupted session is resuming. */
   private readonly resumingInterrupted = new Set<string>()
+  /** Huli: sessions a crash or the computer's shutdown cut off, which go on as after an update. */
+  private readonly unplannedEnds = new Set<string>()
   /** Update-interrupted sessions waiting for a startup auto-resume concurrency slot, newest first. */
   private readonly updateAutoResumeQueue: string[] = []
   /** Sessions currently holding a post-update auto-resume concurrency slot (launching or running). */
@@ -50918,13 +50921,18 @@ export class SessionManager {
    * Reconciles running-session snapshots from the previous launch (update restart, graceful
    * quit/restart, or unexpected crash) and flags affected user sessions with a persisted
    * `interrupted` marker. Never auto-sends prompts or silently re-runs interrupted turns.
+   * Huli: `systemEnd` is when the computer shut down under the app, null when it did not.
    */
-  async reconcileInterruptedOnStartup(pendingUpdate?: UpdateResumeFile | null): Promise<string[]> {
+  async reconcileInterruptedOnStartup(
+    pendingUpdate?: UpdateResumeFile | null,
+    systemEnd: number | null = null,
+  ): Promise<string[]> {
     if (this.stopped) return []
     const previous = this.previousRunning
     this.previousRunning = null
     const restored = this.runningTurns.restore(previous)
     const now = this.now()
+    for (const id of unplannedEnds(previous, systemEnd, now)) this.unplannedEnds.add(id)
 
     const candidates = new Map<string, SessionInterrupted>()
     if (previous && previous.sessions.length > 0) {
@@ -51163,8 +51171,9 @@ export class SessionManager {
   /**
    * Whether a session is eligible for post-update auto-resume right now.
    * Only `user` and non-paused `bot_main` sessions interrupted by an update (`reason === 'update'`)
-   * without `waitingForUser` qualify; `bot_work` is managed by `BotManager`, and workflow/routine
-   * sessions or child sessions owned by them are never auto-resumed here.
+   * or (Huli) by an unplanned end, without `waitingForUser`, qualify; `bot_work` is managed by
+   * `BotManager`, and workflow/routine sessions or child sessions owned by them are never
+   * auto-resumed here.
    */
   private isEligibleForUpdateAutoResume(sessionId: string): boolean {
     const record = this.records.get(sessionId)
@@ -51180,9 +51189,8 @@ export class SessionManager {
     }
     if (this.hasManagedNonAutoResumeAncestor(record)) return false
     const interrupted = record.interrupted
-    if (!interrupted || interrupted.reason !== 'update' || interrupted.waitingForUser === true) {
-      return false
-    }
+    if (!interrupted || interrupted.waitingForUser === true) return false
+    if (interrupted.reason !== 'update' && !this.unplannedEnds.has(sessionId)) return false
     if (record.worktree && record.worktree.removed !== undefined) return false
     return true
   }
@@ -51436,7 +51444,6 @@ export class SessionManager {
       const interrupted = live.record.interrupted
       if (
         !interrupted ||
-        interrupted.reason !== 'update' ||
         interrupted.waitingForUser === true ||
         live.thread.session.heldOutside ||
         !canSend(live.thread.session.status) ||

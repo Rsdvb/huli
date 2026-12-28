@@ -352,7 +352,10 @@ export interface SettingsFile {
     claudeRuns: Partial<Record<AgentId, ClaudeRunSettings>>
     promptSuggestions: boolean // sessions predict the next prompt for the composer
     continueAfterLimit: boolean // a session carries on when the window that stopped it resets
-    /** Automatically resume interrupted sessions after an app update restart (on by default). */
+    /**
+     * Automatically resume interrupted sessions after an app update restart (on by default).
+     * Huli: also after a crash or the computer's shutdown.
+     */
     autoResumeAfterUpdate: boolean
     /** 遇限额时自动切换至同 Harness 同模型就绪备用账号（默认关闭）。 */
     autoSwitchAccountOnLimit: boolean

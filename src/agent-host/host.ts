@@ -545,6 +545,7 @@ import { byHarness } from './model-requests/reader'
 import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
 import { IdleRelease } from './idle-release'
 import { runningSessionsFile } from './sessions/running-file'
+import { takeSystemEnd } from './sessions/unplanned-end'
 import { IDLE_DAY_MS, IdleArchiver } from './sessions/idle-archive'
 import { LoadMonitor } from './load/monitor'
 import { SystemReader } from './load/system'
@@ -5885,7 +5886,11 @@ export class AgentHost {
     if (!piPermissionModesEnabled(host.settings)) host.agentOptions.dropModeOption('pi')
     const { value: interruptedIds } = await startup.bounded(
       'interrupted-sessions',
-      () => host.sessions.reconcileInterruptedOnStartup(pendingUpdateResume),
+      async () =>
+        host.sessions.reconcileInterruptedOnStartup(
+          pendingUpdateResume,
+          await takeSystemEnd(options.userDataPath),
+        ),
       {
         fallback: [] as string[],
         onError: (error) =>
@@ -6025,7 +6030,7 @@ export class AgentHost {
       reconcileFileAccessReopen: (pending) =>
         host.sessions.reconcileFileAccessReopenOnStartup(pending, true),
     })
-    void host.trees.stopLeftovers()
+    const leftoversStopped = host.trees.stopLeftovers()
     if (!demo) {
       host.reminders.start()
       // Re-sync Bot channel plugins now that pluginScripts.sync() has registered every script.
@@ -6062,10 +6067,15 @@ export class AgentHost {
         void host.sessions.importTitles.fill()
       },
       onWorktreesChecked: () => host.idleArchiver.start(),
-      ...(pendingUpdateResume && interruptedIds.length > 0
+      ...(interruptedIds.length > 0
         ? {
             scheduleUpdateAutoResume: () =>
-              host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected),
+              // Huli: after a crash an agent of the last run may still work in the same folder.
+              host.scheduleUpdateAutoResume(
+                interruptedIds,
+                Promise.all([worktreesChecked, leftoversStopped]).then(() => {}),
+                agentsDetected,
+              ),
           }
         : {}),
     })
@@ -9799,7 +9809,8 @@ export class AgentHost {
 
   /**
    * Schedules throttled post-update auto-resume for sessions freshly reconciled from this launch's
-   * `update-resume.json`, waiting until worktree and agent detection finish first.
+   * `update-resume.json`, waiting until worktree and agent detection finish first. Huli: and for
+   * those a crash or the computer's shutdown cut off.
    */
   private scheduleUpdateAutoResume(
     interruptedIds: readonly string[],

@@ -336,6 +336,7 @@ import { TrayHostAgentsFeed } from './tray-host-agents'
 import { openIslandTarget, openTrayTarget, TrayPanel } from './tray-panel'
 import { TRAY_HOST_EVENTS } from '@shared/tray'
 import { Updater } from './updater'
+import { noteSystemEnded } from './system-ended'
 import { clearUpdateResume, saveUpdateResume } from './update-resume'
 import { devUserDataPath, PACKAGED_DATA_FOLDER } from './user-data'
 import { applyDataHome } from './data-location-dialog'
@@ -3809,6 +3810,7 @@ async function start(): Promise<void> {
   const handleSystemShutdown = (reasons?: readonly string[]): void => {
     if (systemShuttingDown) return
     systemShuttingDown = true
+    noteSystemEnded(userDataPath)
     // Remove the running marker first so even immediate OS termination leaves no stale marker.
     clearThemeStabilityTimer()
     themeSafeGuard.markCleanExit()

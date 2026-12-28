@@ -273,11 +273,27 @@ describe('sessions interrupted between two scheduled runs (#9077)', () => {
     await writeFile(path.join(dir, 'state', 'running-sessions.json'), JSON.stringify(left))
 
     const next = await launch()
-    await next.sessions.reconcileInterruptedOnStartup(null)
+    const marked = await next.sessions.reconcileInterruptedOnStartup(null)
     expect(next.sessions.summary(id).interrupted).toMatchObject({
       reason: 'crash',
       scheduled: true,
     })
+    await next.sessions.autoResumeAfterUpdate(marked)
+    await vi.waitFor(() => expect(next.prompts).toHaveLength(1))
+    expect(next.prompts[0]).toContain('exited unexpectedly')
+    expect(next.sessions.summary(id).interrupted).toBeUndefined()
+    // What the next end of the app cuts off is known to be such a turn.
+    expect((await next.snapshot()).sessions).toMatchObject([{ sessionId: id, resumed: true }])
+  })
+
+  it('goes on by itself after the computer shut down under the app', async () => {
+    const { host, id } = await waiting()
+    await host.quit()
+    const next = await launch()
+    const marked = await next.sessions.reconcileInterruptedOnStartup(null, Date.now())
+    expect(next.sessions.summary(id).interrupted?.reason).toBe('restart')
+    await next.sessions.autoResumeAfterUpdate(marked)
+    await vi.waitFor(() => expect(next.prompts).toHaveLength(1))
   })
 
   it('records nothing once the loop or goal is over', async () => {

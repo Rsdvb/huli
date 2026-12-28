@@ -306,9 +306,9 @@
       "description": "分屏会连同其中的窗格一起恢复。"
     },
     "autoResumeAfterUpdate": {
-      "name": "应用更新重启后自动继续会话",
-      "description": "默认开启。更新重启后自动续跑被打断的运行中会话，跳过重启前等待你确认或输入的会话；关闭后改为仅标记中断，由你手动点击继续。",
-      "keywords": "更新 重启 中断 自动续跑 自动继续 恢复 会话 update restart interrupt auto resume continue"
+      "name": "重启后自动继续会话",
+      "description": "应用更新、异常退出或电脑关机重启后，自动接着做被打断的会话。当时在等你确认或输入的会话不会自动继续，自己退出应用后也不会，这些由你点击继续。",
+      "keywords": "更新 重启 崩溃 异常退出 关机 断电 中断 自动续跑 自动继续 恢复 会话 update restart interrupt auto resume continue"
     },
     "confirmQuit": {
       "name": "退出前先询问",
