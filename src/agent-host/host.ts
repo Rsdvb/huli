@@ -336,6 +336,7 @@ import type { FileList } from '@shared/files'
 import { answerFileList, FilesService } from './files'
 import { statOutsidePath } from './outside-path'
 import { FilesWatches } from './files-watch'
+import { KnownLists } from './known-lists'
 import { HostFsService } from './host-fs'
 import { HtmlPreviews } from './html-preview'
 import { MediaService } from './media'
@@ -934,6 +935,7 @@ export class AgentHost {
   private readonly hostFs: HostFsService
   /** The projects whose folders ports watch for the Files pane. */
   private readonly fileWatches: FilesWatches
+  private readonly knownLists: KnownLists
   private readonly agentFiles: AgentFiles
   /** Huli: what agents keep of the sessions deleted here. */
   private readonly copies: AgentCopies
@@ -1686,6 +1688,7 @@ export class AgentHost {
         this.hub.send([portId], { type: 'files.changed', projectPath }),
       log: (level, message) => writeLog(level, 'host', message),
     })
+    this.knownLists = new KnownLists({ platform })
     this.agentFiles = new AgentFiles({
       platform,
       homeDir: options.homeDir ?? os.homedir(),
@@ -11543,6 +11546,7 @@ export class AgentHost {
       this.checkpointGit.stop()
       this.mcpDiscovery.stop()
       this.fileWatches.stop()
+      this.knownLists.stop()
       for (const unsubscribe of this.gitUnsubscribe) unsubscribe()
       // Nothing of these waits for the databases, and auto-fix waits for the git it runs.
       const execStopped = this.execRunner.killAll()
@@ -13976,21 +13980,26 @@ export class AgentHost {
       'attachments.held': ({ ids }) => this.attachments.held(ids),
       'files.list': ({ projectPath, known }, { device }) =>
         this.filesCall(projectPath, async (root) => {
-          const list = await this.files.list(root)
-          this.fileWatches.listed(root, list)
-          if (known === undefined) return answerFileList(list, undefined)
-          // Huli: a paired device naming `known` (null or its last hash) gets the compact hash
-          // answer; desktop callers using upstream `digest` keep `answerFileList`.
-          if (device) {
-            const hash = createHash('sha256')
-              .update(JSON.stringify(list))
-              .digest('hex')
-              .slice(0, 32)
+          const same = known ? await this.knownLists.unchanged(root, known) : null
+          if (same && known) {
             return (
-              known === hash ? { unchanged: true as const, hash } : { ...list, hash }
+              device
+                ? { unchanged: true as const, hash: known }
+                : { paths: [], folders: [], ...same, digest: known, unchanged: true as const }
             ) as FileList
           }
-          return answerFileList(list, known ?? undefined)
+          const mark = this.knownLists.begin(root)
+          const list = await this.files.list(root)
+          this.fileWatches.listed(root, list)
+          const answer = answerFileList(list, device ? undefined : (known ?? undefined))
+          const hash = answer.digest!
+          mark?.keep(list, hash)
+          // Huli: a paired device naming `known` (null or its last hash) gets the compact hash
+          // answer; desktop callers using upstream `digest` keep `answerFileList`.
+          if (known === undefined || !device) return answer
+          return (
+            known === hash ? { unchanged: true as const, hash } : { ...list, hash }
+          ) as FileList
         }),
       'files.watch': async ({ projectPath }, { portId }) => {
         const root = await projects.resolveDirectory(projectPath)

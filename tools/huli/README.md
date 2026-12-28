@@ -4504,6 +4504,9 @@ one once upstream fixes the same thing:
 - Listing a project is quicker on Windows (`src/agent-host/file-list-git.ts`): a folder outside git is
   read 16 folders at a time, and files gone from disk come from `git diff-files`, which looks at many
   at once, except in a conflict. The list itself is the same.
+  On Windows and macOS `src/agent-host/known-lists.ts` answers `unchanged` for a list the caller
+  holds without listing again, while a watcher of the folder told of nothing that could change it,
+  for 5 minutes at most. Shares, Linux and whatever is in doubt are listed as before.
 - A `*` that multiplies stays (`src/shared/markdown-times.ts`): `2/8*0+6/8*1` read as italics and
   hid its signs in the message box, the conversation, the phone and an exported session. One between
   digits, letters or their brackets opens no emphasis now, and still closes one.
