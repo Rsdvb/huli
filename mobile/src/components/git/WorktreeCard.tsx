@@ -7,7 +7,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { router } from 'expo-router'
 import type { SessionWorktree, WorktreeFailure, WorktreeInspection } from '@shared/git'
 import { call, errorText } from '../../git'
-import { useLink } from '../../host'
+import { useLink, useMay, useMaySession } from '../../host'
 import { BottomSheet } from '../../ui/BottomSheet'
 import { ContextMenu } from '../../ui/ContextMenu'
 import { copyText, haptic } from '../../ui/session/feedback'
@@ -171,7 +171,12 @@ export function WorktreeLine(props: { sessionId: string; worktree: SessionWorktr
   const { c, s } = useSessionTokens()
   const { state, branch } = props.worktree
   const preparing = state === 'creating' || state === 'setup'
-  const { log } = useSetupLog(props.sessionId, state === 'setup', state === 'setup')
+  // Huli: a guest sees how the worktree of a shared session goes, and leaves it to its owner.
+  const mayRead = useMaySession(props.sessionId, 'worktrees.setupLog')
+  const mayAct = useMaySession(props.sessionId, 'worktrees.retrySetup')
+  const mayOpen = useMay('git.status')
+  const reads = state === 'setup' && mayRead
+  const { log } = useSetupLog(props.sessionId, reads, reads)
   const actions = useSetupActions(props.sessionId)
   const open = () => router.push({ pathname: '/changes/[id]', params: { id: props.sessionId } })
   if (preparing) {
@@ -185,7 +190,7 @@ export function WorktreeLine(props: { sessionId: string; worktree: SessionWorktr
         <Text style={[styles.lineLog, { color: c.textTertiary }]} numberOfLines={1}>
           {actions.error ?? last}
         </Text>
-        {state === 'setup' ? (
+        {state === 'setup' && mayAct ? (
           <SmallButton
             label="跳过并继续"
             busy={actions.busy === 'skip'}
@@ -202,8 +207,9 @@ export function WorktreeLine(props: { sessionId: string; worktree: SessionWorktr
       <View style={[styles.line, { backgroundColor: s.dangerSoft }]}>
         <Pressable
           onPress={open}
-          accessibilityRole="button"
-          accessibilityLabel="工作树没能准备好，查看详情"
+          disabled={!mayOpen}
+          accessibilityRole={mayOpen ? 'button' : 'text'}
+          accessibilityLabel={mayOpen ? '工作树没能准备好，查看详情' : '工作树没能准备好'}
           style={styles.lineMain}
         >
           <Icon icon={G.error} size={15} color={c.danger} />
@@ -211,16 +217,20 @@ export function WorktreeLine(props: { sessionId: string; worktree: SessionWorktr
             工作树没能准备好
           </Text>
         </Pressable>
-        <SmallButton
-          label="重试"
-          filled
-          busy={actions.busy === 'retry'}
-          disabled={actions.busy !== null}
-          onPress={() => actions.run('retry')}
-        />
-        <Pressable onPress={open} accessible={false} hitSlop={SMALL_SLOP}>
-          <Icon icon={G.right} size={12} color={c.textTertiary} />
-        </Pressable>
+        {mayAct ? (
+          <SmallButton
+            label="重试"
+            filled
+            busy={actions.busy === 'retry'}
+            disabled={actions.busy !== null}
+            onPress={() => actions.run('retry')}
+          />
+        ) : null}
+        {mayOpen ? (
+          <Pressable onPress={open} accessible={false} hitSlop={SMALL_SLOP}>
+            <Icon icon={G.right} size={12} color={c.textTertiary} />
+          </Pressable>
+        ) : null}
       </View>
     )
   }

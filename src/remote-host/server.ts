@@ -23,7 +23,19 @@ import { isPortError, type PortError } from '@shared/port-rpc'
 import type { ActivityActor, NewActivity } from '@shared/remote/activity'
 import { forbiddenToDevices, namesUploadFile } from '@shared/remote/allow-list'
 import { demoAllows, demoAllowsAdmin, demoAllowsEvent, demoAllowsRemote } from '@shared/remote/demo'
-import { guestAllowsAdmin, guestAllowsEvent, guestRefusesRequest } from '@shared/remote/guest'
+import {
+  guestAllowsAdmin,
+  guestAllowsEvent,
+  guestRefusesRequest,
+  sessionsNamed,
+} from '@shared/remote/guest'
+import {
+  limitAllows,
+  limitAllowsAdmin,
+  limitAllowsRemote,
+  sameLimit,
+  type GuestLimit,
+} from '@shared/remote/guest-limit'
 import { isPort, parsePortFolders, type ListeningPort } from '@shared/port-forwards'
 import {
   isPreviewPort,
@@ -89,6 +101,8 @@ import {
   AGENT_LIST_KNOWN_FEATURE,
   ARCHIVED_SESSIONS_LAZY_FEATURE,
   GUEST_FEATURE,
+  GUEST_FOLDER_FEATURE,
+  GUEST_WATCH_FEATURE,
   BACKGROUND_PACE_MS,
   BACKGROUND_RESUME_MS,
   drawsDigests,
@@ -599,6 +613,39 @@ export class RemoteServer {
       if (device.guest && !this.guestAllowed(device.guest))
         void this.removeDevice(device.id, 'owner')
     }
+    void this.holdToLimits()
+  }
+
+  /**
+   * Huli: the guest a paired device is now: a Kite Cloud guest as the owner's list has it, one
+   * paired with a code as its device does. Undefined for the owner's own devices.
+   */
+  guestAs(device: Pick<PairedDevice, 'guest'>): DeviceGuest | undefined {
+    if (!device.guest || isLanGuest(device.guest.id)) return device.guest
+    return this.options.guests?.().find((guest) => guest.id === device.guest!.id) ?? device.guest
+  }
+
+  /**
+   * Huli: holds a guest to `limit` from now, or with null to none: its devices' sessions end, the
+   * ones waiting for a device that is away too, and come back as what the guest is then.
+   */
+  async limitGuest(id: string, limit: GuestLimit | null): Promise<void> {
+    if (isLanGuest(id)) await this.options.devices.limitGuest(id, limit)
+    await this.holdToLimits()
+    this.options.changed()
+  }
+
+  /** Ends the sessions opened under another limit than their guest has now. */
+  private async holdToLimits(): Promise<void> {
+    const ended: Promise<void>[] = []
+    for (const session of this.sessions) {
+      const now = this.options.devices.get(session.device.id)
+      if (!session.device.guest || !now) continue
+      if (sameLimit(session.guest?.limit, this.guestAs(now)?.limit)) continue
+      // Clients of every version take this reason as a host to try again.
+      ended.push(...this.closeDevice(session.device.id, 'unavailable'))
+    }
+    await Promise.all(ended)
   }
 
   /** Huli: direct connections stopped, so the previews on their addresses go too. */
@@ -858,8 +905,9 @@ export class RemoteServer {
     if (this.options.demo && !demoAllowsEvent(event.type)) return
     for (const session of this.sessions) {
       if (except !== undefined && session.device.id === except) continue
-      // Huli: nor does a guest's.
+      // Huli: nor does a guest's, and a limited one hears of the themes alone.
       if (session.device.guest && !guestAllowsEvent(event.type)) continue
+      if (session.guest?.limit && event.type !== 'themes.changed') continue
       if (deviceId === null || session.device.id === deviceId) session.adminEvent(event)
     }
   }
@@ -1668,14 +1716,21 @@ class DeviceConnection {
     const opened = portDeviceFromHello(device, hello.features)
     // Huli: a phone from before lean threads named digests it could not draw.
     if (!drawsDigests(hello)) delete opened.toolDigests
+    const as = this.server.guestAs(device)
     const port = await this.server.options.openAgentPort({
       ...opened,
-      ...(device.guest ? { guest: { ...device.guest } } : {}),
+      ...(as ? { guest: { ...as } } : {}),
     })
     if (this.state !== 'opening') return port?.close()
+    // The owner held the guest to something else while the port opened.
+    const paired = this.server.options.devices.get(device.id)
+    if (as && !sameLimit(as.limit, paired ? this.server.guestAs(paired)?.limit : undefined)) {
+      port?.close()
+      return this.close('unavailable')
+    }
     if (!port) return this.close('unavailable')
     this.upAt = this.server.now()
-    const session = new DeviceSession(this.server, this.device, version, port)
+    const session = new DeviceSession(this.server, this.device, version, port, as)
     this.session = session
     this.state = 'session'
     session.start(this)
@@ -2043,6 +2098,8 @@ class DeviceSession {
     public device: PairedDevice,
     readonly version: number,
     port: PortChannel,
+    /** Huli: the guest it was opened as, with what it is held to; undefined for the owner's. */
+    readonly guest?: DeviceGuest,
   ) {
     const { options } = server
     this.now = options.now ?? Date.now
@@ -2572,6 +2629,9 @@ class DeviceSession {
         // Huli: a guest lists its archived sessions with sessions.list, which the agent host
         // filters; sessions.listArchived and archivedStats are every session's.
         ...(this.device.guest ? [GUEST_FEATURE] : [ARCHIVED_SESSIONS_LAZY_FEATURE]),
+        ...(this.guest?.limit
+          ? [this.guest.limit.kind === 'folder' ? GUEST_FOLDER_FEATURE : GUEST_WATCH_FEATURE]
+          : []),
         DEVICE_LIST_WATCH_FEATURE,
         SESSION_SCOPE_FEATURE,
         SESSION_AUTHORIZED_ROOT_FEATURE,
@@ -2673,8 +2733,10 @@ class DeviceSession {
         if (!this.uploads.open(stream, size)) void this.close('invalid')
         return
       case 'forward.open':
-        // Huli: the demo computer reaches nothing on its loopback for a device.
-        if (this.server.options.demo || !this.uploads.takeId(stream)) void this.close('invalid')
+        // Huli: the demo computer reaches nothing on its loopback for a device, nor does a
+        // limited guest anything on the owner's.
+        if (this.server.options.demo || this.guest?.limit || !this.uploads.takeId(stream))
+          void this.close('invalid')
         else this.forwards.open(stream, value as Record<string, unknown>)
         return
       case 'stream.end':
@@ -2855,6 +2917,24 @@ class DeviceSession {
    */
   private guestRefuses(method: string, params: unknown): boolean {
     if (!this.device.guest) return false
+    // Its own pairing is the guest's to end, as from the computers its phone lists.
+    if (method === 'remote.removeDevice') {
+      return (params as { id?: unknown } | null)?.id !== this.device.id
+    }
+    const limit = this.guest?.limit
+    if (limit) {
+      if (isHostAdminMethod(method)) return !limitAllowsAdmin(method)
+      if (
+        method.startsWith('ports.') ||
+        REMOTE_HOST_OWN.has(method) ||
+        isTerminalMethod(method) ||
+        isDeviceMethod(method) ||
+        isRemoteDesktopRpcMethod(method)
+      ) {
+        return !limitAllowsRemote(method)
+      }
+      return !limitAllows(limit, method, params, sessionsNamed(params).length > 0)
+    }
     if (isHostAdminMethod(method)) return !guestAllowsAdmin(method)
     // The owner's screen is the owner's alone.
     if (isRemoteDesktopRpcMethod(method)) return true

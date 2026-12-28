@@ -114,6 +114,7 @@ import { RewindDialog, type RewindDone } from '../../components/RewindDialog'
 import { isEditablePrompt, isForkRewindBlockedAt, lastSwitchAt } from '@shared/rewind'
 import { rewindTarget } from '@shared/rewind-target'
 import { WorktreeLine } from '../../components/git/WorktreeCard'
+import { answersHere, readsFiles } from '../../answers'
 import { useSessionActions } from '../../components/SessionActions'
 import { CHIPS_HEIGHT, hasChips, SessionChips } from '../../components/SessionChips'
 import { NotesStrip, useHasDraftNotes } from '../../components/DiffNotes'
@@ -145,6 +146,7 @@ import {
   useHostState,
   useLink,
   useLinkDown,
+  useGuestKind,
   type HostData,
 } from '../../host'
 import { sessionMuted, useMuted } from '../../push/muted'
@@ -200,6 +202,7 @@ import { openUrl } from '../../system/openUrl'
 import { reading, stopReadAloud } from '../../readAloud'
 import { queueOnce, requestOnce } from '../../sendOnce'
 import { openSession as openSessionScreen } from '../../openSession'
+import { guestMay } from '@shared/remote/guest-may'
 
 const pickLists = (d: HostData) => ({ loaded: d.loaded, fromCache: d.fromCache })
 
@@ -359,6 +362,16 @@ function Session() {
   )
   // Huli: shared by the computer's owner with the user here, to read alone.
   const readOnly = summary?.shared === 'view'
+  // Huli: what the computer takes from this phone for the session, a guest's or a shared one: a
+  // button of anything else would only fail.
+  const guest = useGuestKind()
+  const may = (method: string): boolean => guestMay(guest, method, summary?.shared)
+  const maySwitch = may('sessions.switchAgent')
+  const maySet = may('sessions.setConfigOption')
+  const mayRetry = may('sessions.retry')
+  const mayQueue = may('sessions.queue')
+  // A limited guest reads files in the folder of its own sessions alone.
+  const filesOpen = readsFiles(guest, summary?.shared)
   const session = useThreadSelector(view, selectSession)
   const hasThread = useThreadSelector(view, selectHasThread)
   const config = useSessionConfig(id, session)
@@ -428,9 +441,10 @@ function Session() {
   })
   // Muted on its computer, or on the phone's own list for a computer that keeps no mutes.
   const muted = useMuted(id) || sessionMuted(id, summary)
-  const terminalAllowed = useTerminalAllowed(link, hostState)
-  const devServers = useEntryOn('phone.devServers')
-  const mcpPage = useEntryOn('phone.mcp')
+  const terminals = may('terminals.list')
+  const terminalAllowed = useTerminalAllowed(link, hostState) && terminals
+  const devServers = useEntryOn('phone.devServers') && may('sessions.launchConfigs')
+  const mcpPage = useEntryOn('phone.mcp') && may('sessions.mcp')
   // A system menu says nothing as it opens, so what it shows is read beforehand there, after the
   // push transition settles (and immediately from cache when prewarmed on Home).
   const agentOptions = useAgentOptions(
@@ -468,7 +482,7 @@ function Session() {
   // Reuse any folder file list already cached in memory (populated on demand by `@` mentions or
   // the file browser) without auto-triggering a potentially multi-megabyte `files.list` RPC on
   // session open or turn end, which can saturate the host outbox and delay `sessions.open`.
-  const filesFolder = summary ? sessionFolder(summary) : null
+  const filesFolder = summary && filesOpen ? sessionFolder(summary) : null
   const cachedFiles = useCachedProjectFiles(link, filesFolder)
   const known = useMemo(() => (cachedFiles ? new Set(cachedFiles.paths) : null), [cachedFiles])
   const fileRefs = useMemo(
@@ -510,11 +524,19 @@ function Session() {
     for (const entry of waits) seen.set(entry.id, entry)
     return [...seen.values()]
   }, [unread, waits])
-  const plansWaiting = requests.filter(isPlanAsk)
-  const othersWaiting = plansWaiting.length > 0 ? requests.filter((e) => !isPlanAsk(e)) : requests
+  // Huli: one the phone may not answer, on a shared session, shows as the owner's to answer.
+  const answers = (entry: ThreadEntry) => answersHere(entry, guest, summary?.shared)
+  const plansWaiting = requests.filter(isPlanAsk).filter(answers)
+  const othersWaiting =
+    plansWaiting.length > 0
+      ? requests.filter((e) => !plansWaiting.some((plan) => plan === e))
+      : requests
   // Huli: the requests the agent waits on, answered in turn: the oldest as its card, the others
   // collapsed under it.
-  const asked = useMemo(() => requestQueue(othersWaiting), [othersWaiting])
+  const asked = useMemo(
+    () => requestQueue(othersWaiting.filter((e) => answersHere(e, guest, summary?.shared))),
+    [othersWaiting, guest, summary?.shared],
+  )
   const askedKey = asked.map((entry) => entry.id).join(' ')
   const credit = useThreadSelector(view, outOfCreditOf)
   const retryNotice = useThreadSelector(view, retryNoticeOf)
@@ -524,6 +546,7 @@ function Session() {
   const asking = requests.some(
     (entry) => entry.kind === 'tool' && !!entry.permission?.questions?.length,
   )
+  const processes = may('sessions.processes')
   const handBack = session?.computer?.control === 'you'
   // A worktree that is not ready says so above the composer, as the desktop's does.
   const worktreeWaits = !!summary?.worktree && summary.worktree.state !== 'ready'
@@ -618,17 +641,17 @@ function Session() {
   // A session that could not be opened, or whose agent wants a sign-in, takes no message until it
   // is tried again, which the desktop offers over the box too.
   const [retrying, setRetrying] = useState(false)
-  const reopen = (method: 'sessions.retry' | 'sessions.startOver') => {
+  const reopen = (startOver = false) => {
     if (retrying) return
     setRetrying(true)
     link
-      .request(method, { sessionId: id })
+      .request('sessions.retry', { sessionId: id, ...(startOver ? { startOver } : {}) })
       .catch((error: unknown) => Alert.alert('没能重试', hostErrorText(error)))
       .finally(() => setRetrying(false))
   }
 
   const forkAtMessage = !!agent?.capabilities.forkAtMessage
-  const canFork = forkAtMessage || !!agent?.capabilities.forkSession
+  const canFork = (forkAtMessage || !!agent?.capabilities.forkSession) && may('sessions.fork')
   const forking = useRef(false)
   // Huli: 接力到新会话: the agent writes a handoff summary, then a new session starts from it.
   const handoff = useCallback(() => {
@@ -738,7 +761,8 @@ function Session() {
     },
     [view.store],
   )
-  const rewind = summary?.origin === 'user' && !summary.archivedAt ? openRewind : null
+  const rewind =
+    summary?.origin === 'user' && !summary.archivedAt && may('sessions.rewind') ? openRewind : null
   const rewound = (done: RewindDone) => {
     const asked = rewinding
     setRewinding(null)
@@ -780,7 +804,10 @@ function Session() {
   const firstMessage = useThreadSelector(view, selectFirstMessage)
   const [alsoAsking, setAlsoAsking] = useState<string | null>(null)
   const asksOthers =
-    summary?.origin === 'user' && !summary.shared && !summary.archivedAt && !view.hasOlder
+    summary?.origin === 'user' &&
+    !summary.archivedAt &&
+    !view.hasOlder &&
+    may('sessions.copyMessage')
   const alsoAsk = useMemo(
     () =>
       asksOthers && firstMessage
@@ -813,7 +840,9 @@ function Session() {
   // takes the session over and is asked to go on from the conversation so far.
   const limitStopped = useThreadSelector(view, planLimitStopOf)
   const carryTo =
-    limitStopped && agent ? fallbackAgent(usableAgents(agents), agent.id, Date.now()) : null
+    limitStopped && agent && maySwitch
+      ? fallbackAgent(usableAgents(agents), agent.id, Date.now())
+      : null
   const carryAgent = carryTo?.agentId ?? null
   const carryName = carryTo?.name ?? ''
   const carryUsed = carryTo?.usedPercent ?? 0
@@ -843,8 +872,8 @@ function Session() {
       root: filesFolder,
       fork: canFork ? fork : null,
       forkAtMessage,
-      retryNotice,
-      cutNotice,
+      retryNotice: mayRetry ? retryNotice : null,
+      cutNotice: mayQueue ? cutNotice : null,
       carryOn,
       config: session?.config ?? [],
       commands: commandNames,
@@ -860,6 +889,8 @@ function Session() {
       forkAtMessage,
       retryNotice,
       cutNotice,
+      mayRetry,
+      mayQueue,
       carryOn,
       session?.config,
       commandNames,
@@ -909,6 +940,7 @@ function Session() {
     // Probe an idle socket while the user types, before the first send has to wait for it.
     link.wake({ compare: false, answerMs: NETWORK_ANSWER_MS })
     if ((agent?.harnessId ?? agentId) !== 'claude-code') return
+    if (!may('sessions.attachEarly')) return
     void link.request('sessions.attachEarly', { sessionId: id }).catch(() => {})
   }
   const send = async (content: UserContent[]) => {
@@ -1035,7 +1067,11 @@ function Session() {
       <View style={styles.working}>
         <BackgroundRow
           label={`${backgroundLine(background)}${background.reportsBack ? ' · 跑完会接着汇报' : ''}`}
-          onPress={() => router.push({ pathname: '/background/[id]', params: { id } })}
+          onPress={
+            processes
+              ? () => router.push({ pathname: '/background/[id]', params: { id } })
+              : undefined
+          }
         />
       </View>
     ) : undefined
@@ -1048,7 +1084,7 @@ function Session() {
 
   const attachPages: AttachPages = useAttachPages({
     link,
-    folder: changes.folder,
+    folder: filesOpen ? changes.folder : null,
     mentioning: menu.page === 'mention',
     composer,
     commands: session?.commands ?? [],
@@ -1058,7 +1094,8 @@ function Session() {
   })
 
   const others = usableAgents(agents)
-  const switchable = others.length > 1 || (others.length === 1 && others[0]!.id !== agentId)
+  const switchable =
+    maySwitch && (others.length > 1 || (others.length === 1 && others[0]!.id !== agentId))
   const agentMenu: AgentMenuProps = {
     agents: others,
     current: pendingSwitch?.agentId ?? agentId,
@@ -1102,14 +1139,15 @@ function Session() {
   // What the host takes a switch in: between turns, and where the session could not go on.
   const stuck = status === 'failed' || status === 'auth_required'
   const betweenTurns = status === 'ready' || status === 'closed' || stuck
-  const pickEnvironment = canPickEnvironment(pendingConfig ?? session?.config)
-    ? () =>
-        menu.open(`option:${ENVIRONMENT_OPTION}`, modelAnchor, {
-          placement: 'above',
-          align: 'end',
-          width: 300,
-        })
-    : null
+  const pickEnvironment =
+    maySet && canPickEnvironment(pendingConfig ?? session?.config)
+      ? () =>
+          menu.open(`option:${ENVIRONMENT_OPTION}`, modelAnchor, {
+            placement: 'above',
+            align: 'end',
+            width: 300,
+          })
+      : null
   const awaiting = status === 'awaiting_permission'
   const steering = !!agent?.capabilities.steering
   const selectedPlan =
@@ -1117,7 +1155,11 @@ function Session() {
       ? isolationPlanFor(agent.isolationPlans, isolationSelection(session))
       : undefined
   const sessionLimits = agent?.id === ISOLATION_AGENT_ID ? selectedPlan?.limits : agent?.limits
-  const readsVM = agent?.id === ISOLATION_AGENT_ID && agent.capabilities.reports && !agent.disabled
+  const readsVM =
+    agent?.id === ISOLATION_AGENT_ID &&
+    agent.capabilities.reports &&
+    !agent.disabled &&
+    guestMay(guest, 'agents.refreshLimits')
   useEffect(() => {
     if (connected && readsVM) readVmLimits(link)
   }, [link, connected, readsVM, id])
@@ -1137,7 +1179,7 @@ function Session() {
         )
       : null
   const fallback =
-    agent && quota?.kind === 'out' && (status === 'ready' || status === 'closed')
+    agent && maySwitch && quota?.kind === 'out' && (status === 'ready' || status === 'closed')
       ? fallbackAgent(others, agent.id, Date.now())
       : null
   const [keptQuota, setKeptQuota] = useState(false)
@@ -1246,24 +1288,32 @@ function Session() {
           ...(counts.artifacts !== null ? { detail: String(counts.artifacts) } : {}),
           onPress: () => router.push({ pathname: '/session-artifacts/[id]', params: { id } }),
         },
-        {
-          key: 'terminals',
-          label: '终端',
-          icon: G.terminal,
-          ...(terminalAllowed
-            ? counts.terminals !== null
-              ? { detail: String(counts.terminals) }
-              : {}
-            : { detail: '未开放', disabled: true }),
-          onPress: () => router.push({ pathname: '/terminals/[id]', params: { id } }),
-        },
-        {
-          key: 'background',
-          label: '后台任务',
-          icon: G.terminal,
-          ...(backgroundCount > 0 ? { detail: `${backgroundCount} 个运行中` } : {}),
-          onPress: () => router.push({ pathname: '/background/[id]', params: { id } }),
-        },
+        ...(terminals
+          ? [
+              {
+                key: 'terminals',
+                label: '终端',
+                icon: G.terminal,
+                ...(terminalAllowed
+                  ? counts.terminals !== null
+                    ? { detail: String(counts.terminals) }
+                    : {}
+                  : { detail: '未开放', disabled: true }),
+                onPress: () => router.push({ pathname: '/terminals/[id]', params: { id } }),
+              },
+            ]
+          : []),
+        ...(processes
+          ? [
+              {
+                key: 'background',
+                label: '后台任务',
+                icon: G.terminal,
+                ...(backgroundCount > 0 ? { detail: `${backgroundCount} 个运行中` } : {}),
+                onPress: () => router.push({ pathname: '/background/[id]', params: { id } }),
+              },
+            ]
+          : []),
         ...(mcpPage
           ? [
               {
@@ -1313,12 +1363,16 @@ function Session() {
           return {
             entries: [
               { key: 'current', label: '当前任务', subtitle: liveWork, info: true },
-              {
-                key: 'background',
-                label: '后台任务',
-                icon: G.terminal,
-                onPress: () => router.push({ pathname: '/background/[id]', params: { id } }),
-              },
+              ...(processes
+                ? [
+                    {
+                      key: 'background',
+                      label: '后台任务',
+                      icon: G.terminal,
+                      onPress: () => router.push({ pathname: '/background/[id]', params: { id } }),
+                    },
+                  ]
+                : []),
             ],
           }
         return planPage(pinned, planRunning)
@@ -1359,12 +1413,13 @@ function Session() {
             setUsageOpen(true)
           },
           cacheNote,
-          profile: profileShown
-            ? {
-                label: profileShown,
-                ...(betweenTurns ? {} : { disabled: true, hint: '在两轮之间才能换' }),
-              }
-            : null,
+          profile:
+            profileShown && may('sessions.setProfile')
+              ? {
+                  label: profileShown,
+                  ...(betweenTurns ? {} : { disabled: true, hint: '在两轮之间才能换' }),
+                }
+              : null,
         })
       }
       case 'profiles':
@@ -1497,7 +1552,7 @@ function Session() {
           onLayout={onDockLayout}
         >
           {(othersWaiting.length > 0 ||
-            handBack ||
+            (handBack && may('computer.handBack')) ||
             credit !== null ||
             childWaiting ||
             worktreeWaits ||
@@ -1528,7 +1583,7 @@ function Session() {
                   notice={credit}
                   config={session?.config ?? []}
                   onSwitchModel={
-                    connected
+                    connected && maySet
                       ? () =>
                           menu.open('model', modelAnchor, {
                             placement: 'above',
@@ -1589,7 +1644,7 @@ function Session() {
             blocked={unsendable}
             addBlocked={starting ? `等 ${shownName} 启动后再添加` : null}
             commands={session?.commands ?? []}
-            folder={changes.folder}
+            folder={filesOpen ? changes.folder : null}
             usedFiles={touched}
             sessionId={id}
             takes={
@@ -1621,7 +1676,7 @@ function Session() {
                       action={{ label: '停止', onPress: stopReadAloud }}
                     />
                   )}
-                  {stuck && !pendingSwitch && connected && (
+                  {stuck && !pendingSwitch && connected && mayRetry && (
                     <NeedNote
                       text={
                         status === 'auth_required'
@@ -1631,15 +1686,15 @@ function Session() {
                       action={{
                         label: '重试',
                         busy: retrying,
-                        onPress: () => reopen('sessions.retry'),
+                        onPress: () => reopen(),
                       }}
-                      {...(status === 'auth_required' && agent
+                      {...(status === 'auth_required' && agent && may('agents.authenticate')
                         ? { extra: { label: '去登录', onPress: () => openNeed(agent, 'sign-in') } }
                         : session?.error?.canStartOver
                           ? {
                               extra: {
                                 label: '新开对话接着聊',
-                                onPress: () => reopen('sessions.startOver'),
+                                onPress: () => reopen(true),
                               },
                             }
                           : switchable
@@ -1739,7 +1794,7 @@ function Session() {
                 // an option or starting, and still opened.
                 <NativeMenu
                   source={transitionSettled ? { root: 'mode', pages } : null}
-                  disabled={!connected || config.setting !== null || starting}
+                  disabled={!connected || !maySet || config.setting !== null || starting}
                 >
                   <ModeButton
                     mode={
@@ -1748,7 +1803,7 @@ function Session() {
                         : null
                     }
                     busy={config.setting !== null && config.setting === config.mode?.option.id}
-                    disabled={!connected || config.setting !== null || starting}
+                    disabled={!connected || !maySet || config.setting !== null || starting}
                     anchor={modeAnchor}
                     onPress={() =>
                       menu.open('mode', modeAnchor, { placement: 'above', align: 'start' })
@@ -1761,7 +1816,7 @@ function Session() {
               !starting && (shownModel || shownEffort || switchable || mustSwitch) ? (
                 <NativeMenu
                   source={transitionSettled ? { root: 'model', pages } : null}
-                  disabled={!connected}
+                  disabled={!connected || !maySet}
                   align="trailing"
                 >
                   <ModelChip
@@ -1781,7 +1836,7 @@ function Session() {
                       (config.setting === config.model?.option.id ||
                         config.setting === config.effort?.option.id)
                     }
-                    disabled={!connected}
+                    disabled={!connected || !maySet}
                     anchor={modelAnchor}
                     onPress={() =>
                       menu.open('model', modelAnchor, {

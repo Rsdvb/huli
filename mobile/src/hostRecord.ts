@@ -4,6 +4,7 @@
 // list it could not read), and a phone that dropped it then would never dial the relay again until
 // a later welcome happened to carry it.
 
+import { guestKindOf } from '@shared/remote/guest-may'
 import { parseRelayMoved, type DirectAddress, type Welcome } from '@shared/remote/protocol'
 import { RELAY_URL, type HostRelay } from '@shared/remote/relay'
 import { parseRelayOwn } from '@shared/remote/relay-regions'
@@ -31,6 +32,7 @@ export function pairedHost(input: {
     platform: welcome.host.platform,
     lastSeen: input.now,
     ...(relay ? { relay } : {}),
+    guest: guestKindOf(welcome.features) ?? undefined,
   }
 }
 
@@ -49,6 +51,7 @@ export function welcomePatch(
     ...(welcome.relay ? { relay: welcome.relay } : {}),
     lastSeen: now,
     lastRoute: reached ? 'direct' : 'relay',
+    guest: guestKindOf(welcome.features) ?? undefined,
     ...(reached ? { lastAddress: reached } : {}),
   }
 }

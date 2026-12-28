@@ -13,7 +13,7 @@ import { planAccounts, type PlanAccount } from '../isolationPlans'
 import { PlanUsageSheet } from '../components/PlanUsageSheet'
 import type { UsageScope } from '@shared/usage'
 import { TopBar, useScrollTopOnTabPress } from '../components/shell'
-import { useActiveHost, useAgents, useHostState, useMaybeLink } from '../host'
+import { useActiveHost, useAgents, useHostState, useMaybeLink, useMay } from '../host'
 import { errorText } from '../sessions'
 import { agentColor } from '../ui/agent-marks'
 import { AgentAvatar } from '../ui/AgentAvatar'
@@ -185,7 +185,9 @@ export default function UsageScreen() {
     scroll.current?.scrollTo({ y: 0, animated: false })
   }, [params.agent, params.at])
   const focused = useIsFocused()
-  const reportsIsolation = agents.get(ISOLATION_AGENT_ID)?.capabilities.reports
+  // Huli: a guest held to a folder reads what the computer last knew, and asks no agent again.
+  const mayRefresh = useMay('agents.refreshLimits')
+  const reportsIsolation = agents.get(ISOLATION_AGENT_ID)?.capabilities.reports && mayRefresh
   useEffect(() => {
     if (!focused || !connected || !link || !reportsIsolation) return
     void link
@@ -222,7 +224,11 @@ export default function UsageScreen() {
 
   const [showPlan, setShowPlan] = useState<string | null>(null)
   const readable = (a: AgentStatus) =>
-    !a.disabled && a.capabilities.reports && a.signIn !== 'required' && a.state !== 'not-installed'
+    mayRefresh &&
+    !a.disabled &&
+    a.capabilities.reports &&
+    a.signIn !== 'required' &&
+    a.state !== 'not-installed'
 
   // The agents with a plan to show: those reporting limits, or able to, or saying why not.
   const planAgents = useMemo(

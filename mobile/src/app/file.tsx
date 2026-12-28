@@ -26,7 +26,7 @@ import { Button } from '../manage/kit'
 import { previewFile as preview } from '../preview/preview'
 import { SHARE_LABEL } from '../preview/PreviewSheet'
 import { sessionFolder } from '../git'
-import { sameFields, useHostSelector, useHostState, useLink, type HostData } from '../host'
+import { sameFields, useHostSelector, useHostState, useLink, useMay, type HostData } from '../host'
 import { ContextMenu } from '../ui/ContextMenu'
 import { SegmentedControl, type Segment } from '../ui/SegmentedControl'
 import { copyText } from '../ui/session/feedback'
@@ -74,7 +74,12 @@ export default function FileScreen() {
   const [editing, setEditing] = useState<EditSession | null>(null)
   const { content, error, reload, accept } = useProjectFile(link, folder, path)
   const [copied, setCopied] = useState(false)
-  const editable = useMemo(() => canEditFile(state, content, path), [state, content, path])
+  // Huli: a guest held to a folder reads its files; their agent alone writes there.
+  const mayWrite = useMay('files.write')
+  const editable = useMemo(
+    () => mayWrite && canEditFile(state, content, path),
+    [mayWrite, state, content, path],
+  )
 
   const listed = useCachedProjectFiles(link, folder)
   const files = useMemo(() => (listed ? new Set(listed.paths) : null), [listed])

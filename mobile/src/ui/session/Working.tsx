@@ -223,16 +223,17 @@ export function WorkingRow(props: {
 /**
  * Huli: while the session waits only on background work, the line at the conversation's end, as
  * the desktop's: 「后台运行中 · 2 条命令」, its dots grey and still, as nothing of a turn runs. It
- * opens the session's background tasks.
+ * opens the session's background tasks, unless the phone may not read them.
  */
-export function BackgroundRow(props: { label: string; onPress(): void }) {
+export function BackgroundRow(props: { label: string; onPress?: (() => void) | undefined }) {
   const { c } = useSessionTokens()
   return (
     <Pressable
       onPress={props.onPress}
-      accessibilityRole="button"
+      disabled={!props.onPress}
+      accessibilityRole={props.onPress ? 'button' : 'text'}
       accessibilityLabel={props.label}
-      accessibilityHint="查看后台任务"
+      accessibilityHint={props.onPress ? '查看后台任务' : undefined}
       style={({ pressed }) => [styles.row, { opacity: pressed ? motion.pressOpacity : 1 }]}
     >
       <WorkingDots color={c.textTertiary} phase="working" still />
@@ -241,7 +242,9 @@ export function BackgroundRow(props: { label: string; onPress(): void }) {
           {props.label}
         </Text>
       </View>
-      <Icon icon={G.right} size={12} color={c.textTertiary} weight="semibold" />
+      {props.onPress ? (
+        <Icon icon={G.right} size={12} color={c.textTertiary} weight="semibold" />
+      ) : null}
     </Pressable>
   )
 }

@@ -517,6 +517,8 @@ function agyTransientNetworkText(error: RequestError): string | null {
   return null
 }
 
+/** Huli: the VM a session is held to, for the isolated agent (tools/isolation/adapter.mjs). */
+const CONFINED_META = 'kite/confined'
 /** `session-router` 在会话打开/恢复/分支响应 `_meta` 中回传的当前会话专属子进程身份键。 */
 const SESSION_PROCESS_META = 'sh.kettu/session-process'
 /** `session-router` 复用已存在活跃会话子进程创建临时 guest 会话的内部元信息键。 */
@@ -3900,7 +3902,8 @@ export class AcpConnection implements AgentConnection {
   }
 
   private meta(options: SessionOptions): Record<string, unknown> | undefined {
-    const meta = sessionMeta(this.hooks.agentId, options)
+    const opened = sessionMeta(this.hooks.agentId, options)
+    const meta = options.confined ? { ...opened, [CONFINED_META]: options.confined } : opened
     const folders = extraFolders(options)
     if (this.takesDirectories || !this.routesDirectories || folders.length === 0) return meta
     return { ...meta, [DIRS_META]: folders }

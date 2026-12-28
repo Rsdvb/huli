@@ -7,7 +7,7 @@ import { Palette } from 'lucide-react-native'
 import { BUILTIN_THEME_ID as BUILTIN, THEME_MODES } from '@shared/themes'
 import type { ThreadEntry } from '@shared/thread'
 import { call } from '../../git'
-import { useLink } from '../../host'
+import { useLink, useMaySession } from '../../host'
 import type { IconSpec } from '../../ui/session/icons'
 import { MONO, useSessionTokens } from '../../ui/session/palette'
 import { useAgentName, type Place } from './AccessEntries'
@@ -59,6 +59,7 @@ export function ThemeChangeEntry(props: { entry: Entry; sessionId: string; place
   const agent = useAgentName(sessionId)
   const sender = useSender(entry.id)
   const lineSender = useSender()
+  const mayUndo = useMaySession(sessionId, 'theme.undoChange')
   const { c } = useSessionTokens()
   const reset = entry.to.theme === BUILTIN
   if (entry.outcome === null) {
@@ -108,7 +109,7 @@ export function ThemeChangeEntry(props: { entry: Entry; sessionId: string; place
         text={text}
         detail={detail}
         trail={
-          live ? (
+          live && mayUndo ? (
             <Pressable
               onPress={() =>
                 void lineSender.send('undo', () =>

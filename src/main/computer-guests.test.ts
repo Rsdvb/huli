@@ -2,13 +2,14 @@
 // computer goes by, Kite Cloud is brought in line with it, removing a guest turns its devices away
 // before Kite Cloud hears of it, and what the page sends is checked first.
 
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AccountNetworkError, AccountServiceError } from '@shared/account-api'
 import type { ComputerGuestEntry } from '@shared/huli-cloud'
 import type { PairedDevice } from '@shared/remote/device'
+import type { GuestLimit } from '@shared/remote/guest-limit'
 import {
   ComputerGuests,
   guestIdArg,
@@ -71,6 +72,8 @@ function setup(dir = mkdtempSync(path.join(os.tmpdir(), 'kite-computer-guests-')
   ]
   const removed: string[] = []
   const stopped: string[] = []
+  const limits: [string, GuestLimit | null][] = []
+  const released: string[] = []
   const changed = vi.fn()
   const deps: ComputerGuestsDeps = {
     userDataPath: dir,
@@ -83,6 +86,17 @@ function setup(dir = mkdtempSync(path.join(os.tmpdir(), 'kite-computer-guests-')
       devices = devices.filter((d) => d.guest?.id !== id)
       return true
     },
+    limitGuestDevices: async (id, limit) => {
+      limits.push([id, limit])
+      devices = devices.map((d) =>
+        d.guest?.id === id && id.startsWith('lan-')
+          ? { ...d, guest: { id, name: d.guest.name, ...(limit ? { limit } : {}) } }
+          : d,
+      )
+      return true
+    },
+    releaseFolder: (folder) => released.push(folder),
+    homeDir: path.join(dir, 'home'),
     changed,
     stopTurns: (id) => stopped.push(id),
     log: { warn: () => {}, info: () => {}, error: () => {} } as unknown as Logger,
@@ -95,6 +109,8 @@ function setup(dir = mkdtempSync(path.join(os.tmpdir(), 'kite-computer-guests-')
     api,
     removed,
     stopped,
+    limits,
+    released,
     changed,
     setDown: (value: boolean) => (down = value),
   }
@@ -171,7 +187,83 @@ describe('Huli: the computer’s guests', () => {
     expect(t.guests.cloudGuests().map((g) => g.id)).toEqual(['labmate-id'])
   })
 
-  it('checks what the page sends', () => {
+  it('holds a guest to one folder and one VM, and checks the folder on disk', async () => {
+    const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'kite-guest-folder-')))
+    dirs.push(root)
+    const t = setup(path.join(root, 'data'))
+    const folder = (name: string): string => {
+      mkdirSync(path.join(root, name), { recursive: true })
+      return path.join(root, name)
+    }
+    const vm = (n: string): string => `cage-${n.repeat(24)}`
+    const to = (at: string, n = 'a'): GuestLimit => ({
+      kind: 'folder',
+      path: at,
+      environment: vm(n),
+    })
+    const [mine, other] = [folder('mine'), folder('other')]
+    folder('data/home')
+    writeFileSync(path.join(folder('many'), '整理清单.md'), '')
+    writeFileSync(path.join(root, 'file'), '')
+    for (const [limit, why] of [
+      [to(path.join(root, 'gone')), 'folder_missing'],
+      [to(path.join(root, 'file')), 'folder_missing'],
+      // What holds the owner's home or Kite's data, and what lies in the latter.
+      [to(root), 'folder_refused'],
+      [to(path.join(root, 'data', 'home')), 'folder_refused'],
+      [to(path.join(root, 'many')), 'folder_collection'],
+      [{ kind: 'folder', path: mine, environment: 'default' }, 'folder_refused'],
+      [{ kind: 'everything' }, 'folder_refused'],
+    ] as const) {
+      expect(await t.guests.refusal(limit, null), JSON.stringify(limit)).toBe(why)
+    }
+    expect(await t.guests.refusal(to(mine), null)).toBeNull()
+    expect(await t.guests.refusal({ kind: 'watch' }, null)).toBeNull()
+
+    const added = await t.guests.add('labmate', to(mine))
+    expect(added.guests[0]).toMatchObject({ id: 'labmate-id', limit: to(mine) })
+    expect(t.guests.cloudGuests()[0]?.limit).toEqual(to(mine))
+    // A VM is for one folder; two guests may share both.
+    expect((await t.guests.add('friend', to(other))).error).toBe('vm_taken')
+    expect(await t.guests.refusal(to(mine), null)).toBeNull()
+    expect(await t.guests.refusal(to(other), 'labmate-id')).toBeNull()
+
+    // Read again from the file, and one that does not read is no guest rather than a full one.
+    const again = new ComputerGuests(t.deps)
+    await again.load()
+    expect(again.cloudGuests()[0]?.limit).toEqual(to(mine))
+
+    expect((await t.guests.limit('labmate-id', to(other, 'b'))).guests[0]?.limit).toEqual(
+      to(other, 'b'),
+    )
+    expect((await t.guests.limit('labmate-id', null)).guests[0]?.limit).toBeUndefined()
+    const lan = 'lan-0123456789abcdef01234567'
+    const watching = await t.guests.limit(lan, { kind: 'watch' })
+    expect(watching.guests.find((g) => g.id === lan)?.limit).toEqual({ kind: 'watch' })
+    expect(t.limits.map(([id]) => id)).toEqual(['labmate-id', 'labmate-id', lan])
+    expect((await t.guests.newLanGuest('Bob', to(mine))).limit).toEqual(to(mine))
+    await expect(t.guests.newLanGuest('Bob', to(root))).rejects.toThrow('folder_refused')
+  })
+
+  it('lists the folders no guest has any more until the owner lets git run there', async () => {
+    const t = setup()
+    const [left, held] = [path.resolve('/left'), path.resolve('/held')]
+    const lan = 'lan-0123456789abcdef01234567'
+    t.deps.devices = () => [
+      device('x', {
+        id: lan,
+        name: 'Alice',
+        limit: { kind: 'folder', path: held, environment: `cage-${'a'.repeat(24)}` },
+      }),
+    ]
+    t.guests.setFolders([left, held, 7])
+    expect((await t.guests.list()).leftFolders).toEqual([left])
+    expect(t.guests.releaseFolder(held).leftFolders).toEqual([left])
+    expect(t.guests.releaseFolder(left).leftFolders).toEqual([])
+    expect(t.released).toEqual([left])
+  })
+
+  it('checks what the page sends', async () => {
     expect(lanGuestName('  Alice ')).toBe('Alice')
     for (const bad of ['', '   ', 'a\nb', 'x'.repeat(65), 7, null]) {
       expect(() => lanGuestName(bad)).toThrow()
@@ -181,6 +273,6 @@ describe('Huli: the computer’s guests', () => {
       expect(() => guestIdArg(bad)).toThrow()
     }
     const t = setup()
-    expect(t.guests.newLanGuest('Bob').id).toMatch(/^lan-[0-9a-f]{24}$/)
+    expect((await t.guests.newLanGuest('Bob')).id).toMatch(/^lan-[0-9a-f]{24}$/)
   })
 })

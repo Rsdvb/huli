@@ -23,6 +23,7 @@ import { Icon } from '../ui/Icon'
 import { Press } from '../ui/Press'
 import { MONO, useSessionTokens } from '../ui/session/palette'
 import { radius, space, type as typeScale } from '../ui/tokens'
+import { useMaySession } from '../host'
 
 const SEVERITY_WORDS: Record<ReviewSeverity, string> = {
   critical: '严重',
@@ -41,9 +42,10 @@ export function useSessionReview(
   refresh: number,
 ): [ReviewRun | null, (review: ReviewRun) => void] {
   const [review, setReview] = useState<ReviewRun | null>(null)
+  const may = useMaySession(sessionId, 'sessions.review')
   useFocusEffect(
     useCallback(() => {
-      if (!sessionId) return
+      if (!sessionId || !may) return
       let live = true
       call(link, 'sessions.review', { sessionId }).then(
         (read) => live && setReview(read),
@@ -54,7 +56,7 @@ export function useSessionReview(
       }
       // `refresh` reads the review again, as a new callback runs the effect anew.
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [link, sessionId, refresh]),
+    }, [link, sessionId, refresh, may]),
   )
   return [review, setReview]
 }

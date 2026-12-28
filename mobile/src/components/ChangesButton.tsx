@@ -3,7 +3,7 @@
 
 import { router } from 'expo-router'
 import { sessionFolder, useChanges } from '../git'
-import { useLink, useSession } from '../host'
+import { useLink, useSession, useMay } from '../host'
 
 export interface SessionChanges {
   /** The folder the session works in; null without a project. */
@@ -22,9 +22,10 @@ export function useSessionChanges(sessionId: string, enabled = true): SessionCha
   const link = useLink()
   const summary = useSession(sessionId)
   const folder = summary && !summary.scratch ? sessionFolder(summary) : null
+  const may = useMay('git.status')
   const { status, files, error } = useChanges(link, folder, enabled)
   const branch =
-    folder === null
+    folder === null || !may
       ? undefined
       : status
         ? status.repo
@@ -35,7 +36,7 @@ export function useSessionChanges(sessionId: string, enabled = true): SessionCha
           : 'loading'
   return {
     folder,
-    repo: status ? status.repo !== null : null,
+    repo: status ? status.repo !== null : may ? null : false,
     count: files?.length ?? 0,
     branch,
     worktree: !!summary?.worktree,

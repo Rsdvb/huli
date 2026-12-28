@@ -2,17 +2,25 @@
 // a guest's device only its own, in lists, deltas, search and events, and naming no other in a
 // request; the owner's windows and devices every session, a guest's marked.
 
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { AgentStatus, HostEvent, SessionListDelta, SessionSummary } from '@shared/agent-host'
+import type {
+  AgentOptions,
+  AgentStatus,
+  HostEvent,
+  SessionListDelta,
+  SessionSummary,
+} from '@shared/agent-host'
 import type { ArtifactSummary } from '@shared/artifacts'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import type { ModelProvider } from '@shared/providers'
 import type { PortDevice } from '@shared/remote/device'
+import type { GuestLimit } from '@shared/remote/guest-limit'
 import type { SessionFolder } from '@shared/session-folders'
 import type { SshAccessLease } from '@shared/ssh-vault'
-import { GuestSessions, guestAgentStatus } from './guests'
+import { GuestSessions, guestAgentStatus, limitedOptions } from './guests'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -641,5 +649,168 @@ describe('Huli: a session the owner shares with a guest', () => {
       true,
     )
     expect(t.guests.refusesHeld(ownerPhone, 'artifacts.rename', { id: 'a1' })).toBeNull()
+  })
+})
+
+describe('Huli: a guest held to one folder, or to watching', () => {
+  const VM = `cage-${'a'.repeat(24)}`
+  const PATH = path.resolve('/lab/paper')
+  const limit: GuestLimit = { kind: 'folder', path: PATH, environment: VM }
+  const held: PortDevice = { ...guestPhone, guest: { ...LABMATE, limit } }
+  const watching: PortDevice = { ...guestPhone, guest: { ...LABMATE, limit: { kind: 'watch' } } }
+  const content = [{ type: 'text', text: 'hi' }]
+
+  it('holds a session for good to what its guest was held to when it began', async () => {
+    const t = await setup()
+    t.guests.mark('mine', held.guest!)
+    // The guest got a new name, and everything: this session stays where it is.
+    t.guests.mark('mine', { ...LABMATE, name: 'renamed' })
+    expect(t.guests.heldTo('mine')).toEqual(limit)
+    expect(t.guests.heldTo('started')).toEqual(limit)
+    expect(t.guests.heldTo('owners')).toBeNull()
+    await t.guests.flush()
+    const again = await setup(t.dir)
+    expect(again.guests.heldTo('sub')).toEqual(limit)
+    // The owner's list names the guest, and not what it is held to.
+    const [listed] = again.guests.viewResult('sessions.list', [summary('mine')], null) as object[]
+    expect(listed).toEqual({ id: 'mine', guest: { id: LABMATE.id, name: 'renamed' } })
+  })
+
+  it('lets it work in the sessions of its folder and VM, and only read its earlier ones', async () => {
+    const t = await setup()
+    t.guests.mark('mine', held.guest!)
+    t.guests.mark('private', LABMATE)
+    const other: GuestLimit = { ...limit, environment: `cage-${'b'.repeat(24)}` }
+    const access = (as: GuestLimit | undefined, id: string) =>
+      t.guests.accessOf({ ...LABMATE, ...(as ? { limit: as } : {}) }, id)
+    expect([access(limit, 'mine'), access(limit, 'private')]).toEqual(['own', 'view'])
+    expect(access(other, 'mine')).toBe('view')
+    expect(access({ kind: 'watch' }, 'mine')).toBe('view')
+    expect(access(undefined, 'mine')).toBe('own')
+    // What the owner shared to send in, one who only watches reads.
+    t.guests.share('owners', LABMATE, 'send')
+    expect([access(limit, 'owners'), access({ kind: 'watch' }, 'owners')]).toEqual(['send', 'view'])
+    const prompts = (device: PortDevice, sessionId: string) =>
+      !t.guests.refuses(device, 'sessions.prompt', { sessionId, content })
+    expect(['mine', 'private', 'owners'].map((id) => prompts(held, id))).toEqual([
+      true,
+      false,
+      true,
+    ])
+    expect(['mine', 'private', 'owners'].map((id) => prompts(watching, id))).toEqual([
+      false,
+      false,
+      false,
+    ])
+    expect(t.guests.refuses(held, 'sessions.fork', { sessionId: 'mine' })).toBe(true)
+    expect(t.guests.refuses(held, 'git.status', { projectPath: PATH })).toBe(true)
+    expect(t.guests.refuses(held, 'files.list', { projectPath: PATH })).toBe(false)
+    expect(t.guests.refuses(held, 'files.list', { projectPath: path.dirname(PATH) })).toBe(true)
+    expect(t.guests.refuses(watching, 'sessions.list', {})).toBe(false)
+    expect(await t.guests.refusesHeld(held, 'artifacts.read', { id: 'a2' })).toBe(false)
+    // `private` is one of its earlier sessions, which it reads.
+    expect(await t.guests.refusesHeld(held, 'artifacts.read', { id: 'a3' })).toBe(false)
+    expect(await t.guests.refusesHeld(held, 'artifacts.rename', { id: 'a3' })).toBe(true)
+    // An artifact of no session is a file of some project.
+    expect(await t.guests.refusesHeld(held, 'artifacts.read', { id: 'loose' })).toBe(true)
+  })
+
+  it('shows it its own agent, VM and folder, and nothing else of the computer', async () => {
+    const t = await setup()
+    const status = (id: string) =>
+      ({
+        id,
+        name: id,
+        launchCommand: 'C:\\Users\\owner\\claude.exe',
+        account: { email: 'owner@example.com', plan: 'Max' },
+        limits: [{ id: 'five-hour' }],
+        isolationPlans: [{ key: VM }, { key: 'cage-other' }],
+        hidden: false,
+        capabilities: {},
+      }) as unknown as AgentStatus
+    const agents = [status('claude-code'), status(ISOLATION_AGENT_ID)]
+    const seen = t.guests.viewResult('agents.list', agents, held) as AgentStatus[]
+    expect(seen.map((each) => [each.id, each.hidden, each.isolationPlans])).toEqual([
+      ['claude-code', true, undefined],
+      [ISOLATION_AGENT_ID, false, [{ key: VM }]],
+    ])
+    expect(JSON.stringify(seen)).not.toMatch(/owner|five-hour|cage-other/)
+    const watched = t.guests.viewResult('agents.list', agents, watching) as AgentStatus[]
+    expect(watched.every((each) => each.hidden && !each.isolationPlans)).toBe(true)
+
+    const options = {
+      agentId: ISOLATION_AGENT_ID,
+      config: [
+        {
+          id: 'cage-environment',
+          type: 'select',
+          value: 'cage-other',
+          choices: [
+            { value: 'cage-other', name: 'Mine' },
+            { value: VM, name: 'Guests' },
+          ],
+        },
+      ],
+      remembered: { 'cage-environment': 'cage-other' },
+      defaults: { 'C:\\secret': {} },
+    } as unknown as AgentOptions
+    expect(limitedOptions(options, limit)).toEqual({
+      agentId: ISOLATION_AGENT_ID,
+      config: [
+        {
+          id: 'cage-environment',
+          type: 'select',
+          value: VM,
+          choices: [{ value: VM, name: 'Guests' }],
+        },
+      ],
+      remembered: { 'cage-environment': VM },
+    })
+    expect(limitedOptions({ ...options, agentId: 'claude-code' }, limit)).toBeNull()
+    expect(limitedOptions(options, { kind: 'watch' })).toBeNull()
+
+    const mine = { path: PATH, name: 'paper', missing: false, lastOpenedAt: 5 }
+    const projects = [
+      { ...mine, folders: ['C:\\secret'], suggestedFolders: [{ path: 'C:\\secret', name: 's' }] },
+      { path: '/other' },
+    ]
+    expect(t.guests.viewResult('projects.list', projects, held)).toEqual([mine])
+    expect(t.guests.viewResult('projects.list', projects, watching)).toEqual([])
+    // A folder that is no project of the owner's is still the guest's to start in.
+    expect(t.guests.viewResult('projects.list', [{ path: '/other' }], held)).toEqual([
+      { ...mine, name: PATH.split(/[\\/]/).at(-1), lastOpenedAt: 0 },
+    ])
+
+    const hears = (event: object, device = held) => t.guests.viewEvent(event as HostEvent, device)
+    expect(hears({ type: 'files.changed', projectPath: PATH })).not.toBeNull()
+    expect(hears({ type: 'files.changed', projectPath: '/other' })).toBeNull()
+    expect(hears({ type: 'files.changed', projectPath: PATH }, watching)).toBeNull()
+    expect(hears({ type: 'projects.changed', projects })).toEqual({
+      type: 'projects.changed',
+      projects: [mine],
+    })
+    for (const type of ['ssh.leases', 'providers.changed', 'somethingAddedLater']) {
+      expect(hears({ type, leases: [] }), type).toBeNull()
+    }
+  })
+
+  it('keeps git out of a folder a guest had until the owner lets it back', async () => {
+    const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'kite-guest-git-')))
+    dirs.push(root)
+    const folder = path.join(root, 'paper')
+    mkdirSync(path.join(folder, 'deep'), { recursive: true })
+    symlinkSync(folder, path.join(root, 'link'), 'junction')
+    const t = await setup()
+    expect(await t.guests.holdsFolder(folder)).toBe(false)
+    t.guests.holdFolder(folder)
+    for (const each of ['paper', 'paper/deep', 'link', 'link/deep']) {
+      expect(await t.guests.holdsFolder(path.join(root, each)), each).toBe(true)
+    }
+    expect(await t.guests.holdsFolder(root)).toBe(false)
+    await t.guests.flush()
+    const again = await setup(t.dir)
+    expect(again.guests.heldFolders()).toEqual([folder])
+    again.guests.releaseFolder(folder)
+    expect(await again.guests.holdsFolder(folder)).toBe(false)
   })
 })

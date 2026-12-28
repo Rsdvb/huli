@@ -207,6 +207,12 @@ const OWNER_METHODS: ReadonlySet<string> = new Set([
   // Who a session is shared with is the owner's to see and to say.
   'sessions.shares',
   'sessions.share',
+  // These start sessions a guest could not be told it started.
+  'sessions.handoff',
+  'sessions.delegate',
+  'sessions.dispatchRemote',
+  'sessions.botSend',
+  'sessions.copyBotWork',
 ])
 
 /**
@@ -275,6 +281,8 @@ export interface SessionShare {
   id: string
   name: string
   access: SharedAccess | null
+  /** A guest who may only watch, whatever a share says. */
+  watch?: true
 }
 
 /** The methods that name a shared session a guest may call to read it. */
@@ -357,10 +365,16 @@ export function sharedReadsArtifact(method: string): boolean {
   return SHARED_ARTIFACT_READS.has(method)
 }
 
+/** Whether a guest gets any request of the method through for a session shared with it. */
+export function sharedTakes(access: SharedAccess, method: string): boolean {
+  if (SHARED_READS.has(method) || SHARED_ARTIFACT_READS.has(method)) return true
+  return access === 'send' && SHARED_SENDS.has(method)
+}
+
 /** What a message may hold: what the guest wrote and added, never a session, terminal or page. */
 const SHARED_REFS: ReadonlySet<string> = new Set(['image', 'attachment', 'link'])
 
-function sharedContent(content: unknown): boolean {
+export function sharedContent(content: unknown): boolean {
   return (
     Array.isArray(content) &&
     content.every((part: { type?: unknown; ref?: { kind?: unknown } | null } | null) => {

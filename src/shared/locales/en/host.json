@@ -3042,6 +3042,7 @@
     "sharedSession": "The computer’s owner shared this session with you. Only the owner can do this.",
     "notShareable": "This session can’t be shared. Only top-level sessions you started can be.",
     "noGuest": "That guest could not be found. They may have been removed.",
+    "guestHeld": "This guest’s sessions can only run in the virtual machine and folder you chose for them.",
     "agentStopping": "The agent is stopping",
     "noticeNotFound": "That notice no longer exists",
     "noticeCannotDismiss": "Only recovered turn-failed notices can be dismissed",

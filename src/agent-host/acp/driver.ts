@@ -63,9 +63,18 @@ function connect(
     // change of the setting needs no restart.
     ...(isolated
       ? {
-          promptMeta: () => ({
-            'kite/client': isolationClient(context.claudeTestEntrypoint?.() ?? null, env, platform),
-          }),
+          promptMeta: () => {
+            // The VMs guests have, which no chat of the owner's runs in.
+            const kept = context.guestVms?.() ?? []
+            return {
+              'kite/client': isolationClient(
+                context.claudeTestEntrypoint?.() ?? null,
+                env,
+                platform,
+              ),
+              ...(kept.length > 0 ? { 'kite/guest-vms': kept } : {}),
+            }
+          },
         }
       : {}),
     name: def.name,

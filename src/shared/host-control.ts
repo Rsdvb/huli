@@ -358,6 +358,8 @@ export type MainToHost =
   | { type: 'host:stop-guest'; guestId: string }
   // Huli: the guests of the computer, whom a session can be shared with: at each start and change.
   | { type: 'host:guests'; guests: DeviceGuest[] }
+  // Huli: the owner lets Kite run git again in a folder a guest was given before.
+  | { type: 'host:release-guest-folder'; folder: string }
   // Records Kettu account ownership for an unowned local artifact once published to Kettu.
   | { type: 'host:artifact-claim-owner'; id: string; accountId: string }
   // The answer to a host:market-call.
@@ -935,6 +937,8 @@ export type HostToMain =
   | { type: 'host:waiting'; sessions: Record<string, string[]> }
   // Huli: which sessions guests started, by session id, the guest's id; for the remote host.
   | { type: 'host:guest-sessions'; sessions: Record<string, string> }
+  // Huli: the folders guests were given, in which Kite runs no git until the owner says so.
+  | { type: 'host:guest-folders'; folders: string[] }
   // The top-level sessions at work, and those whose turn just ended, for the devices' Live
   // Activities; sent on change, at most about once a second.
   | { type: 'host:progress'; sessions: Record<string, SessionProgress> }

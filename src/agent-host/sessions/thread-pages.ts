@@ -1139,6 +1139,8 @@ export class ThreadPages {
     const failedAt = this.summaryFailedAt.get(sessionId)
     if (
       record.origin === 'subagent' ||
+      // Huli: a limited guest's text goes to no agent on this computer.
+      this.host.deps.heldTo?.(sessionId) ||
       this.titling.has(sessionId) ||
       (failedAt !== undefined && this.host.now() - failedAt < SUMMARY_RETRY_MS)
     ) {

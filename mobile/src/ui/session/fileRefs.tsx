@@ -8,6 +8,8 @@ import { router } from 'expo-router'
 import { opensInViewer } from '../../preview/kinds'
 import { previewFile } from '../../preview/preview'
 import { relativePath } from './format'
+import { mayReadFiles } from '../../host'
+import { showNotice } from '../NoticeBar'
 
 export interface FileRef {
   /** Relative to the folder's root, with `/`. */
@@ -138,11 +140,19 @@ export function folderFile(path: string, root: string | null): string | null {
   return value && !value.split('/').includes('..') ? value : null
 }
 
+/** Huli: whether the phone may open files of the session's folder, saying so where it may not. */
+export function mayOpenFiles(sessionId: string): boolean {
+  if (mayReadFiles(sessionId)) return true
+  showNotice({ text: '这个文件在主人的电脑里，访客不能打开。', tone: 'warning' })
+  return false
+}
+
 /**
  * Opens a file of a session's folder: a document, picture or recording in the system's viewer,
  * anything else on the file screen, at a line when one is named.
  */
 export function openFile(sessionId: string, path: string, line: number | null = null): void {
+  if (!mayOpenFiles(sessionId)) return
   if (opensInViewer(path)) return previewFile({ sessionId, path })
   router.push({
     pathname: '/file',

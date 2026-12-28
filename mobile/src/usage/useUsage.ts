@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { HostEvent } from '@shared/agent-host'
 import type { HostLink } from '@shared/remote/link'
 import type { UsageScope, UsageStatus, UsageSummary } from '@shared/usage'
-import { withinRefreshLimit } from '../host'
+import { withinRefreshLimit, mayAsk } from '../host'
 import { errorText } from '../sessions'
 import {
   addDays,
@@ -234,7 +234,7 @@ export function useUsage(
 
   /** Asks the computer to read the agents' logs again, then the figures. */
   const sync = useCallback(async () => {
-    if (link && latest.current?.status.fromComputer) {
+    if (link && latest.current?.status.fromComputer && mayAsk('usage.sync')) {
       void link.request('usage.sync', undefined).catch(() => {})
     }
     await load()

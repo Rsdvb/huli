@@ -814,6 +814,8 @@ export type HiddenPurpose =
 
 /** How a session is opened, loaded, resumed or forked. */
 export interface SessionOptions {
+  /** Huli: the one VM a limited guest's session is held to, which the isolated agent keeps. */
+  confined?: string
   resolveClaudeCwd?(canonical: string): Promise<string>
   mcpServers?: readonly McpServer[]
   /** Folders whose subfolders are skills Kettu adds, for an agent that takes extra skill roots. */

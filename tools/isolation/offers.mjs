@@ -101,9 +101,10 @@ export function learnCommands(bridge, s, raw) {
 
 /** Every command of a chat. The first of a name wins, as it does when the command is sent. */
 export function commandsOf(bridge, s, host) {
-  const own = bridge.hostAvailable
-    ? localCommands
-    : localCommands.filter(({ name }) => ['model', 'effort', 'compact'].includes(name))
+  const own =
+    bridge.hostAvailable && !s.confined
+      ? localCommands
+      : localCommands.filter(({ name }) => ['model', 'effort', 'compact'].includes(name))
   const mine = host
     ? [...hostCommands(s.dir, bridge.workspaceHome).values()].map((c) => ({
         name: c.name,

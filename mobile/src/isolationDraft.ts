@@ -87,6 +87,11 @@ export function isolationDraft(
         if (n !== epoch) return
         const config = summary.prepared.config
         const returned = config.find((o) => o.id === environmentId)?.value
+        // Huli: for a guest held to one VM, the computer answers a draft that names none with it.
+        if (options[environmentId] === 'cage-default' && isVM(returned)) {
+          options[environmentId] = returned
+          values = { ...values, [environmentId]: returned }
+        }
         if (!returned || returned !== options[environmentId]) {
           values = { [environmentId]: 'cage-default', model: 'default', effort: 'auto' }
           throw Error('环境已变更，请刷新并重新选择虚拟机。')

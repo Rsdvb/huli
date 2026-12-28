@@ -4,6 +4,7 @@
 
 import type { DeviceActivity } from '@shared/remote/activity'
 import { normalizeDeviceName, type PairedDevice } from '@shared/remote/device'
+import type { GuestLimit } from '@shared/remote/guest-limit'
 import type { LogFn } from '../agent-host/storage'
 import { ActivityLog } from '../remote-host/activity'
 import { DeviceStore } from '../remote-host/devices'
@@ -13,6 +14,8 @@ export interface StoredDevices {
   /** False when there is no such device or nothing of the name is left once cleaned up. */
   rename(id: string, name: string): Promise<boolean>
   remove(id: string): Promise<boolean>
+  /** Huli: holds the devices of a guest paired with a code to `limit`, or to none. */
+  limitGuest(id: string, limit: GuestLimit | null): Promise<void>
   /** Newest first. */
   activity(id: string): DeviceActivity[]
   /** Writes what loading left to write, as old events going, before the remote host reads. */
@@ -41,6 +44,9 @@ export async function loadStoredDevices(userDataPath: string, log: LogFn): Promi
       activity.record(id, { kind: 'removed', by: 'owner' })
       await activity.flush()
       return true
+    },
+    async limitGuest(id, limit) {
+      await devices.limitGuest(id, limit)
     },
     activity: (id) => activity.list(id),
     flush: async () => {

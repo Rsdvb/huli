@@ -212,6 +212,23 @@ unless a terminal or an editor of the workbench still has it open. A share made
 in the workbench is never revoked. The request names it, and the chat can reach
 it too. In a VM shared by accounts it stops the start instead.
 
+## A chat held to one VM
+
+Kite holds the chats of a guest that may use one folder alone (Guests on the owner's computer in
+[tools/huli/README.md](../huli/README.md)) to the VM the owner gave it. It names that VM as
+`kite/confined` in `_meta` of `session/new`, `session/load` and `session/prompt`; the adapter keeps it
+in the chat's record and in every branch of it, and nothing takes it off again. Such a chat
+
+- offers its VM as the only choice, and refuses another;
+- has no tools on this computer, no permission panel and no `/access`, `/host-ssh` or `/direct-ssh`,
+  and takes nothing from the grants the owner remembered for the project;
+- works in a VM of its own guest disk only, with its folder as the VM's one shared folder. While
+  another folder is shared there, by Kite or in the workbench, its turn does not start, and says why.
+
+With `kite/guest-vms` a prompt lists the VMs guests have. A chat of the owner's in one of them is
+refused, since the guest's agent could read what it leaves in the VM. Change the guest's VM or
+remove the guest in Kite's settings to use the VM again, and rebuild it first.
+
 ## Sending a message during a turn
 
 The adapter advertises ACP steering. Plain text and inline images go to the

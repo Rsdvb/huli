@@ -1810,6 +1810,7 @@ async function start(): Promise<void> {
     onSound: (scenario) => playScenarioSound(scenario, settings.get()),
     onWaiting: (sessions) => remoteHost.setWaiting(sessions),
     onGuestSessions: (sessions) => remoteHost.setGuestSessions(sessions),
+    onGuestFolders: (folders) => computerGuests.setFolders(folders),
     onProgress: (sessions) => remoteHost.setProgress(sessions),
     onSeen: (sessionId) => {
       closeReminder(sessionId)
@@ -2504,6 +2505,8 @@ async function start(): Promise<void> {
     },
     devices: () => remoteHost.devices,
     removeGuestDevices: (id) => remoteHost.removeGuestDevices(id),
+    limitGuestDevices: (id, limit) => remoteHost.limitGuest(id, limit),
+    releaseFolder: (folder) => agentHost.releaseGuestFolder(folder),
     changed: () => remoteHost.guestsChanged(),
     push: (guests) => agentHost.pushGuests(guests),
     stopTurns: (guestId) => agentHost.stopGuest(guestId),

@@ -124,7 +124,7 @@ function ShareForm({ summary }: { summary: SessionSummary }) {
                 options={[
                   { value: 'off', label: t('share.off') },
                   { value: 'view', label: t('share.view') },
-                  { value: 'send', label: t('share.send') },
+                  ...(guest.watch ? [] : [{ value: 'send' as const, label: t('share.send') }]),
                 ]}
               />
             </li>

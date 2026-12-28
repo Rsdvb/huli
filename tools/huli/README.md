@@ -4676,10 +4676,20 @@ describes it, the pairing without a code and its threat model.
 ## Guests on the owner's computer
 
 People in the owner's lab sometimes use the owner's computer, which reaches the lab servers, from
-their own Kite (desktop or phone). The owner asked for UI isolation alone: no sandbox, no folder
-confinement, the owner's agents as they are. A guest sees and drives only the sessions it started;
-everything else (projects, files, terminals, git, the agents) works as on the owner's own devices,
-except what changes the computer as a whole.
+their own Kite (desktop or phone). A guest is one of three kinds, which the owner picks when adding
+it and may change later (Settings › 远程与电脑 › 访客):
+
+- **完整访客** (full): UI isolation alone, as the owner first asked: no sandbox, no folder
+  confinement, the owner's agents as they are. It sees and drives only the sessions it started;
+  everything else (projects, files, terminals, git, the agents) works as on the owner's own
+  devices, except what changes the computer as a whole. Guests added before the kinds existed are
+  full ones, and stay so.
+- **只限一个文件夹** (`folder`, the choice a new guest starts with): its sessions run in one of the
+  owner's VMs, on one folder, and nothing of it reaches the rest of the computer.
+- **只能看** (`watch`): it reads the sessions the owner shared with it and starts none.
+
+What follows up to **Guests held to less** is about full guests; that part says what a `folder` or
+`watch` guest gets instead.
 
 **Who is a guest, and how the host knows.** Two kinds, both bound to the device's Noise key in
 `remote/devices.json` (`PairedDevice.guest`) at pairing, so a later connection, direct over the LAN
@@ -4771,6 +4781,53 @@ Remembered permissions belong to the VM, account and project, so the owner's and
 there share them, and either can clear them. It hears no `remote.*` admin events, nor the agent
 host's of tasks, routines, Bots or the agents' sign-in links.
 
+**Guests held to less** (`GuestLimit` in `src/shared/remote/guest-limit.ts`; the list of guests
+keeps it in `remote/guests.json`, a pairing-code guest's devices in `remote/devices.json`). Where
+`guest.ts` lists what a full guest may not do, this lists what a limited one may, by method and by
+param, so whatever is added later is refused until it is named there. The remote host checks each
+request before it leaves it and the agent host again, which also follows the folder's links.
+
+- _What a `folder` guest may ask_: the thread, sends and arrangement of its own sessions; a new
+  session of the isolation agent in its folder and its VM alone (one that names no VM starts in
+  it); reading the folder's files (`files.*`, never `files.write`); its own usage. No terminal,
+  port, preview, mobile device, git, worktree, MCP, other agent, sub-session or permission of the
+  isolation, so never this computer itself. `projects.list` answers with its folder alone and
+  `agents.options` with its VM alone; `agents.list` names the owner's agents and says no more of
+  them, built field by field.
+- _What a `watch` guest may ask_: reading the threads shared with it, their artifacts too. A share
+  that lets it send counts as one to read.
+- _A session keeps the limit its guest had when it started_ (`guest-sessions.json`), whatever the
+  guest is held to later. A guest held to less than before stops its running turns that lie outside
+  the new limit and only reads its older sessions; its devices connect again. A stored limit that
+  does not read counts as `watch`, never as none.
+- _In the VM_ (`tools/isolation/README.md`, A chat held to one VM): the agent host names the VM with
+  each request (`kite/confined`), the adapter keeps it in the chat's record, and a held chat has no
+  computer tools, no grants, no `/access`, no other VM and no MCP servers of Kite's. The VM shares
+  that folder and nothing else while it runs, or the turn does not start. The owner's own chats are
+  refused in a VM a guest has (`kite/guest-vms`), since a guest's agent could read what they leave
+  there.
+- _git on the computer_: the guest's agent writes the folder's `.git/config` and hooks too, and git
+  runs the programs those name. So Kite runs no git, `gh` or setup command of its own in a folder a
+  guest was given, for the owner neither (`GuestSessions.holdsFolder`, by name and by where links
+  lead), and goes on doing so after the guest is removed or moved, until the owner has looked
+  through the folder and presses 恢复 Git in the settings.
+- _The folder and the VM_ (`src/main/computer-guests.ts`): not a drive, not the user's home, not
+  Kite's own data or a folder that holds them, not a collection of projects; and one VM for one
+  guest folder.
+- _On the phone_ the welcome says the kind (`guest`, `guest-folder`, `guest-watch`), kept with the
+  computer (`SavedHost.guest`), and `guest-may.ts` answers from the same lists whether a request
+  would go through: a button, tab or menu line that could only be refused is left out, a request
+  that waits for the owner says so (`mobile/src/answers.ts`). That grants nothing; the computer
+  refuses by itself. A guest's device may end its own pairing (`remote.removeDevice` of itself).
+- _What it does not keep from the owner's side_: the guest may change every file of the folder,
+  scripts among them, so the owner looks before running anything there on the computer. Programs its
+  agent left running in the VM, and what the VM's own user can read, outlive the guest: give it a VM
+  of its own and rebuild that before other use. Limited guests see no pictures or files of the
+  owner's a shared session names outside the thread. Its sessions take their title from the first
+  message, since the title model runs on the computer. A Kite from before the limits reads a guest
+  with one as a full guest, so do not go back to an older version while there are any. Nobody has
+  tried to break this from the outside yet; it was checked by tests and by reading.
+
 **Removing a guest** takes it off this computer's list first, forgets its devices (their
 connections end at once), stops its sessions' running turns (`host:stop-guest`) and then tells Kite
 Cloud, whose relay cuts any device still joined. Its sessions stay, the owner's to see and delete.
@@ -4782,8 +4839,11 @@ guest the owner did not add, never as the owner). Live Activity aggregates are n
 
 Tests: `cloud/test/computer-guests.test.ts`, `src/remote-host/guests.test.ts`,
 `src/agent-host/guests.test.ts`, `src/main/computer-guests.test.ts`,
-`src/shared/remote/guest.test.ts`, `src/agent-host/integration/guest-sharing-huli.test.ts`, and the
-guest cases in `src/agent-host/session-tools.test.ts`.
+`src/shared/remote/guest.test.ts`, `src/agent-host/integration/guest-sharing-huli.test.ts`, the
+guest cases in `src/agent-host/session-tools.test.ts`, and for the limits
+`src/shared/remote/guest-limit.test.ts`, `src/shared/remote/guest-may.test.ts`,
+`src/agent-host/integration/guest-limits-huli.test.ts`, `src/main/isolation/rooms.test.ts` and
+`mobile/test/guest-phone.test.ts`.
 
 ## Review demo computer
 

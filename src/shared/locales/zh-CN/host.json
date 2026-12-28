@@ -3007,6 +3007,7 @@
     "sharedSession": "这是电脑主人共享给你的对话，这项操作只有主人能做。",
     "notShareable": "这个对话不能共享。只能共享你自己创建的主对话。",
     "noGuest": "找不到这位访客，对方可能已被移除。",
+    "guestHeld": "这位访客的对话只能在指定的虚拟机和文件夹里运行。",
     "agentStopping": "智能体正在停止",
     "noticeNotFound": "这条提示已不存在",
     "noticeCannotDismiss": "只有已恢复的本轮失败提示可以关闭",

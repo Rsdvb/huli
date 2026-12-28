@@ -8,7 +8,7 @@ import { Alert, SectionList, StyleSheet, Text, TextInput, View } from 'react-nat
 import { Stack, useLocalSearchParams } from 'expo-router'
 import type { SessionOutputs, SessionSummary } from '@shared/agent-host'
 import { call } from '../../git'
-import { useAgents, useLink, useSessions } from '../../host'
+import { useAgents, useLink, useSessions, maySession, useMaySession } from '../../host'
 import { errorText, sessionTitle } from '../../sessions'
 import { AgentAvatar } from '../../ui/AgentAvatar'
 import { haptic } from '../../ui/session/feedback'
@@ -78,6 +78,7 @@ export default function SubagentsScreen() {
   useEffect(() => {
     for (const child of latestChildren.current.slice(0, READ_REPLIES)) {
       if (readAt.current.get(child.id) === child.updatedAt) continue
+      if (!maySession(child, 'sessions.outputs')) continue
       readAt.current.set(child.id, child.updatedAt)
       call(link, 'sessions.outputs', { sessionId: child.id }).then(
         (out) => mounted.current && setOutputs((was) => ({ ...was, [child.id]: out })),
@@ -88,6 +89,8 @@ export default function SubagentsScreen() {
     // Keyed by the children's stamps, not by each render's new array.
   }, [link, stamps])
 
+  // Huli: a guest held to a folder starts sessions of its own only, and none under another.
+  const mayCreate = useMaySession(id, 'sessions.fork')
   const create = () => {
     if (!parent || creating) return
     setCreating(true)
@@ -116,21 +119,26 @@ export default function SubagentsScreen() {
         title="子会话"
         subtitle={sessionTitle(parent)}
         right={
-          <RoundButton
-            tone="glass"
-            size={44}
-            onPress={create}
-            disabled={!parent || creating}
-            accessibilityLabel="新建子会话"
-          >
-            <Icon icon={G.plus} size={19} color={c.text} weight="medium" />
-          </RoundButton>
+          mayCreate ? (
+            <RoundButton
+              tone="glass"
+              size={44}
+              onPress={create}
+              disabled={!parent || creating}
+              accessibilityLabel="新建子会话"
+            >
+              <Icon icon={G.plus} size={19} color={c.text} weight="medium" />
+            </RoundButton>
+          ) : null
         }
       />
       {!parent && sessions.size === 0 ? (
         <StateView loading />
       ) : children.length === 0 ? (
-        <StateView text="还没有子会话。点右上角的 + 从这里开一个。" icon={G.child} />
+        <StateView
+          text={mayCreate ? '还没有子会话。点右上角的 + 从这里开一个。' : '还没有子会话。'}
+          icon={G.child}
+        />
       ) : (
         <SectionList
           sections={sections}

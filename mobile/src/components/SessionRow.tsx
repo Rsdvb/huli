@@ -28,7 +28,7 @@ import { OsIcon } from '../ui/OsIcon'
 import { Press } from '../ui/Press'
 import { SwipeRow, type SwipeAction } from '../ui/SwipeRow'
 import { Skeleton } from '../ui/Skeleton'
-import { useEntryOn } from '../host'
+import { useEntryOn, useMay } from '../host'
 import { Spinner } from '../ui/StepMarks'
 import { elapsedText } from '../ui/session/format'
 import { useQuarterMinute, useSecond } from '../ui/session/now'
@@ -165,12 +165,15 @@ function SubagentBadge(props: { subagents: SubagentCount }) {
 /** A small chip naming the task a step's session works for; it opens the task. */
 function TaskChip(props: { id: string; title: string }) {
   const { c } = useTokens()
+  // Huli: a task is the owner's, so on a guest's phone the chip only names it.
+  const may = useMay('tasks.get')
   return (
     <Pressable
       onPress={() => router.push(`/task/${props.id}`)}
+      disabled={!may}
       hitSlop={6}
-      accessibilityRole="link"
-      accessibilityLabel={`需求：${props.title}，点按打开`}
+      accessibilityRole={may ? 'link' : 'text'}
+      accessibilityLabel={`需求：${props.title}${may ? '，点按打开' : ''}`}
       style={({ pressed }) => [
         styles.taskChip,
         { backgroundColor: c.tintSoft, opacity: pressed ? motion.pressOpacity : 1 },

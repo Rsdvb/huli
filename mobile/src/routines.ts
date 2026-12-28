@@ -16,7 +16,7 @@ import type {
   RunStatus,
   Schedule,
 } from '@shared/routines'
-import { useEntryOn, useHostState, useMaybeLink, withinRefreshLimit } from './host'
+import { useEntryOn, useHostState, useMaybeLink, withinRefreshLimit, useMay } from './host'
 import { clockOf, errorText } from './sessions'
 import { haptic } from './ui/haptics'
 import type { IconName } from './ui/Icon'
@@ -272,7 +272,8 @@ export function useRoutineList(): RoutinesData {
   const [error, setError] = useState<string | null>(null)
   const [syncedAt, setSyncedAt] = useState<number | null>(null)
   // Huli: nothing is read while routines are turned off on the computer.
-  const routinesOn = useEntryOn('phone.routines')
+  const mayRead = useMay('routines.list')
+  const routinesOn = useEntryOn('phone.routines') && mayRead
   const connected = state.kind === 'connected' && routinesOn
 
   const load = useCallback(async () => {

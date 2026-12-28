@@ -358,7 +358,10 @@ export function createGitService(
   const editDebounceMs = options.editDebounceMs ?? EDIT_TOOL_REFRESH_DEBOUNCE_MS
   const runner = options.exec
     ? { exec: options.exec, killAll: () => Promise.resolve() }
-    : createExec(() => env, deps.ready ? { ready: deps.ready } : {})
+    : createExec(() => env, {
+        ...(deps.ready ? { ready: deps.ready } : {}),
+        ...(deps.refuses ? { refuses: deps.refuses } : {}),
+      })
   const exec = runner.exec
   const log = deps.log
   const reportListenerError = (error: unknown): void =>

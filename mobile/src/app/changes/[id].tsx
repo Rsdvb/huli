@@ -39,7 +39,14 @@ import { hostErrorText } from '../../hostErrors'
 import { opensInViewer } from '../../preview/kinds'
 import { previewFile } from '../../preview/preview'
 import { SHARE_LABEL } from '../../preview/PreviewSheet'
-import { useConnected, useHasSessions, useLink, useProjects, useSession } from '../../host'
+import {
+  useConnected,
+  useHasSessions,
+  useLink,
+  useProjects,
+  useSession,
+  useMaySession,
+} from '../../host'
 import { joinGroups, type MenuNode } from '../../ui/menu'
 import { baseName } from '../../ui/session/format'
 import { GI } from '../../ui/session/gitIcons'
@@ -59,6 +66,7 @@ export default function ChangesScreen() {
   const summary = useSession(id)
   const projectName = useProjects().find((p) => p.path === summary?.projectPath)?.name
   const folder = summary && !summary.scratch ? sessionFolder(summary) : null
+  const mayWorktree = useMaySession(id, 'worktrees.inspect')
   const changes = useChanges(link, folder)
   const { status, files, error } = changes
   const pull = usePullRefresh(changes.reload)
@@ -192,7 +200,7 @@ export default function ChangesScreen() {
   } else if (!status.repo) {
     body = (
       <View style={{ flex: 1 }}>
-        {summary.worktree ? (
+        {summary.worktree && mayWorktree ? (
           <View style={styles.pad}>
             <WorktreeCard sessionId={id} worktree={summary.worktree} />
           </View>
@@ -218,7 +226,9 @@ export default function ChangesScreen() {
         refreshControl={pull}
         ListHeaderComponent={
           <View style={styles.header}>
-            {summary.worktree ? <WorktreeCard sessionId={id} worktree={summary.worktree} /> : null}
+            {summary.worktree && mayWorktree ? (
+              <WorktreeCard sessionId={id} worktree={summary.worktree} />
+            ) : null}
             <SyncCard
               status={status}
               gh={gh}

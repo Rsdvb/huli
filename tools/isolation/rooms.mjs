@@ -112,17 +112,24 @@ export function turnShares({ rooms, session, profile, shared, trusted }) {
     /**
      * Makes the VM have `dir`, take back what idle chats left and keep what the owner shared
      * elsewhere. False when the owner says no or stops the turn. `own` skips the question:
-     * 'all' for any change, 'alone' when nothing else is affected.
+     * 'all' for any change, 'alone' when nothing else is affected. With `alone` the VM ends up
+     * with `dir` and nothing else, or the turn does not start.
      */
-    async settle({ dir, roots, read, remove, verify, cancelled, own, ask }) {
+    async settle({ dir, roots, read, remove, verify, cancelled, own, ask, alone = false }) {
       if (cancelled()) return false
       const foreign = rest(roots, dir).filter(strange)
+      const onlyOne = (more) =>
+        check(
+          !alone || !more,
+          '这台虚拟机里还共享着别的文件夹，访客的对话不能开始。请主人在隔离工作台里解除，或等另一个对话结束。',
+        )
+      onlyOne(foreign.length || beside(dir).length)
       // Other accounts use a shared VM, so nobody can speak for a folder found there.
       check(
         !shared || !foreign.length,
         '当前环境另有共享项目，请先在纸鸢的隔离工作台中解除原共享，或选择独立环境',
       )
-      const here = roots.includes(dir) && ours(dir)
+      const here = roots.includes(dir) && ours(dir) && !(alone && rest(roots, dir).length)
       if (here && !foreign.length) return true
       const idle = here ? [] : rest(roots, dir).filter(ours)
       const running = here ? [] : beside(dir)
@@ -168,6 +175,7 @@ export function turnShares({ rooms, session, profile, shared, trusted }) {
           !going.some((root) => after.includes(root) && !kept.includes(root)),
           '原项目仍处于共享状态，已停止切换',
         )
+        onlyOne(after.some((root) => root !== dir))
       }
       return !cancelled()
     },

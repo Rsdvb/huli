@@ -8,13 +8,14 @@ import * as Application from 'expo-application'
 import Constants from 'expo-constants'
 import { router } from 'expo-router'
 import { GITHUB_URL, PRIVACY_URL } from '../../about'
+import type { GuestKind } from '@shared/remote/guest-may'
 import { admin } from '../../admin'
 import { RenameDialog } from '../../components/RenameDialog'
 import { Sheet } from '../../components/Sheet'
 import { useUpdateRows } from '../../components/UpdateRows'
 import { APP_VERSION, pickedRoute } from '../../connection'
 import { useCloudStatus } from '../../cloud'
-import { useEntryOn, useHost } from '../../host'
+import { useEntryOn, useGuestKind, useHost, useMay } from '../../host'
 import { computerName } from '../../store'
 import { ON_DEVICE, THIS_DEVICE } from '../../system/device'
 import { useCurrentRoute } from '../../system/route'
@@ -48,6 +49,13 @@ const PUSH_TEXT: Record<PushStatus, string> = {
   on: '开启',
 }
 
+/** Huli: what the computer's owner lets each kind of guest do, as the card at the top says it. */
+const GUEST_TEXT: Record<GuestKind, string> = {
+  full: '你可以用这台电脑开自己的会话，看不到主人的会话和设置。',
+  folder: '你可以在主人指定的一个文件夹里开会话，会话只在虚拟机里运行。',
+  watch: '你可以看主人共享给你的会话，不能自己开会话。',
+}
+
 /** The computer's Huli Cloud account, as far as the phone can learn it. */
 type Account = { kind: 'unknown' } | { kind: 'signed-out' } | { kind: 'signed-in'; email: string }
 
@@ -55,8 +63,10 @@ function useAccount(push: PushStatus): Account {
   const host = useHost()
   const [account, setAccount] = useState<Account>({ kind: 'unknown' })
   const connected = host.state.kind === 'connected'
+  // Huli: the owner's account is not a guest's to read.
+  const mayRead = useMay('sharing.status')
   useEffect(() => {
-    if (!connected || !host.link) return
+    if (!connected || !host.link || !mayRead) return
     let live = true
     admin(host.link, 'sharing.status').then(
       (status) => {
@@ -69,7 +79,7 @@ function useAccount(push: PushStatus): Account {
     return () => {
       live = false
     }
-  }, [connected, host.link])
+  }, [connected, host.link, mayRead])
   // A computer that cannot say (the daemon) still tells notifications whether it is signed in.
   if (account.kind === 'unknown' && push === 'signed-out') return { kind: 'signed-out' }
   return account
@@ -89,6 +99,12 @@ export default function Settings() {
   const updateRows = useUpdateRows()
   const routines = useRoutineList()
   const routinesOn = useEntryOn('phone.routines')
+  // Huli: on a computer the user is a guest of, the rows of what is its owner's alone go.
+  const guest = useGuestKind()
+  const mayRoutines = useMay('routines.list')
+  const mayLoad = useMay('host.load')
+  const mayArchive = useMay('sessions.archive')
+  const mayRename = useMay('remote.renameDevice')
   // The route can change under a kept link, as when the phone leaves the Wi-Fi.
   const current = useCurrentRoute(true, host.state)
   const [sheet, setSheet] = useState<'theme' | 'language' | null>(null)
@@ -125,6 +141,10 @@ export default function Settings() {
         title: '未登录 Kite Cloud',
         body: `在电脑上的纸鸢里登录 Kite Cloud 后，${THIS_DEVICE}才能收到通知。`,
       }
+    }
+    if (guest !== null) {
+      const name = computerName(host.host)
+      return { title: `「${name}」的访客`, body: GUEST_TEXT[guest] }
     }
     return { title: '纸鸢', body: `${ON_DEVICE}看你电脑上的 Agent 在做什么，随时接着聊。` }
   })()
@@ -186,9 +206,13 @@ export default function Settings() {
             icon="phone"
             plainIcon
             value={host.host?.deviceName ?? '—'}
-            chevron={connected}
-            disabled={!connected}
-            onPress={() => setRenaming(true)}
+            {...(mayRename
+              ? {
+                  chevron: connected,
+                  disabled: !connected,
+                  onPress: () => setRenaming(true),
+                }
+              : {})}
           />
           <ListRow
             title="通知"
@@ -288,7 +312,11 @@ export default function Settings() {
 
         <ListGroup
           header="电脑"
-          footer={`定时任务按计划在你的电脑上运行，无论${THIS_DEVICE}是否连得上。`}
+          footer={
+            mayRoutines
+              ? `定时任务按计划在你的电脑上运行，无论${THIS_DEVICE}是否连得上。`
+              : undefined
+          }
         >
           <ListRow
             title="已配对的电脑"
@@ -302,15 +330,17 @@ export default function Settings() {
             chevron
             onPress={() => router.push('/settings/computers')}
           />
-          <ListRow
-            title="电脑负载"
-            icon="chart"
-            plainIcon
-            chevron
-            disabled={!connected}
-            onPress={() => router.push('/settings/load')}
-          />
-          {routinesOn ? (
+          {mayLoad ? (
+            <ListRow
+              title="电脑负载"
+              icon="chart"
+              plainIcon
+              chevron
+              disabled={!connected}
+              onPress={() => router.push('/settings/load')}
+            />
+          ) : null}
+          {routinesOn && mayRoutines ? (
             <ListRow
               title="定时任务"
               icon="history"
@@ -320,96 +350,104 @@ export default function Settings() {
               onPress={() => router.navigate('/routines')}
             />
           ) : null}
-          <ListRow
-            title="已归档的会话"
-            icon="archive"
-            plainIcon
-            chevron
-            onPress={() => router.push('/archived')}
-          />
-          <ListRow
-            title="回收站"
-            icon="trash"
-            plainIcon
-            chevron
-            onPress={() => router.push('/recycle-bin')}
-          />
+          {mayArchive ? (
+            <ListRow
+              title="已归档的会话"
+              icon="archive"
+              plainIcon
+              chevron
+              onPress={() => router.push('/archived')}
+            />
+          ) : null}
+          {guest === null ? (
+            <ListRow
+              title="回收站"
+              icon="trash"
+              plainIcon
+              chevron
+              onPress={() => router.push('/recycle-bin')}
+            />
+          ) : null}
         </ListGroup>
 
-        <IsolationSettings key={host.host?.id} />
-        <ListGroup
-          header="电脑上的纸鸢"
-          footer="这些都存在电脑上，在这里改和在电脑上改一样，对所有配对的设备都生效。"
-        >
-          <ListRow
-            title="Agent"
-            icon="sparkles"
-            plainIcon
-            value={agentsLine}
-            chevron
-            onPress={() => router.push('/settings/agents')}
-          />
-          <ListRow
-            title="插件市场"
-            icon="store"
-            plainIcon
-            chevron
-            onPress={() => router.push('/settings/market')}
-          />
-          <ListRow
-            title="MCP 服务器"
-            icon="server"
-            plainIcon
-            chevron
-            onPress={() => router.push('/settings/mcp')}
-          />
-          <ListRow
-            title="记忆"
-            icon="brain"
-            plainIcon
-            chevron
-            onPress={() => router.push('/settings/memory')}
-          />
-          <ListRow
-            title="项目"
-            icon="folder"
-            plainIcon
-            value={host.loaded ? `${host.projects.length} 个` : undefined}
-            chevron
-            onPress={() => router.push('/settings/projects')}
-          />
-          <ListRow
-            title="Agent 网络"
-            icon="globe"
-            plainIcon
-            chevron
-            onPress={() => router.push('/settings/network')}
-          />
-        </ListGroup>
+        {guest === null || guest === 'full' ? <IsolationSettings key={host.host?.id} /> : null}
+        {guest === null ? (
+          <ListGroup
+            header="电脑上的纸鸢"
+            footer="这些都存在电脑上，在这里改和在电脑上改一样，对所有配对的设备都生效。"
+          >
+            <ListRow
+              title="Agent"
+              icon="sparkles"
+              plainIcon
+              value={agentsLine}
+              chevron
+              onPress={() => router.push('/settings/agents')}
+            />
+            <ListRow
+              title="插件市场"
+              icon="store"
+              plainIcon
+              chevron
+              onPress={() => router.push('/settings/market')}
+            />
+            <ListRow
+              title="MCP 服务器"
+              icon="server"
+              plainIcon
+              chevron
+              onPress={() => router.push('/settings/mcp')}
+            />
+            <ListRow
+              title="记忆"
+              icon="brain"
+              plainIcon
+              chevron
+              onPress={() => router.push('/settings/memory')}
+            />
+            <ListRow
+              title="项目"
+              icon="folder"
+              plainIcon
+              value={host.loaded ? `${host.projects.length} 个` : undefined}
+              chevron
+              onPress={() => router.push('/settings/projects')}
+            />
+            <ListRow
+              title="Agent 网络"
+              icon="globe"
+              plainIcon
+              chevron
+              onPress={() => router.push('/settings/network')}
+            />
+          </ListGroup>
+        ) : null}
 
-        <ListGroup header="权限与数据">
-          <ListRow
-            title="产物权限"
-            icon="shield"
-            plainIcon
-            chevron
-            onPress={() => router.push('/settings/artifacts')}
-          />
-          <ListRow
-            title="设备"
-            icon="phone"
-            plainIcon
-            chevron
-            onPress={() => router.push('/settings/devices')}
-          />
-          <ListRow
-            title="用量记录"
-            icon="chart"
-            plainIcon
-            chevron
-            onPress={() => router.push('/settings/usage')}
-          />
-        </ListGroup>
+        {guest === null ? (
+          <ListGroup header="权限与数据">
+            <ListRow
+              title="产物权限"
+              icon="shield"
+              plainIcon
+              chevron
+              onPress={() => router.push('/settings/artifacts')}
+            />
+            <ListRow
+              title="设备"
+              icon="phone"
+              plainIcon
+              chevron
+              onPress={() => router.push('/settings/devices')}
+            />
+            <ListRow
+              title="用量记录"
+              icon="chart"
+              plainIcon
+              chevron
+              onPress={() => router.push('/settings/usage')}
+            />
+          </ListGroup>
+        ) : null}
 
         <ListGroup
           header="连接"

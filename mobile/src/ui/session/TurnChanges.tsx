@@ -15,6 +15,8 @@ import { MONO, useSessionTokens } from './palette'
 import { useDisclosure } from './disclosure'
 import { useOpenFade } from './Press'
 import { fileChanges, mergedDiff, type FileChange } from './turns'
+import { mayAsk } from '../../host'
+import { showNotice } from '../NoticeBar'
 
 const PREVIEW_ROWS = 14
 
@@ -40,6 +42,11 @@ export function Counts(props: { insertions: number; deletions: number; size?: nu
 function openChange(change: FileChange, sessionId: string) {
   // Huli: an edit a lean page held as counts alone shows as git has the file's change.
   if (change.edits.some((edit) => edit.digest)) {
+    // Huli: a guest held to a folder reads no git; the step itself has the edit whole.
+    if (!mayAsk('git.fileDiff')) {
+      showNotice({ text: '点开上面对应的步骤，可以看这处改动。', tone: 'info' })
+      return
+    }
     router.push({ pathname: '/diff', params: { path: change.path, id: sessionId } })
     return
   }

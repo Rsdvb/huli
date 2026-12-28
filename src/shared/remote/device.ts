@@ -2,6 +2,7 @@
 // device's port.
 
 import type { PortChannel } from '../port-channel'
+import { parseGuestLimit, type GuestLimit } from './guest-limit'
 import { currentPrimitives } from './primitives'
 
 /** A device's id: the first 16 bytes of its X25519 public key's SHA-256, in hex. */
@@ -52,11 +53,12 @@ export interface PairedDevice {
 /**
  * Huli: someone the computer's owner lets use it: a Kite Cloud account by its id and username, or
  * a guest paired on the local network with a code, by an id the host made (`lan-…`) and the name
- * the owner gave.
+ * the owner gave. With a `limit` it uses one folder, or what is shared with it, alone.
  */
 export interface DeviceGuest {
   id: string
   name: string
+  limit?: GuestLimit
 }
 
 /** A guest's id: a Kite Cloud account's, or `lan-` and 24 hex digits for one paired on the LAN. */
@@ -75,11 +77,14 @@ export function isLanGuest(id: string): boolean {
 /** A guest as it was stored or sent, or null when it is none. */
 export function parseDeviceGuest(value: unknown): DeviceGuest | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
-  const { id, name } = value as Record<string, unknown>
+  const { id, name, limit } = value as Record<string, unknown>
   if (typeof id !== 'string' || !GUEST_ID.test(id)) return null
   if (typeof name !== 'string' || name.trim() !== name || name.length === 0) return null
   if ([...name].length > GUEST_NAME_CHARS || [...name].some((char) => char < ' ')) return null
-  return { id, name }
+  if (limit === undefined) return { id, name }
+  // One that does not read is no guest at all, never a full one.
+  const held = parseGuestLimit(limit)
+  return held && { id, name, limit: held }
 }
 
 /** What pairing learns of a device; the host derives its id and the times. */

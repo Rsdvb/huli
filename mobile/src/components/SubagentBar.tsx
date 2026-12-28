@@ -7,7 +7,7 @@ import { useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
 import type { SessionSummary } from '@shared/agent-host'
 import type { SessionView } from '@shared/thread'
-import { useConnected, useLink, useSession } from '../host'
+import { useConnected, useLink, useSession, useMaySession } from '../host'
 import { Glass, useGlassMode } from '../ui/Glass'
 import { haptic } from '../ui/session/feedback'
 import { AgentGlyph, G, Icon } from '../ui/session/icons'
@@ -35,7 +35,8 @@ export function SubagentBar(props: {
   const [stopping, setStopping] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const running = summary.status === 'running' || summary.status === 'awaiting_permission'
-  const canStop = running && !!props.session?.subagent?.canCancel
+  const mayStop = useMaySession(summary.id, 'sessions.cancel')
+  const canStop = running && mayStop && !!props.session?.subagent?.canCancel
   const connected = useConnected()
 
   const stop = () => {

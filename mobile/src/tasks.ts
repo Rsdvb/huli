@@ -22,7 +22,7 @@ import {
   type Workflow,
 } from '@shared/workflow'
 import { call } from './git'
-import { useConnected, useMaybeLink, withinRefreshLimit } from './host'
+import { useConnected, useMaybeLink, withinRefreshLimit, mayAsk } from './host'
 import { clockOf, errorText } from './sessions'
 import { haptic } from './ui/haptics'
 import { elapsedText } from './ui/session/format'
@@ -320,6 +320,11 @@ function drop(store: Store, taskId: string): void {
 
 function readList(store: Store): Promise<void> {
   if (store.reading) return store.reading
+  // Huli: the tasks are the owner's alone; a guest's phone has none to read.
+  if (!mayAsk('tasks.list')) {
+    publish(store, { loaded: true, error: null })
+    return Promise.resolve()
+  }
   store.reading = withinRefreshLimit((signal) => call(store.link, 'tasks.list', undefined, signal))
     .then(
       (list) => {
@@ -576,7 +581,7 @@ export function useWorkflowLibrary(): Library {
   const link = useMaybeLink()
 
   const reload = useCallback(async () => {
-    if (!link) return
+    if (!link || !mayAsk('workflows.list')) return
     try {
       setEntries(await call(link, 'workflows.list', undefined))
       setError(null)

@@ -8,7 +8,7 @@ import { ACP_DRIVER } from './driver'
 const quiet = { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} }
 
 /** What an agent of the plugin `owner` is told with each of two prompts, the setting changed between. */
-async function told(owner: string) {
+async function told(owner: string, guestVms: string[] = []) {
   const metas: unknown[] = []
   const app = agent({ name: 'Bridge' })
     .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: {} }))
@@ -32,6 +32,7 @@ async function told(owner: string) {
     env: {},
     platform: 'win32',
     claudeTestEntrypoint: () => label,
+    guestVms: () => guestVms,
   })
   await connection.initialize('1.0.0')
   const { sessionId } = await connection.newSession('/w', {})
@@ -48,4 +49,13 @@ it('tells only the built-in isolation adapter what to call Kite, as the setting 
     { 'kite/client': 'kite-dev' },
   ])
   expect(await told('someoneelse00')).toEqual([undefined, undefined])
+})
+
+it('names the VMs guests have to the built-in isolation adapter alone', async () => {
+  const vms = [`cage-${'a'.repeat(24)}`]
+  expect(await told(ISOLATION_OWNER, vms)).toMatchObject([
+    { 'kite/guest-vms': vms },
+    { 'kite/guest-vms': vms },
+  ])
+  expect(await told('someoneelse00', vms)).toEqual([undefined, undefined])
 })

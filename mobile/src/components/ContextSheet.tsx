@@ -36,6 +36,7 @@ import { UsageRing } from '../ui/session/StatusLine'
 import type { Palette } from '../ui/tokens'
 import { modelName, optionOf, shownChoice } from './ConfigMenus'
 import { LimitChip, PlanUsageSheet, leadLimits, useTicking } from './PlanUsageSheet'
+import { mayAsk, useMaySession } from '../host'
 
 /** Huli: traffic as 「812 KB」「3.6 MB」「1.2 GB」, in units of 1000. */
 function trafficText(bytes: number): string {
@@ -157,7 +158,7 @@ export function ContextSheet(props: {
     }
     if (!props.connected) return
     if (canRead) load()
-    if (agent?.capabilities.reports) {
+    if (agent?.capabilities.reports && mayAsk('agents.refreshLimits')) {
       // The user opened the sheet: a read they asked for.
       void link.request('agents.refreshLimits', { agentId: agent.id, ask: true }).catch(() => {})
     }
@@ -234,10 +235,11 @@ export function ContextSheet(props: {
     setUsageOpen(true)
   }
 
+  const mayQueue = useMaySession(sessionId, 'sessions.queue')
   // Huli: the agent's own compaction, in one tap, while the session is free to take it; the
   // conversation shows it running as the agent's compaction divider.
   const compact =
-    props.connected && session?.status === 'ready' && session.queue.length === 0
+    mayQueue && props.connected && session?.status === 'ready' && session.queue.length === 0
       ? compactPrompt(session.commands)
       : null
   const [compacting, setCompacting] = useState(false)

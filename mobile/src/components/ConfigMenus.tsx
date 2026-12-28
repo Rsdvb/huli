@@ -31,6 +31,8 @@ import { UsageRing } from '../ui/session/StatusLine'
 import type { Palette } from '../ui/tokens'
 
 import { isSelect, optionOf, REMEMBERED, startConfig, type SelectOption } from '../startOptions'
+import { mayAsk } from '../host'
+import { showNotice } from '../ui/NoticeBar'
 export { isSelect, optionOf, startConfig, startValues, type SelectOption } from '../startOptions'
 
 type Choice = NonNullable<ConfigOption['choices']>[number]
@@ -622,6 +624,11 @@ const NEED_ROW: Record<NonNullable<AgentNeed>, string> = {
 
 /** Opens the page where the phone gives the agent what it needs: its own, or its harness's. */
 export function openNeed(agent: AgentStatus, need: NonNullable<AgentNeed>): void {
+  // Huli: a guest who may not open the agent's page leaves it to the owner.
+  if (!mayAsk('agents.details')) {
+    showNotice({ text: `${agent.name} 现在用不了，请电脑的主人处理。`, tone: 'warning' })
+    return
+  }
   if (need === 'update' || need === 'installing') {
     router.push({ pathname: '/settings/harness', params: { id: agent.harnessId } })
   } else {

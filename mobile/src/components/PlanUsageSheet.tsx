@@ -12,7 +12,7 @@ import { ISOLATION_AGENT_ID, isolationNotice, type IsolationPlan } from '@shared
 import { currentPlan, planAccounts, type PlanAccount } from '../isolationPlans'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
 import type { SessionUsage } from '@shared/thread'
-import { useAgents, useHostState, useMaybeLink } from '../host'
+import { useAgents, useHostState, useMaybeLink, useMay } from '../host'
 import { errorText } from '../sessions'
 import { BottomSheet } from '../ui/BottomSheet'
 import { Skeleton } from '../ui/Skeleton'
@@ -110,7 +110,10 @@ export function PlanUsageSheet(props: {
       ? currentPlan(props.isolationPlan, now)
       : undefined
   const agent = active && plan ? { ...active, name: plan.name, limits: plan.limits } : active
-  const readable = !!agent && canReadLimits(agent)
+  // Huli: a guest held to a folder reads what the computer last knew, and asks no agent again.
+  const mayRead = useMay('agents.refreshLimits')
+  const mayOpenUsage = useMay('usage.summary')
+  const readable = !!agent && mayRead && canReadLimits(agent)
   const [reading, setReading] = useState<ReadonlySet<string>>(new Set())
   const [errors, setErrors] = useState<Readonly<Record<string, string>>>({})
   const [othersOpen, setOthersOpen] = useState(false)
@@ -166,7 +169,7 @@ export function PlanUsageSheet(props: {
     const next = !othersOpen
     setOthersOpen(next)
     // Only agents already running are asked, so that none starts just for the read.
-    if (next && connected) {
+    if (next && connected && mayRead) {
       for (const other of new Map(others.map((a) => [a.id, a])).values()) {
         if ((other.state === 'ready' || other.id === ISOLATION_AGENT_ID) && canReadLimits(other))
           read(other, false)
@@ -259,25 +262,27 @@ export function PlanUsageSheet(props: {
             </View>
           )}
 
-          <Pressable
-            onPress={viewUsage}
-            accessibilityRole="link"
-            accessibilityLabel={`查看 ${agent.name} 的用量`}
-            style={({ pressed }) => [
-              styles.action,
-              { backgroundColor: pressed ? c.fillStrong : c.fill },
-            ]}
-          >
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={[styles.actionTitle, { color: c.text }]}>
-                {plan ? '查看全部隔离对话用量' : '查看用量'}
-              </Text>
-              <Text style={[styles.actionNote, { color: c.textSecondary }]} numberOfLines={1}>
-                {agent.name} 每天用的 token、请求和费用
-              </Text>
-            </View>
-            <Icon icon={G.right} size={13} color={c.textTertiary} weight="semibold" />
-          </Pressable>
+          {mayOpenUsage ? (
+            <Pressable
+              onPress={viewUsage}
+              accessibilityRole="link"
+              accessibilityLabel={`查看 ${agent.name} 的用量`}
+              style={({ pressed }) => [
+                styles.action,
+                { backgroundColor: pressed ? c.fillStrong : c.fill },
+              ]}
+            >
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={[styles.actionTitle, { color: c.text }]}>
+                  {plan ? '查看全部隔离对话用量' : '查看用量'}
+                </Text>
+                <Text style={[styles.actionNote, { color: c.textSecondary }]} numberOfLines={1}>
+                  {agent.name} 每天用的 token、请求和费用
+                </Text>
+              </View>
+              <Icon icon={G.right} size={13} color={c.textTertiary} weight="semibold" />
+            </Pressable>
+          ) : null}
         </>
       )}
 

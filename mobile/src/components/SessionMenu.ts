@@ -16,7 +16,7 @@ import { shortModelName } from '../ui/session/optionText'
 import { agentLabel } from '../agentName'
 import { BOARD_STATUSES } from '@shared/session-board'
 import { BOARD_ICON, BOARD_LABEL, boardStatusOf } from '../board'
-import { entryShownOnPhone } from '../host'
+import { entryShownOnPhone, maySession } from '../host'
 import { planReturns, snoozePresets } from '@shared/session-tidy'
 import { PRESET_LABEL, laterTimes } from '../tidy'
 import { TOOL_CALL_VIEWS } from '@shared/zen-view'
@@ -84,13 +84,15 @@ export function sessionMenuPages(ctx: SessionMenuContext): (id: string) => MenuP
   const { summary, actions } = ctx
   const running = isRunning(summary)
   const prs = sessionPullRequests(summary)
+  // Huli: what the computer takes from this phone for the session, a guest's or a shared one.
+  const may = (method: string): boolean => maySession(summary, method)
 
   const title = (): MenuPage => {
     if (summary.origin === 'subagent') {
       return {
         entries: joined([
           [headRow(ctx)],
-          running
+          running && may('sessions.cancel')
             ? [
                 {
                   key: 'stop',
@@ -119,21 +121,32 @@ export function sessionMenuPages(ctx: SessionMenuContext): (id: string) => MenuP
     const archived = summary.archivedAt !== null
     const worktree = hasLiveWorktree(summary)
     const state: MenuEntry[] = running
-      ? [
-          {
-            key: 'stop',
-            label: '停止',
-            icon: G.stopOutline,
-            destructive: true,
-            onPress: () => actions.stop(summary),
-          },
-        ]
-      : canRetry(summary)
+      ? may('sessions.cancel')
+        ? [
+            {
+              key: 'stop',
+              label: '停止',
+              icon: G.stopOutline,
+              destructive: true,
+              onPress: () => actions.stop(summary),
+            },
+          ]
+        : []
+      : canRetry(summary) && may('sessions.retry')
         ? [{ key: 'retry', label: '重试', icon: G.retry, onPress: () => actions.retry(summary) }]
         : []
     const own: MenuEntry[] = [
-      { key: 'rename', label: '重命名…', icon: G.pencil, onPress: () => actions.rename(summary) },
-      ...(topLevel
+      ...(may('sessions.rename')
+        ? [
+            {
+              key: 'rename',
+              label: '重命名…',
+              icon: G.pencil,
+              onPress: () => actions.rename(summary),
+            },
+          ]
+        : []),
+      ...(topLevel && may('sessions.pin')
         ? [
             {
               key: 'pin',
@@ -143,22 +156,33 @@ export function sessionMenuPages(ctx: SessionMenuContext): (id: string) => MenuP
             },
           ]
         : []),
-      {
-        key: 'unread',
-        label: summary.attention === 'unread' ? '标为已读' : '标为未读',
-        icon: summary.attention === 'unread' ? G.read : G.unread,
-        onPress: () => actions.toggleUnread(summary),
-      },
-      {
-        key: 'mute',
-        label: ctx.muted ? '取消静音' : '静音通知',
-        subtitle: muteHint(summary, ctx.muted),
-        icon: ctx.muted ? G.unmute : G.mute,
-        onPress: ctx.onMute,
-      },
+      ...(may('sessions.markUnread')
+        ? [
+            {
+              key: 'unread',
+              label: summary.attention === 'unread' ? '标为已读' : '标为未读',
+              icon: summary.attention === 'unread' ? G.read : G.unread,
+              onPress: () => actions.toggleUnread(summary),
+            },
+          ]
+        : []),
+      ...(may('sessions.setMuted')
+        ? [
+            {
+              key: 'mute',
+              label: ctx.muted ? '取消静音' : '静音通知',
+              subtitle: muteHint(summary, ctx.muted),
+              icon: ctx.muted ? G.unmute : G.mute,
+              onPress: ctx.onMute,
+            },
+          ]
+        : []),
     ]
     // Huli: its column on the user's task board.
-    const board = entryShownOnPhone('phone.boardMenu') ? boardStatusOf(summary) : null
+    const board =
+      entryShownOnPhone('phone.boardMenu') && may('sessions.setBoardStatus')
+        ? boardStatusOf(summary)
+        : null
     if (board) {
       own.push({
         key: 'board',
@@ -170,7 +194,11 @@ export function sessionMenuPages(ctx: SessionMenuContext): (id: string) => MenuP
     }
     // Huli: 稍后提醒, 收起 and 永不收起, for a session of the user's own in the list (会话整理).
     const tidy: MenuEntry[] =
-      topLevel && summary.origin === 'user' && !archived && entryShownOnPhone('phone.snooze')
+      topLevel &&
+      summary.origin === 'user' &&
+      !archived &&
+      entryShownOnPhone('phone.snooze') &&
+      may('sessions.snooze')
         ? [
             {
               key: 'snooze',
@@ -212,7 +240,7 @@ export function sessionMenuPages(ctx: SessionMenuContext): (id: string) => MenuP
         : []),
     ]
     const forks: MenuEntry[] =
-      topLevel && ctx.canFork
+      topLevel && ctx.canFork && may('sessions.fork')
         ? [
             {
               key: 'fork',
@@ -234,7 +262,7 @@ export function sessionMenuPages(ctx: SessionMenuContext): (id: string) => MenuP
         : []
     const make: MenuEntry[] = [
       ...forks,
-      ...(topLevel && ctx.canFork && !running && ctx.onHandoff
+      ...(topLevel && ctx.canFork && !running && ctx.onHandoff && may('sessions.handoff')
         ? [
             {
               key: 'handoff',
@@ -244,7 +272,10 @@ export function sessionMenuPages(ctx: SessionMenuContext): (id: string) => MenuP
             },
           ]
         : []),
-      { key: 'child', label: '新建子会话', icon: G.child, onPress: ctx.onNewSubSession },
+      // A guest that forks its sessions starts others under them too.
+      ...(may('sessions.fork')
+        ? [{ key: 'child', label: '新建子会话', icon: G.child, onPress: ctx.onNewSubSession }]
+        : []),
     ]
     const resume = actions.resumeOf(summary)
     const links: MenuEntry[] = [
@@ -284,7 +315,7 @@ export function sessionMenuPages(ctx: SessionMenuContext): (id: string) => MenuP
       },
     ]
     const ending: MenuEntry[] = [
-      ...(topLevel
+      ...(topLevel && may('sessions.archive')
         ? [
             archived
               ? {
@@ -301,16 +332,20 @@ export function sessionMenuPages(ctx: SessionMenuContext): (id: string) => MenuP
                 },
           ]
         : []),
-      {
-        key: 'delete',
-        label: '删除…',
-        icon: G.trash,
-        destructive: true,
-        // A session cannot be removed mid-turn; 停止 comes first.
-        disabled: running,
-        ...(running ? { detail: '先停止' } : {}),
-        onPress: () => actions.remove(summary),
-      },
+      ...(may('sessions.delete')
+        ? [
+            {
+              key: 'delete',
+              label: '删除…',
+              icon: G.trash,
+              destructive: true,
+              // A session cannot be removed mid-turn; 停止 comes first.
+              disabled: running,
+              ...(running ? { detail: '先停止' } : {}),
+              onPress: () => actions.remove(summary),
+            },
+          ]
+        : []),
     ]
     return { entries: joined([[headRow(ctx)], state, own, view, tidy, make, links, ending]) }
   }
@@ -375,15 +410,17 @@ export function sessionMenuPages(ctx: SessionMenuContext): (id: string) => MenuP
                 },
               ]
             : [],
-          [
-            {
-              key: 'never',
-              label: '永不收起',
-              icon: G.tray,
-              checked: summary.neverSettle === true,
-              onPress: () => actions.setNeverSettle(summary, summary.neverSettle !== true),
-            },
-          ],
+          may('sessions.setNeverSettle')
+            ? [
+                {
+                  key: 'never',
+                  label: '永不收起',
+                  icon: G.tray,
+                  checked: summary.neverSettle === true,
+                  onPress: () => actions.setNeverSettle(summary, summary.neverSettle !== true),
+                },
+              ]
+            : [],
         ]),
       }
     }

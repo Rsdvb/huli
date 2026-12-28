@@ -13,7 +13,7 @@ import { formatBytes } from '../attachments'
 import { useLink } from '../host'
 import { BottomSheet } from '../ui/BottomSheet'
 import { useSessionRows } from '../ui/session/context'
-import { openFile, parseFileRef } from '../ui/session/fileRefs'
+import { openFile, parseFileRef, mayOpenFiles } from '../ui/session/fileRefs'
 import { FileMark, G, Icon, type IconSpec } from '../ui/session/icons'
 import { MONO, useSessionTokens } from '../ui/session/palette'
 import { PressScale } from '../ui/session/Press'
@@ -144,8 +144,10 @@ function useOpener() {
       Alert.alert('打不开', '它不在这个会话的文件夹里，请在电脑上查看。')
       return
     }
-    if (folder) router.push({ pathname: '/files/[id]', params: { id: sessionId, dir: ref.path } })
-    else openFile(sessionId, ref.path, ref.line)
+    if (folder) {
+      if (mayOpenFiles(sessionId))
+        router.push({ pathname: '/files/[id]', params: { id: sessionId, dir: ref.path } })
+    } else openFile(sessionId, ref.path, ref.line)
   }
   const open = (ref: Tiled): (() => void) | null => {
     switch (ref.kind) {

@@ -29,6 +29,7 @@ import type {
 import type { PublishListingText, PublishVisibility } from '@shared/market-publish'
 import { bulkOption, requestQueue, type QueuedRequest } from '@shared/permission-queue'
 import type { PortDevice } from '@shared/remote/device'
+import { sameFolder } from '@shared/remote/guest-limit'
 import {
   STEP_PATHS_TIMEOUT_MS,
   summarizeReportPendingWork,
@@ -12488,6 +12489,8 @@ export class SessionManager {
     runtime: AgentRuntime | null | undefined,
     options?: { freshPrefix?: boolean; aside?: boolean; ports?: PortBlock | null },
   ): Promise<SessionOptions> {
+    await this.deps.guestsReady
+    const confined = this.confinedTo(sessionId, record)
     if (isExternalAgent(record.agentId)) return { titled: true }
     const freshPrefix = options?.freshPrefix === true
     if (
@@ -12570,23 +12573,25 @@ export class SessionManager {
     const folders = this.agentFolders(record)
     // The trusted local Cage adapter consumes a dedicated entry itself. No
     // project servers, credentials, guide or tool gateway enter the guest.
-    const mcpServers = contained
-      ? []
-      : record.agentId === ISOLATION_AGENT_ID
-        ? runtime?.kettu
-          ? (this.deps.mcp?.servers(sessionId, record, runtime.connection, 'none', false) ?? [])
-          : []
-        : [
-            ...own,
-            ...(await this.libraryServers(
-              sessionId,
-              record,
-              runtime,
-              own,
-              project.servers,
-              options?.aside === true,
-            )),
-          ]
+    // Huli: nor does that one reach a session held to its VM, whose tools work here.
+    const mcpServers =
+      contained || confined
+        ? []
+        : record.agentId === ISOLATION_AGENT_ID
+          ? runtime?.kettu
+            ? (this.deps.mcp?.servers(sessionId, record, runtime.connection, 'none', false) ?? [])
+            : []
+          : [
+              ...own,
+              ...(await this.libraryServers(
+                sessionId,
+                record,
+                runtime,
+                own,
+                project.servers,
+                options?.aside === true,
+              )),
+            ]
     this.handedMcp.set(
       sessionId,
       mcpServers.map((server) => server.name),
@@ -12704,6 +12709,7 @@ export class SessionManager {
           : undefined
     return {
       mcpServers,
+      ...(confined ? { confined } : {}),
       ...(provider ? { provider } : {}),
       ...(sandbox ? { sandbox } : {}),
       ...(contained ? {} : claudeDriveCwd(this.deps, record)),
@@ -12751,6 +12757,43 @@ export class SessionManager {
         ? { importedRemoteSessionId: record.acpSessionId }
         : {}),
     }
+  }
+
+  /**
+   * Huli: the VM a limited guest's session is held to, or null for a session held to none. Throws
+   * for one that would open anywhere else, as after a switch to an agent that runs on this
+   * computer: every session opens through `attachOptions`, which asks here first.
+   */
+  private confinedTo(sessionId: string, record: SessionRecord): string | null {
+    const held = this.deps.heldTo?.(sessionId) ?? this.deps.heldTo?.(record.id) ?? null
+    if (!held) return null
+    if (
+      held.kind !== 'folder' ||
+      record.agentId !== ISOLATION_AGENT_ID ||
+      record.worktree !== undefined ||
+      !sameFolder(record.projectPath, held.path)
+    ) {
+      throw new HostError('restricted', t('hostError.guestHeld'))
+    }
+    return held.environment
+  }
+
+  /**
+   * Huli: where the options a session runs with are kept for the next ones, or undefined for a
+   * limited guest's: it offers its own VM alone, and its choices are no start for the owner's.
+   */
+  private optionsFor(live: Live): SessionManagerDeps['options'] {
+    return this.deps.heldTo?.(live.id) ? undefined : this.deps.options
+  }
+
+  /** Huli: a guest's choice of start options, with the VM it is held to in place of any other. */
+  private heldOptions(
+    guest: PortDevice['guest'],
+    options: Record<string, string | boolean> | undefined,
+  ): Record<string, string | boolean> | undefined {
+    const limit = guest?.limit
+    if (limit?.kind !== 'folder') return options
+    return { ...options, 'cage-environment': limit.environment }
   }
 
   /**
@@ -14423,7 +14466,7 @@ export class SessionManager {
     ) {
       const model = live.thread.session.config.find((option) => option.category === 'model')
       if (model?.type === 'select' && model.choices && model.choices.length > 0) {
-        this.deps.options?.opened(live.record.agentId, live.thread.session.config)
+        this.optionsFor(live)?.opened(live.record.agentId, live.thread.session.config)
       }
     }
     for (const tool of finished) {
@@ -15941,6 +15984,8 @@ export class SessionManager {
     const { agents, projects, scratch } = this.deps
     if (!agents.has(params.agentId))
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
+    const held = this.heldOptions(guest, params.options)
+    if (held) params = { ...params, options: held }
     const stepAllowedPaths = validateStepAllowedPaths(params.allowedPaths)
     // Read before anything is awaited, since the starter may be in another turn by then.
     const starterId = params.startedBy ?? params.modeStarterId ?? params.parentId
@@ -15949,11 +15994,13 @@ export class SessionManager {
       // Another computer's session that keeps no link to its starter counts as one that does.
       ((params.from?.hostId !== undefined && !params.bot) ||
         (starterId !== undefined && this.cameThroughChannel(starterId)))
-    const preSendSwitch =
-      this.resolveCreatePreSendSwitch(params) ??
-      (params.routable && this.pluginRouting.due(params.preparedId ?? '')
-        ? await this.routeCreate(params)
-        : null)
+    // Huli: a limited guest's session has no agent to go over to.
+    const preSendSwitch = guest?.limit
+      ? null
+      : (this.resolveCreatePreSendSwitch(params) ??
+        (params.routable && this.pluginRouting.due(params.preparedId ?? '')
+          ? await this.routeCreate(params)
+          : null))
     if (preSendSwitch) {
       params = {
         ...params,
@@ -17155,6 +17202,8 @@ export class SessionManager {
     portId: string,
   ): Promise<SessionSummary> {
     const guest = this.deps.portDevice?.(portId)?.guest
+    const startOptions = this.heldOptions(guest, asked.options)
+    if (startOptions) asked = { ...asked, options: startOptions }
     if (!this.deps.agents.has(asked.agentId)) {
       throw invalidParams(t('agent.unknown', { agent: asked.agentId }))
     }
@@ -17693,7 +17742,7 @@ export class SessionManager {
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
     const replaced = poisonedAgyNew
       ? []
-      : (this.deps.options?.started(
+      : (this.optionsFor(live)?.started(
           agentId,
           cacheConfig,
           pathKey(live.record.projectPath, this.deps.platform),
@@ -18250,7 +18299,7 @@ export class SessionManager {
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
     const replaced = poisonedAgyNew
       ? []
-      : (this.deps.options?.started(
+      : (this.optionsFor(live)?.started(
           agentId,
           cacheConfig,
           pathKey(live.record.projectPath, this.deps.platform),
@@ -19149,7 +19198,7 @@ export class SessionManager {
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
     const replaced = poisonedAgyNew
       ? []
-      : (this.deps.options?.started(
+      : (this.optionsFor(live)?.started(
           agentId,
           cacheConfig,
           pathKey(live.record.projectPath, this.deps.platform),
@@ -19686,7 +19735,7 @@ export class SessionManager {
           value === asked &&
           needsRememberUpdate(this.deps.options, live.record, activeConfig, activeOption, value)
         ) {
-          this.deps.options?.chose(
+          this.optionsFor(live)?.chose(
             agentId,
             activeOption,
             value,
@@ -19772,7 +19821,7 @@ export class SessionManager {
           }
         }
         if (canRemember(id, activeOption) && !mapped && value === asked) {
-          this.deps.options?.chose(
+          this.optionsFor(live)?.chose(
             agentId,
             activeOption,
             value,
@@ -19780,7 +19829,7 @@ export class SessionManager {
             rememberMetaFor(live.record),
             live.record.profileId,
           )
-        } else if (!restore && !live.record.provider) this.deps.options?.seen(agentId, next)
+        } else if (!restore && !live.record.provider) this.optionsFor(live)?.seen(agentId, next)
       } catch (error) {
         refused?.set(id, agentError(error).message)
         this.deps.diagnostics.log(
@@ -22170,7 +22219,7 @@ export class SessionManager {
   ): void {
     const { agentId } = live.record
     if (this.shouldRememberOption(live, option)) {
-      this.deps.options?.chose(
+      this.optionsFor(live)?.chose(
         agentId,
         option,
         value,
@@ -22179,7 +22228,7 @@ export class SessionManager {
         live.record.profileId,
       )
     } else if (live.record.provider === undefined) {
-      this.deps.options?.seen(agentId, config)
+      this.optionsFor(live)?.seen(agentId, config)
     }
   }
 
@@ -22197,7 +22246,7 @@ export class SessionManager {
       const option = resolveStartOption(config, id, asked[id]!)?.option
       if (!option || option.category === 'mode' || option.category === 'other') continue
       if (this.deps.options?.rememberedOf(record.agentId)[option.id] === option.value) continue
-      this.deps.options?.chose(record.agentId, option, option.value, config)
+      this.optionsFor(live)?.chose(record.agentId, option, option.value, config)
     }
   }
 
@@ -23763,7 +23812,7 @@ export class SessionManager {
                   explicitMode: attach.initialMode !== undefined,
                 })
               : setup.config
-          this.deps.options?.started(
+          this.optionsFor(live)?.started(
             agentId,
             rebuildCacheConfig,
             pathKey(live.record.projectPath, this.deps.platform),
@@ -25351,7 +25400,7 @@ export class SessionManager {
                 explicitModel: attach.initialModel !== undefined,
               })
             : config
-        this.deps.options?.started(
+        this.optionsFor(live)?.started(
           record.agentId,
           renewCacheConfig,
           pathKey(record.projectPath, this.deps.platform),
@@ -25489,7 +25538,7 @@ export class SessionManager {
                     explicitMode: freshAttach.initialMode !== undefined,
                   })
                 : config
-            this.deps.options?.started(
+            this.optionsFor(live)?.started(
               record.agentId,
               takeoverCacheConfig,
               pathKey(record.projectPath, this.deps.platform),
@@ -26639,7 +26688,7 @@ export class SessionManager {
     })
     if (live.saved) this.persist(live)
     if (live.record.provider === undefined) {
-      this.deps.options?.opened(agentId, config, modelLevels, modelSpeeds, profileId)
+      this.optionsFor(live)?.opened(agentId, config, modelLevels, modelSpeeds, profileId)
     }
     void this.titles.recheckTitleOrigin(live)
   }
@@ -27835,7 +27884,7 @@ export class SessionManager {
     if (live.userTurn) {
       this.deps.onUserPrompt?.(live.id)
       if (live.record.provider === undefined) {
-        this.deps.options?.used(
+        this.optionsFor(live)?.used(
           live.record.agentId,
           live.thread.session.config,
           live.record.profileId,

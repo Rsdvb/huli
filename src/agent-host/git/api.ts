@@ -6,6 +6,7 @@ import type {
   DiffUndoRevertOutcome,
   PartialFileCommit,
 } from '@shared/diff-change'
+import type { FolderRefusal } from './exec'
 import type {
   BranchGraphFilter,
   BranchGraphPage,
@@ -82,6 +83,8 @@ export interface GitServiceDeps {
   env: NodeJS.ProcessEnv
   /** Waited for before a command that reaches the network; `setEnvironment` may come meanwhile. */
   ready?: () => Promise<void>
+  /** Huli: a folder no command may run in, which reads as one without git (./exec.ts). */
+  refuses?: FolderRefusal
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
 

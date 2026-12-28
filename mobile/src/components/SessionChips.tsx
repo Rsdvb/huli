@@ -7,7 +7,15 @@ import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-na
 import { router } from 'expo-router'
 import type { SessionSummary } from '@shared/agent-host'
 import { call } from '../git'
-import { entryShownOnPhone, useConnected, useEntryOn, useLink, useSession } from '../host'
+import {
+  entryShownOnPhone,
+  useConnected,
+  useEntryOn,
+  useLink,
+  useSession,
+  mayAsk,
+  useMay,
+} from '../host'
 import { sessionTitle } from '../sessions'
 import { sessionPullRequests, topPrState } from '../sessionMenu'
 import { TapMenu } from '../ui/ContextMenu'
@@ -25,8 +33,8 @@ export function hasChips(summary: SessionSummary | undefined, parentKnown: boole
   if (!summary) return false
   return (
     (summary.parentId !== null && parentKnown) ||
-    (!!summary.routine && entryShownOnPhone('phone.routines')) ||
-    !!summary.task ||
+    (!!summary.routine && entryShownOnPhone('phone.routines') && mayAsk('routines.list')) ||
+    (!!summary.task && mayAsk('tasks.get')) ||
     !!summary.worktree ||
     (!!summary.issue && entryShownOnPhone('phone.flowChips')) ||
     sessionPullRequests(summary).length > 0
@@ -106,10 +114,14 @@ export function SessionChips(props: {
   const parent = useSession(summary.parentId)
   const prs = sessionPullRequests(summary)
   // Huli: what Settings > Features turned off on the computer leaves the chips.
-  const routinesOn = useEntryOn('phone.routines')
+  // Huli: routines and tasks are the owner's, so a guest's phone shows no chip of one.
+  const mayRoutines = useMay('routines.list')
+  const mayTasks = useMay('tasks.get')
+  const mayChanges = useMay('git.status')
+  const routinesOn = useEntryOn('phone.routines') && mayRoutines
   const flowOn = useEntryOn('phone.flowChips')
   const routineId = (routinesOn && summary.routine?.routineId) || null
-  const taskId = summary.task?.taskId ?? null
+  const taskId = (mayTasks && summary.task?.taskId) || null
   const routine = useName(
     routineId
       ? () =>
@@ -172,10 +184,10 @@ export function SessionChips(props: {
             </Text>
           </Chip>
         ) : null}
-        {summary.task ? (
+        {taskId ? (
           <Chip
             label={`任务 ${task ?? ''}`}
-            onPress={() => router.push({ pathname: '/task/[id]', params: { id: taskId! } })}
+            onPress={() => router.push({ pathname: '/task/[id]', params: { id: taskId } })}
           >
             <Icon icon={GI.task} size={13} color={c.textSecondary} />
             <Text style={[styles.text, { color: c.text }]} numberOfLines={1}>
@@ -186,7 +198,12 @@ export function SessionChips(props: {
         {summary.worktree ? (
           <Chip
             label={`在分支 ${summary.worktree.branch} 的工作树里工作`}
-            onPress={() => router.push({ pathname: '/changes/[id]', params: { id: summary.id } })}
+            {...(mayChanges
+              ? {
+                  onPress: () =>
+                    router.push({ pathname: '/changes/[id]', params: { id: summary.id } }),
+                }
+              : {})}
           >
             <Icon icon={G.fork} size={13} color={c.tint} />
             <Text style={[styles.text, { color: c.text }]} numberOfLines={1}>

@@ -273,6 +273,8 @@ export interface AgentHostDeps {
   onWaiting?(sessions: Record<string, string[]>): void
   /** Huli: which sessions guests started, for their devices' notifications. */
   onGuestSessions?(sessions: Record<string, string>): void
+  /** Huli: the folders guests were given, for the owner's settings. */
+  onGuestFolders?(folders: unknown[]): void
   /** The sessions at work, for the devices' Live Activities. */
   onProgress?(sessions: Record<string, SessionProgress>): void
   onSeen?(sessionId: string): void
@@ -878,6 +880,11 @@ export class AgentHost {
   pushGuests(guests: DeviceGuest[]): void {
     this.guests = guests
     this.host.post({ type: 'host:guests', guests })
+  }
+
+  /** Huli: Kite may run git again in a folder a guest was given. */
+  releaseGuestFolder(folder: string): void {
+    this.host.post({ type: 'host:release-guest-folder', folder })
   }
 
   /** Huli: the owner stopped letting a guest use the computer: its running turns stop. */
@@ -1980,6 +1987,9 @@ export class AgentHost {
         break
       case 'host:badge':
         if (typeof message.count === 'number') this.deps.onBadge(message.count)
+        break
+      case 'host:guest-folders':
+        if (Array.isArray(message.folders)) this.deps.onGuestFolders?.(message.folders)
         break
       case 'host:guest-sessions':
         if (typeof message.sessions === 'object' && message.sessions !== null) {

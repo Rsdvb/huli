@@ -1944,11 +1944,18 @@ export function registerIpcHandlers({
   }
   handle('remote:pair', 0, ({ event }) => openCode(event.sender))
   // Huli: the guest's name is checked in lanGuestName; its id is made here, never the page's.
-  handle('guests:pair', 1, ({ event }, name) =>
-    openCode(event.sender, computerGuests.newLanGuest(lanGuestName(name))),
-  )
+  // What a guest is held to is checked in computer-guests.ts, whatever the page checked before.
+  handle('guests:pair', 2, async ({ event }, name, limit) => {
+    const guest = await computerGuests.newLanGuest(lanGuestName(name), limit)
+    return event.sender.isDestroyed() ? null : openCode(event.sender, guest)
+  })
   handle('guests:list', 0, () => computerGuests.list())
-  handle('guests:add', 1, (_, username) => computerGuests.add(username))
+  handle('guests:add', 2, (_, username, limit) => computerGuests.add(username, limit))
+  handle('guests:check-limit', 2, (_, limit, id) =>
+    computerGuests.refusal(limit, id === null ? null : guestIdArg(id)),
+  )
+  handle('guests:limit', 2, (_, id, limit) => computerGuests.limit(guestIdArg(id), limit))
+  handle('guests:release-folder', 1, (_, folder) => computerGuests.releaseFolder(folder))
   handle('guests:remove', 1, (_, id) => computerGuests.remove(guestIdArg(id)))
   const ownCode = (sender: WebContents, value: unknown): number | null => {
     const codeId = pairingCode(value)

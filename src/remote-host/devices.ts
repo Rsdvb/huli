@@ -15,6 +15,7 @@ import {
   type NewDevice,
   type PairedDevice,
 } from '@shared/remote/device'
+import type { GuestLimit } from '@shared/remote/guest-limit'
 import { parseDevicePush, type DevicePush } from '@shared/remote/push'
 import { JsonFile, type LogFn, type Migration } from '../agent-host/storage'
 
@@ -269,6 +270,19 @@ export class DeviceStore {
     this.save()
     await this.file.flush()
     return renamed
+  }
+
+  /** Huli: holds a guest's devices to `limit` from now, or with null to none; those there were. */
+  async limitGuest(guestId: string, limit: GuestLimit | null): Promise<PairedDevice[]> {
+    const held = this.list().flatMap((device) => {
+      if (device.guest?.id !== guestId) return []
+      const { id, name } = device.guest
+      return [{ ...device, guest: { id, name, ...(limit ? { limit } : {}) } }]
+    })
+    for (const device of held) this.put(device)
+    if (held.length > 0) this.save()
+    await this.file.flush()
+    return held
   }
 
   /**

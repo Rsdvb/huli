@@ -20,7 +20,7 @@ import { ShellBlock, StepSection } from '../../components/entries/ShellBlock'
 import { Markdown } from '../../components/Markdown'
 import { pictureOf, PictureStrip } from '../../components/Pictures'
 import { handDiff } from '../../diff'
-import { useLink } from '../../host'
+import { useLink, mayAsk } from '../../host'
 import { opensInViewer } from '../../preview/kinds'
 import { Clamp, clampedText, useClampOpen } from './Clamp'
 import { useSessionRows } from './context'
@@ -127,6 +127,9 @@ export function EditLine(props: { edit: FileEdit; root: string | null }) {
   const { sessionId } = useSessionRows((rows) => ({ sessionId: rows.sessionId }))
   return (
     <Pressable
+      // Huli: a guest held to a folder reads no git, and the counts say all there is until the
+      // step is read whole.
+      disabled={!!edit.digest && !mayAsk('git.fileDiff')}
       onPress={() =>
         router.push({
           pathname: '/diff',

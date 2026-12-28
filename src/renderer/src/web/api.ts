@@ -740,6 +740,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       guests: () => Promise.reject(new Error('Guests are managed on the computer itself')),
       addGuest: () => Promise.reject(new Error('Guests are managed on the computer itself')),
       removeGuest: () => Promise.reject(new Error('Guests are managed on the computer itself')),
+      checkGuestLimit: () => Promise.reject(new Error('Guests are managed on the computer itself')),
+      limitGuest: () => Promise.reject(new Error('Guests are managed on the computer itself')),
+      releaseGuestFolder: () =>
+        Promise.reject(new Error('Guests are managed on the computer itself')),
       closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
       answerPairing: (codeId, add, name) =>
         done(admin('remote.answerPairing', { codeId, add, name })),

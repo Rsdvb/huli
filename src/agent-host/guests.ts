@@ -10,16 +10,24 @@
 // The owner may share a session of its own with a guest, to read or to send in as well. The share
 // is kept here too, by session and guest, and reaches what was started from the session but not its
 // side chats. A share taken back stays as `none`, so a device that was away hears the session went.
+//
+// A guest may be held to less than all this (`@shared/remote/guest-limit`): a `watch` guest reads
+// what is shared with it, a `folder` guest also starts sessions in one folder and one VM. A
+// session keeps what its guest was held to when it started, whatever the guest is held to later.
 
+import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type {
+  AgentOptions,
   AgentStatus,
   HostEvent,
+  Project,
   SessionListDelta,
   SessionSummary,
   SessionSummaryResult,
 } from '@shared/agent-host'
 import type { ArtifactSummary } from '@shared/artifacts'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import type { ModelProvider } from '@shared/providers'
 import type { SessionFolder } from '@shared/session-folders'
 import type { SshAccessLease, SshPortForward } from '@shared/ssh-vault'
@@ -35,6 +43,16 @@ import {
   type SessionShare,
   type SharedAccess,
 } from '@shared/remote/guest'
+import {
+  inFolderOf,
+  isGuestFolder,
+  limitAllows,
+  limitAllowsSession,
+  limitHears,
+  sameFolder,
+  withinLimit,
+  type GuestLimit,
+} from '@shared/remote/guest-limit'
 import { JsonFile, type LogFn } from './storage'
 
 /** One guest's share of a session; `none` once it was taken back. */
@@ -49,10 +67,13 @@ interface GuestSessionsFile {
   sessions: Record<string, DeviceGuest>
   /** By session id and guest id, the owner's sessions shared with guests; absent from older files. */
   shares: Record<string, Record<string, StoredShare>>
+  /** The folders guests were given, until the owner takes them back; absent from older files. */
+  folders: string[]
 }
 
 const MAX_SESSIONS = 100_000
 const MAX_SESSION_GUESTS = 256
+const MAX_FOLDERS = 256
 /** How far up the starters of a session are followed to find its guest. */
 const MAX_DEPTH = 16
 
@@ -63,10 +84,22 @@ function parseGuestSessionsFile(data: Record<string, unknown>): GuestSessionsFil
   }
   const kept: Record<string, DeviceGuest> = {}
   for (const [id, value] of Object.entries(sessions).slice(0, MAX_SESSIONS)) {
-    const guest = parseDeviceGuest(value)
+    const guest = parseDeviceGuest(value) ?? parseHeldGuest(value)
     if (guest && id.length <= 128) kept[id] = guest
   }
-  return { version: 1, sessions: kept, shares: parseShares(data.shares) }
+  const folders = Array.isArray(data.folders) ? data.folders.filter(isGuestFolder) : []
+  return {
+    version: 1,
+    sessions: kept,
+    shares: parseShares(data.shares),
+    folders: folders.slice(0, MAX_FOLDERS),
+  }
+}
+
+/** The guest of a session held to what does not read, as a newer version's: it runs nowhere. */
+function parseHeldGuest(value: unknown): DeviceGuest | null {
+  if (typeof value !== 'object' || value === null || !('limit' in value)) return null
+  return parseDeviceGuest({ ...value, limit: { kind: 'watch' } })
 }
 
 function parseShares(value: unknown): GuestSessionsFile['shares'] {
@@ -94,16 +127,6 @@ const STARTS: ReadonlySet<string> = new Set([
   // A side chat made a listed session; while it is a side chat it goes by the session it is of.
   'sessions.sideKeep',
   'sessions.sideApart',
-])
-
-/** Methods that start sessions a guest could not be told it started: the owner's alone. */
-const STARTS_UNMARKED: ReadonlySet<string> = new Set([
-  'sessions.handoff',
-  'sessions.delegate',
-  'sessions.dispatchRemote',
-  'sessions.botSend',
-  'sessions.copyBotWork',
-  'tasks.start',
 ])
 
 /**
@@ -144,7 +167,8 @@ const AGENT_LISTS: ReadonlySet<string> = new Set([
  * An agent's status as a guest gets it: the plan's limits and the account's label stay, since a
  * guest uses the owner's agents and may see how much is left, but never the account's email.
  */
-export function guestAgentStatus(status: AgentStatus): AgentStatus {
+export function guestAgentStatus(status: AgentStatus, limit?: GuestLimit): AgentStatus {
+  if (limit) return limitedAgentStatus(status, limit)
   const shown = { ...status }
   if (status.account?.email) shown.account = { ...status.account, email: null }
   // Its provider profiles without even the end of their keys.
@@ -155,6 +179,98 @@ export function guestAgentStatus(status: AgentStatus): AgentStatus {
     }
   }
   return shown
+}
+
+/**
+ * An agent's status as a limited guest gets it: what names it beside a session, and for the one
+ * agent a `folder` guest starts sessions with what its composer shows. Named field by field, so
+ * one added later stays the owner's.
+ */
+function limitedAgentStatus(status: AgentStatus, limit: GuestLimit): AgentStatus {
+  const own = limit.kind === 'folder' && status.id === ISOLATION_AGENT_ID
+  const plans = own
+    ? status.isolationPlans?.filter((plan) => plan.key === limit.environment)
+    : undefined
+  return {
+    id: status.id,
+    name: status.name,
+    harnessId: status.harnessId,
+    harnessName: status.harnessName,
+    isDefault: status.isDefault,
+    ...(status.plugin ? { plugin: status.plugin } : {}),
+    ...(status.registered !== undefined ? { registered: status.registered } : {}),
+    ...(status.uninstalled !== undefined ? { uninstalled: status.uninstalled } : {}),
+    hidden: !own || status.hidden,
+    ...(status.disabled !== undefined ? { disabled: status.disabled } : {}),
+    ...(status.color ? { color: status.color } : {}),
+    apiKey: null,
+    state: status.state,
+    version: status.version,
+    package: null,
+    signIn: status.signIn,
+    authMethods: [],
+    canLogout: false,
+    account: null,
+    limits: [],
+    ...(plans ? { isolationPlans: plans } : {}),
+    detail: own ? status.detail : null,
+    installUrl: null,
+    progress: [],
+    launchCommand: '',
+    binaryOverride: null,
+    binaryCommand: null,
+    update: null,
+    updateCheckedAt: null,
+    updateSkipped: false,
+    task: null,
+    installMethods: [],
+    cli: null,
+    configDir: null,
+    kettuServer: status.kettuServer,
+    capabilities: status.capabilities,
+  }
+}
+
+/** What a `folder` guest picks a new session's options from: its own VM's; null for other agents. */
+export function limitedOptions(options: AgentOptions, limit: GuestLimit): AgentOptions | null {
+  if (limit.kind !== 'folder' || options.agentId !== ISOLATION_AGENT_ID) return null
+  const shown = { ...options }
+  // By folder, the owner's among them.
+  delete shown.defaults
+  return {
+    ...shown,
+    config: options.config.map((option) =>
+      option.id === 'cage-environment'
+        ? {
+            ...option,
+            value: limit.environment,
+            choices: (option.choices ?? []).filter(({ value }) => value === limit.environment),
+          }
+        : option,
+    ),
+    remembered: { ...options.remembered, 'cage-environment': limit.environment },
+  }
+}
+
+/**
+ * The projects as a limited guest gets them: its folder alone, which it can start sessions in
+ * whether or not the owner has it among theirs, and nothing of the folders and repositories
+ * beside it.
+ */
+function limitedProjects(projects: Project[], limit: GuestLimit): Project[] {
+  if (limit.kind !== 'folder') return []
+  const kept = projects.find((project) => sameFolder(project.path, limit.path))
+  const name = limit.path.split(/[\\/]+/).findLast((part) => part !== '') ?? limit.path
+  return [
+    {
+      path: kept?.path ?? limit.path,
+      name: kept?.name ?? name,
+      ...(kept?.customName ? { customName: kept.customName } : {}),
+      ...(kept?.icon ? { icon: kept.icon } : {}),
+      missing: kept?.missing ?? false,
+      lastOpenedAt: kept?.lastOpenedAt ?? 0,
+    },
+  ]
 }
 
 /**
@@ -172,6 +288,8 @@ export interface GuestSessionsOptions {
   starterOf(sessionId: string): string | null
   /** The sessions guests started changed: the remote host hears it for their notifications. */
   changed?(sessions: Record<string, string>): void
+  /** The folders guests were given changed: the owner's settings list them. */
+  foldersChanged?(folders: readonly string[]): void
   /** A session was noted as a guest's: its summary goes out again, now that the guest may see it. */
   marked?(sessionId: string): void
   /** The session a side chat belongs to; a shared session's side chats are not shared. */
@@ -190,6 +308,8 @@ export class GuestSessions {
   private readonly file: JsonFile<GuestSessionsFile>
   private sessions = new Map<string, DeviceGuest>()
   private shares = new Map<string, Map<string, StoredShare>>()
+  /** The folders guests were given, whose files may be theirs. */
+  private folders: string[] = []
   /** What `changed` was last told, by session id: the guest's id. */
   private told = new Map<string, string>()
   readonly ready: Promise<void>
@@ -200,7 +320,7 @@ export class GuestSessions {
       version: 1,
       migrations: {},
       parse: parseGuestSessionsFile,
-      empty: () => ({ version: 1, sessions: {}, shares: {} }),
+      empty: () => ({ version: 1, sessions: {}, shares: {}, folders: [] }),
       log: options.log,
     })
     this.ready = this.file.load().then(
@@ -209,6 +329,9 @@ export class GuestSessions {
         this.shares = new Map(
           Object.entries(data.shares).map(([id, guests]) => [id, new Map(Object.entries(guests))]),
         )
+        // Kept beside those the owner's list named while the file was read.
+        for (const folder of data.folders) this.addFolder(folder)
+        if (this.folders.length > 0) this.options.foldersChanged?.(this.folders)
         this.tell()
       },
       () => undefined,
@@ -220,11 +343,16 @@ export class GuestSessions {
     return this.sessions.size > 0 || this.shares.size > 0
   }
 
-  /** Notes a session a guest's device started. */
+  /** Notes a session a guest's device started, held for good to what the guest is held to now. */
   mark(sessionId: string, guest: DeviceGuest): void {
     const kept = this.sessions.get(sessionId)
     if (kept?.id === guest.id && kept.name === guest.name) return
-    this.sessions.set(sessionId, { id: guest.id, name: guest.name })
+    const limit = kept ? kept.limit : guest.limit
+    this.sessions.set(sessionId, {
+      id: guest.id,
+      name: guest.name,
+      ...(limit ? { limit: { ...limit } } : {}),
+    })
     this.save()
     this.tell()
     this.options.marked?.(sessionId)
@@ -239,6 +367,53 @@ export class GuestSessions {
       id = this.options.starterOf(id)
     }
     return null
+  }
+
+  /**
+   * What a session is held to for good: a `folder` guest's runs in its VM and folder alone, and
+   * one held to `watch` runs nowhere. Null for the owner's and a full guest's.
+   */
+  heldTo(sessionId: string): GuestLimit | null {
+    return this.guestOf(sessionId)?.limit ?? null
+  }
+
+  // ---- The folders guests were given -------------------------------------------------------------
+
+  /** Notes a folder a guest was given; `releaseFolder` alone takes it off again. */
+  holdFolder(folder: string): void {
+    if (!this.addFolder(folder)) return
+    this.options.foldersChanged?.(this.folders)
+    void this.ready.then(() => this.save())
+  }
+
+  /** The owner looked through a folder no guest has any more. */
+  releaseFolder(folder: string): void {
+    const left = this.folders.filter((held) => !sameFolder(folder, held))
+    if (left.length === this.folders.length) return
+    this.folders = left
+    this.options.foldersChanged?.(this.folders)
+    this.save()
+  }
+
+  heldFolders(): readonly string[] {
+    return this.folders
+  }
+
+  /**
+   * Whether `folder` lies in one a guest was given, by its name or where it leads. Such a folder's
+   * `.git/config` may be the guest's work, and git runs the programs that names.
+   */
+  async holdsFolder(folder: string): Promise<boolean> {
+    await this.ready
+    if (this.folders.length === 0) return false
+    const real = await realpath(folder).catch(() => folder)
+    return this.folders.some((held) => inFolderOf(folder, held) || inFolderOf(real, held))
+  }
+
+  private addFolder(folder: string): boolean {
+    if (this.folders.some((held) => sameFolder(folder, held))) return false
+    this.folders.push(folder)
+    return true
   }
 
   /** The sessions of a guest, as a removal stops their turns. */
@@ -265,8 +440,14 @@ export class GuestSessions {
   /** What `guest` may do in a session; null for one it does not see. */
   accessOf(guest: DeviceGuest, sessionId: string): GuestAccess | null {
     const owner = this.guestOf(sessionId)
-    if (owner) return owner.id === guest.id ? 'own' : null
+    if (owner) {
+      if (owner.id !== guest.id) return null
+      // One from before it was held to this, on the computer or in another folder, it only reads.
+      const held = owner.limit?.kind === 'folder' ? owner.limit : null
+      return !guest.limit || withinLimit(held, guest.limit) ? 'own' : 'view'
+    }
     const access = this.shareOf(guest.id, sessionId)
+    if (access === 'send' && guest.limit?.kind === 'watch') return 'view'
     return access === 'none' ? null : access
   }
 
@@ -359,9 +540,15 @@ export class GuestSessions {
   refuses(device: PortDevice | null, method: string, params: unknown): boolean {
     const guest = device?.guest
     if (!guest) return false
-    if (guestRefusesRequest(method, params) || STARTS_UNMARKED.has(method)) return true
-    return sessionsNamed(params).some((id) => {
+    if (guestRefusesRequest(method, params)) return true
+    const { limit } = guest
+    const named = sessionsNamed(params)
+    if (limit && !limitAllows(limit, method, params, named.length > 0)) return true
+    return named.some((id) => {
       const access = this.accessOf(guest, id)
+      if (limit && access !== null && !limitAllowsSession(limit, access, method, params)) {
+        return true
+      }
       if (access === 'own') return false
       if (access === null || !sharedAllows(access, method, params)) return true
       if (method !== 'permissions.respond') return false
@@ -393,7 +580,7 @@ export class GuestSessions {
     return Promise.all(held.map((each) => sessionOf(each))).then((sessions) =>
       sessions.some((sessionId) => {
         // One of no session, such as a file of the project opened as an artifact, is the project's.
-        if (sessionId === null) return false
+        if (sessionId === null) return guest.limit !== undefined
         const access = this.accessOf(guest, sessionId)
         if (access === null) return true
         if (access === 'own') return false
@@ -417,6 +604,9 @@ export class GuestSessions {
         return null
       }
       const keep = (id: string): boolean => this.owns(guest, id)
+      if (guest.limit && eventSession(event as HostEvent & Record<string, unknown>) === null) {
+        return limitedEvent(event, guest.limit, keep)
+      }
       switch (event.type) {
         case 'agent.status':
           return { ...event, status: guestAgentStatus(event.status) }
@@ -490,7 +680,9 @@ export class GuestSessions {
         return { ...answer, hits: answer.hits.filter((hit) => keep(hit.sessionId)) }
       }
       default:
-        return guest ? this.guestResult(method, result, keep, (id) => this.owns(guest, id)) : result
+        return guest
+          ? this.guestResult(method, result, keep, (id) => this.owns(guest, id), guest.limit)
+          : result
     }
   }
 
@@ -504,9 +696,10 @@ export class GuestSessions {
     result: unknown,
     keep: (id: string) => boolean,
     own: (id: string) => boolean,
+    limit: GuestLimit | undefined,
   ): unknown {
     if (AGENT_LISTS.has(method) && Array.isArray(result)) {
-      return (result as AgentStatus[]).map(guestAgentStatus)
+      return (result as AgentStatus[]).map((status) => guestAgentStatus(status, limit))
     }
     if (method === 'providers.get' && result !== null && typeof result === 'object') {
       return guestProvider(result as ModelProvider)
@@ -516,6 +709,10 @@ export class GuestSessions {
       return { ...(result as object), reminders: reminders.filter((r) => own(r.sessionId)) }
     }
     if (!Array.isArray(result)) return result
+    if (limit && method === 'projects.list') return limitedProjects(result as Project[], limit)
+    if (limit && method === 'agents.options') {
+      return (result as AgentOptions[]).flatMap((each) => limitedOptions(each, limit) ?? [])
+    }
     switch (method) {
       case 'providers.list':
         return (result as ModelProvider[]).map(guestProvider)
@@ -526,7 +723,7 @@ export class GuestSessions {
       case 'ssh.listForwards':
         return (result as SshPortForward[]).filter((forward) => own(forward.sessionId))
       case 'folders.list':
-        return ownFolders(result as SessionFolder[], own)
+        return ownFolders(result as SessionFolder[], own, limit)
       default:
         return result
     }
@@ -572,7 +769,7 @@ export class GuestSessions {
   /** The owner's view: a guest's session marked with the guest, a shared one with whom. */
   private marked(summary: SessionSummary): SessionSummary {
     const guest = this.guestOf(summary.id)
-    if (guest) return { ...summary, guest: { ...guest } }
+    if (guest) return { ...summary, guest: { id: guest.id, name: guest.name } }
     const sharedWith = this.sharesOf(summary.id)
     return sharedWith.length > 0 ? { ...summary, sharedWith } : summary
   }
@@ -614,6 +811,7 @@ export class GuestSessions {
       shares: Object.fromEntries(
         [...this.shares].map(([id, guests]) => [id, Object.fromEntries(guests)]),
       ),
+      folders: [...this.folders],
     })
   }
 
@@ -651,7 +849,43 @@ export function sharedSummary(summary: SessionSummary, access: SharedAccess): Se
   return shown
 }
 
-/** The folders with only the sessions `keep` lets through; their names are the sidebar's. */
-function ownFolders(folders: SessionFolder[], keep: (id: string) => boolean): SessionFolder[] {
-  return folders.map((folder) => ({ ...folder, sessionIds: folder.sessionIds.filter(keep) }))
+/**
+ * The folders with only the sessions `keep` lets through; their names are the sidebar's. A limited
+ * guest gets those alone that hold one of its sessions.
+ */
+function ownFolders(
+  folders: SessionFolder[],
+  keep: (id: string) => boolean,
+  limit?: GuestLimit,
+): SessionFolder[] {
+  const own = folders.map((folder) => ({
+    ...folder,
+    sessionIds: folder.sessionIds.filter(keep),
+  }))
+  return limit ? own.filter((folder) => folder.sessionIds.length > 0) : own
+}
+
+/** An event about no session as a limited guest gets it, or null for one that is not its own. */
+function limitedEvent(
+  event: HostEvent,
+  limit: GuestLimit,
+  own: (id: string) => boolean,
+): HostEvent | null {
+  if (!limitHears(event.type)) return null
+  switch (event.type) {
+    case 'agent.status':
+      return { ...event, status: guestAgentStatus(event.status, limit) }
+    case 'agent.options': {
+      const options = limitedOptions(event.options, limit)
+      return options && { ...event, options }
+    }
+    case 'projects.changed':
+      return { type: event.type, projects: limitedProjects(event.projects, limit) }
+    case 'folders.changed':
+      return { ...event, folders: ownFolders(event.folders, own, limit) }
+    case 'files.changed':
+      return limit.kind === 'folder' && sameFolder(event.projectPath, limit.path) ? event : null
+    default:
+      return event
+  }
 }

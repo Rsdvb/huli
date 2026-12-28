@@ -2523,6 +2523,7 @@ export class AgentManager {
       env,
       platform: this.deps.platform,
       claudeTestEntrypoint: () => this.deps.settings().claudeTestEntrypoint,
+      ...(this.deps.guestVms ? { guestVms: this.deps.guestVms } : {}),
       ...(home ? { home } : {}),
     }
     if (driver.kind === 'process') {

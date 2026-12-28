@@ -17,7 +17,7 @@ import type {
 import { usableWorkflow, LEGACY_OFFICIAL } from '@shared/workflow'
 import type { ToolEntry } from '@shared/thread'
 import { call } from '../../git'
-import { useAgents, useLink, useSession } from '../../host'
+import { useAgents, useLink, useSession, useMay } from '../../host'
 import { useSessionRows } from '../../ui/session/context'
 import { haptic } from '../../ui/session/feedback'
 import { G, Icon } from '../../ui/session/icons'
@@ -61,7 +61,9 @@ const listOf = (names: string[]) => names.join('、')
 function useWorkflows(): { entries: WireWorkflowEntry[]; loaded: boolean } {
   const link = useLink()
   const [entries, setEntries] = useState<WireWorkflowEntry[] | null>(null)
+  const may = useMay('workflows.list')
   useEffect(() => {
+    if (!may) return
     let alive = true
     call(link, 'workflows.list', undefined).then(
       (list) => alive && setEntries(list),
@@ -70,7 +72,7 @@ function useWorkflows(): { entries: WireWorkflowEntry[]; loaded: boolean } {
     return () => {
       alive = false
     }
-  }, [link])
+  }, [link, may])
   return { entries: entries ?? [], loaded: entries !== null }
 }
 
@@ -79,8 +81,9 @@ function useTask(taskId: string | null): { view: TaskView | null; reload(): void
   const link = useLink()
   const [view, setView] = useState<TaskView | null>(null)
   const [tick, setTick] = useState(0)
+  const may = useMay('tasks.get')
   useEffect(() => {
-    if (!taskId) return
+    if (!taskId || !may) return
     let alive = true
     call(link, 'tasks.get', { taskId }).then(
       (next) => alive && setView(next),
@@ -89,7 +92,7 @@ function useTask(taskId: string | null): { view: TaskView | null; reload(): void
     return () => {
       alive = false
     }
-  }, [link, taskId, tick])
+  }, [link, taskId, tick, may])
   return { view, reload: () => setTick((n) => n + 1) }
 }
 
@@ -114,6 +117,7 @@ export function WorkflowToolCard(props: { entry: ToolEntry }) {
 
 function SuggestionCard(props: { entry: ToolEntry; sessionId: string }) {
   const answer = useSuggestionAnswer(props.sessionId, props.entry.id)
+  const may = useMay('tasks.start')
   const suggestion = suggestionOf(props.entry)!
   if (answer?.kind === 'started') {
     return (
@@ -130,6 +134,16 @@ function SuggestionCard(props: { entry: ToolEntry; sessionId: string }) {
       <QuietLine
         icon={G.close}
         text="不用工作流，直接做"
+        detail={suggestion.title ?? suggestion.workflowName ?? suggestion.workflowId}
+      />
+    )
+  }
+  // Huli: tasks are the owner's, so a guest sees the suggestion without the buttons.
+  if (!may) {
+    return (
+      <QuietLine
+        icon={E.workflow}
+        text="建议作为工作流来做，由电脑的主人决定"
         detail={suggestion.title ?? suggestion.workflowName ?? suggestion.workflowId}
       />
     )

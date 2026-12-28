@@ -56,6 +56,8 @@ export interface DriverContext {
   process?: ProcessId
   /** The label of the user's own for Claude Code's processes, as the settings say now; null for none. */
   claudeTestEntrypoint?(): string | null
+  /** Huli: the VMs kept for guests held to one, which no other session may run in. */
+  guestVms?(): readonly string[]
 }
 
 export interface StoredConfig {

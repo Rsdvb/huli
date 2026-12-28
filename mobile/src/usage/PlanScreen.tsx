@@ -8,7 +8,14 @@ import { ActivityIndicator, StyleSheet, Text, View } from 'react-native'
 import { router, useLocalSearchParams } from 'expo-router'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
 import type { UsageStatus, UsageSummary } from '@shared/usage'
-import { useActiveHost, useAgents, useHostState, useMaybeLink, withinRefreshLimit } from '../host'
+import {
+  useActiveHost,
+  useAgents,
+  useHostState,
+  useMaybeLink,
+  withinRefreshLimit,
+  useMay,
+} from '../host'
 import { ManagePage } from '../manage/kit'
 import { errorText } from '../sessions'
 import { ConcentricRings } from '../ui/charts'
@@ -114,8 +121,10 @@ export default function PlanScreen() {
   const [models, setModels] = useState<Map<number, BreakdownRow[]> | null>(null)
   const [modelsError, setModelsError] = useState<string | null>(null)
 
+  // Huli: a guest held to a folder reads what the computer last knew, and asks no agent again.
+  const mayRefresh = useMay('agents.refreshLimits')
   const refresh = useCallback(async () => {
-    if (!link || !agent) return
+    if (!link || !agent || !mayRefresh) return
     setRefreshing(true)
     setError(null)
     try {
@@ -127,7 +136,7 @@ export default function PlanScreen() {
     } finally {
       setRefreshing(false)
     }
-  }, [link, agent])
+  }, [link, agent, mayRefresh])
 
   const pools = agent ? poolsOf(agent, opened) : []
   // Pools whose weeks start together share one read.
@@ -203,7 +212,7 @@ export default function PlanScreen() {
         observed={observed}
         refreshing={refreshing}
         error={error}
-        onRefresh={connected ? () => void refresh() : undefined}
+        onRefresh={connected && mayRefresh ? () => void refresh() : undefined}
       />
       <Extras agent={agent} />
       {pools.map((pool) => {

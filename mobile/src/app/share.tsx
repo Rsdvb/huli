@@ -35,7 +35,7 @@ import {
   type PickedSource,
 } from '../attachments'
 import { PairingReadError } from '../components/PairingReadError'
-import { useComputerId, useHost } from '../host'
+import { useComputerId, useHost, maySession, useMay } from '../host'
 import { LockLayer } from '../lock'
 import { keepFile, queueMessage, type NewSessionPlan, type OutboxAttachment } from '../outbox'
 import { computerName } from '../store'
@@ -204,7 +204,12 @@ export default function Share() {
   const sessions = useMemo(
     () =>
       [...host.sessions.values()]
-        .filter((session) => session.parentId === null && session.archivedAt === null)
+        .filter(
+          (session) =>
+            session.parentId === null &&
+            session.archivedAt === null &&
+            maySession(session, 'sessions.queue'),
+        )
         .sort((a, b) => b.updatedAt - a.updatedAt),
     [host.sessions],
   )
@@ -247,6 +252,7 @@ export default function Share() {
   )
 
   const computer = useComputerId()
+  const mayStart = useMay('sessions.create')
   const connected = host.state.kind === 'connected'
   const sending = progress !== null
   // Away from the computer, the message can wait in the outbox instead; a new session needs an
@@ -350,7 +356,7 @@ export default function Share() {
   }
 
   const rows: { key: string; title: string; detail: string; session?: SessionSummary }[] = [
-    ...(agent && !words
+    ...(agent && mayStart && !words
       ? [
           {
             key: NEW,
@@ -420,7 +426,7 @@ export default function Share() {
           <View style={[styles.group, { backgroundColor: s.dockCard, borderColor: c.border }]}>
             {rows.length === 0 ? (
               <Text style={[styles.none, { color: c.textTertiary }]}>
-                {words ? '没有找到这个会话' : '还没有会话'}
+                {words ? '没有找到这个会话' : mayStart ? '还没有会话' : '没有能发消息的会话'}
               </Text>
             ) : (
               rows.map((row, index) => {

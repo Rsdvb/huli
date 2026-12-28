@@ -38,6 +38,7 @@ import {
   type PairedDevice,
   type PortDevice,
 } from '@shared/remote/device'
+import { parseGuestLimit } from '@shared/remote/guest-limit'
 import type { InboxOffer } from '@shared/remote/inbox'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import { isHostAdminEvent, type HostAdminMethod } from '@shared/remote/host-admin'
@@ -2253,6 +2254,36 @@ export function startRemoteHost(
           return parsed && !isLanGuest(parsed.id) ? [parsed] : []
         })
         withServing(({ server: s }) => s.guestsChanged())
+        break
+      }
+      case 'remote-host:limit-guest': {
+        const { id, requestId } = message
+        const reply = (done: boolean): void =>
+          send({ type: 'remote-host:removed', requestId, removed: done })
+        const limit = message.limit === null ? null : parseGuestLimit(message.limit)
+        // One that does not read holds nobody to less than was asked.
+        if (typeof id !== 'string' || (message.limit !== null && !limit)) {
+          reply(false)
+          break
+        }
+        // The list of the Kite Cloud guests follows; until it does, this one is held already.
+        guests = guests.map(({ id: each, name, ...rest }) =>
+          each === id
+            ? { id: each, name, ...(limit ? { limit } : {}) }
+            : { id: each, name, ...rest },
+        )
+        const started = withServing(
+          async ({ server }) => {
+            for (const device of server.options.devices.list())
+              if (limit && device.guest?.id === id) userForwards.closeDevice(device.id)
+            await server.limitGuest(id, limit).then(
+              () => reply(true),
+              () => reply(false),
+            )
+          },
+          () => reply(false),
+        )
+        if (!started) reply(false)
         break
       }
       case 'remote-host:guest-sessions':

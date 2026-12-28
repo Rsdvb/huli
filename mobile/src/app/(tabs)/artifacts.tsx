@@ -31,6 +31,9 @@ import {
   useLinkSession,
   useMaybeLink,
   withinRefreshLimit,
+  maySession,
+  useMay,
+  getHost,
   type HostData,
 } from '../../host'
 import { errorText } from '../../sessions'
@@ -117,6 +120,8 @@ function ArtifactsTab() {
     header,
   )
 
+  const mayStart = useMay('sessions.create')
+  const mayRestore = useMay('artifacts.undelete')
   const load = useCallback(async () => {
     if (!link) return
     try {
@@ -414,7 +419,7 @@ function ArtifactsTab() {
         title="还没有产物"
         message="让 Agent 做一份报告、一页原型或一套幻灯片，它们会出现在这里。"
         action={
-          state.kind !== 'stopped'
+          state.kind !== 'stopped' && mayStart
             ? { label: '新会话', onPress: () => router.push('/new') }
             : undefined
         }
@@ -423,7 +428,7 @@ function ArtifactsTab() {
   }
 
   const footer =
-    deleted !== null ? (
+    deleted !== null && mayRestore ? (
       <Press
         onPress={() => router.push('/artifacts-deleted')}
         scale={false}
@@ -444,7 +449,11 @@ function ArtifactsTab() {
     artifactMenu(a, {
       details: () => setOpenId(a.id),
       session: sessionAgents.has(a.sessionId),
-      remove: connected && link ? () => confirmDelete((m, p) => link.request(m, p), a) : null,
+      ...(maySession(getHost().sessions.get(a.sessionId), 'artifacts.delete')
+        ? {
+            remove: connected && link ? () => confirmDelete((m, p) => link.request(m, p), a) : null,
+          }
+        : {}),
     })
 
   const sortItems: SheetItem[] = (Object.keys(SORT_TEXT) as Sort[]).map((key) => ({

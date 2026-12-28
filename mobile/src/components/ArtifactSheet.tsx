@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react'
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native'
 import type { ArtifactSummary, VersionSummary } from '@shared/artifacts'
 import { artifactKind, KIND_TEXT, openArtifact } from '../artifacts'
-import { useConnected, useMaybeLink, useProjects, useSessions } from '../host'
+import { useConnected, useMaybeLink, useProjects, useSessions, useMaySession } from '../host'
 import { errorText, folder, momentText, sessionTitle } from '../sessions'
 import { BottomSheet } from '../ui/BottomSheet'
 import { haptic } from '../ui/haptics'
@@ -71,6 +71,9 @@ export function ArtifactSheet(props: { artifact: ArtifactSummary | null; onClose
   }, [id, latest, link])
 
   const item = a ?? shown
+  // Huli: a guest changes only what the owner lets it.
+  const mayRestore = useMaySession(item?.sessionId, 'artifacts.restoreVersion')
+  const mayDelete = useMaySession(item?.sessionId, 'artifacts.delete')
   if (!item) return <BottomSheet visible={false} onClose={props.onClose} />
   const kind = artifactKind(item)
   const session = sessions.get(item.sessionId)
@@ -165,28 +168,32 @@ export function ArtifactSheet(props: { artifact: ArtifactSummary | null; onClose
                 title={`v${v.version}${current ? ' · 最新' : ''}`}
                 subtitle={`${author(v)} · ${momentText(v.createdAt)}${v.note ? `\n${v.note}` : ''}`}
                 trailing={
-                  current ? undefined : <Icon name="restore" size={16} color={c.textSecondary} />
+                  current || !mayRestore ? undefined : (
+                    <Icon name="restore" size={16} color={c.textSecondary} />
+                  )
                 }
-                disabled={current || !connected}
-                onPress={current ? undefined : () => restore(v)}
+                disabled={current || !connected || !mayRestore}
+                onPress={current || !mayRestore ? undefined : () => restore(v)}
               />
             )
           })
         )}
       </ListGroup>
 
-      <ListGroup>
-        <ListRow
-          title="删除"
-          destructive
-          disabled={!connected}
-          leading={<Icon name="trash" size={18} color={c.danger} />}
-          onPress={() =>
-            link &&
-            confirmDelete((method, params) => link!.request(method, params), item, props.onClose)
-          }
-        />
-      </ListGroup>
+      {mayDelete ? (
+        <ListGroup>
+          <ListRow
+            title="删除"
+            destructive
+            disabled={!connected}
+            leading={<Icon name="trash" size={18} color={c.danger} />}
+            onPress={() =>
+              link &&
+              confirmDelete((method, params) => link!.request(method, params), item, props.onClose)
+            }
+          />
+        </ListGroup>
+      ) : null}
     </BottomSheet>
   )
 }

@@ -41,6 +41,8 @@ export interface CommentTarget {
 export function CommentsSheet(props: {
   visible: boolean
   artifactId: string
+  /** Huli: false for a guest, who reads the comments alone. */
+  mayWrite: boolean
   threads: CommentThread[] | null
   error: string | null
   /** What a new comment is on. */
@@ -171,7 +173,11 @@ export function CommentsSheet(props: {
     list = (
       <View style={styles.empty}>
         <Text style={[styles.emptyText, { color: c.textSecondary }]}>
-          {showResolved ? '没有已解决的评论。' : '还没有评论。写下你的想法，Agent 下次会看到。'}
+          {showResolved
+            ? '没有已解决的评论。'
+            : props.mayWrite
+              ? '还没有评论。写下你的想法，Agent 下次会看到。'
+              : '还没有评论。'}
         </Text>
       </View>
     )
@@ -216,7 +222,7 @@ export function CommentsSheet(props: {
               已发给 {thread.sentTo ? sessionTitle(host.sessions.get(thread.sentTo)) : '会话'}
             </Text>
           )}
-          {replying === thread.id ? (
+          {!props.mayWrite ? null : replying === thread.id ? (
             <View style={styles.replyRow}>
               <TextInput
                 value={reply}
@@ -293,52 +299,57 @@ export function CommentsSheet(props: {
         >
           {list}
         </ScrollView>
-        <View
-          style={[
-            styles.composer,
-            { borderTopColor: c.border, paddingBottom: Math.max(insets.bottom, 12) },
-          ]}
-        >
-          <View style={styles.targetRow}>
-            <Text style={[styles.meta, styles.fill, { color: c.textSecondary }]} numberOfLines={1}>
-              评论在：{anchorLabel(props.target.anchor)}
-            </Text>
-            {props.target.picked ? (
-              <Pressable onPress={props.onClearPick} hitSlop={8}>
-                <Text style={[styles.action, { color: c.tint }]}>改为整页</Text>
-              </Pressable>
-            ) : props.onPickElement ? (
-              <Pressable onPress={props.onPickElement} hitSlop={8} disabled={!connected}>
-                <Text style={[styles.action, { color: c.tint }]}>点选页面元素</Text>
-              </Pressable>
-            ) : null}
+        {props.mayWrite ? (
+          <View
+            style={[
+              styles.composer,
+              { borderTopColor: c.border, paddingBottom: Math.max(insets.bottom, 12) },
+            ]}
+          >
+            <View style={styles.targetRow}>
+              <Text
+                style={[styles.meta, styles.fill, { color: c.textSecondary }]}
+                numberOfLines={1}
+              >
+                评论在：{anchorLabel(props.target.anchor)}
+              </Text>
+              {props.target.picked ? (
+                <Pressable onPress={props.onClearPick} hitSlop={8}>
+                  <Text style={[styles.action, { color: c.tint }]}>改为整页</Text>
+                </Pressable>
+              ) : props.onPickElement ? (
+                <Pressable onPress={props.onPickElement} hitSlop={8} disabled={!connected}>
+                  <Text style={[styles.action, { color: c.tint }]}>点选页面元素</Text>
+                </Pressable>
+              ) : null}
+            </View>
+            <View style={styles.replyRow}>
+              <TextInput
+                value={draft}
+                onChangeText={setDraft}
+                multiline
+                maxLength={COMMENT_CHARS}
+                placeholder={connected ? '写评论…' : '连上电脑后才能评论'}
+                editable={connected}
+                placeholderTextColor={c.textTertiary}
+                style={[styles.input, { color: c.text, backgroundColor: c.fill }]}
+              />
+              <RoundButton
+                tone="accent"
+                size={38}
+                disabled={!draft.trim() || busy || !connected}
+                onPress={() => void send()}
+                accessibilityLabel="发表评论"
+              >
+                {busy ? (
+                  <ActivityIndicator color={c.onAccent} />
+                ) : (
+                  <Icon icon={G.send} size={17} color={c.onAccent} weight="bold" />
+                )}
+              </RoundButton>
+            </View>
           </View>
-          <View style={styles.replyRow}>
-            <TextInput
-              value={draft}
-              onChangeText={setDraft}
-              multiline
-              maxLength={COMMENT_CHARS}
-              placeholder={connected ? '写评论…' : '连上电脑后才能评论'}
-              editable={connected}
-              placeholderTextColor={c.textTertiary}
-              style={[styles.input, { color: c.text, backgroundColor: c.fill }]}
-            />
-            <RoundButton
-              tone="accent"
-              size={38}
-              disabled={!draft.trim() || busy || !connected}
-              onPress={() => void send()}
-              accessibilityLabel="发表评论"
-            >
-              {busy ? (
-                <ActivityIndicator color={c.onAccent} />
-              ) : (
-                <Icon icon={G.send} size={17} color={c.onAccent} weight="bold" />
-              )}
-            </RoundButton>
-          </View>
-        </View>
+        ) : null}
       </KeyboardAvoidingView>
       <LockLayer />
     </Modal>

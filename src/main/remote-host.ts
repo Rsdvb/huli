@@ -47,11 +47,13 @@ import {
 import {
   deviceId as derivePublicKeyDeviceId,
   parsePortDevice,
+  isLanGuest,
   type DeviceGuest,
   type NewDevice,
   type PairedDevice,
   type PortDevice,
 } from '@shared/remote/device'
+import type { GuestLimit } from '@shared/remote/guest-limit'
 import { importKeyPair } from '@shared/remote/noise'
 import {
   parseClientRelayNodes,
@@ -553,6 +555,25 @@ export class RemoteHost {
         const devices = stored.list().filter((d) => d.guest?.id === id)
         const results = await Promise.allSettled(devices.map((d) => stored.remove(d.id)))
         return results.every((r) => r.status === 'fulfilled' && r.value)
+      },
+    )
+  }
+
+  /** Huli: holds a guest's devices to `limit`, or to none; false when it could not. */
+  limitGuest(id: string, limit: GuestLimit | null): Promise<boolean> {
+    return this.withDevices(
+      async () => {
+        const answer = await this.request((requestId) => ({
+          type: 'remote-host:limit-guest',
+          id,
+          limit,
+          requestId,
+        }))
+        return answer?.type === 'remote-host:removed' && answer.removed === true
+      },
+      async (stored) => {
+        if (isLanGuest(id)) await stored.limitGuest(id, limit)
+        return true
       },
     )
   }

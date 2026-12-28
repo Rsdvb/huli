@@ -162,7 +162,18 @@ export interface CreateExecOptions {
   maxConcurrency?: number
   /** Waited for before a command that reaches the network, so it gets the environment of now. */
   ready?: () => Promise<void>
+  /** Huli: whether no command may run in a folder, which then reads as one without git. */
+  refuses?: FolderRefusal
 }
+
+/**
+ * Huli: whether the computer runs nothing in a folder, as one a guest's VM writes to: git runs
+ * the programs its configuration names, and that file is in the folder (../guests.ts).
+ */
+export type FolderRefusal = (folder: string) => Promise<boolean>
+
+/** What git says of a folder that is no repository. */
+export const NO_REPOSITORY = 'fatal: not a git repository (or any of the parent directories): .git'
 
 /**
  * Ends one or more commands and everything they started, such as the git push under
@@ -227,6 +238,7 @@ export function createExec(
     runFile = (command, args, opts, cb) => execFile(command, args, opts, cb),
     maxConcurrency,
     ready,
+    refuses,
   }: CreateExecOptions = {},
 ): ExecRunner {
   const explicitLimit =
@@ -385,6 +397,10 @@ export function createExec(
   const exec: Exec = async (file, args, options) => {
     if (stopped) return failed('killed', 'The git service was disposed')
     if (options.signal?.aborted) return failed('killed', 'The command was aborted')
+    if (options.cwd !== undefined && (await refuses?.(options.cwd))) {
+      const message = NO_REPOSITORY
+      return { code: 128, stdout: '', stderr: message, failure: null, message }
+    }
     const poolKind = classifyExecPool(file, args)
     if (ready && (poolKind === 'network' || poolKind === 'gh')) await ready()
     const startedAt = Date.now()

@@ -29,6 +29,8 @@ import {
   type FeatureEntry,
   type FeatureSettings,
 } from '@shared/features'
+import { sharedTakes } from '@shared/remote/guest'
+import { guestMay, type GuestKind } from '@shared/remote/guest-may'
 import { NETWORK_ANSWER_MS, type HostLink, type LinkState } from '@shared/remote/link'
 import {
   agentListParams,
@@ -64,6 +66,7 @@ import {
   type SavedComputers,
   type SavedHost,
 } from './store'
+import { readsFiles } from './answers'
 
 interface Ready {
   host: SavedHost
@@ -247,6 +250,7 @@ const selectLoaded = (d: HostData) => d.loaded
 const selectDown = (d: HostData) => d.down
 const selectStale = (d: HostData) => d.fromCache || (d.down && d.state.kind !== 'connected')
 const selectLinkSession = (d: HostData) => d.linkSession
+const selectGuest = (d: HostData) => activeOf(d)?.guest ?? null
 
 /** Every session; changes when any does. */
 export function useSessions(): Map<string, SessionSummary> {
@@ -329,6 +333,53 @@ export function useEntryOn(entry: FeatureEntry): boolean {
 /** The same outside React. */
 export function entryShownOnPhone(entry: FeatureEntry): boolean {
   return entryOn(store.get().features, entry)
+}
+
+/**
+ * Huli: the guest this phone is on the active computer, or null on the owner's own. It is kept with
+ * the computer, so what a guest has no use for stays away while the link is down too.
+ */
+export function useGuestKind(): GuestKind | null {
+  return useHostSelector(selectGuest)
+}
+
+/** Huli: whether the computer takes such requests from this phone, which a guest's not always is. */
+export function useMay(method: string): boolean {
+  return useHostSelector(useCallback((d: HostData) => guestMay(selectGuest(d), method), [method]))
+}
+
+/** The same outside React, of another paired computer when `computer` names one. */
+export function mayAsk(method: string, computer?: string): boolean {
+  const data = store.get()
+  const host = computer ? data.computers.hosts.find((h) => h.id === computer) : activeOf(data)
+  return guestMay(host?.guest ?? null, method)
+}
+
+/** Huli: `mayAsk` about a session, which its owner may have shared to read or to send in alone. */
+export function maySession(
+  session: Pick<SessionSummary, 'shared'> | null | undefined,
+  method: string,
+  computer?: string,
+): boolean {
+  if (!session?.shared) return mayAsk(method, computer)
+  return mayAsk(method, computer) && sharedTakes(session.shared, method)
+}
+
+/** Huli: whether this phone may read the files of a session's folder on the active computer. */
+export function mayReadFiles(sessionId: string): boolean {
+  const data = store.get()
+  return readsFiles(selectGuest(data), data.sessions.get(sessionId)?.shared)
+}
+
+/** `maySession` for a screen that shows a session of the active computer. */
+export function useMaySession(id: string | null | undefined, method: string): boolean {
+  return useHostSelector(
+    useCallback(
+      (d: HostData) =>
+        guestMay(selectGuest(d), method, id ? d.sessions.get(id)?.shared : undefined),
+      [id, method],
+    ),
+  )
 }
 
 /** The active computer's id, which the caches are kept under. */

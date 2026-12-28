@@ -27,7 +27,7 @@ import { formatBytes } from '../attachments'
 import { confirmDelete } from '../components/ArtifactSheet'
 import { RenameDialog } from '../components/RenameDialog'
 import { Sheet, type SheetItem } from '../components/Sheet'
-import { useHost } from '../host'
+import { useHost, maySession } from '../host'
 import { errorText, momentText, sessionTitle } from '../sessions'
 import { useWhenShown } from '../ui/focus'
 import { haptic } from '../ui/haptics'
@@ -414,6 +414,8 @@ export function ArtifactViewer(props: { id: string; version: number | null; page
   }
 
   const session = summary ? host.sessions.get(summary.sessionId) : undefined
+  // Huli: a guest changes only what the owner lets it.
+  const may = (method: string) => maySession(session, method)
   const menuItems: SheetItem[] = [
     {
       key: 'versions',
@@ -426,7 +428,7 @@ export function ArtifactViewer(props: { id: string; version: number | null; page
       label: exporting ?? '分享',
       disabled: !loaded || exporting !== null,
       onPress: () => {
-        if (loaded?.type) setSheet('share')
+        if (loaded?.type && may('artifacts.export')) setSheet('share')
         else void share()
       },
     },
@@ -440,32 +442,40 @@ export function ArtifactViewer(props: { id: string; version: number | null; page
           },
         ]
       : []),
-    {
-      key: 'rename',
-      label: '重命名',
-      disabled: !connected || !summary,
-      onPress: () => setRenaming(true),
-    },
+    ...(may('artifacts.rename')
+      ? [
+          {
+            key: 'rename',
+            label: '重命名',
+            disabled: !connected || !summary,
+            onPress: () => setRenaming(true),
+          },
+        ]
+      : []),
     {
       key: 'reload',
       label: '重新载入',
       disabled: !connected,
       onPress: () => setAttempt((n) => n + 1),
     },
-    {
-      key: 'delete',
-      label: '删除',
-      destructive: true,
-      disabled: !connected || !summary,
-      onPress: () =>
-        summary &&
-        link &&
-        confirmDelete(
-          (m, p) => link.request(m, p),
-          summary,
-          () => goBack(),
-        ),
-    },
+    ...(may('artifacts.delete')
+      ? [
+          {
+            key: 'delete',
+            label: '删除',
+            destructive: true,
+            disabled: !connected || !summary,
+            onPress: () => {
+              if (!summary || !link) return
+              confirmDelete(
+                (m, p) => link.request(m, p),
+                summary,
+                () => goBack(),
+              )
+            },
+          },
+        ]
+      : []),
   ]
 
   const versionItems: SheetItem[] = (versions ?? []).slice(0, 50).map((v) => ({
@@ -700,14 +710,16 @@ export function ArtifactViewer(props: { id: string; version: number | null; page
               <Text style={[styles.oldText, { color: c.textSecondary }]} numberOfLines={1}>
                 正在看 v{pinned}，最新是 v{latest}
               </Text>
-              <PressScale
-                onPress={() => restore(pinned!)}
-                disabled={!connected}
-                hitSlop={CHIP_SLOP}
-                style={[styles.chip, { backgroundColor: c.fillStrong }]}
-              >
-                <Text style={[styles.chipText, { color: c.text }]}>恢复这个版本</Text>
-              </PressScale>
+              {may('artifacts.restoreVersion') ? (
+                <PressScale
+                  onPress={() => restore(pinned!)}
+                  disabled={!connected}
+                  hitSlop={CHIP_SLOP}
+                  style={[styles.chip, { backgroundColor: c.fillStrong }]}
+                >
+                  <Text style={[styles.chipText, { color: c.text }]}>恢复这个版本</Text>
+                </PressScale>
+              ) : null}
               <PressScale
                 onPress={() => {
                   setPicked(null)
@@ -807,7 +819,13 @@ export function ArtifactViewer(props: { id: string; version: number | null; page
       <Sheet
         visible={sheet === 'versions'}
         title="版本记录"
-        message={versions ? '选一个版本查看；旧版本可以恢复成最新的。' : '正在读取…'}
+        message={
+          !versions
+            ? '正在读取…'
+            : may('artifacts.restoreVersion')
+              ? '选一个版本查看；旧版本可以恢复成最新的。'
+              : '选一个版本查看。'
+        }
         items={versionItems}
         onClose={() => setSheet(null)}
       />
@@ -821,6 +839,7 @@ export function ArtifactViewer(props: { id: string; version: number | null; page
       <CommentsSheet
         visible={commentsOpen}
         artifactId={id}
+        mayWrite={may('artifacts.comment')}
         threads={comments.threads}
         error={comments.error}
         target={target}

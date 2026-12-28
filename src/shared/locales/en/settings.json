@@ -5910,14 +5910,14 @@
     "guests": {
       "group": "Guests",
       "keywords": "guest share lab other account",
-      "description": "Lend this computer: a guest pairs with the same kind of code (or is added by Kite Cloud account) and uses your agents, files and terminals here, but sees only the sessions they started and cannot change this computer’s settings, account or pairing.",
+      "description": "Lend this computer: add a guest by pairing code or Kite Cloud account, then choose how much they may use. A guest sees only the sessions they start and the ones you share with them, and cannot change this computer’s settings, account or pairing.",
       "username": "Kite Cloud username",
       "add": "Add",
       "lanName": "Guest's name",
       "lanPlaceholder": "For example: Alex",
       "next": "Make a pairing code",
       "pairTitle": "Add guest {{name}}",
-      "pairDescription": "Have {{name}} scan this code with their Kite, or paste the link into Add computer. It is the same kind of code as for your own devices; once paired they are a guest and see only the sessions they start.",
+      "pairDescription": "Have {{name}} scan this code with their Kite, or paste the link into Add computer. It is the same kind of code as for your own devices; once paired they are a guest and may use only what you just chose.",
       "none": "Nobody else can use this computer yet.",
       "loading": "Loading…",
       "cloud": "Kite Cloud",
@@ -5934,7 +5934,11 @@
       "errors": {
         "no_account": "There is no such Kite Cloud account.",
         "own_account": "That is your own account.",
-        "too_many": "This computer has too many guests."
+        "too_many": "This computer has too many guests.",
+        "folder_missing": "This folder cannot be found. Choose it again.",
+        "folder_refused": "This folder cannot be used: it is a whole disk, holds your user folder, or is Kite’s own data. Choose one specific folder.",
+        "folder_collection": "This folder holds several projects (it has a “整理清单.md”). Choose the folder of one project.",
+        "vm_taken": "This VM already belongs to another guest’s folder. Choose another one."
       },
       "cloudState": {
         "signed_out": "Sign in to Kite Cloud to add guests by account; adding by pairing code works without it.",
@@ -5944,10 +5948,40 @@
       "sessions_one": "{{count}} session",
       "sessions_other": "{{count}} sessions",
       "addButton": "Add guest",
-      "addDescription": "Guests connect from their own Kite and see only the sessions they start.",
+      "addDescription": "Guests connect from their own Kite and do not see the sessions you have not shared.",
       "wayCodeHint": "The same kind of code as for your own devices; the only difference is that the device it pairs is recorded as this guest. They scan it with their Kite or paste the link into Add computer. Works over the local network, Tailscale or the relay.",
       "wayAccountHint": "When they use Kite Cloud, add them by username: their devices connect through Kite Cloud’s relay without scanning.",
-      "codeNeedsRemote": "Turn on remote access above to make a pairing code."
+      "codeNeedsRemote": "Turn on remote access above to make a pairing code.",
+      "limit": {
+        "label": "What they may use",
+        "folder": "One folder only",
+        "folderHint": "Their sessions run only in the VM you choose, and read and change this one folder. No terminal, and nothing else on this computer.",
+        "watch": "View only",
+        "watchHint": "Sees only the sessions you share with them. Cannot send messages or start sessions.",
+        "full": "As much as you",
+        "fullHint": "Uses your agents, files and terminals on this computer, and may approve full access themselves. Only for people you trust completely.",
+        "noPath": "No folder chosen",
+        "pickPath": "Choose folder",
+        "changePath": "Change",
+        "vm": "VM",
+        "pickVm": "Choose a VM",
+        "vmHint": "Keep one VM for guests alone: they can see everything in it, including the Claude account signed in there and earlier sessions. Once chosen, your own sessions cannot use it.",
+        "readingVms": "Reading VMs…",
+        "noVms": "There is no VM to use yet. Create one under Isolation and sign in there, then come back.",
+        "folderNote": "They can change any file in this folder, scripts included. Look before you run anything from it on this computer. Kite’s Git features are off in this folder.",
+        "folderOf": "Only {{folder}}",
+        "edit": "Edit",
+        "editTitle": "What {{name}} may use",
+        "editDescription": "Takes effect as soon as you save: their devices reconnect, and a running session outside the new range stops. Earlier sessions outside it can only be read.",
+        "save": "Save",
+        "saved": "Updated what {{name}} may use"
+      },
+      "left": {
+        "description": "A guest had this folder. Kite’s Git features stay off here until you have looked through it.",
+        "release": "Turn Git back on",
+        "title": "Turn Git back on in this folder?",
+        "body": "A guest could change .git in “{{folder}}”. Look at .git\\config and .git\\hooks first: commands in them run on this computer when you use Git."
+      }
     },
     "advanced": "Advanced · {{name}}"
   },

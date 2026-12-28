@@ -18,7 +18,7 @@ import { appealConfirms, type ThreadEntry, type ToolEntry } from '@shared/thread
 import { call, sessionFolder } from '../git'
 import { hostErrorText } from '../hostErrors'
 import { PictureStrip, pictureOf, type Picture } from '../components/Pictures'
-import { useLink, useSession } from '../host'
+import { useLink, useSession, useMaySession } from '../host'
 import { SessionRows } from '../ui/session/context'
 import { copyText } from '../ui/session/feedback'
 import { GlassHeader } from '../ui/session/GlassHeader'
@@ -116,7 +116,8 @@ function Denial(props: { tool: ToolEntry; sessionId: string; onAllowed(): void }
   const [error, setError] = useState<string | null>(null)
   const { tool } = props
   const review = tool.review
-  const appeal = review?.status === 'denied' ? review.appeal : undefined
+  const mayAllow = useMaySession(props.sessionId, 'sessions.allowDenied')
+  const appeal = mayAllow && review?.status === 'denied' ? review.appeal : undefined
   const reason = tool.denied?.reason ?? null
   if (!reason && !appeal) return null
   const send = (confirmed: boolean) => {

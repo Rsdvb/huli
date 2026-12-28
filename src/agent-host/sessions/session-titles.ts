@@ -113,6 +113,9 @@ export class SessionTitles {
   ): Promise<void> {
     const { agentId } = live.record
     try {
+      // Huli: what a limited guest writes goes to no agent on this computer, not even for a title:
+      // its session keeps the first line of its first message.
+      if (this.host.deps.heldTo?.(live.id)) return
       const runtime = await this.host.deps.agents.ensureReady(agentId)
       if (this.host.stopped()) return
       // Only an agent (or session) that titles none has Kettu pay for one; keep titleLanguage so
@@ -439,6 +442,7 @@ export class SessionTitles {
   ): void {
     if (this.host.stopped() || live.replaying) return
     if (live.titleLocalizationAttempted || live.record.titleConstrained) return
+    if (this.host.deps.heldTo?.(live.id)) return
     const settings = this.host.deps.settings()
     if (!settings.sessionTitles) return
     const constraints = this.sessionTitleConstraints()

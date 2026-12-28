@@ -16,7 +16,8 @@ import type { SessionSummary } from '@shared/agent-host'
 import { BOARD_STATUSES, type BoardStatus } from '@shared/session-board'
 import type { HostLink } from '@shared/remote/link'
 import { call, sessionFolder } from '../git'
-import { entryShownOnPhone, useAgents, useMaybeLink } from '../host'
+import { fleetLink } from '../fleet'
+import { entryShownOnPhone, maySession, useAgents, useComputerId, useMaybeLink } from '../host'
 import { muteHint, muteSession, sessionMuted } from '../push/muted'
 import { errorText, sessionTitle } from '../sessions'
 import {
@@ -96,10 +97,11 @@ export function useSessionActions(
   place: ActionsPlace,
   /** After the session was archived, restored or deleted, as a session screen leaves then. */
   onGone?: () => void,
-  /** The link of a session's computer when it is not the active one (全部电脑). */
-  linkFor?: (summary: SessionSummary) => HostLink | null | undefined,
+  /** The computer a session is on, for a list that holds more than the active one's (全部电脑). */
+  computerOf?: (summary: SessionSummary) => string | undefined,
 ): SessionActions {
   const active = useMaybeLink()
+  const activeId = useComputerId()
   // Huli: the active computer's agents, whose plans say when 额度恢复后 is.
   const agents = useAgents()
   const [target, setTarget] = useState<SessionSummary | null>(null)
@@ -107,12 +109,19 @@ export function useSessionActions(
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
   const [sharing, setSharing] = useState<SessionSummary | null>(null)
 
+  /** The computer of a session that is not on the active one. */
+  const elsewhere = (s: SessionSummary): string | undefined => {
+    const computer = computerOf?.(s)
+    return computer === activeId ? undefined : computer
+  }
   /** The session's computer's link: another computer's own, else the active one's. */
   const linkOf = (s: SessionSummary): HostLink | null => {
-    const other = linkFor?.(s)
-    return other === undefined ? active : other
+    const other = elsewhere(s)
+    return other === undefined ? active : fleetLink(other)
   }
-  const onActive = (s: SessionSummary) => linkFor?.(s) === undefined
+  const onActive = (s: SessionSummary) => elsewhere(s) === undefined
+  /** Huli: whether its computer takes this from the phone, which may be a guest's there. */
+  const may = (s: SessionSummary, method: string) => maySession(s, method, elsewhere(s))
 
   const run = (
     s: SessionSummary,
@@ -319,13 +328,17 @@ export function useSessionActions(
             icon: 'tray.and.arrow.down',
             onPress: () => settle(s, true),
           },
-      {
-        key: 'never',
-        label: '永不收起',
-        icon: 'tray',
-        checked: s.neverSettle === true,
-        onPress: () => setNeverSettle(s, s.neverSettle !== true),
-      },
+      ...(may(s, 'sessions.setNeverSettle')
+        ? [
+            {
+              key: 'never',
+              label: '永不收起',
+              icon: 'tray' as const,
+              checked: s.neverSettle === true,
+              onPress: () => setNeverSettle(s, s.neverSettle !== true),
+            },
+          ]
+        : []),
     ]
   }
 
@@ -516,14 +529,15 @@ export function useSessionActions(
             },
           ]
         : []),
-      ...(topLevel && extras.folders
+      ...(topLevel && extras.folders && may(s, 'folders.move')
         ? [{ key: 'move', label: '移到文件夹', icon: 'folder' as const, items: extras.folders }]
         : []),
       // `derived` is absent from computers that cannot take a sub-session out.
       ...(s.origin === 'user' &&
       s.derived !== undefined &&
       s.archivedAt === null &&
-      (s.parentId !== null || s.derived)
+      (s.parentId !== null || s.derived) &&
+      may(s, 'sessions.detach')
         ? [
             {
               key: 'detach',
@@ -533,7 +547,7 @@ export function useSessionActions(
             },
           ]
         : []),
-      ...(extras.fork && here
+      ...(extras.fork && here && may(s, 'sessions.fork')
         ? [
             {
               key: 'fork',
@@ -590,7 +604,7 @@ export function useSessionActions(
         icon: 'square.and.arrow.up',
         onPress: () => actions.shareMarkdown(s),
       },
-      ...(canShare(s)
+      ...(canShare(s) && may(s, 'sessions.share')
         ? [
             {
               key: 'share-guests',

@@ -14,6 +14,7 @@ import type { ChangedFile, GitOperation, GitStatus, GitTools, PullRequest } from
 import type { HostLink } from '@shared/remote/link'
 import { hostErrorText } from './hostErrors'
 import type { GitKind, GitRequest } from './gitRules'
+import { useMay } from './host'
 
 export function call<M extends HostMethod>(
   link: HostLink,
@@ -318,8 +319,11 @@ export function useCurrentPr(link: HostLink, status: GitStatus | null): CurrentP
 export function useChanges(
   link: HostLink,
   folder: string | null,
-  enabled = true,
+  wanted = true,
 ): Changes & { reload(): Promise<void> } {
+  // Huli: a guest held to a folder, or who may only watch, reads nothing of git's.
+  const may = useMay('git.status')
+  const enabled = wanted && may
   const [value, setValue] = useState<Changes>(() => peekChanges(link, folder))
   const current = useRef<Watch | null>(null)
   useEffect(() => {

@@ -133,8 +133,8 @@ export function artifactMenu(
     details(): void
     /** Whether its session is on this computer, so it can be opened. */
     session: boolean
-    /** Deletes it after asking; null while it cannot be deleted. */
-    remove: (() => void) | null
+    /** Deletes it after asking; null while it cannot be deleted, absent where a guest never may. */
+    remove?: (() => void) | null
   },
 ): MenuNode[] {
   return [
@@ -150,15 +150,19 @@ export function artifactMenu(
           },
         ]
       : []),
-    { kind: 'divider', key: 'danger' },
-    {
-      key: 'delete',
-      label: '删除',
-      icon: 'trash',
-      destructive: true,
-      disabled: !act.remove,
-      onPress: () => act.remove?.(),
-    },
+    ...(act.remove === undefined
+      ? []
+      : [
+          { kind: 'divider' as const, key: 'danger' },
+          {
+            key: 'delete',
+            label: '删除',
+            icon: 'trash' as const,
+            destructive: true,
+            disabled: !act.remove,
+            onPress: () => act.remove?.(),
+          },
+        ]),
   ]
 }
 

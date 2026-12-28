@@ -148,7 +148,39 @@ function validateSelection(model, effort) {
   check(validEffort(effort), '请从思考强度列表中选择')
 }
 
+/** What Kite writes beside a request of a chat held to one VM, and the VMs kept for such chats. */
+const HELD = 'kite/confined'
+const KEPT = 'kite/guest-vms'
+const heldOnly = '这个对话只能在指定的虚拟机里运行，不能使用这台电脑。'
+
+/**
+ * Holds a chat to one VM, as Kite asks for a guest that may use one folder alone: nothing of this
+ * computer, no other VM and no other folder in it. Its record keeps that, so nothing undoes it.
+ */
+function hold(s, meta) {
+  const vm = meta?.[HELD]
+  if (vm === undefined && !s.confined) return
+  check(
+    s.confined
+      ? vm === undefined || vm === s.confined
+      : typeof vm === 'string' && /^cage-[0-9a-f]{24}$/.test(vm) && (!s.used || s.choice === vm),
+    heldOnly,
+  )
+  s.confined ??= vm
+  s.choice = s.confined
+  delete s.local
+  delete s.direct
+  delete s.access
+  delete s.autoReview
+}
+
 function options(session, roster) {
+  if (session.confined) {
+    const own = roster.find((a) => a.value === session.confined)
+    return configOptions(session, [
+      { value: session.confined, name: own?.name ?? '指定的虚拟机不可用' },
+    ])
+  }
   const choices = [
     { value: DEFAULT, name: roster.length ? '请选择隔离环境' : '暂无可用账号' },
     ...roster.map(({ value, name }) => ({ value, name })),
@@ -182,6 +214,7 @@ function configure(s, roster, { configId, value }) {
     s.effort = value
   } else {
     check(configId === 'cage-environment', '未知会话选项')
+    check(!s.confined || value === s.confined, heldOnly)
     check(
       value === DEFAULT || roster.some((a) => a.value === value),
       '账号不可用，请在纸鸢的隔离工作台中重新授权',
@@ -269,6 +302,7 @@ function restoreRecord(s, file) {
     s.effort = saved.effort
     s.metering = saved.metering
     s.separate = saved.separate === true
+    if (saved.confined !== undefined) hold(s, { [HELD]: saved.confined })
     restoreBranch(s, saved)
   } else s.choice = raw
   check(
@@ -353,6 +387,7 @@ export class Bridge {
     this.update(s, { sessionUpdate: 'available_commands_update', availableCommands })
   }
   mayUseHost(s) {
+    if (s.confined) return false
     if (s.access) return s.access.windows === true
     try {
       const account = selectAccount(this.profile, s.choice, s.hint)
@@ -426,6 +461,7 @@ export class Bridge {
       check(from, '此目录或隔离环境没有该会话，请新建会话')
       const s = branchOf(from, messageId)
       s.local = localEndpoint(p.mcpServers)
+      hold(s, p._meta)
       this.remember(s)
       this.sessions.set(s.id, s)
       await this.refreshModels(s)
@@ -452,6 +488,8 @@ export class Bridge {
         restoreRecord(s, file)
       }
       s.local = localEndpoint(p.mcpServers)
+      hold(s, p._meta)
+      if (s.confined) s.hint = choices(this.profile).find((a) => a.value === s.confined)?.profile
       if (resume) this.dropIdle(this.sessions.get(id))
       this.sessions.set(id, s)
       if (resume) await this.refreshModels(s)
@@ -480,6 +518,7 @@ export class Bridge {
     if (method === '_kite/isolation/access') {
       const s = this.sessions.get(p.sessionId)
       check(s, '找不到此会话')
+      check(!s.confined, heldOnly)
       return accessPanel(this, s, p, {
         check,
         selectAccount,
@@ -536,6 +575,12 @@ export class Bridge {
       return options(s, choices(this.profile))
     }
     check(!s.turn, '请等待本轮结束再发送新消息')
+    hold(s, p._meta)
+    const kept = p._meta?.[KEPT]
+    check(
+      s.confined || !Array.isArray(kept) || !kept.includes(s.choice),
+      '这台虚拟机留给访客用了，请换一台。要收回它，请在「设置 › 远程访问」里给访客换虚拟机或移除访客。',
+    )
     this.client = clientLabel(p._meta?.['kite/client'])
     try {
       return await this.prompt(s, p.prompt)
@@ -608,6 +653,7 @@ export class Bridge {
       model: s.model,
       effort: s.effort,
       metering: s.metering,
+      ...(s.confined ? { confined: s.confined } : {}),
       ...(s.separate ? { separate: true } : {}),
       ...savedBranch(s),
     })
@@ -716,6 +762,8 @@ export class Bridge {
   }
 
   async refreshAccess(s, account, dir, signal) {
+    // What the owner granted this project and VM for good is not for a chat held to the VM.
+    if (s.confined) return hold(s)
     if (!this.hostAvailable) {
       check(!s.access && !s.direct, '此 Mac 环境只支持虚拟机内的操作。')
       return
@@ -861,6 +909,7 @@ export class Bridge {
     const text = content.length === 1 && blocks[0].type === 'text' ? content[0].text.trim() : ''
     const access = /^\/access(?:\s+(status|off))?$/i.exec(text)
     if (/^\/(access|host-ssh|direct-ssh|model|effort)(?:\s|$)/i.test(text)) this.dropIdle(s)
+    check(!s.confined || !/^\/(access|host-ssh|direct-ssh)(?:\s|$)/i.test(text), heldOnly)
     if (!this.hostAvailable && /^\/(access|host-ssh|direct-ssh)(?:\s|$)/i.test(text))
       throw new UserError(
         'Mac 隔离对话仅使用虚拟机内的工具。需要 SSH 时，请在隔离终端中使用虚拟机自己的密钥。',
@@ -901,6 +950,10 @@ export class Bridge {
       workspaceFor(project, account, this.collection, { separate, home: this.workspaceHome })
     let dir = workspace()
     let mountID = directoryID(dir)
+    if (s.confined) {
+      check(!shared, '共用虚拟机不能给访客用，请主人换成独立的虚拟机。')
+      check(dir === project, '这个文件夹不能直接共享给虚拟机，请主人换成里面的具体项目。')
+    }
     const direct = s.direct
     let extra, review
     if (direct)
@@ -982,7 +1035,11 @@ export class Bridge {
         verify,
         cancelled: () => turn.cancelled,
         // An empty folder of Kite's own holds nothing to ask about.
-        own: dir !== project && (isFull(extra) ? 'all' : extra?.windows && 'alone'),
+        // Nor does the folder the owner picked for a guest, which is then the VM's only one.
+        own: s.confined
+          ? 'all'
+          : dir !== project && (isFull(extra) ? 'all' : extra?.windows && 'alone'),
+        alone: !!s.confined,
         ask: async (change, disconnect) => {
           this.dropIdle(s)
           // Other chats need not wait for the answer.

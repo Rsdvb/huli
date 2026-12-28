@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { ChevronDown, RefreshCw } from 'lucide-react-native'
 import { vmReading } from '@shared/isolation-connect'
 import type { ConfigOption } from '@shared/thread'
-import { useLink } from '../host'
+import { useLink, useMaySession } from '../host'
 import { hostErrorText } from '../hostErrors'
 import { FONT_SCALE, radius, space, type as typeScale } from '../ui/tokens'
 import { useSessionTokens } from '../ui/session/palette'
@@ -74,6 +74,9 @@ export function SessionIsolation({
   const vm = config?.find((o) => o.id === environmentId)
   const choice = vm?.value
   const reading = vmReading(config, choice)
+  // Huli: a guest held to a folder leaves the VM and what it reaches to the owner.
+  const mayConnect = useMaySession(sessionId, 'sessions.isolationConnect')
+  const mayGrant = useMaySession(sessionId, 'sessions.isolationAccess')
   const reload = async () => {
     if (!isVM(choice) || disabled || busy) return
     setBusy(true)
@@ -121,7 +124,7 @@ export function SessionIsolation({
           </Text>
         )}
       </View>
-      {isVM(choice) && (
+      {isVM(choice) && mayConnect && (
         <VMRefresh
           busy={busy}
           disabled={disabled}
@@ -129,7 +132,9 @@ export function SessionIsolation({
           onPress={() => void reload()}
         />
       )}
-      <IsolationAccess sessionId={sessionId} choice={choice} disabled={disabled || busy} />
+      {mayGrant && (
+        <IsolationAccess sessionId={sessionId} choice={choice} disabled={disabled || busy} />
+      )}
     </View>
   )
 }

@@ -62,6 +62,9 @@ import {
   useLinkDown,
   useListsLoaded,
   useSession,
+  mayAsk,
+  useMay,
+  useGuestKind,
   type HostData,
 } from '../host'
 import { onCreated, queueMessage, withdrawItem, type OutboxMessage } from '../outbox'
@@ -87,6 +90,13 @@ export default function NewSession() {
   const down = useLinkDown()
   const loaded = useListsLoaded()
   const projects = useHostSelector(selectRecent, sameRecent)
+  // Huli: what a guest may do here. One held to a folder starts in it alone, in the owner's VM; one
+  // who may only watch starts nothing.
+  const guest = useGuestKind()
+  const mayStart = useMay('sessions.create')
+  const mayConnect = useMay('sessions.isolationConnect')
+  const mayGrant = useMay('sessions.isolationAccess')
+  const mayGit = useMay('git.status')
   const link = useLink()
   const computer = useComputer()
   const insets = useSafeAreaInsets()
@@ -169,7 +179,7 @@ export default function NewSession() {
   // that none starts just for the read.
   const readsLimits = !!agent && agent.state === 'ready' && agent.capabilities.reports
   useEffect(() => {
-    if (!connected || !readsLimits || !agentId) return
+    if (!connected || !readsLimits || !agentId || !mayAsk('agents.refreshLimits')) return
     void link.request('agents.refreshLimits', { agentId }).catch(() => {})
   }, [connected, readsLimits, agentId, link])
   const changes = useChanges(link, projectPath)
@@ -196,14 +206,14 @@ export default function NewSession() {
   const draft = useSyncExternalStore(environment.subscribe, environment.read)
   const autoStart = usePrefs().isolationAutoStart
   useEffect(() => {
-    void environment.setAutoStart(autoStart)
-  }, [environment, autoStart])
+    void environment.setAutoStart(autoStart && mayConnect)
+  }, [environment, autoStart, mayConnect])
   const parentReady = !parentId || !!parent?.id
   useEffect(() => {
-    if (!isolated || !screenFocused || hostSession === null || !parentReady) return
+    if (!isolated || !mayStart || !screenFocused || hostSession === null || !parentReady) return
     void environment.refresh()
     return environment.dispose
-  }, [isolated, screenFocused, hostSession, parentReady, environment])
+  }, [isolated, mayStart, screenFocused, hostSession, parentReady, environment])
   const picks = useMemo(() => (isolated ? {} : regularPicks), [isolated, regularPicks])
   const cached = options.options?.find((o) => o.agentId === agentId)
   const entry = preparedOptions(
@@ -262,8 +272,9 @@ export default function NewSession() {
   const agentNeeds = agent ? agentNeed(agent) : null
   const need = agentNeeds === 'sign-in' && profileId ? null : agentNeeds
   const waiting = useMemo(() => waitingForNode(agentMap), [agentMap])
-  const unsendable =
-    agents.length === 0
+  const unsendable = !mayStart
+    ? '你在这台电脑上是「只能看」的访客，不能新建会话。'
+    : agents.length === 0
       ? loaded
         ? waiting.length > 0
           ? `${waiting.map((a) => a.name).join('、')} 需要 Node.js 才能开始。`
@@ -281,7 +292,7 @@ export default function NewSession() {
                 ? (agent.detail ?? `${agent.name} 启动失败。`)
                 : null
   const needNote =
-    agents.length === 0 ? (
+    guest !== null ? null : agents.length === 0 ? (
       !loaded ? null : waiting.length > 0 ? (
         <NodeNeedNote />
       ) : (
@@ -445,7 +456,9 @@ export default function NewSession() {
       at: p.at as number | null,
       count: p.count,
     })),
-    { key: '__none', name: '无项目', path: null, at: null, count: 0 },
+    ...(guest === 'folder'
+      ? []
+      : [{ key: '__none', name: '无项目', path: null, at: null, count: 0 }]),
   ]
 
   const pickProject = (path: string | null) => {
@@ -465,7 +478,7 @@ export default function NewSession() {
               label: o.name,
               checked: choice?.value === o.value,
               onPress: () => {
-                void environment.select(environmentId, o.value, autoStart)
+                void environment.select(environmentId, o.value, autoStart && mayConnect)
               },
             })),
           empty: '暂无可用环境，请在电脑上添加或授权。',
@@ -526,7 +539,7 @@ export default function NewSession() {
   }
 
   const branch =
-    projectPath === null
+    projectPath === null || !mayGit
       ? undefined
       : changes.status
         ? changes.status.repo
@@ -565,7 +578,11 @@ export default function NewSession() {
               <Text style={[styles.greeting, { color: c.text }]}>{greeting()}</Text>
             </View>
             <Text style={[styles.lead, { color: c.textSecondary }]}>
-              选一个项目，或者直接说你要什么。
+              {!mayStart
+                ? '这里只能看电脑的主人共享给你的会话。'
+                : guest === 'folder'
+                  ? '会话在电脑的虚拟机里，只用下面这个文件夹。'
+                  : '选一个项目，或者直接说你要什么。'}
             </Text>
 
             <Text style={[styles.section, { color: c.textSecondary }]}>
@@ -710,19 +727,23 @@ export default function NewSession() {
                           </Pressable>
                         </NativeMenu>
                       </View>
-                      <VMRefresh
-                        busy={draft.busy}
-                        disabled={!connected}
-                        wake={!!choice && reading.wake}
-                        onPress={() =>
-                          choice ? void environment.connect() : void environment.refresh()
-                        }
-                      />
-                      <IsolationAccess
-                        sessionId={draft.summary?.id}
-                        choice={choice?.value}
-                        disabled={!connected || draft.busy}
-                      />
+                      {mayConnect || !choice ? (
+                        <VMRefresh
+                          busy={draft.busy}
+                          disabled={!connected}
+                          wake={mayConnect && !!choice && reading.wake}
+                          onPress={() =>
+                            choice ? void environment.connect() : void environment.refresh()
+                          }
+                        />
+                      ) : null}
+                      {mayGrant ? (
+                        <IsolationAccess
+                          sessionId={draft.summary?.id}
+                          choice={choice?.value}
+                          disabled={!connected || draft.busy}
+                        />
+                      ) : null}
                     </View>
                     <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center' }}>
                       <Text
@@ -743,15 +764,23 @@ export default function NewSession() {
                               : choice
                                 ? reading.message
                                 : vm?.choices?.some((o) => isVM(o.value))
-                                  ? '选择后可以设置隔离权限'
-                                  : '请先在电脑上打开虚拟机并登录账号，再点刷新。')}
+                                  ? mayGrant
+                                    ? '选择后可以设置隔离权限'
+                                    : ''
+                                  : guest !== null
+                                    ? '虚拟机现在用不了，请电脑的主人处理后再点刷新。'
+                                    : '请先在电脑上打开虚拟机并登录账号，再点刷新。')}
                       </Text>
-                      <Text style={{ fontSize: 12, color: c.textSecondary }}>自动启动</Text>
-                      <Switch
-                        accessibilityLabel="选中后自动启动"
-                        value={autoStart}
-                        onValueChange={(isolationAutoStart) => setPrefs({ isolationAutoStart })}
-                      />
+                      {mayConnect ? (
+                        <>
+                          <Text style={{ fontSize: 12, color: c.textSecondary }}>自动启动</Text>
+                          <Switch
+                            accessibilityLabel="选中后自动启动"
+                            value={autoStart}
+                            onValueChange={(isolationAutoStart) => setPrefs({ isolationAutoStart })}
+                          />
+                        </>
+                      ) : null}
                     </View>
                   </View>
                 )}

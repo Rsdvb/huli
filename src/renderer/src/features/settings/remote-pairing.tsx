@@ -17,6 +17,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
+import type { GuestLimit } from '@shared/remote/guest-limit'
 import type { PairingEnd, PairingState } from '@shared/remote/pairing'
 import { ShortCodeRequest, type ShortCodeState } from '@shared/remote/short-pairing'
 import { DialogSub } from '@renderer/components/ui/dialog-parts'
@@ -57,6 +58,11 @@ export type Shown =
   | { kind: 'failed'; message: string; revoked?: boolean }
   | { kind: 'pairing'; pairing: PairingState }
 
+export interface PairedGuest {
+  name: string
+  limit: GuestLimit | null
+}
+
 /** What Add device may do with the question while it is shown. */
 export interface ConfirmHandle {
   /** Answers as Reject does, unless it was answered already. */
@@ -70,12 +76,12 @@ export interface ConfirmHandle {
 export function PairDialog({
   open,
   onOpenChange,
-  guestName,
+  guest,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** Huli: the code pairs a LAN guest of this name, who sees only the sessions it starts. */
-  guestName?: string
+  /** Huli: the code pairs a LAN guest of this name, held to its limit unless that is null. */
+  guest?: PairedGuest
 }) {
   // Each opening, and each new code, starts afresh.
   const [opened, setOpened] = useState(open)
@@ -103,7 +109,7 @@ export function PairDialog({
         confirmRef={confirmRef}
         onNewCode={() => setRound((n) => n + 1)}
         onDone={() => onOpenChange(false)}
-        {...(guestName ? { guestName } : {})}
+        {...(guest ? { guest } : {})}
       />
     </Dialog>
   )
@@ -115,13 +121,13 @@ export function PairFlow({
   confirmRef,
   onNewCode,
   onDone,
-  guestName,
+  guest,
 }: {
   open: boolean
   confirmRef: RefObject<ConfirmHandle | null>
   onNewCode: () => void
   onDone: () => void
-  guestName?: string
+  guest?: PairedGuest
 }) {
   const { api } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
@@ -150,7 +156,7 @@ export function PairFlow({
       if (codeId === code.current) take(pairing)
       else if (code.current === null) early.set(codeId, pairing)
     })
-    ;(guestName ? api.remote.pairGuest(guestName) : api.remote.pair())
+    ;(guest ? api.remote.pairGuest(guest.name, guest.limit) : api.remote.pair())
       .then((codeId) => {
         if (!live) {
           if (codeId !== null) void api.remote.closePairing(codeId)
@@ -197,7 +203,7 @@ export function PairFlow({
         <Confirm ref={confirmRef} pairing={confirm} onAnswer={answer} />
       ) : (
         <>
-          <PairHeader guestName={guestName} />
+          <PairHeader guestName={guest?.name} />
           <CodeBody shown={shown} link={link} revoked={failedRevoked} />
           <SettingsDialogFooter>
             {failedRevoked ? (

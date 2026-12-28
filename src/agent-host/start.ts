@@ -244,6 +244,12 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withHost((h) => h.setGuests(guests))
         }
         break
+      case 'host:release-guest-folder':
+        if (typeof message.folder === 'string') {
+          const { folder } = message
+          withHost((h) => h.releaseGuestFolder(folder))
+        }
+        break
       case 'host:stop-guest':
         if (typeof message.guestId === 'string') {
           const { guestId } = message

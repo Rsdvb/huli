@@ -12,6 +12,7 @@ import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import type { HostLink } from '@shared/remote/link'
 import { admin } from './admin'
 import type { IconName } from './ui/Icon'
+import { mayAsk } from './host'
 
 export type ArtifactKind = 'document' | 'slides' | 'sheet' | 'web' | 'canvas' | 'diagram'
 
@@ -150,7 +151,7 @@ function canvasLayout(json: string): ThumbnailPage[] | null {
 }
 
 async function render(link: HostLink, a: ArtifactSummary): Promise<Thumbnail> {
-  if (refusedBy === link) return NONE
+  if (refusedBy === link || !mayAsk('artifacts.thumbnail')) return NONE
   let layout: ThumbnailPage[] | null = null
   if (a.canvas || a.pages >= 2) {
     // Only a canvas document can be laid out here; an older page-group canvas needs a browser.

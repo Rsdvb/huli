@@ -232,13 +232,15 @@ export function homeItems(input: HomeInput): HomeItem[] {
     for (const f of shownFolders(folders)) {
       const members = inFolder.get(`${computer}\0${f.id}`) ?? []
       if (members.length === 0 && !input.showEmptyFolders) continue
+      const key = `folder:${computer}\0${f.id}`
       folderGroups.push({
         group: {
-          key: `folder:${computer}\0${f.id}`,
+          key,
           kind: 'folder',
           computer,
           title: f.name,
-          collapsed: f.collapsed,
+          // Huli: a guest's own fold of it, on the phone, turns the owner's around.
+          collapsed: f.collapsed !== input.collapsed.has(key),
           folder: f,
         },
         members,

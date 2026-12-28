@@ -10,6 +10,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { deviceId, type DeviceGuest, type PortDevice } from '@shared/remote/device'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
+import type { GuestLimit } from '@shared/remote/guest-limit'
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
 import { pairWithAccountHost } from '@shared/remote/pair-account'
 import { parsePairingLink, type PairingState } from '@shared/remote/pairing'
@@ -274,6 +275,21 @@ describe('Huli: what a guest may call', () => {
     expect(t.admin).toEqual(['settings.get'])
     phone.close()
   })
+
+  it('lets a guest’s device end its own pairing, and no other’s', async () => {
+    const t = await setup()
+    const key = await generateKeyPair()
+    expect(await t.ask(key, LABMATE)).toBe(true)
+    const phone = await t.connect(key, LABMATE)
+    await phone.first
+    const remove = (id: string) =>
+      phone.port.request('remote.removeDevice' as never, { id } as never)
+    await expect(remove('another')).rejects.toMatchObject({ code: 'forbidden' })
+    expect(t.admin).toEqual([])
+    await remove(await deviceId(key.publicKey))
+    expect(t.admin).toEqual(['remote.removeDevice'])
+    phone.close()
+  })
 })
 
 describe('Huli: removing a guest', () => {
@@ -305,6 +321,71 @@ describe('Huli: removing a guest', () => {
     lan.close()
     t.setGuests([])
     await expect.poll(() => t.devices.list().map((d) => d.guest?.name)).toEqual(['Bob'])
+  })
+})
+
+describe('Huli: a guest held to less', () => {
+  const VM = `cage-${'a'.repeat(24)}`
+  const features = (phone: { first: Promise<unknown> }) =>
+    phone.first.then((message) => (message as { features?: string[] }).features ?? [])
+
+  it('is told what it is held to, and refused the rest before it leaves', async () => {
+    const t = await setup()
+    const limit: GuestLimit = { kind: 'folder', path: agent!.project, environment: VM }
+    t.setGuests([{ id: LABMATE.id, name: 'labmate', limit }])
+    const key = await generateKeyPair()
+    expect(await t.ask(key, LABMATE)).toBe(true)
+    const phone = await t.connect(key, LABMATE)
+    expect(await features(phone)).toEqual(expect.arrayContaining(['guest', 'guest-folder']))
+    expect(t.ports.at(-1)?.guest).toEqual({ id: LABMATE.id, name: 'labmate', limit })
+    for (const [method, params] of [
+      ['settings.get', {}],
+      ['host.load', {}],
+      ['terminal.open', { sessionId: 's' }],
+      ['ports.open', { port: 80 }],
+      ['git.status', { projectPath: agent!.project }],
+      ['sessions.create', { agentId: 'fake-agent', projectPath: agent!.project }],
+      ['somethingAddedLater', {}],
+    ] as const) {
+      await expect(phone.port.request(method as never, params as never), method).rejects.toThrow()
+    }
+    expect(t.admin).toEqual([])
+    expect(await phone.port.request('sessions.list', {})).toEqual([])
+    phone.close()
+  })
+
+  it('ends its sessions once that changes, and comes back as what it is then', async () => {
+    const t = await setup()
+    const lan: DeviceGuest = { id: 'lan-aaaaaaaaaaaaaaaaaaaaaaaa', name: 'Bob' }
+    const [lanKey, cloudKey] = [await generateKeyPair(), await generateKeyPair()]
+    const paired = await t.pairWithCode(lanKey, lan)
+    expect(await features(paired)).not.toContain('guest-watch')
+    expect(await t.ask(cloudKey, LABMATE)).toBe(true)
+    const cloud = await t.connect(cloudKey, LABMATE)
+    expect(await features(cloud)).not.toContain('guest-watch')
+
+    await t.server.limitGuest(lan.id, { kind: 'watch' })
+    expect(await paired.closing).toMatchObject({ reason: 'unavailable' })
+    expect(t.devices.list().map((device) => device.guest?.limit)).toContainEqual({ kind: 'watch' })
+    const back = await t.connect(lanKey, null)
+    expect(await features(back)).toContain('guest-watch')
+    await expect(
+      back.port.request('sessions.create', {
+        agentId: 'fake-agent',
+        projectPath: agent!.project,
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+
+    // A Kite Cloud guest goes by the owner's list, and nobody else's session ends for it.
+    t.setGuests([{ id: LABMATE.id, name: 'labmate', limit: { kind: 'watch' } }])
+    expect(await cloud.closing).toMatchObject({ reason: 'unavailable' })
+    expect(await features(await t.connect(cloudKey, LABMATE))).toContain('guest-watch')
+    expect(await back.port.request('sessions.list', {})).toEqual([])
+
+    // Let use everything again.
+    await t.server.limitGuest(lan.id, null)
+    expect(await back.closing).toMatchObject({ reason: 'unavailable' })
+    expect(await features(await t.connect(lanKey, null))).not.toContain('guest-watch')
   })
 })
 

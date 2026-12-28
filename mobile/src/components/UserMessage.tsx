@@ -14,7 +14,13 @@ import { useSessionRows } from '../ui/session/context'
 import { ContextMenu } from '../ui/ContextMenu'
 import type { MenuNode } from '../ui/menu'
 import { copyText } from '../ui/session/feedback'
-import { foldersOf, openFile, parseFileRef, useFileRefs } from '../ui/session/fileRefs'
+import {
+  foldersOf,
+  openFile,
+  parseFileRef,
+  useFileRefs,
+  mayOpenFiles,
+} from '../ui/session/fileRefs'
 import { momentText } from '../ui/session/format'
 import type { MarkdownChips } from '../ui/session/look'
 import { G, Icon } from '../ui/session/icons'
@@ -119,7 +125,8 @@ export const UserMessage = memo(function UserMessage(props: {
           return
         }
         if (chip.kind === 'folder') {
-          router.push({ pathname: '/files/[id]', params: { id: sessionId, dir: path } })
+          if (mayOpenFiles(sessionId))
+            router.push({ pathname: '/files/[id]', params: { id: sessionId, dir: path } })
         } else {
           const line = chip.lines ? Number(chip.lines.split('–')[0]) : null
           openFile(sessionId, path, line)

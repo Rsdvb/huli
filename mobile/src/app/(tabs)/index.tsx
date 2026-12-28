@@ -62,6 +62,8 @@ import {
   useHostActions,
   useHostSelector,
   useListsStale,
+  mayAsk,
+  useMay,
   useMaybeLink,
   useProjects,
   useSessions,
@@ -299,7 +301,7 @@ const HomeRow = memo(function HomeRow(props: HomeRowProps) {
       {...(longPress ? { onLongPress: longPress } : {})}
       // Away from its computer the actions stay, greyed, and say why they cannot run.
       start={
-        selecting
+        selecting || s.shared
           ? undefined
           : {
               label: s.pinnedAt !== null ? '取消置顶' : '置顶',
@@ -309,7 +311,7 @@ const HomeRow = memo(function HomeRow(props: HomeRowProps) {
             }
       }
       end={
-        selecting
+        selecting || s.shared
           ? undefined
           : {
               label: '归档',
@@ -493,17 +495,8 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
     [activeId, stale, fleet],
   )
 
-  /** The link of a computer other than the active one; undefined for the active one's sessions. */
-  const linkFor = useCallback(
-    (computer: string): HostLink | null | undefined =>
-      computer === activeId ? undefined : fleetLink(computer),
-    [activeId],
-  )
   const placedOf = useRef(new Map<string, string>())
-  const actions = useSessionActions('list', undefined, (s) => {
-    const computer = placedOf.current.get(s.id)
-    return computer ? linkFor(computer) : undefined
-  })
+  const actions = useSessionActions('list', undefined, (s) => placedOf.current.get(s.id))
   const folderActions = useFolderActions()
   // Away, the pull tries the computer again and the sync line says how that goes; connected, it
   // reads the lists again.
@@ -755,6 +748,11 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
       togglePin: (p) => latest.current.actions.togglePin(p.session),
       archive: (p) => latest.current.actions.archive(p.session),
       toggleCheck: (p) => {
+        // Huli: one shared with the user is its owner's to arrange.
+        if (p.session.shared) {
+          showNotice({ text: '共享给你的会话只有电脑的主人能整理。' })
+          return
+        }
         haptic.select()
         const key = placedKey(p)
         setSelection((was) => {
@@ -778,7 +776,8 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
 
   const toggleGroup = (group: Group) => {
     haptic.select()
-    if (group.kind === 'folder' && group.folder) {
+    // Huli: a guest folds the owner's folders on this phone alone, over how the owner has them.
+    if (group.kind === 'folder' && group.folder && mayAsk('folders.update', group.computer)) {
       const link = group.computer === activeId ? activeLink : fleetLink(group.computer)
       folderActions.toggleCollapsed(group.folder, link)
       return
@@ -798,6 +797,7 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
       onPress: () => toggleGroup(group),
     }
     const f = group.folder
+    if (group.kind === 'folder' && !mayAsk('folders.update', group.computer)) return [fold]
     if (group.kind === 'folder' && f) {
       // Up and down among the folders shown beside it: the pinned ones, or the others.
       const beside = (foldersOf.get(group.computer) ?? []).filter((x) => x.pinned === f.pinned)
@@ -870,6 +870,7 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
   }
 
   const groupDrop = (group: Group): ((ids: string[]) => void) | null => {
+    if (!mayAsk('folders.move', group.computer)) return null
     if (group.kind === 'folder' && group.folder) {
       const id = group.folder.id
       return (keys) => void moveTo(group.computer, keys, id)
@@ -912,6 +913,10 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
     return { list, scratch }
   }, [placedAll, projectNames])
 
+  // Huli: what a guest of the computer arranges of its list; 全部电脑 may hold the user's own too.
+  const mayArrange = useMay('sessions.archive') || allComputers
+  const mayFolders = useMay('folders.create')
+  const mayStart = useMay('sessions.create')
   const startSelecting = () => {
     haptic.select()
     select([])
@@ -941,15 +946,28 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
       checked: prefs.homeShowArchived,
       onPress: () => setPrefs({ homeShowArchived: !prefs.homeShowArchived }),
     },
-    { kind: 'divider', key: '__organize' },
-    { key: 'select', label: '选择', icon: 'checkmark.circle', onPress: startSelecting },
-    {
-      key: 'new-folder',
-      label: '新建文件夹…',
-      icon: 'folder.badge.plus',
-      disabled: !connected,
-      onPress: () => folderActions.create(),
-    },
+    ...(mayArrange || mayFolders ? [{ kind: 'divider' as const, key: '__organize' }] : []),
+    ...(mayArrange
+      ? [
+          {
+            key: 'select',
+            label: '选择',
+            icon: 'checkmark.circle' as const,
+            onPress: startSelecting,
+          },
+        ]
+      : []),
+    ...(mayFolders
+      ? [
+          {
+            key: 'new-folder',
+            label: '新建文件夹…',
+            icon: 'folder.badge.plus' as const,
+            disabled: !connected,
+            onPress: () => folderActions.create(),
+          },
+        ]
+      : []),
   ]
 
   const computerItems = (h: SavedHost): MenuNode => {
@@ -1206,6 +1224,7 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
   }
 
   const moveMenu: MenuNode[] = chosenComputers.flatMap((computer, index) => {
+    if (!mayAsk('folders.move', computer)) return []
     const keys = chosenPlaced.filter((p) => p.computer === computer).map(placedKey)
     const folders = foldersOf.get(computer) ?? []
     const title =
@@ -1316,9 +1335,13 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
       <EmptyState
         icon="message"
         title="还没有会话"
-        message="在手机上开一个，电脑上的 Agent 就会开始干活。"
+        message={
+          mayStart
+            ? '在手机上开一个，电脑上的 Agent 就会开始干活。'
+            : '电脑的主人把会话共享给你后，会出现在这里。'
+        }
         action={
-          host.state.kind !== 'stopped'
+          host.state.kind !== 'stopped' && mayStart
             ? { label: '新会话', onPress: () => router.push('/new') }
             : undefined
         }
@@ -1407,7 +1430,7 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
             count={item.count}
             color={item.waiting ? c.warning : undefined}
             right={
-              item.key === '__folders' && connected ? (
+              item.key === '__folders' && connected && mayFolders ? (
                 <IconButton
                   icon="folderPlus"
                   tone="plain"
@@ -1549,7 +1572,7 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
             onPress={() => {
               haptic.select()
               // Every session the list holds, folded groups and those past 显示全部 too.
-              select(listed.map(placedKey))
+              select(listed.filter((p) => !p.session.shared).map(placedKey))
             }}
           />
         </FloatingHeader>
@@ -1573,16 +1596,22 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
             },
           ]}
         >
-          <TapMenu items={moveMenu} title="移到文件夹" disabled={chosen.length === 0}>
-            {(open) => (
-              <BarButton
-                icon="folder"
-                label="移到文件夹"
-                disabled={chosen.length === 0}
-                onPress={open ?? noop}
-              />
-            )}
-          </TapMenu>
+          {mayFolders || allComputers ? (
+            <TapMenu
+              items={moveMenu}
+              title="移到文件夹"
+              disabled={chosen.length === 0 || moveMenu.length === 0}
+            >
+              {(open) => (
+                <BarButton
+                  icon="folder"
+                  label="移到文件夹"
+                  disabled={chosen.length === 0 || moveMenu.length === 0}
+                  onPress={open ?? noop}
+                />
+              )}
+            </TapMenu>
+          ) : null}
           {tidyOn ? (
             <TapMenu items={tidyMenu()} title="稍后提醒" disabled={chosen.length === 0}>
               {(open) => (

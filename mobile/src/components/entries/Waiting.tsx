@@ -8,7 +8,16 @@ import { StyleSheet, Text, View } from 'react-native'
 import type { SessionSummary } from '@shared/agent-host'
 import type { HostLink } from '@shared/remote/link'
 import type { SessionView, ThreadEntry } from '@shared/thread'
-import { sameItems, useHostSelector, useLink, type HostData } from '../../host'
+import { answersHere } from '../../answers'
+import {
+  sameItems,
+  useGuestKind,
+  useHostSelector,
+  useLink,
+  useMaySession,
+  useSession,
+  type HostData,
+} from '../../host'
 import { needsYou, sessionTitle } from '../../sessions'
 import { call } from '../../git'
 import { G, Icon } from '../../ui/session/icons'
@@ -42,7 +51,7 @@ import {
   SurfaceAccessEntry,
   surfaceWaits,
 } from './ChangeEntries'
-import { ComputerOnlyEntry, computerOnlyWaits } from './ComputerOnlyEntry'
+import { ComputerOnlyEntry, computerOnlyWaits, OwnerOnlyEntry } from './ComputerOnlyEntry'
 import { GenUiEntry, genuiWaits } from './GenUiEntry'
 import { openSession } from '../../openSession'
 
@@ -100,6 +109,14 @@ export function waitsForUser(entry: ThreadEntry, now = Date.now()): boolean {
 
 /** The card above the composer of an entry that waits. */
 export function WaitingCard(props: { entry: ThreadEntry; sessionId: string; link: HostLink }) {
+  const guest = useGuestKind()
+  const shared = useSession(props.sessionId)?.shared
+  // Huli: one this phone may not answer names who does.
+  if (!answersHere(props.entry, guest, shared)) return <OwnerOnlyEntry entry={props.entry} />
+  return <AnswerCard {...props} />
+}
+
+function AnswerCard(props: { entry: ThreadEntry; sessionId: string; link: HostLink }) {
   const { entry, sessionId } = props
   const place = 'dock' as const
   switch (entry.kind) {
@@ -153,8 +170,9 @@ export function HandBackCard(props: { sessionId: string; session: SessionView | 
   const link = useLink()
   const agent = useAgentName(props.sessionId)
   const sender = useSender()
+  const mayHandBack = useMaySession(props.sessionId, 'computer.handBack')
   const computer = props.session?.computer
-  if (computer?.control !== 'you') return null
+  if (computer?.control !== 'you' || !mayHandBack) return null
   const app = computer.app ?? '电脑'
   return (
     <AskCard

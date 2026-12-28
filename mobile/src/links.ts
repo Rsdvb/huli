@@ -25,11 +25,12 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { router, useRootNavigationState } from 'expo-router'
 import { ARTIFACT_ID } from '@shared/artifacts'
 import { loadDrafts, NEW_SESSION_DRAFT, readDraft, writeDraft } from './drafts'
-import { sameFields, useHostActions, useHostSelector, type HostData } from './host'
+import { sameFields, useHostActions, useHostSelector, mayAsk, type HostData } from './host'
 import { useLockState } from './lock'
 import { setTasksTabView } from './tasks'
 import type { SavedHost } from './store'
 import { openSession, useOpenSessionRoot } from './openSession'
+import { showNotice } from './ui/NoticeBar'
 
 export type TabName = 'index' | 'artifacts' | 'routines' | 'usage'
 
@@ -166,8 +167,32 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener)
 }
 
+/** Huli: what a guest's phone must be let do for a link's screen to show anything. */
+function asks(target: LinkTarget): string | null {
+  switch (target.kind) {
+    case 'task':
+    case 'tasks':
+      return 'tasks.list'
+    case 'new':
+      return 'sessions.create'
+    case 'tab':
+      return target.tab === 'routines'
+        ? 'tasks.list'
+        : target.tab === 'usage'
+          ? 'usage.summary'
+          : null
+    default:
+      return null
+  }
+}
+
 /** Shows a link's target on the active computer, `computer` (SavedHost.id). */
 function navigate(target: LinkTarget, computer: string | null): void {
+  const method = asks(target)
+  if (method && !mayAsk(method)) {
+    showNotice({ text: '这台电脑的主人没有对访客开放这一页。', tone: 'warning' })
+    return
+  }
   switch (target.kind) {
     case 'session':
       openSession(target.id)

@@ -1,11 +1,20 @@
 import type { MainToRemoteHost as Request, RemoteHostToMain as Reply } from '../host-control'
 import type { ComputerGuestsResult } from '../computer-guests'
+import type { GuestLimit } from './guest-limit'
 
 /** The daemon may still send a removal without requesting a receipt. */
 export type MainToRemoteHost =
   | Exclude<Request, { type: 'remote-host:remove-device' }>
   | { type: 'remote-host:remove-device'; id: string; requestId?: number }
   | { type: 'remote-host:remove-guest'; id: string; requestId: number }
+  // What a guest is held to from now, null for a full one; answered by remote-host:removed, whose
+  // `removed` says that it is so for every device of the guest.
+  | {
+      type: 'remote-host:limit-guest'
+      id: string
+      limit: GuestLimit | null
+      requestId: number
+    }
 
 export type RemoteHostToMain =
   | Exclude<Reply, { type: 'remote-host:relay-measured' }>

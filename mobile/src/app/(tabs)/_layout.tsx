@@ -13,7 +13,14 @@ import { router } from 'expo-router'
 import { NativeTabs } from 'expo-router/native-tabs'
 import { PairingReadError } from '../../components/PairingReadError'
 import { SessionRowSkeleton } from '../../components/SessionRow'
-import { getHost, sameFields, useHostActions, useHostSelector, type HostData } from '../../host'
+import {
+  getHost,
+  sameFields,
+  useHostActions,
+  useHostSelector,
+  useMay,
+  type HostData,
+} from '../../host'
 import { linkProblem } from '../../linkInfo'
 import { PairScreen } from '../../screens/PairScreen'
 import { haptic } from '../../ui/haptics'
@@ -33,6 +40,10 @@ export default function TabsLayout() {
   const host = useHostSelector(pickPhase, sameFields)
   const { paired } = useHostActions()
   const canCompose = useHostSelector(pickCompose)
+  // Huli: a guest's phone has no tab for what the computer's owner keeps to their own devices.
+  const tasks = useMay('tasks.list')
+  const usage = useMay('usage.summary')
+  const starts = useMay('sessions.create')
 
   if (host.phase === 'loading') {
     return (
@@ -77,14 +88,14 @@ export default function TabsLayout() {
         />
         <NativeTabs.Trigger.Label>产物</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
-      <NativeTabs.Trigger name="routines" contentStyle={{ backgroundColor: c.bg }}>
+      <NativeTabs.Trigger name="routines" hidden={!tasks} contentStyle={{ backgroundColor: c.bg }}>
         <NativeTabs.Trigger.Icon
           sf={{ default: 'flowchart', selected: 'flowchart.fill' }}
           md="account_tree"
         />
         <NativeTabs.Trigger.Label>任务</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
-      <NativeTabs.Trigger name="usage" contentStyle={{ backgroundColor: c.bg }}>
+      <NativeTabs.Trigger name="usage" hidden={!usage} contentStyle={{ backgroundColor: c.bg }}>
         <NativeTabs.Trigger.Icon sf="chart.bar.fill" md="bar_chart" />
         <NativeTabs.Trigger.Label>用量</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
@@ -93,6 +104,7 @@ export default function TabsLayout() {
           tab bar settled, which now and then lost the switch and left its empty page showing. */}
       <NativeTabs.Trigger
         name="compose"
+        hidden={!starts}
         prominent
         disabled
         listeners={{

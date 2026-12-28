@@ -171,6 +171,13 @@ export const ARCHIVED_SESSIONS_LAZY_FEATURE = 'archived-sessions-lazy'
 export const GUEST_FEATURE = 'guest'
 
 /**
+ * Huli: beside `GUEST_FEATURE`, what the guest is held to (`GuestLimit`): one folder and the VM its
+ * sessions run in, or the sessions shared with it alone. A device hides by it what is refused.
+ */
+export const GUEST_FOLDER_FEATURE = 'guest-folder'
+export const GUEST_WATCH_FEATURE = 'guest-watch'
+
+/**
  * Explicit device list polling capability: hosts advertise this in `welcome.features` to indicate
  * support for `devices.watchList` / `devices.unwatchList`, and clients advertising it in
  * `hello.features` only trigger periodic device discovery while actively watching the list.

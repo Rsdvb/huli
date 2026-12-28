@@ -34,6 +34,28 @@ const KIND_NAME: Partial<Record<ThreadEntry['kind'], string>> = {
   extension_change: '安装或切换扩展',
 }
 
+/** What a request with a card of its own is, for a guest who may not answer it. */
+const OWNER_NAME: Partial<Record<ThreadEntry['kind'], string>> = {
+  tool: '使用工具',
+  browser_origin: '打开网站',
+  computer_app: '操作电脑上的软件',
+  computer_setup: '开启电脑操作',
+  control_ask: '操作纸鸢',
+  device_access: '使用手机或模拟器',
+  project_mcp: '启用项目里的 MCP',
+  project_hooks: '启用项目里的钩子',
+  problem_report: '发送问题报告',
+  memory: '写入记忆',
+  market_publish: '发布到市场',
+  secret_request: '填写密钥',
+  theme_change: '更换主题',
+  routine_change: '改动定时任务',
+  settings_change: '改动设置',
+  mcp_change: '改动 MCP',
+  surface_access: '访问界面',
+  genui: '填写表单',
+}
+
 export function kindName(kind: ThreadEntry['kind']): string {
   return KIND_NAME[kind] ?? kind
 }
@@ -51,6 +73,22 @@ export function computerOnlyWaits(entry: ThreadEntry, now = Date.now()): boolean
   // A card that asks has a time it counts as declined; without one it is under way, not asking.
   if (!('expiresAt' in fields)) return true
   return typeof fields.expiresAt === 'number' && now < fields.expiresAt
+}
+
+/** Huli: a request a guest's phone may not answer: the owner does, on any device of theirs. */
+export function OwnerOnlyEntry(props: { entry: ThreadEntry }) {
+  const { entry } = props
+  const sender = useSender(entry.id)
+  return (
+    <AskCard
+      icon={G.info}
+      title="这一步由电脑的主人处理"
+      {...(OWNER_NAME[entry.kind] ? { target: OWNER_NAME[entry.kind]! } : {})}
+      body="访客不能处理这一类请求，Agent 在等主人处理。"
+      actions={[]}
+      sender={sender}
+    />
+  )
 }
 
 export function ComputerOnlyEntry(props: { entry: ThreadEntry; place: Place }) {

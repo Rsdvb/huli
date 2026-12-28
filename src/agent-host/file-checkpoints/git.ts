@@ -4,7 +4,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import type { Platform } from '@shared/platform'
-import { CHILD_ENV } from '../git/exec'
+import { CHILD_ENV, NO_REPOSITORY, type FolderRefusal } from '../git/exec'
 import { findExecutable } from '../git/executable'
 
 export interface GitRun {
@@ -49,12 +49,16 @@ export function createGitRunner(
   platform: Platform,
   find: (env: NodeJS.ProcessEnv) => Promise<string | null> = (env) =>
     findExecutable('git', platform, env),
+  refuses?: FolderRefusal,
 ): GitRunner {
   const children = new Set<ChildProcess>()
   let stopped = false
   let command: string | null = null
   const run: RunGit = async (args, options) => {
     if (stopped) return { code: null, stdout: Buffer.alloc(0), stderr: 'stopped' }
+    if (await refuses?.(options.cwd)) {
+      return { code: 128, stdout: Buffer.alloc(0), stderr: NO_REPOSITORY }
+    }
     const env: NodeJS.ProcessEnv = {
       ...getEnv(),
       ...CHILD_ENV,

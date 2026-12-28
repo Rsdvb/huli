@@ -305,6 +305,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   appVersion: string
   env: EnvironmentService
   waitForRoute?(agentId: AgentId): Promise<void>
+  /** Huli: the VMs kept for guests held to one, which no other session may run in. */
+  guestVms?(): readonly string[]
   /** The host's way out to the internet; without one, only the environment's proxies are known. */
   network?: HostNetwork
   diagnostics: Diagnostics

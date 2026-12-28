@@ -157,6 +157,7 @@ function vm(full = false) {
   return {
     ...{ bridge, again, project, shares, runs, titles },
     ...{ notices, vmState, removed, labels, state, say, open, running },
+    ...{ profile, current: () => bridge },
   }
 }
 const pause = () => new Promise((done) => setTimeout(done, 20))
@@ -396,4 +397,113 @@ test('a chat goes on by itself once a command ended, and a message then waits it
   await f.bridge.request('session/cancel', { sessionId: id })
   expect(await third).toEqual({ stopReason: 'cancelled' })
   expect(f.runs).toHaveLength(0)
+})
+
+/** A chat Kite holds to one VM, as it opens one for a guest that may use one folder alone. */
+async function guest(f: ReturnType<typeof vm>, name = '访客的') {
+  const cwd = f.project(name)
+  const value = choices(f.profile)[0].value
+  const opened = await f.bridge.request('session/new', {
+    cwd,
+    mcpServers: [{ name: 'kite', url: 'http://127.0.0.1:1/', headers: [] }],
+    _meta: { 'kite/confined': value },
+  })
+  return { cwd, value, opened, id: opened.sessionId as string }
+}
+
+test('a chat held to one VM offers it alone, and nothing of this computer', async () => {
+  const f = vm(true)
+  const { value, opened, id, cwd } = await guest(f)
+  const vms = opened.configOptions.find((o: { id: string }) => o.id === 'cage-environment')
+  expect(vms).toMatchObject({ currentValue: value })
+  expect(vms.options.map((o: { value: string }) => o.value)).toEqual([value])
+  for (const other of ['default', 'cage-' + '0'.repeat(24)]) {
+    const params = { sessionId: id, configId: 'cage-environment', value: other }
+    await expect(f.bridge.request('session/set_config_option', params)).rejects.toThrow(
+      '指定的虚拟机',
+    )
+  }
+  for (const text of ['/access', '/access off', '/host-ssh a', '/direct-ssh a']) {
+    await expect(f.say(id, text), text).rejects.toThrow('指定的虚拟机')
+  }
+  const panel = { sessionId: id, action: 'status' }
+  await expect(f.bridge.request('_kite/isolation/access', panel)).rejects.toThrow('指定的虚拟机')
+  expect(f.bridge.mayUseHost(f.bridge.sessions.get(id))).toBe(false)
+
+  // Its folder is shared without a question, and is where the VM works.
+  const said = f.say(id, '一')
+  const run = await f.running('一')
+  expect(run.cwd).toBe(cwd)
+  run.answer()
+  run.finish()
+  expect(await said).toMatchObject(end)
+  expect(f.titles).toEqual([])
+  expect([...f.shares]).toEqual([cwd])
+})
+
+test('nothing lets go a chat held to one VM: not a restart, a copy or a later request', async () => {
+  const f = vm()
+  const { cwd, value, id } = await guest(f)
+  const said = f.say(id, '一')
+  const run = await f.running('一')
+  run.answer()
+  run.finish()
+  await said
+  const reply = '01234567-89ab-cdef-0123-456789abcdef'
+  Object.assign(f.bridge.sessions.get(id), { points: new Map([['m1', reply]]), loose: false })
+  const copy = await f.bridge.request('session/fork', { sessionId: id, cwd })
+  await expect(f.say(copy.sessionId, '/access')).rejects.toThrow('指定的虚拟机')
+  expect(f.bridge.sessions.get(copy.sessionId).confined).toBe(value)
+  const before = f.again()
+  await before.close()
+  const bridge = f.current()
+  // Taken up without a word of it, as by a Kite that forgot.
+  await bridge.request('session/resume', { sessionId: id, cwd })
+  await expect(f.say(id, '/access')).rejects.toThrow('指定的虚拟机')
+  const other = { 'kite/confined': 'cage-' + '0'.repeat(24) }
+  await expect(f.say(id, '二', other)).rejects.toThrow('指定的虚拟机')
+  expect(bridge.sessions.get(id).confined).toBe(value)
+  // One that worked elsewhere before cannot be held after the fact.
+  const owners = await f.open(f.project('主人的'))
+  bridge.sessions.get(owners).used = true
+  await expect(f.say(owners, '一', other)).rejects.toThrow('指定的虚拟机')
+})
+
+test('the VM of a held chat has its folder and no other, and no other chat of the owner', async () => {
+  const f = vm()
+  const owners = await f.open(f.project('主人的'))
+  const { cwd, value, id } = await guest(f)
+  // The owner's chat still works there, in its own folder.
+  const working = f.say(owners, '一')
+  const run = await f.running('一')
+  run.answer()
+  await vi.waitFor(() => expect(f.shares.size).toBe(1))
+  await expect(f.say(id, '二')).rejects.toThrow('还共享着别的文件夹')
+  run.finish()
+  await working
+  // Idle, its folder is taken back first.
+  const said = f.say(id, '二')
+  const mine = await f.running('二')
+  mine.answer()
+  mine.finish()
+  expect(await said).toMatchObject(end)
+  expect([...f.shares]).toEqual([cwd])
+  // From then on the owner keeps off that VM, whatever a guest left there.
+  const kept = { 'kite/guest-vms': [value] }
+  await expect(f.say(owners, '三', kept)).rejects.toThrow('留给访客')
+  const more = f.say(id, '三', kept)
+  ;(await f.running('三')).finish()
+  expect(await more).toMatchObject(end)
+  // Nor does it start beside a folder the workbench shared.
+  f.shares.add(f.project('工作台的'))
+  await expect(f.say(id, '四')).rejects.toThrow('还共享着别的文件夹')
+  expect(f.runs).toHaveLength(0)
+  expect(f.bridge.rooms.busy).toBe(false)
+})
+
+test('a folder of many projects is no folder for a held chat', async () => {
+  const f = vm()
+  const { cwd, id } = await guest(f)
+  writeFileSync(join(cwd, '整理清单.md'), '')
+  await expect(f.say(id, '一')).rejects.toThrow('不能直接共享')
 })

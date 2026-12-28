@@ -16,7 +16,7 @@ import type { ThreadEntry } from '@shared/thread'
 import { originLabel } from '@shared/browser'
 import { admin } from '../../admin'
 import { call } from '../../git'
-import { getHost, useAgent, useLink } from '../../host'
+import { getHost, useAgent, useLink, useMaySession } from '../../host'
 import { useComputer } from '../../ui/session/computer'
 import { G } from '../../ui/session/icons'
 import { useSessionTokens } from '../../ui/session/palette'
@@ -467,6 +467,7 @@ function MemoryStep(props: { entry: Of<'memory'>; sessionId: string; link: HostL
   const { c } = useSessionTokens()
   const sender = useSender()
   const undone = entry.status === 'undone'
+  const mayUndo = useMaySession(props.sessionId, 'sessions.undoMemory')
   return (
     <>
       <QuietLine
@@ -474,7 +475,7 @@ function MemoryStep(props: { entry: Of<'memory'>; sessionId: string; link: HostL
         text={WRITTEN[entry.action]}
         detail={undone ? `${entry.title} · 已撤销` : entry.title}
         trail={
-          entry.status === 'written' && entry.undo !== null ? (
+          mayUndo && entry.status === 'written' && entry.undo !== null ? (
             <Pressable
               onPress={() =>
                 void sender.send('undo', () =>

@@ -22,6 +22,7 @@ import type { PluginHookEvent } from '@shared/plugins'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import type { PluginAsker } from '@shared/plugin-views'
 import type { PortDevice } from '@shared/remote/device'
+import type { GuestLimit } from '@shared/remote/guest-limit'
 import type {
   BotGrantLevel,
   BotMentionTarget,
@@ -535,6 +536,10 @@ export interface BotWorkPermissionSnapshot {
 export interface SessionManagerDeps {
   /** Huli: a guest's session, including a child it started, cannot grant owner access. */
   isGuest?(sessionId: string): boolean
+  /** Huli: what a limited guest's session is held to for good, or null for every other. */
+  heldTo?(sessionId: string): GuestLimit | null
+  /** Resolves once what `heldTo` goes by has been read. */
+  guestsReady?: Promise<void>
   /** Bind ownership before the first attach can read memory or issue a token. */
   markGuest?(id: string, guest: PortDevice['guest'], source?: string): void
   /** The skills and servers Bots and remote workflow steps carry of their own. */

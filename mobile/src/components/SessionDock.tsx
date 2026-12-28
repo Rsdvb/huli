@@ -18,7 +18,7 @@ import type { HarnessId } from '@shared/agents'
 import type { LimitPause, LimitPauseAction, Stall, StallAction } from '@shared/supervisor'
 import { momentText } from '../ui/session/format'
 import { useMinute } from '../ui/session/now'
-import { useAgent, useConnected, useMaybeLink } from '../host'
+import { useAgent, useConnected, useMaybeLink, useMaySession } from '../host'
 import { setPrefs, usePrefs } from '../prefs'
 import { hostErrorText } from '../hostErrors'
 import { haptic } from '../ui/session/feedback'
@@ -204,6 +204,7 @@ export function LimitPauseStrip(props: { sessionId: string; pause: LimitPause })
   const connected = useConnected()
   const now = useMinute()
   const { pause } = props
+  const may = useMaySession(props.sessionId, 'sessions.limitPause')
   const { busy, error, act } = useStripAction<LimitPauseAction>(
     (action) =>
       link
@@ -231,21 +232,23 @@ export function LimitPauseStrip(props: { sessionId: string; pause: LimitPause })
           {pause.resetsAt === null ? `额度有空余后自动继续 · ${wait}再查` : `${wait}继续`}
         </Text>
         {error ? <Text style={[styles.stripSmall, { color: c.danger }]}>{error}</Text> : null}
-        <View style={styles.stripActions}>
-          <StripButton
-            label="取消"
-            busy={busy === 'cancel'}
-            disabled={busy !== null || !connected}
-            onPress={() => act('cancel')}
-          />
-          <StripButton
-            label="立即重试"
-            strong
-            busy={busy === 'now'}
-            disabled={busy !== null || !connected}
-            onPress={() => act('now')}
-          />
-        </View>
+        {may ? (
+          <View style={styles.stripActions}>
+            <StripButton
+              label="取消"
+              busy={busy === 'cancel'}
+              disabled={busy !== null || !connected}
+              onPress={() => act('cancel')}
+            />
+            <StripButton
+              label="立即重试"
+              strong
+              busy={busy === 'now'}
+              disabled={busy !== null || !connected}
+              onPress={() => act('now')}
+            />
+          </View>
+        ) : null}
       </View>
     </Reanimated.View>
   )
@@ -261,6 +264,7 @@ export function StallStrip(props: { sessionId: string; stall: Stall }) {
   const link = useMaybeLink()
   const connected = useConnected()
   const now = useMinute()
+  const may = useMaySession(props.sessionId, 'sessions.stall')
   const { busy, error, act } = useStripAction<StallAction>(
     (action) =>
       link
@@ -285,27 +289,29 @@ export function StallStrip(props: { sessionId: string; stall: Stall }) {
             : `已经 ${minutes} 分钟没有输出`}
         </Text>
         {error ? <Text style={[styles.stripSmall, { color: c.danger }]}>{error}</Text> : null}
-        <View style={styles.stripActions}>
-          <StripButton
-            label="继续等"
-            busy={busy === 'wait'}
-            disabled={busy !== null || !connected}
-            onPress={() => act('wait')}
-          />
-          <StripButton
-            label="重试"
-            busy={busy === 'retry'}
-            disabled={busy !== null || !connected}
-            onPress={() => act('retry')}
-          />
-          <StripButton
-            label="停止"
-            strong
-            busy={busy === 'stop'}
-            disabled={busy !== null || !connected}
-            onPress={() => act('stop')}
-          />
-        </View>
+        {may ? (
+          <View style={styles.stripActions}>
+            <StripButton
+              label="继续等"
+              busy={busy === 'wait'}
+              disabled={busy !== null || !connected}
+              onPress={() => act('wait')}
+            />
+            <StripButton
+              label="重试"
+              busy={busy === 'retry'}
+              disabled={busy !== null || !connected}
+              onPress={() => act('retry')}
+            />
+            <StripButton
+              label="停止"
+              strong
+              busy={busy === 'stop'}
+              disabled={busy !== null || !connected}
+              onPress={() => act('stop')}
+            />
+          </View>
+        ) : null}
       </View>
     </Reanimated.View>
   )
@@ -493,6 +499,10 @@ export function QueueStack(props: {
     setWasUp(keyboardUp)
     setTyping(null)
   }
+  // Huli: a shared session's queue shows to a guest, who changes it only as far as they may.
+  const maySend = useMaySession(props.sessionId, 'sessions.sendNow')
+  const mayTakeBack = useMaySession(props.sessionId, 'sessions.unqueue')
+  const mayResume = useMaySession(props.sessionId, 'sessions.resumeQueue')
   const session = props.session
   if (!session || !link || session.queue.length === 0) return null
   const sessionId = props.sessionId
@@ -586,7 +596,7 @@ export function QueueStack(props: {
             ) : null}
           </Text>
         </Pressable>
-        {session.queuePaused && (
+        {session.queuePaused && mayResume && (
           <Pressable onPress={resume} hitSlop={8} disabled={!connected} accessibilityRole="button">
             <Text style={[styles.action, { color: c.accent }]}>继续</Text>
           </Pressable>
@@ -670,10 +680,11 @@ export function QueueStack(props: {
                 <ActivityIndicator size="small" color={c.textSecondary} />
               ) : (
                 <>
-                  {action('移除', () => remove(item), { danger: true })}
+                  {mayTakeBack && action('移除', () => remove(item), { danger: true })}
                   {/* A report is Kettu's, not words of the user's to edit. */}
-                  {!report && action('在输入框中编辑', () => edit(item))}
+                  {!report && mayTakeBack && action('在输入框中编辑', () => edit(item))}
                   {running &&
+                    maySend &&
                     action(report ? '优先告诉它' : '优先发送', () => sendNow(item), {
                       strong: true,
                       hint: report

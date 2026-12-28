@@ -4,11 +4,16 @@
 // Kite Cloud cannot add a guest of its own. Guests paired on the LAN with a guest code are their
 // devices: they are listed from the paired devices and go with them. Removing a guest forgets its
 // devices, which ends their connections, and stops its sessions' running turns.
+//
+// The owner may hold a guest to one folder and one VM, or to the sessions shared with it
+// (`@shared/remote/guest-limit`): kept in the file for an account, with its devices for the LAN's.
 
 import { randomBytes } from 'node:crypto'
-import { join } from 'node:path'
+import { readdir, realpath, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { AccountNetworkError, AccountServiceError } from '@shared/account-api'
-import type { ComputerGuest, ComputerGuestsResult } from '@shared/computer-guests'
+import type { ComputerGuest, ComputerGuestsResult, GuestLimitError } from '@shared/computer-guests'
 import type { GuestRemoval } from '@shared/remote/desktop-control'
 import type { HuliCloudApi } from '@shared/huli-cloud'
 import { isCloudUsername } from '@shared/huli-cloud'
@@ -20,6 +25,13 @@ import {
   type DeviceGuest,
   type PairedDevice,
 } from '@shared/remote/device'
+import {
+  inFolderOf,
+  isGuestFolder,
+  parseGuestLimit,
+  sameFolder,
+  type GuestLimit,
+} from '@shared/remote/guest-limit'
 import { NotSignedIn, type Account } from './account'
 import { readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
@@ -34,6 +46,8 @@ interface GuestsFile {
 }
 
 const MAX_GUESTS = 32
+/** The list of changes kept in a folder of many projects, whose VMs get a folder of their own. */
+const COLLECTION_FILE = '整理清单.md'
 
 function parseFile(value: unknown): StoredGuest[] {
   const list = (value as Partial<GuestsFile> | null)?.guests
@@ -71,6 +85,11 @@ export interface ComputerGuestsDeps {
   /** The paired devices, the LAN guests' among them. */
   devices(): PairedDevice[]
   removeGuestDevices(id: string): Promise<boolean>
+  /** Holds the guest's devices to the limit from now, whose sessions open again under it. */
+  limitGuestDevices(id: string, limit: GuestLimit | null): Promise<boolean>
+  /** Lets Kite run git again in a folder a guest was given. */
+  releaseFolder?(folder: string): void
+  homeDir?: string
   /** The Kite Cloud guests changed: the remote host goes by the new list. */
   changed(): void
   /** Tells the agent host every guest, whom a session can be shared with. */
@@ -79,6 +98,13 @@ export interface ComputerGuestsDeps {
   stopTurns(guestId: string): void
   log: Logger
   now?: () => number
+}
+
+/** What the owner asked to hold a guest to cannot be, as the settings say it. */
+export class GuestLimitRefused extends Error {
+  constructor(readonly reason: GuestLimitError) {
+    super(`A guest cannot be held to this: ${reason}`)
+  }
 }
 
 const refused = (error: unknown): boolean =>
@@ -91,6 +117,8 @@ export class ComputerGuests {
   private readonly file: string
   private loaded: Promise<void> | null = null
   private writes: Promise<void> = Promise.resolve()
+  /** The folders guests were given, as the agent host keeps them. */
+  private folders: string[] = []
 
   constructor(private readonly deps: ComputerGuestsDeps) {
     this.file = join(deps.userDataPath, 'remote', 'guests.json')
@@ -98,7 +126,7 @@ export class ComputerGuests {
 
   /** The Kite Cloud guests, as the remote host is told them. */
   cloudGuests(): DeviceGuest[] {
-    return this.guests.map(({ id, name }) => ({ id, name }))
+    return this.guests.map(({ id, name, limit }) => ({ id, name, ...(limit ? { limit } : {}) }))
   }
 
   /** Tells the agent host of the guests once they changed; the LAN's are known by their devices. */
@@ -112,7 +140,7 @@ export class ComputerGuests {
 
   /** Every guest by id and name, Kite Cloud's and the LAN's, whom a session can be shared with. */
   everyGuest(): DeviceGuest[] {
-    return this.view().map(({ id, name }) => ({ id, name }))
+    return this.view().map(({ id, name, limit }) => ({ id, name, ...(limit ? { limit } : {}) }))
   }
 
   load(): Promise<void> {
@@ -131,16 +159,114 @@ export class ComputerGuests {
   async list(): Promise<ComputerGuestsResult> {
     await this.load()
     const cloud = await this.reconcile()
-    return { cloud, guests: this.view() }
+    return this.result(cloud)
   }
 
-  /** Lets the Kite Cloud account `username` use the computer. */
-  async add(username: unknown): Promise<ComputerGuestsResult> {
+  /** The agent host's list of the folders guests were given. */
+  setFolders(folders: unknown[]): void {
+    this.folders = folders.filter(isGuestFolder)
+  }
+
+  /** The owner looked through a folder no guest has any more, where Kite may run git again. */
+  releaseFolder(value: unknown): ComputerGuestsResult {
+    const folder = this.leftFolders().find((each) => sameFolder(value, each))
+    if (folder !== undefined) {
+      this.folders = this.folders.filter((each) => each !== folder)
+      this.deps.releaseFolder?.(folder)
+    }
+    return this.result('ok')
+  }
+
+  /**
+   * What the settings ask to hold a guest to, checked against the disk and the other guests, with
+   * the folder as the computer names it; null for a full guest. Throws `GuestLimitRefused`.
+   */
+  async checkLimit(value: unknown, guestId: string | null): Promise<GuestLimit | null> {
+    if (value === null) return null
+    const limit = parseGuestLimit(value)
+    if (!limit) throw new GuestLimitRefused('folder_refused')
+    if (limit.kind === 'watch') return limit
+    const folder = await realpath(resolve(limit.path)).catch(() => null)
+    const names = folder && (await readdir(folder).catch(() => null))
+    if (!folder || !names || !(await stat(folder)).isDirectory()) {
+      throw new GuestLimitRefused('folder_missing')
+    }
+    const own = [this.deps.homeDir ?? homedir(), this.deps.userDataPath]
+    const real = await Promise.all(own.map((dir) => realpath(dir).catch(() => dir)))
+    if (
+      !isGuestFolder(folder) ||
+      // Neither what holds the owner's own files and Kite's, nor a folder within Kite's.
+      real.some((dir) => inFolderOf(dir, folder)) ||
+      inFolderOf(folder, real[1]!)
+    ) {
+      throw new GuestLimitRefused('folder_refused')
+    }
+    if (names.includes(COLLECTION_FILE)) throw new GuestLimitRefused('folder_collection')
+    // What one guest leaves in the VM the other reads, so a VM is for one folder.
+    const taken = this.view().some(
+      (guest) =>
+        guest.id !== guestId &&
+        guest.limit?.kind === 'folder' &&
+        guest.limit.environment === limit.environment &&
+        !sameFolder(folder, guest.limit.path),
+    )
+    if (taken) throw new GuestLimitRefused('vm_taken')
+    return { kind: 'folder', path: folder, environment: limit.environment }
+  }
+
+  /** Why a guest cannot be held to `value`, for the settings to say as it is picked, or null. */
+  async refusal(value: unknown, guestId: string | null): Promise<GuestLimitError | null> {
     await this.load()
+    const limit = await this.checkedLimit(value, guestId)
+    return 'refused' in limit ? limit.refused : null
+  }
+
+  /** `checkLimit` with a refusal as its answer. */
+  private async checkedLimit(
+    value: unknown,
+    guestId: string | null,
+  ): Promise<{ to: GuestLimit | null } | { refused: GuestLimitError }> {
+    try {
+      return { to: await this.checkLimit(value, guestId) }
+    } catch (error) {
+      if (error instanceof GuestLimitRefused) return { refused: error.reason }
+      throw error
+    }
+  }
+
+  /** Holds a guest to something else from now, or with null to nothing. */
+  async limit(id: string, value: unknown): Promise<ComputerGuestsResult> {
+    await this.load()
+    const guest = this.view().find((each) => each.id === id)
+    if (!guest) return this.result('ok')
+    const limit = await this.checkedLimit(value, id)
+    if ('refused' in limit) return { ...this.result('ok'), error: limit.refused }
+    const { to } = limit
+    if (!isLanGuest(id)) {
+      this.guests = this.guests.map((each) => {
+        if (each.id !== id) return each
+        const next = { ...each }
+        delete next.limit
+        return to ? { ...next, limit: to } : next
+      })
+      await this.save()
+    }
+    // Its connections end before anything goes by the new limit, so none works under the old.
+    const held = await this.deps.limitGuestDevices(id, to)
+    this.changed()
+    if (!held) throw new Error(`Could not hold the devices of guest ${id}`)
+    return this.result('ok')
+  }
+
+  /** Lets the Kite Cloud account `username` use the computer, held to `value` unless it is null. */
+  async add(username: unknown, value: unknown = null): Promise<ComputerGuestsResult> {
+    await this.load()
+    const limit = await this.checkedLimit(value, null)
+    if ('refused' in limit) return { ...this.result('ok'), error: limit.refused }
     const name = typeof username === 'string' ? username.trim().toLowerCase() : ''
     if (!isCloudUsername(name)) throw new Error('Not a Kite Cloud username')
     if (this.guests.length >= MAX_GUESTS) {
-      return { cloud: 'ok', guests: this.view(), error: 'too_many' }
+      return { ...this.result('ok'), error: 'too_many' }
     }
     let guest: Awaited<ReturnType<ComputerGuestsDeps['api']['addGuest']>>
     try {
@@ -150,16 +276,21 @@ export class ComputerGuests {
     } catch (error) {
       const code = error instanceof AccountServiceError ? error.code : null
       if (code === 'no_account' || code === 'own_account' || code === 'too_many') {
-        return { cloud: 'ok', guests: this.view(), error: code }
+        return { ...this.result('ok'), error: code }
       }
-      return { cloud: this.cloudState(error), guests: this.view() }
+      return this.result(this.cloudState(error))
     }
     if (!this.guests.some((g) => g.id === guest.id)) {
-      this.guests.push({ id: guest.id, name: guest.username, addedAt: this.now() })
+      this.guests.push({
+        id: guest.id,
+        name: guest.username,
+        ...(limit.to ? { limit: limit.to } : {}),
+        addedAt: this.now(),
+      })
       await this.save()
       this.changed()
     }
-    return { cloud: 'ok', guests: this.view() }
+    return this.result('ok')
   }
 
   /**
@@ -191,12 +322,25 @@ export class ComputerGuests {
         cloud = this.cloudState(error)
       }
     }
-    return { cloud, local, cloudRemoved, guests: this.view() }
+    return { ...this.result(cloud), local, cloudRemoved }
   }
 
   /** A new LAN guest, by the name the owner gives, for a guest pairing code. */
-  newLanGuest(name: string): DeviceGuest {
-    return { id: `${LAN_GUEST_PREFIX}${randomBytes(12).toString('hex')}`, name }
+  async newLanGuest(name: string, value: unknown = null): Promise<DeviceGuest> {
+    await this.load()
+    const limit = await this.checkLimit(value, null)
+    const id = `${LAN_GUEST_PREFIX}${randomBytes(12).toString('hex')}`
+    return { id, name, ...(limit ? { limit } : {}) }
+  }
+
+  /** The folders guests had, which the owner has not looked through since. */
+  private leftFolders(): string[] {
+    const held = this.view().flatMap(({ limit }) => (limit?.kind === 'folder' ? [limit.path] : []))
+    return this.folders.filter((folder) => !held.some((path) => sameFolder(folder, path)))
+  }
+
+  private result(cloud: ComputerGuestsResult['cloud']): ComputerGuestsResult {
+    return { cloud, guests: this.view(), leftFolders: this.leftFolders() }
   }
 
   private changed(): void {
@@ -218,6 +362,7 @@ export class ComputerGuests {
         id: guest.id,
         name: guest.name,
         kind: 'lan',
+        ...(guest.limit ? { limit: guest.limit } : {}),
         addedAt: device.addedAt,
         devices: of(guest.id),
       })
@@ -227,6 +372,7 @@ export class ComputerGuests {
         id: g.id,
         name: g.name,
         kind: 'cloud',
+        ...(g.limit ? { limit: g.limit } : {}),
         addedAt: g.addedAt,
         devices: of(g.id),
       })),

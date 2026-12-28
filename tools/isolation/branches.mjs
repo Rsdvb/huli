@@ -52,10 +52,11 @@ export function branchOf(s, messageId) {
   const rows = [...s.points]
   const end = messageId == null ? rows.length : rows.findIndex(([id]) => id === messageId) + 1
   const points = new Map(rows.slice(0, end))
-  const { dir, choice, model, effort, separate, hint, metering } = s
+  const { dir, choice, model, effort, separate, hint, metering, confined } = s
   return {
     id: randomUUID(),
     ...{ dir, choice, model, effort, separate, hint, metering },
+    ...(confined ? { confined } : {}),
     points,
     // Pinned to that reply, since the first chat may go on before this one starts. A copy that
     // was not made yet still starts from the conversation it was to be made of.

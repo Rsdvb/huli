@@ -23,6 +23,7 @@ import {
   useMaybeLink,
   useProjects,
   useSessions,
+  maySession,
 } from '../host'
 import {
   clearSearches,
@@ -553,10 +554,14 @@ export default function Search() {
         const menu = artifactMenu(a, {
           details: () => setOpen(a),
           session: allSessions.has(a.sessionId),
-          remove:
-            connected && link
-              ? () => confirmDelete((m, p) => link.request(m, p), a, loadArtifacts)
-              : null,
+          ...(maySession(allSessions.get(a.sessionId), 'artifacts.delete')
+            ? {
+                remove:
+                  connected && link
+                    ? () => confirmDelete((m, p) => link.request(m, p), a, loadArtifacts)
+                    : null,
+              }
+            : {}),
         })
         return (
           <ContextMenu items={menu} title={a.title || '未命名'}>

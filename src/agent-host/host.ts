@@ -26,6 +26,7 @@ import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import type { ClosedTerminal } from '@shared/terminal-idle'
 import { loginIdOf } from '@shared/remote/agy-login'
 import { GuestSessions, guestAgentStatus } from './guests'
+import { guestVms, hasFolder, holdGuests, sharesWith } from './guest-holds'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
@@ -1609,8 +1610,18 @@ export class AgentHost {
           log('warn', `Cannot look for device tools: ${(error as Error).message}`),
       )
     const ready = (): Promise<void> => this.env.ready()
-    this.execRunner = createExec(() => this.env.agentEnv() as NodeJS.ProcessEnv, { ready })
-    this.checkpointGit = createGitRunner(() => this.env.agentEnv() as NodeJS.ProcessEnv, platform)
+    // Huli: a guest's VM writes to the folder it was given, `.git/config` included.
+    const refuses = (folder: string): Promise<boolean> => this.guestSessions.holdsFolder(folder)
+    this.execRunner = createExec(() => this.env.agentEnv() as NodeJS.ProcessEnv, {
+      ready,
+      refuses,
+    })
+    this.checkpointGit = createGitRunner(
+      () => this.env.agentEnv() as NodeJS.ProcessEnv,
+      platform,
+      undefined,
+      refuses,
+    )
     const resolveSystemProxy: SystemProxyResolver | undefined =
       options.resolveSystemProxy || options.canResolveSystemProxy
         ? (url) => this.resolveSystemProxy(url)
@@ -1722,6 +1733,8 @@ export class AgentHost {
           () => null,
         ),
       changed: (sessions) => options.send({ type: 'host:guest-sessions', sessions }),
+      foldersChanged: (folders) =>
+        options.send({ type: 'host:guest-folders', folders: [...folders] }),
       // The summaries sent while the session was nobody's yet reached no guest.
       marked: (sessionId) =>
         queueMicrotask(() => {
@@ -3575,6 +3588,7 @@ export class AgentHost {
     this.gatewayWatch = new ProviderModelWatch(this.gateways)
     this.agents = new AgentManager({
       waitForRoute: (agentId) => this.nodeProxy.waitForRoute(agentId),
+      guestVms: () => guestVms(this.guests),
       catalog,
       platform,
       nodeRuntime: options.nodeRuntime,
@@ -3851,6 +3865,8 @@ export class AgentHost {
     })
     this.sessions = new SessionManager({
       isGuest: (id) => this.guestSessions.guestOf(id) !== null,
+      heldTo: (id) => this.guestSessions.heldTo(id),
+      guestsReady: this.guestSessions.ready,
       markGuest: (id, guest, source) => {
         const owner = guest ?? (source ? this.guestSessions.guestOf(source) : null)
         if (owner) this.guestSessions.mark(id, owner)
@@ -5736,6 +5752,7 @@ export class AgentHost {
         ? options.git({
             env: this.env.agentEnv() as NodeJS.ProcessEnv,
             ready,
+            refuses,
             log: (level, message) => log(level, `git: ${message}`),
           })
         : (options.git ?? null)
@@ -6977,7 +6994,16 @@ export class AgentHost {
 
   /** Huli: `host:guests`: whom the owner lets use the computer, and so can share a session with. */
   setGuests(guests: unknown[]): void {
+    const before = this.guests
     this.guests = guests.flatMap((guest) => parseDeviceGuest(guest) ?? [])
+    const { guestSessions, projects, sessions } = this
+    const log = this.diagnostics.log.bind(this.diagnostics)
+    holdGuests({ guestSessions, projects, sessions, log }, before, this.guests)
+  }
+
+  /** Huli: `host:release-guest-folder`: the owner looked through a folder no guest has any more. */
+  releaseGuestFolder(folder: string): void {
+    if (!hasFolder(this.guests, folder)) this.guestSessions.releaseFolder(folder)
   }
 
   private sessionHere(sessionId: string): string | null {
@@ -6986,16 +7012,7 @@ export class AgentHost {
 
   /** Huli: each guest of the computer, and what the owner lets it do in the session. */
   private sessionShares(sessionId: string): SessionShare[] {
-    const shares = this.guestSessions.sharesOf(sessionId)
-    const known = new Set(this.guests.map((guest) => guest.id))
-    return [
-      ...this.guests.map(({ id, name }) => ({
-        id,
-        name,
-        access: shares.find((share) => share.id === id)?.access ?? null,
-      })),
-      ...shares.filter((share) => !known.has(share.id)),
-    ]
+    return sharesWith(this.guests, this.guestSessions.sharesOf(sessionId))
   }
 
   /**
@@ -11956,7 +11973,8 @@ export class AgentHost {
         void this.gateways.syncAll()
         const all = await agents.list()
         // Huli: a guest sees the plan's limits of the owner's agents, never the account's email.
-        const list = device?.guest ? all.map(guestAgentStatus) : all
+        const guest = device?.guest
+        const list = guest ? all.map((status) => guestAgentStatus(status, guest.limit)) : all
         return params?.known === undefined ? list : knownItems(list, params.known)
       },
       'agents.check': ({ agentId }) => agents.check(agentId),
@@ -14107,7 +14125,9 @@ export class AgentHost {
         }
         const root = await projects.resolveDirectory(projectPath)
         await this.assertReadableFolder(root, grantSessionId ?? sessionId)
-        return this.media.authorize(root, path, sessionId ?? null)
+        // Huli: nor what its session's text names outside the folder, for a limited guest.
+        const names = device.guest?.limit ? null : (sessionId ?? null)
+        return this.media.authorize(root, path, names)
       },
       'usage.summary': ({ dayStarts, from, to, scope, clock, model, project }, { device }) =>
         this.usage.summary(

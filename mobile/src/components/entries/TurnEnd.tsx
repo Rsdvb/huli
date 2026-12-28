@@ -17,7 +17,7 @@ import {
 import { GITHUB_URL } from '../../about'
 import { call } from '../../git'
 import { Clamp } from '../../ui/session/Clamp'
-import { useEntryOn, useLink } from '../../host'
+import { useEntryOn, useLink, useMaySession } from '../../host'
 import { copyText } from '../../ui/session/feedback'
 import { G, Icon } from '../../ui/session/icons'
 import { MONO, useSessionTokens } from '../../ui/session/palette'
@@ -187,9 +187,12 @@ export function NoticeEntry(props: { entry: Notice }) {
  * goes once dismissed; the server is told of again only once its state changes.
  */
 function McpNoticeActions(props: { sessionId: string; entryId: string; server: string }) {
-  const on = useEntryOn('phone.mcpNotice')
+  const mayOpen = useMaySession(props.sessionId, 'sessions.mcp')
+  const mayDismiss = useMaySession(props.sessionId, 'sessions.dismissNotice')
+  const on = useEntryOn('phone.mcpNotice') && mayOpen
   const link = useLink()
   const sender = useSender()
+  if (!on && !mayDismiss) return null
   return (
     <>
       <View style={styles.actions}>
@@ -204,19 +207,21 @@ function McpNoticeActions(props: { sessionId: string; entryId: string; server: s
             }
           />
         ) : null}
-        <CardButton
-          label="关闭提示"
-          busy={sender.busy === 'dismiss'}
-          disabled={sender.busy !== null}
-          onPress={() =>
-            void sender.send('dismiss', () =>
-              call(link, 'sessions.dismissNotice', {
-                sessionId: props.sessionId,
-                entryId: props.entryId,
-              }),
-            )
-          }
-        />
+        {mayDismiss ? (
+          <CardButton
+            label="关闭提示"
+            busy={sender.busy === 'dismiss'}
+            disabled={sender.busy !== null}
+            onPress={() =>
+              void sender.send('dismiss', () =>
+                call(link, 'sessions.dismissNotice', {
+                  sessionId: props.sessionId,
+                  entryId: props.entryId,
+                }),
+              )
+            }
+          />
+        ) : null}
       </View>
       <SendState sender={sender} />
     </>
@@ -271,6 +276,7 @@ export function OutOfCreditStrip(props: {
   const link = useLink()
   const sender = useSender()
   const [sent, setSent] = useState(false)
+  const mayRetry = useMaySession(props.sessionId, 'sessions.retry')
   const option = props.config.find((o) => o.category === 'model')
   const name = props.notice.model
     ? (option?.choices?.find((choice) => choice.value === props.notice.model)?.name ??
@@ -287,16 +293,18 @@ export function OutOfCreditStrip(props: {
         </Text>
       </View>
       <View style={styles.actions}>
-        <CardButton
-          label="重试"
-          busy={sender.busy !== null || sent}
-          disabled={sender.busy !== null || sent}
-          onPress={() =>
-            void sender
-              .send('retry', () => call(link, 'sessions.retry', { sessionId: props.sessionId }))
-              .then(setSent)
-          }
-        />
+        {mayRetry ? (
+          <CardButton
+            label="重试"
+            busy={sender.busy !== null || sent}
+            disabled={sender.busy !== null || sent}
+            onPress={() =>
+              void sender
+                .send('retry', () => call(link, 'sessions.retry', { sessionId: props.sessionId }))
+                .then(setSent)
+            }
+          />
+        ) : null}
         {option && props.onSwitchModel ? (
           <CardButton label="切换模型" onPress={props.onSwitchModel} />
         ) : null}

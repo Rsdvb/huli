@@ -1,6 +1,7 @@
 // What the phone keeps of each computer it is paired with, as plain types: Node's tests and the
 // modules they reach import these without the Keychain's Expo module that store.ts needs.
 
+import type { GuestKind } from '@shared/remote/guest-may'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { HostRelay } from '@shared/remote/relay'
 
@@ -33,6 +34,8 @@ export interface SavedHost {
   route?: RoutePick
   /** A signed region id or own:<origin>. Null follows the host's routing policy. */
   relayRegion?: string | null
+  /** Huli: the guest this phone is on it, as its last welcome said; none on the owner's. */
+  guest?: GuestKind
 }
 
 export type RoutePick = 'direct' | 'relay'
