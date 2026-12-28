@@ -124,6 +124,7 @@ import { useSnoozeAsk } from '@renderer/features/sidebar/tidy'
 import { useMcpPanelStore } from '@renderer/features/session/mcp/mcp-panel'
 import { useShareStore } from '@renderer/features/session/share/share'
 import { QuitHint } from './quit-hint'
+import { RecentSwitcher } from './recent-switcher'
 import { ZoomHint } from './zoom-hint'
 
 const QuitConfirm = lazySoon(() =>
@@ -739,6 +740,7 @@ export function App() {
         <Toaster />
         <QuitHint />
         <ZoomHint />
+        <RecentSwitcher />
         {/* Mounted after Workbench and LaunchCover so Electron's document-order drag regions
             (TopBar, LaunchCover) never override the banner's no-drag hit area. */}
         <HostBanner />

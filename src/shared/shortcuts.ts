@@ -817,6 +817,7 @@ export type BuiltinReservedShortcutId =
   | 'filesSearch'
   | 'stashPrompt'
   | 'focusPane'
+  | 'recentSession'
   | 'zoomIn'
   | 'zoomOut'
   | 'resetZoom'
@@ -853,6 +854,8 @@ export function builtinReservedShortcuts(
   }
   if (desktop) {
     items.push(
+      { id: 'recentSession', keys: 'Ctrl+Tab' },
+      { id: 'recentSession', keys: 'Ctrl+Shift+Tab' },
       { id: 'zoomIn', keys: 'Mod+=' },
       { id: 'zoomIn', keys: 'Mod+Shift+=' },
       { id: 'zoomOut', keys: 'Mod+-' },
@@ -1332,6 +1335,7 @@ export type ShortcutAction =
   | 'quit'
   | 'previousSession'
   | 'nextSession'
+  | 'recentSession'
   | 'focusPane'
   | 'answerPermission'
   | 'cancelTurn'
@@ -1441,6 +1445,10 @@ export function buildShortcutList({
     ...customItem('jumpToMessage'),
     ...customItem('toggleSwarm'),
     ...customItem('findInSession'),
+    // A browser keeps the key for its own tabs.
+    ...(desktop
+      ? [{ group: 'sessions' as const, action: 'recentSession' as const, keys: 'Ctrl+Tab' }]
+      : []),
     { group: 'sessions', action: 'focusPane', keys: 'Mod+1-9' },
     { group: 'sessions', action: 'answerPermission', keys: '1-9' },
     { group: 'sessions', action: 'cancelTurn', keys: 'Esc' },

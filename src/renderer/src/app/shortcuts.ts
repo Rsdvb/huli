@@ -70,6 +70,7 @@ import { toggleAlwaysOnTop } from './always-on-top'
 import { closeCurrent } from './close'
 import { emitAppEvent } from './events'
 import { back, forward, historyKey, navigateHistory, toggleHistory } from './history'
+import { stepRecent } from './recent-sessions'
 import { sidePanelUsed, usedPane } from './used-pane'
 import { attachWheelZoom } from './wheel-zoom'
 
@@ -370,6 +371,12 @@ export function useKeyboardShortcuts(): void {
         if (fresh) emitAppEvent({ kind: 'new-terminal', panel })
         else toggleTerminal(panel)
         return
+      }
+
+      // Huli: Ctrl+Tab, on macOS too, goes through the sessions used last.
+      if (event.key === 'Tab' && event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (layerOpen() || view.settings.open) return
+        return run(event, () => stepRecent(event.shiftKey ? -1 : 1))
       }
 
       // 2. 固定内置：历史后退 / 前进。

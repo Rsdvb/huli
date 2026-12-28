@@ -87,6 +87,7 @@
     "quit": "Quit Kettu",
     "previousSession": "Previous session",
     "nextSession": "Next session",
+    "recentSession": "Switch between recent sessions",
     "focusPane": "Go to pane 1–9",
     "answerPermission": "Answer a request",
     "cancelTurn": "Stop",

@@ -82,6 +82,7 @@
     "quit": "退出 Kettu",
     "previousSession": "上一个会话",
     "nextSession": "下一个会话",
+    "recentSession": "切换最近用过的会话",
     "focusPane": "切到第 1–9 个窗格",
     "answerPermission": "回答请求",
     "cancelTurn": "停止",
