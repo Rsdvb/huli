@@ -41,6 +41,7 @@ import {
 } from './model'
 import { buildTurnUsage, parseTurnEntryId } from './record'
 import { keepsNewer } from './rows'
+import { SESSION_ROWS, sessionWhere } from './session-rows'
 
 export const SCHEMA_VERSION = 10
 
@@ -867,24 +868,12 @@ const SUMS = `
   SUM(CASE WHEN ${PRICED} THEN b.cache_read * (${INPUT_PRICE} - ${READ_PRICE}) ELSE 0 END)
     AS cache_saved`
 
-/**
- * Huli: the rows of the sessions a JSON list of `usageSessionKey`s names, each as a bucket of its
- * own, so the queries over the buckets read them as they read the buckets.
- */
-const SESSION_ROWS = `(
-  SELECT CAST(at / ${QUARTER_MS} AS INTEGER) AS quarter, source, agent_id, session_id, model,
-    COALESCE(project, '') AS project, at, cost IS NOT NULL AS reported, 1 AS rows, turn AS turns, model_turn AS model_turns,
-    input, output, COALESCE(reasoning, 0) AS reasoning, cache_read, cache_write, cache_write_1h,
-    images, image_bytes, COALESCE(cost, 0) AS cost
-  FROM usage
-  WHERE session_id IS NOT NULL AND session_id != ''
-    AND agent_id || char(10) || session_id IN (SELECT value FROM json_each(?))
-) AS b`
-
 const FILTER_WHERE = `
   WHERE b.quarter >= ? AND b.quarter < ?
     AND (? IS NULL OR b.model IN (SELECT value FROM json_each(?)))
     AND (? IS NULL OR b.project IN (SELECT value FROM json_each(?)))`
+
+const SESSION_WHERE = sessionWhere(FILTER_WHERE)
 
 // Euclidean modulo into [0, 95] before dividing by 4 so negative quarters or UTC offsets stay in [0, 23].
 const CLOCK_HOUR = `((((b.quarter + CAST(? AS INTEGER)) % ${QUARTERS_A_DAY}) + ${QUARTERS_A_DAY}) % ${QUARTERS_A_DAY}) / 4`
@@ -1020,20 +1009,20 @@ function prepareAll(db: DatabaseSync) {
     // Huli: the same sums over the rows of chosen sessions (`SESSION_ROWS`).
     sessionDayBuckets: sql(`
       SELECT b.quarter, b.agent_id, b.source, b.model, ${SUMS} FROM ${SESSION_ROWS} ${PRICE_JOIN}
-      ${FILTER_WHERE}
+      ${SESSION_WHERE}
       GROUP BY b.quarter, b.agent_id, b.source, b.model`),
     sessionClockBuckets: sql(`
       SELECT ((b.quarter + CAST(? AS INTEGER)) % ${QUARTERS_A_DAY}) / 4 AS hour, b.agent_id, b.source, ${SUMS}
       FROM ${SESSION_ROWS} ${PRICE_JOIN}
-      ${FILTER_WHERE}
+      ${SESSION_WHERE}
       GROUP BY hour, b.agent_id, b.source`),
     sessionModelBuckets: sql(`
       SELECT b.agent_id, b.source, b.model, ${SUMS} FROM ${SESSION_ROWS} ${PRICE_JOIN}
-      ${FILTER_WHERE}
+      ${SESSION_WHERE}
       GROUP BY b.agent_id, b.source, b.model`),
     sessionProjectBuckets: sql(`
       SELECT b.agent_id, b.source, b.project, b.model, ${SUMS} FROM ${SESSION_ROWS} ${PRICE_JOIN}
-      ${FILTER_WHERE}
+      ${SESSION_WHERE}
       GROUP BY b.agent_id, b.source, b.project, b.model`),
     sessionRankSums: sql(`
       SELECT b.agent_id, b.source, b.session_id, MAX(b.project) AS project, MAX(b.at) AS last_at,

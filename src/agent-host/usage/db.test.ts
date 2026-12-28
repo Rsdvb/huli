@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId } from '@shared/thread'
 import type { TokenParts, UsageSource } from '@shared/usage'
 import { inUsageWorker } from '../testing/usage-worker'
-import { SCHEMA_VERSION, topSessions, UsageDb } from './db'
+import { SCHEMA_VERSION, topSessions, UsageDb, usageSessionKey } from './db'
 import { eachLine, type ByteSource } from './lines'
 import { UsageManager } from './manager'
 import {
@@ -138,6 +138,28 @@ describe('topSessions', () => {
     id,
     agentId,
     ...patch,
+  })
+
+  it('sums chosen sessions alone, over whole quarter hours', () => {
+    const db = openDb()
+    db.write([
+      row({ at: DAY, input: 1 }),
+      row({ at: DAY + HOUR - 1, input: 2 }),
+      row({ at: DAY + HOUR, input: 100 }),
+      row({ at: DAY - 1, input: 100 }),
+      row({ at: DAY, sessionId: 's2', input: 100 }),
+      row({ at: DAY, agentId: 'codex', input: 100 }),
+    ])
+    const only = [usageSessionKey('claude-code', 's1')]
+    const [total] = db.totals(DAY, DAY + HOUR, sources('kettu'), only)
+    expect(total).toMatchObject({ agentId: 'claude-code', input: 3, requests: 2 })
+    const summary = db.summary([DAY, DAY + HOUR], DAY, DAY + HOUR, sources('kettu'), undefined, {
+      sessions: only,
+    })
+    expect(summary.days).toMatchObject([{ day: 0, input: 3 }])
+    expect(summary.models).toMatchObject([{ input: 3 }])
+    expect(summary.projects).toMatchObject([{ input: 3 }])
+    expect(summary.first).toBe(DAY - QUARTER_MS)
   })
 
   it("keeps each agent's top sessions by every measure, each once", () => {
