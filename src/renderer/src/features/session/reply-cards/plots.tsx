@@ -1,10 +1,6 @@
 import { useId, useState, type PointerEvent, type ReactNode } from 'react'
 import { markOf, toNumber, type ReplyCard } from '@shared/reply-cards'
-import { useCard, type CardPlace } from './card-context'
-import { px } from './measure'
-import { Wait } from './parts'
 import {
-  colorOf,
   column,
   curve,
   focusOf,
@@ -14,7 +10,11 @@ import {
   showNumber,
   ticks,
   type Point,
-} from './series'
+} from '@shared/reply-cards/series'
+import { useCard, type CardPlace } from './card-context'
+import { px } from './measure'
+import { Wait } from './parts'
+import { colorOf } from './series-colors'
 
 // The charts with axes. Pointing at one opens nothing over it: the numbers it already shows change
 // to those of the point under the pointer.

@@ -1,8 +1,8 @@
 import { CircleIcon } from '@hugeicons/core-free-icons'
 import type { ReplyCard } from '@shared/reply-cards'
+import { stepStates } from '@shared/reply-cards/readers'
 import { TurnDots } from '../turn-dots'
 import { CardText, Icon, StateIcon, Wait } from './parts'
-import { stepStates } from './readers'
 
 /** Work in stages: how far it is, and each stage with what it says. */
 export function Steps({ card }: { card: ReplyCard }) {

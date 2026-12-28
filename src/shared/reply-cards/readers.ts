@@ -1,5 +1,6 @@
-import { isNumeric, stateOf, type CardState, type ReplyCard } from '@shared/reply-cards'
-import { isStateColumn, type ColumnKind } from './series'
+import { isStateColumn, showNumber, type ColumnKind } from './series'
+import type { ReplyCard } from './types'
+import { isNumeric, stateOf, toNumber, unitOf, type CardState } from './values'
 
 // What the cards read out of the tables agents write, whose columns seldom are quite as asked for.
 
@@ -23,7 +24,11 @@ export function optionsOf(cell: string): string[] {
     .filter((option) => option !== '')
 }
 
-interface Question {
+/** Whether a `choice` card takes more than one of its options. */
+export const manyOf = (card: ReplyCard) =>
+  /^(?:many|multi|multiple|多选|yes|true)$/i.test(card.set.pick ?? '')
+
+export interface Question {
   text: string
   many: boolean
   options: string[]
@@ -145,4 +150,29 @@ export function readHow(cell: string): How {
   const [, dollar, code, note = ''] = quoted
   if (dollar || PROGRAM.test(code!)) return { kind: 'command', command: code!.trim(), note }
   return note === '' ? { kind: 'value', value: code! } : { kind: 'text', text: cell }
+}
+
+/** The table of a chart as a chart, or null when it holds no column of numbers. */
+export function chartOf(card: ReplyCard): ReplyCard | null {
+  if (!card.head || card.rows.length < 2) return null
+  const column = columnKinds(card).findIndex((kind) => kind === 'number' || kind === 'bar')
+  if (column < 0) return null
+  return {
+    ...card,
+    type: 'chart',
+    head: [card.head[0]!, card.head[column]!],
+    rows: card.rows.map((row) => [row[0] ?? '', row[column] ?? '']),
+    set: { unit: unitOf(card.rows[0]![column]) },
+  }
+}
+
+/** The card with its bare numbers as its chart writes them. */
+export function withUnits(card: ReplyCard): ReplyCard {
+  const show = showNumber(card)
+  return {
+    ...card,
+    rows: card.rows.map((row) =>
+      row.map((cell, i) => (i > 0 && /^-?[\d,]*\.?\d+$/.test(cell) ? show(toNumber(cell)) : cell)),
+    ),
+  }
 }

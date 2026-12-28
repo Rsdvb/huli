@@ -1,19 +1,19 @@
 import { useState, type CSSProperties, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toNumber, type ReplyCard } from '@shared/reply-cards'
-import { GlideList } from '@renderer/components/glide-list'
-import { useCard } from './card-context'
-import { px } from './measure'
-import { WaitRows } from './parts'
 import {
   changeOf,
-  colorOf,
   focusOf,
   namesOfRows,
   seriesOf,
   showNumber,
   type Series,
-} from './series'
+} from '@shared/reply-cards/series'
+import { GlideList } from '@renderer/components/glide-list'
+import { useCard } from './card-context'
+import { px } from './measure'
+import { WaitRows } from './parts'
+import { colorOf } from './series-colors'
 
 export function Legend({ items }: { items: readonly { name: string; color: string }[] }) {
   return (

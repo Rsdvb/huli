@@ -30,23 +30,6 @@ export async function copyText(text: string, toast: string | null = '已复制')
   return true
 }
 
-/** Markdown read as the words it shows: marks, fences and link targets left out. */
-export function plainText(markdown: string): string {
-  return markdown
-    .replace(/\r\n/g, '\n')
-    .replace(/^\s*(```|~~~).*$/gm, '')
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^\s*>\s?/gm, '')
-    .replace(/(\*\*|__)(.+?)\1/g, '$2')
-    .replace(/(^|[^*\w])[*_]([^*_\n]+)[*_](?=[^*\w]|$)/g, '$1$2')
-    .replace(/~~(.+?)~~/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-}
-
 export interface MenuAction {
   label: string
   destructive?: boolean

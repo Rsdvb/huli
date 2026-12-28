@@ -2,11 +2,11 @@ import { useMemo, type CSSProperties } from 'react'
 import { ArrowDown02Icon, ArrowUp02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { listOf, toNumber, type ReplyCard } from '@shared/reply-cards'
+import { columnKinds } from '@shared/reply-cards/readers'
 import { GlideList } from '@renderer/components/glide-list'
 import { useCard } from './card-context'
 import { px } from './measure'
 import { CardText, Icon, More, StateCell, WaitRows } from './parts'
-import { columnKinds } from './readers'
 
 /** The card's table: sorted by a press on a column's name, with states and bars drawn in it. */
 export function DataTable({ card, plain = false }: { card: ReplyCard; plain?: boolean }) {

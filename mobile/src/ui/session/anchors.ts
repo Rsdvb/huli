@@ -2,7 +2,8 @@
 // a heading, and the way a scrolling screen brings one into view.
 
 import { createContext } from 'react'
-import type { Inline } from './markdown'
+
+export { inlineText } from './markdownInline'
 
 /** What a heading's view gives to be scrolled to. */
 export interface AnchorTarget {
@@ -12,18 +13,8 @@ export interface AnchorTarget {
 /** Brings a view of the screen's scrolling content into view; null where nothing can. */
 export const RevealContext = createContext<((target: AnchorTarget) => void) | null>(null)
 
-/** The words of a heading's runs, marks left out. */
-export function inlineText(nodes: Inline[]): string {
-  return nodes
-    .map((node) =>
-      node.t === 'text' || node.t === 'code'
-        ? node.v
-        : node.t === 'image'
-          ? node.alt
-          : inlineText(node.c),
-    )
-    .join('')
-}
+/** Goes to a heading not drawn yet, by its slug; whether there is one. Null where none can. */
+export const SeekContext = createContext<((slug: string) => boolean) | null>(null)
 
 // The punctuation GitHub drops from an anchor: ASCII's but `-` and `_`, and the general, CJK and
 // full-width marks. Spelled out, as the phone's engine may not take Unicode property escapes.

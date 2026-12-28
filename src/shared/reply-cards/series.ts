@@ -1,11 +1,5 @@
-import {
-  LESS_IS_BETTER,
-  formatNumber,
-  stateOf,
-  toNumber,
-  withUnit,
-  type ReplyCard,
-} from '@shared/reply-cards'
+import type { ReplyCard } from './types'
+import { LESS_IS_BETTER, formatNumber, stateOf, toNumber, withUnit } from './values'
 
 // The numbers of a card's table, and what its title is about.
 
@@ -130,10 +124,3 @@ export function isStateColumn(cells: readonly string[]): boolean {
   const filled = cells.filter((cell) => cell !== '')
   return filled.length >= 2 && filled.every((cell) => stateOf(cell) !== null)
 }
-
-const SERIES_COLORS = ['var(--rc-1)', 'var(--rc-2)', 'var(--rc-3)', 'var(--rc-4)']
-const RAMP = ['var(--rc-step-1)', 'var(--rc-step-2)', 'var(--rc-step-3)', 'var(--rc-step-4)']
-
-/** The color of a series: its own while there are few, else steps of one. */
-export const colorOf = (index: number, count: number): string =>
-  count > SERIES_COLORS.length ? RAMP[index % RAMP.length]! : SERIES_COLORS[index]!

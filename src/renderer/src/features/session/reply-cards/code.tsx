@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { languageFromFilePath } from '@shared/code-language'
 import type { ReplyCard } from '@shared/reply-cards'
+import { readCode } from '@shared/reply-cards/read-code'
 import { previewTokenStyle, type PreviewToken } from '@renderer/features/files/file-hover-highlight'
 import { useDark } from '@renderer/hooks/use-dark'
 import { fenceLanguage } from '../markdown/code-meta'
@@ -9,7 +10,6 @@ import { codeThemeInput, useCodeThemes } from '../markdown/code-themes'
 import { useCard } from './card-context'
 import { px } from './measure'
 import { CardText } from './parts'
-import { readCode } from './read-code'
 
 function useTokens(code: string, language: string): PreviewToken[][] | null {
   const themes = useCodeThemes()

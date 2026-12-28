@@ -21,10 +21,17 @@ import {
   isReplyCardKind,
   parseReplyCard,
   replyCardMarkdown,
-  toNumber,
-  unitOf,
   type ReplyCard,
 } from '@shared/reply-cards'
+import { WAITS } from '@shared/reply-cards/answered'
+import {
+  chartOf,
+  draftBody,
+  hasNumbers,
+  readFiles,
+  stepStates,
+  withUnits,
+} from '@shared/reply-cards/readers'
 import {
   Dialog,
   DialogContent,
@@ -36,7 +43,7 @@ import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
 import { rememberCard, useReplyCardsStore, type CardMemory } from '@renderer/stores/reply-cards'
 import { BlockAction, BlockCopy } from '../markdown/block-frame'
 import { EntryIdContext } from '../media/grants'
-import { answerOf, useSaidAfter, WAITS } from './answers'
+import { answerOf, useSaidAfter } from './answers'
 import { AppCard } from './app'
 import { Ask } from './ask'
 import { CardContext, useCard, type CardPlace } from './card-context'
@@ -57,9 +64,7 @@ import { useCardSize, useMeasure } from './measure'
 import { CardText, Icon, StateIcon, Wait } from './parts'
 import { CardOrigin, SaveAsCard } from './own-card'
 import { Points } from './points'
-import { columnKinds, draftBody, hasNumbers, readFiles, stepStates } from './readers'
 import { sendFromCard } from './send'
-import { showNumber } from './series'
 import { Stats } from './stats'
 import { Steps } from './steps'
 import { DataTable } from './table'
@@ -358,31 +363,6 @@ function Aside({ card }: { card: ReplyCard }): ReactNode {
 function TodoCount({ card }: { card: ReplyCard }) {
   const [ticked] = useTicked(card)
   return `${ticked.length} / ${card.rows.length}`
-}
-
-/** The table of a chart as a chart, or null when it holds no column of numbers. */
-function chartOf(card: ReplyCard): ReplyCard | null {
-  if (!card.head || card.rows.length < 2) return null
-  const column = columnKinds(card).findIndex((kind) => kind === 'number' || kind === 'bar')
-  if (column < 0) return null
-  return {
-    ...card,
-    type: 'chart',
-    head: [card.head[0]!, card.head[column]!],
-    rows: card.rows.map((row) => [row[0] ?? '', row[column] ?? '']),
-    set: { unit: unitOf(card.rows[0]![column]) },
-  }
-}
-
-/** The card with its bare numbers as its chart writes them. */
-function withUnits(card: ReplyCard): ReplyCard {
-  const show = showNumber(card)
-  return {
-    ...card,
-    rows: card.rows.map((row) =>
-      row.map((cell, i) => (i > 0 && /^-?[\d,]*\.?\d+$/.test(cell) ? show(toNumber(cell)) : cell)),
-    ),
-  }
 }
 
 const NO_TOOLS: ReadonlySet<string> = new Set(['choice', 'ask', 'form', 'todo', 'draft'])

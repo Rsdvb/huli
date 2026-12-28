@@ -6,6 +6,7 @@ import { StatusBar } from 'expo-status-bar'
 import { KeyboardProvider } from 'react-native-keyboard-controller'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { startCloud } from '../cloud'
+import { DrawingHost } from '../components/DrawingHost'
 import { OutboxBridge } from '../components/OutboxBridge'
 import { launchedLongThread, LongThreadScreen } from '../dev/LongThreadScreen'
 import { launchedScrollLab, ScrollLab } from '../dev/ScrollLab'
@@ -153,6 +154,7 @@ export default function Layout() {
             <LiveBridge />
             <SystemBridge />
             <ShareIntake />
+            <DrawingHost />
             <NoticeBar />
             <SelectTextHost />
             <MenuSheetHost />

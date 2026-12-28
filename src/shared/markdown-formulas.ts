@@ -213,6 +213,11 @@ function inlineFormulas(text: string, add: (from: number, to: number) => void): 
   }
 }
 
+/** Huli: gives `add` each closed formula in the text of one paragraph, heading or cell. */
+export function lineFormulas(text: string, add: (from: number, to: number) => void): void {
+  if (FORMULA_SIGN.test(text)) inlineFormulas(text, add)
+}
+
 /** The closed formulas in `text`, in order. */
 export function findFormulas(text: string): Formula[] {
   if (!FORMULA_SIGN.test(text)) return []

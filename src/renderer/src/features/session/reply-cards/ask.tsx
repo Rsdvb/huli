@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ReplyCard } from '@shared/reply-cards'
+import { readQuestions } from '@shared/reply-cards/readers'
 import { useCard } from './card-context'
 import { CardButton, CardFooter, CardText, WaitRows } from './parts'
-import { readQuestions } from './readers'
 
 /** Several questions answered in one go. One left open is the agent's to decide. */
 export function Ask({ card }: { card: ReplyCard }) {

@@ -1,15 +1,22 @@
-// Markdown read into blocks and inline runs for the phone's renderer: the CommonMark and GFM that
-// agents write (headings, nested lists with tasks, quotes, fenced code, tables, rules, emphasis,
-// code spans, links), forgiving about the half-written text a reply streams in.
+// Markdown read into blocks for the phone's renderer: the CommonMark and GFM that agents write
+// (headings, nested lists with tasks, quotes and alerts, fenced code, tables, rules, footnotes),
+// formulas, pictures written as SVG and folded sections, forgiving about the half-written text a
+// reply streams in. markdownInline.ts reads the runs of a line.
 
-import { multiplies } from '@shared/markdown-times'
+import { lineFormulas } from '@shared/markdown-formulas'
+import {
+  alertOf,
+  FENCE,
+  HTML_HEADING,
+  LAYOUT_LINE,
+  readDetails,
+  readMath,
+  readSvg,
+  regionAfter,
+  type AlertKind,
+} from './markdownRegions'
 
-export type Inline =
-  | { t: 'text'; v: string }
-  | { t: 'code'; v: string }
-  | { t: 'strong' | 'em' | 'del'; c: Inline[] }
-  | { t: 'link'; href: string; c: Inline[] }
-  | { t: 'image'; href: string; alt: string }
+export { inline, type Inline } from './markdownInline'
 
 export type Align = 'left' | 'center' | 'right' | null
 
@@ -24,17 +31,26 @@ export type Block =
   | { kind: 'para'; text: string }
   | { kind: 'code'; lang: string; text: string; open: boolean; meta: string }
   | { kind: 'list'; ordered: boolean; start: number; items: ListItem[] }
-  | { kind: 'quote'; blocks: Block[] }
+  /** A quote, or with `alert` one of GitHub's alerts. */
+  | { kind: 'quote'; blocks: Block[]; alert?: AlertKind }
   | { kind: 'table'; head: string[]; align: Align[]; rows: string[][] }
   | { kind: 'rule' }
+  /** A formula on lines of its own; `open` until its end has come. */
+  | { kind: 'math'; tex: string; open: boolean }
+  /** A `<details>` element. */
+  | { kind: 'details'; summary: string; open: boolean; blocks: Block[] }
+  /** What a footnote says. */
+  | { kind: 'note'; label: string; blocks: Block[] }
 
-const FENCE = /^(\s*)(`{3,}|~{3,})\s*([^\s`]*)([^`]*)$/
 const HEADING = /^\s{0,3}(#{1,6})(?:\s+(.*?))?\s*#*\s*$/
 const RULE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/
 const QUOTE = /^\s{0,3}>\s?(.*)$/
 const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])(?:\s+(.*)|\s*$)/
 const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/
 const SETEXT = /^\s{0,3}(=+|-+)\s*$/
+const NOTE = /^\s{0,3}\[\^([^\]\s]+)\]:\s*(.*)$/
+/** What a line of any of the blocks above, or of a region, may start with. */
+const OPENS_REGION = /^\s*(?:\$\$|\\\[|\\begin\{|<)/
 
 function indentOf(line: string): number {
   let n = 0
@@ -67,9 +83,18 @@ function cells(line: string): string[] {
   const out: string[] = []
   let cell = ''
   let code = false
+  // The bars of a formula, as in `$|x|$`, are its own.
+  const formulas: [number, number][] = []
+  if (row.includes('$') || row.includes('\\(')) {
+    lineFormulas(row, (from, to) => formulas.push([from, to]))
+  }
   for (let i = 0; i < row.length; i++) {
     const ch = row[i]!
-    if (ch === '\\' && row[i + 1] === '|') {
+    if (formulas[0]?.[0] === i) {
+      const [, to] = formulas.shift()!
+      cell += row.slice(i, to).replace(/\\\|/g, '|')
+      i = to - 1
+    } else if (ch === '\\' && row[i + 1] === '|') {
       cell += '|'
       i++
     } else if (ch === '`') {
@@ -86,7 +111,13 @@ function cells(line: string): string[] {
 
 function startsBlock(line: string): boolean {
   return (
-    FENCE.test(line) || HEADING.test(line) || RULE.test(line) || QUOTE.test(line) || ITEM.test(line)
+    FENCE.test(line) ||
+    HEADING.test(line) ||
+    RULE.test(line) ||
+    QUOTE.test(line) ||
+    ITEM.test(line) ||
+    NOTE.test(line) ||
+    regionAfter(null, line) !== null
   )
 }
 
@@ -112,7 +143,18 @@ function sameBlock(a: Block, b: Block): boolean {
     case 'rule':
       return b.kind === 'rule'
     case 'quote':
-      return b.kind === 'quote' && sameBlocks(a.blocks, b.blocks)
+      return b.kind === 'quote' && a.alert === b.alert && sameBlocks(a.blocks, b.blocks)
+    case 'math':
+      return b.kind === 'math' && a.tex === b.tex && a.open === b.open
+    case 'details':
+      return (
+        b.kind === 'details' &&
+        a.summary === b.summary &&
+        a.open === b.open &&
+        sameBlocks(a.blocks, b.blocks)
+      )
+    case 'note':
+      return b.kind === 'note' && a.label === b.label && sameBlocks(a.blocks, b.blocks)
     case 'table':
       return (
         b.kind === 'table' &&
@@ -167,13 +209,13 @@ export interface Settled {
 
 /**
  * Where the last block that cannot reach back starts in `source`, from `from` on: a line after a
- * blank one, outside a fence, at the margin, that no list, quote or table goes on into. The parser
+ * blank one, outside a region, at the margin, that no list, quote or table goes on into. The parser
  * reads what comes before such a line and what comes after it apart as it reads them together.
  * `from` lies at such a start, or is 0.
  */
 function lastStart(source: string, from: number): number {
   let found = from
-  let fence: string | null = null
+  let region: string | null = null
   let blank = false
   let at = from
   while (at < source.length) {
@@ -183,16 +225,14 @@ function lastStart(source: string, from: number): number {
     if (end === -1) break
     const line = source.slice(at, end).replace(/\r$/, '')
     const trimmed = line.trim()
-    if (fence !== null) {
-      if (trimmed.startsWith(fence) && /^[`~]+$/.test(trimmed)) fence = null
-    } else if (!trimmed) {
+    if (region !== null) region = regionAfter(region, line)
+    else if (!trimmed) {
       blank = true
       at = next
       continue
     } else {
       if (blank && !/^\s/.test(line) && !ITEM.test(line) && !QUOTE.test(line)) found = at
-      const open = FENCE.exec(line)
-      if (open) fence = open[2]![0]!.repeat(open[2]!.length)
+      region = regionAfter(null, line)
     }
     blank = false
     at = next
@@ -238,7 +278,8 @@ export interface ReplySplit {
   cuts: { at: number; joint: 'block' | 'item' }[]
   /** The start of the first line not read yet, which may still be being written. */
   read: number
-  fence: string | null
+  /** What the first line not read lies in (regionAfter). */
+  region: string | null
   blank: boolean
   /** The kind of list a line at the margin seems to go on in: only to pass lines by quickly. */
   list: 'bullet' | 'ordered' | null
@@ -292,7 +333,7 @@ export function splitReply(source: string, before?: ReplySplit | null): ReplySpl
           parts: [],
           cuts: [],
           read: 0,
-          fence: null,
+          region: null,
           blank: false,
           list: null,
         }
@@ -311,9 +352,8 @@ export function splitReply(source: string, before?: ReplySplit | null): ReplySpl
     if (end === -1) break
     const line = source.slice(at, end).replace(/\r$/, '')
     const trimmed = line.trim()
-    if (state.fence !== null) {
-      if (trimmed.startsWith(state.fence) && /^[`~]+$/.test(trimmed)) state.fence = null
-    } else if (!trimmed) {
+    if (state.region !== null) state.region = regionAfter(state.region, line)
+    else if (!trimmed) {
       state.blank = true
       at = end + 1
       continue
@@ -334,8 +374,7 @@ export function splitReply(source: string, before?: ReplySplit | null): ReplySpl
           state.list = null
         }
       }
-      const open = FENCE.exec(line)
-      if (open) state.fence = open[2]![0]!.repeat(open[2]!.length)
+      state.region = regionAfter(null, line)
     }
     state.blank = false
     at = end + 1
@@ -369,7 +408,7 @@ function blocks(lines: string[]): Block[] {
   const out: Block[] = []
   let para: string[] = []
   const flush = () => {
-    if (para.length) out.push({ kind: 'para', text: para.join('\n') })
+    if (para.length) out.push({ kind: 'para', text: para.join('\n').trimEnd() })
     para = []
   }
 
@@ -409,6 +448,62 @@ function blocks(lines: string[]): Block[] {
       continue
     }
 
+    if (OPENS_REGION.test(line)) {
+      const math = readMath(lines, i)
+      if (math) {
+        flush()
+        out.push({ kind: 'math', ...math.value })
+        i = math.next
+        continue
+      }
+      const svg = readSvg(lines, i)
+      if (svg) {
+        flush()
+        out.push({ kind: 'code', lang: 'svg', text: svg.value, open: false, meta: '' })
+        i = svg.next
+        continue
+      }
+      const details = readDetails(lines, i)
+      if (details) {
+        flush()
+        const { summary, open, lines: inside } = details.value
+        out.push({ kind: 'details', summary, open, blocks: blocks(inside) })
+        i = details.next
+        continue
+      }
+      const title = HTML_HEADING.exec(line)
+      if (title || /^\s*<hr\s*\/?>\s*$/i.test(line)) {
+        flush()
+        out.push(
+          title
+            ? { kind: 'heading', level: Number(title[1]), text: title[2]!.trim() }
+            : { kind: 'rule' },
+        )
+        i++
+        continue
+      }
+      if (LAYOUT_LINE.test(line)) {
+        flush()
+        i++
+        continue
+      }
+    }
+
+    const note = NOTE.exec(line)
+    if (note) {
+      flush()
+      const said = [note[2]!]
+      for (i++; i < lines.length; i++) {
+        const more = lines[i]!
+        // Its text goes on over lines set in from the margin, blank ones between them too.
+        if (/^(?: {2,}|\t)\S/.test(more)) said.push(more.trim())
+        else if (!more.trim() && /^(?: {2,}|\t)\S/.test(lines[i + 1] ?? '')) said.push('')
+        else break
+      }
+      out.push({ kind: 'note', label: note[1]!, blocks: blocks(said) })
+      continue
+    }
+
     // A line of = or - under a paragraph makes it a heading.
     const setext = para.length > 0 ? SETEXT.exec(line) : null
     if (setext) {
@@ -444,7 +539,12 @@ function blocks(lines: string[]): Block[] {
         else break
         i++
       }
-      out.push({ kind: 'quote', blocks: blocks(quoted) })
+      const alert = alertOf(quoted[0])
+      out.push(
+        alert
+          ? { kind: 'quote', blocks: blocks(quoted.slice(1)), alert }
+          : { kind: 'quote', blocks: blocks(quoted) },
+      )
       continue
     }
 
@@ -476,7 +576,8 @@ function blocks(lines: string[]): Block[] {
       continue
     }
 
-    para.push(line.trim())
+    // Two spaces at a line's end ask for a new line where a file's lines run together.
+    para.push(line.trim() + (/ {2,}\r?$/.test(line) ? '  ' : ''))
     i++
   }
   flush()
@@ -549,98 +650,4 @@ function list(lines: string[], start: number, out: Block[]): number {
   })
   out.push({ kind: 'list', ordered, start: ordered ? parseInt(first[2]!, 10) : 1, items: parsed })
   return i
-}
-
-interface Rule {
-  re: RegExp
-  /** Whether a match may stand where it was found: emphasis by `_` needs no word before it. */
-  ok?: (text: string, index: number) => boolean
-  make(m: RegExpExecArray): Inline
-}
-
-const WORD = /[A-Za-z0-9_]/
-
-const RULES: Rule[] = [
-  { re: /\\([\\`*_{}[\]()#+\-.!|~<>])/g, make: (m) => ({ t: 'text', v: m[1]! }) },
-  {
-    re: /(`+)([\s\S]*?[^`])\1(?!`)/g,
-    make: (m) => {
-      const v = m[2]!.replace(/\n/g, ' ')
-      return { t: 'code', v: /^ .* $/.test(v) ? v.slice(1, -1) : v }
-    },
-  },
-  {
-    re: /!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^)]*["'])?\s*\)/g,
-    make: (m) => ({ t: 'image', alt: m[1]!, href: m[2]! }),
-  },
-  {
-    re: /\[((?:[^[\]]|\[[^\]]*\])+)\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^)]*["'])?\s*\)/g,
-    make: (m) => ({ t: 'link', href: m[2]!, c: inline(m[1]!) }),
-  },
-  {
-    re: /<((?:https?|mailto):[^>\s]+)>/g,
-    make: (m) => ({ t: 'link', href: m[1]!, c: [{ t: 'text', v: m[1]! }] }),
-  },
-  {
-    re: /https?:\/\/[^\s<>()（）\u3000-\u303f\uff00-\uffef]+[^\s<>()（）.,;:!?'"\u3000-\u303f\uff00-\uffef]/g,
-    make: (m) => ({ t: 'link', href: m[0], c: [{ t: 'text', v: m[0] }] }),
-  },
-  {
-    re: /\*\*(?=\S)([\s\S]+?)\*\*/g,
-    ok: (text, index) => !multiplies(text[index - 1] ?? '', 2, text[index + 2] ?? ''),
-    make: (m) => ({ t: 'strong', c: inline(m[1]!) }),
-  },
-  {
-    re: /__(?=\S)([\s\S]+?)__(?![A-Za-z0-9_])/g,
-    ok: (text, index) => index === 0 || !WORD.test(text[index - 1]!),
-    make: (m) => ({ t: 'strong', c: inline(m[1]!) }),
-  },
-  { re: /~~(?=\S)([\s\S]+?)~~/g, make: (m) => ({ t: 'del', c: inline(m[1]!) }) },
-  {
-    re: /\*(?=[^\s*])((?:[^*\n]|\*\*[^*\n]+\*\*)+?)\*(?!\*)/g,
-    ok: (text, index) => !multiplies(text[index - 1] ?? '', 1, text[index + 1] ?? ''),
-    make: (m) => ({ t: 'em', c: inline(m[1]!) }),
-  },
-  {
-    re: /_(?=[^\s_])([^_\n]+?)_(?![A-Za-z0-9_])/g,
-    ok: (text, index) => index === 0 || !WORD.test(text[index - 1]!),
-    make: (m) => ({ t: 'em', c: inline(m[1]!) }),
-  },
-]
-
-function earliest(text: string, from: number): { rule: Rule; m: RegExpExecArray } | null {
-  let best: { rule: Rule; m: RegExpExecArray } | null = null
-  for (const rule of RULES) {
-    rule.re.lastIndex = from
-    let m = rule.re.exec(text)
-    while (m && rule.ok && !rule.ok(text, m.index)) {
-      rule.re.lastIndex = m.index + 1
-      m = rule.re.exec(text)
-    }
-    if (m && (!best || m.index < best.m.index)) best = { rule, m }
-    if (best && best.m.index === from) break
-  }
-  return best
-}
-
-export function inline(text: string): Inline[] {
-  const out: Inline[] = []
-  let at = 0
-  let plain = ''
-  while (at < text.length) {
-    const found = earliest(text, at)
-    if (!found) break
-    plain += text.slice(at, found.m.index)
-    const node = found.rule.make(found.m)
-    if (node.t === 'text') plain += node.v
-    else {
-      if (plain) out.push({ t: 'text', v: plain })
-      plain = ''
-      out.push(node)
-    }
-    at = found.m.index + found.m[0].length
-  }
-  plain += text.slice(at)
-  if (plain) out.push({ t: 'text', v: plain })
-  return out
 }

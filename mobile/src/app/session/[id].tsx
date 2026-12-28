@@ -156,6 +156,7 @@ import { sessionTerminals, useTerminalAllowed } from '../../terminals'
 import { useThread, useThreadSelector } from '../../thread'
 import { useComputer } from '../../ui/session/computer'
 import { countRender } from '../../ui/renders'
+import { CardHostProvider } from '../../ui/session/cards'
 import { SessionRows, type SessionRowsContext } from '../../ui/session/context'
 import { copyText, haptic } from '../../ui/session/feedback'
 import { FileRefs } from '../../ui/session/fileRefs'
@@ -944,6 +945,10 @@ function Session() {
     await queueOnce(link, { sessionId: id, content })
   }
 
+  // Huli: what the user presses on a card of a reply, sent as the composer sends their words.
+  const answersCards = !readOnly && summary?.origin !== 'subagent'
+  const sendFromCards = (text: string) => send([{ type: 'text', text }])
+
   // Out of the computer's reach a message waits on the phone, shown as the newest, and goes through
   // the same queue once the link is back. Handing the session to another agent needs the computer.
   const computerId = useComputerId()
@@ -1467,7 +1472,13 @@ function Session() {
       />
     )
     // The rows' file references open the folder's files.
-    body = <FileRefs.Provider value={fileRefs}>{body}</FileRefs.Provider>
+    body = (
+      <FileRefs.Provider value={fileRefs}>
+        <CardHostProvider thread={view.store} send={answersCards ? sendFromCards : null}>
+          {body}
+        </CardHostProvider>
+      </FileRefs.Provider>
+    )
   }
 
   return (

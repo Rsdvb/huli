@@ -26,6 +26,14 @@ describe('spokenText', () => {
     ])
   })
 
+  it('reads what a card says rather than passing it over as code', () => {
+    const card = '```ui steps\ntitle: Release\n| Step | State |\n|---|---|\n| Build | done |\n```'
+    const said = spokenText(card).join(' ')
+    expect(said).toContain('Release')
+    expect(said).toContain('Build')
+    expect(said).not.toContain('```')
+  })
+
   it('cuts a long passage at its sentences, and one with no end by length', () => {
     const sentence = '\u8fd9\u662f\u4e00\u53e5\u8bdd\u3002'
     const parts = spokenText(sentence.repeat(100))

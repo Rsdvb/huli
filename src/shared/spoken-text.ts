@@ -2,6 +2,7 @@
 // at once and to stop between.
 
 import { plainLine } from './plain-line'
+import { withoutReplyCards } from './reply-cards'
 
 /** Some voices break off a longer piece. */
 const PIECE = 220
@@ -16,11 +17,14 @@ const TAG = /<\/?[a-z][^<>]*>/gi
 const SENTENCE =
   /[^.!?;\u3002\uff01\uff1f\uff1b]*(?:[.!?;\u3002\uff01\uff1f\uff1b]+["')\]\u201d\u2019\uff09]*|$)/g
 
-/** The words of Markdown to read aloud; code blocks, pictures and web addresses are passed over. */
+/**
+ * The words of Markdown to read aloud, with what a card an agent drew says; code blocks, pictures
+ * and web addresses are passed over.
+ */
 export function spokenText(markdown: string): string[] {
   const lines: string[] = []
   let fence: string | null = null
-  for (const line of markdown.split('\n')) {
+  for (const line of withoutReplyCards(markdown).split('\n')) {
     const mark = FENCE.exec(line)?.[1]
     if (fence !== null) {
       if (mark && mark[0] === fence[0] && mark.length >= fence.length) fence = null

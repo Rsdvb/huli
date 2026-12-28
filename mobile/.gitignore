@@ -39,3 +39,6 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Huli: the page that draws diagrams, written by scripts/build-drawing-page.js
+/src/ui/session/drawing-page.generated.js

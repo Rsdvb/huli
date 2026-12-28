@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { listOf, type ReplyCard } from '@shared/reply-cards'
+import { draftBody } from '@shared/reply-cards/readers'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { useCard } from './card-context'
 import { CardButton, CardFooter, CardText, WaitRows } from './parts'
-import { draftBody } from './readers'
 
 /** Words that go out in the user's name. A press on them edits; what goes on is the edited text. */
 export function Draft({ card }: { card: ReplyCard }) {

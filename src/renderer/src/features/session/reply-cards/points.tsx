@@ -1,7 +1,7 @@
 import type { ReplyCard } from '@shared/reply-cards'
+import { focusOf, namesOfRows } from '@shared/reply-cards/series'
 import { useCard } from './card-context'
 import { CardText, WaitRows } from './parts'
-import { focusOf, namesOfRows } from './series'
 
 /** What was found or what is new, each with a line of its own. */
 export function Points({ card }: { card: ReplyCard }) {

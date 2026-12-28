@@ -4,12 +4,16 @@
 
 const path = require('node:path')
 const { getDefaultConfig } = require('expo/metro-config')
+const drawingPage = require('./scripts/build-drawing-page')
 
 const projectRoot = __dirname
 const shared = path.resolve(projectRoot, '../src/shared')
 const appEntry = path.join(projectRoot, 'index.ts')
 // The artifact page runtime, which Vite builds for the desktop; here, the committed build of it.
 const pageRuntime = path.join(projectRoot, 'src/artifact-view/page-runtime.generated.ts')
+
+// The page that draws diagrams, with Mermaid in it, before Metro looks at the files there are.
+drawingPage.build()
 
 const config = getDefaultConfig(projectRoot)
 

@@ -1,4 +1,5 @@
-import { stateOf, type CardState, type ReplyCard } from '@shared/reply-cards'
+import type { ReplyCard } from './types'
+import { stateOf, type CardState } from './values'
 
 export interface Check {
   name: string

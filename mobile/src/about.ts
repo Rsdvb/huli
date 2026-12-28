@@ -40,6 +40,18 @@ export const LIBRARIES: Credit[] = [
     url: 'https://github.com/paulmillr/noble-curves',
     note: '端到端加密',
   },
+  {
+    name: 'Mermaid',
+    license: 'MIT',
+    url: 'https://github.com/mermaid-js/mermaid',
+    note: '流程图',
+  },
+  {
+    name: 'MathJax',
+    license: 'Apache-2.0',
+    url: 'https://github.com/mathjax/MathJax-src',
+    note: '公式',
+  },
   { name: 'fflate', license: 'MIT', url: 'https://github.com/101arrowz/fflate' },
   { name: 'i18next', license: 'MIT', url: 'https://github.com/i18next/i18next' },
 ]

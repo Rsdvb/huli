@@ -39,6 +39,8 @@
     "expo-web-browser": "~58.1.0",
     "fflate": "0.8.3",
     "lucide-react-native": "^1.74.0",
+    "mathjax-full": "3.2.2",
+    "mermaid": "11.17.2",
     "react": "19.3.0",
     "react-native": "0.88.1",
     "react-native-gesture-handler": "~3.3.0",

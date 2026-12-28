@@ -1,25 +1,11 @@
 import { useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react'
 import { ArrowLeftRightIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { LESS_IS_BETTER, listOf, toNumber, unitOf, type ReplyCard } from '@shared/reply-cards'
+import { listOf, type ReplyCard } from '@shared/reply-cards'
+import { NO, NO_MARK, winner, YES } from '@shared/reply-cards/read-figures'
 import { LocalMedia } from '../media/local-media'
 import { useMediaFile } from '../media/use-media-file'
 import { CardText, Icon, Pill, WaitRows } from './parts'
-
-const YES = /^(?:✓|✔|✅|是|有|支持|可以|能|はい|yes|true|supported)$/i
-const NO = /^(?:×|✗|✘|❌|否|无|不支持|没有|不行|不能|いいえ|no|none|false|—|–|-|n\/a)$/i
-const NO_MARK = /^[×✗✘❌—–-]$/
-
-/** The one smallest value of a row of sizes, times or counts, where less is better. */
-function winner(row: readonly string[]): number {
-  const cells = row.slice(1)
-  const units = new Set(cells.map(unitOf))
-  const values = cells.map(toNumber)
-  if (cells.length < 2 || units.size !== 1 || !values.every(Number.isFinite)) return -1
-  if (!LESS_IS_BETTER.test([...units][0]!)) return -1
-  const least = Math.min(...values)
-  return values.filter((value) => value === least).length === 1 ? values.indexOf(least) : -1
-}
 
 /** Options side by side with the suggested one framed, or a picture before and after. */
 export function Compare({ card }: { card: ReplyCard }) {

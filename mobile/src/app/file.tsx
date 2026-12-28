@@ -1,6 +1,8 @@
 // One file of a session's folder: its text in monospace with line numbers, scrolled
-// sideways rather than wrapped, and a button that copies it all. A file that is no text, or too
-// long to show, opens in the system's viewer instead; any can go to another app.
+// sideways rather than wrapped, and a button that copies it all. Markdown, a diagram and an SVG
+// show as what they describe first (components/FilePreview.tsx), with their text a tap away. A file
+// that is no text, or too long to show, opens in the system's viewer instead; any can go to another
+// app.
 
 import { useCallback, useMemo, useState, type ReactElement } from 'react'
 import {
@@ -14,9 +16,10 @@ import {
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Stack, useLocalSearchParams } from 'expo-router'
-import { useProjectFile } from '../files'
+import { useCachedProjectFiles, useProjectFile } from '../files'
 import { canEditFile } from '../fileEdit'
 import { ArchiveFiles } from '../components/ArchiveFiles'
+import { FilePreview, filePreviewKind } from '../components/FilePreview'
 import { ProjectFileEditor, type EditSession } from '../components/ProjectFileEditor'
 import { formatBytes } from '../attachments'
 import { Button } from '../manage/kit'
@@ -25,15 +28,26 @@ import { SHARE_LABEL } from '../preview/PreviewSheet'
 import { sessionFolder } from '../git'
 import { sameFields, useHostSelector, useHostState, useLink, type HostData } from '../host'
 import { ContextMenu } from '../ui/ContextMenu'
+import { SegmentedControl, type Segment } from '../ui/SegmentedControl'
 import { copyText } from '../ui/session/feedback'
 import { baseName, dirName } from '../ui/session/format'
 import { GlassHeader } from '../ui/session/GlassHeader'
 import { G, Icon } from '../ui/session/icons'
 import { MONO, useSessionTokens } from '../ui/session/palette'
+import { plainText } from '../ui/session/plainText'
 import { RoundButton } from '../ui/session/Press'
 import { selectText } from '../ui/session/SelectText'
 import { StateView } from '../ui/session/StateView'
 import { FONT_SCALE } from '../ui/tokens'
+
+type Shown = 'preview' | 'text'
+
+const SHOWN: readonly Segment<Shown>[] = [
+  { key: 'preview', label: '预览' },
+  { key: 'text', label: '源码' },
+]
+/** Text past this opens as text: drawing it would hold the phone up. */
+const DRAWN_CHARS = 600_000
 
 export default function FileScreen() {
   const { id, path, line } = useLocalSearchParams<{ id: string; path: string; line?: string }>()
@@ -62,6 +76,15 @@ export default function FileScreen() {
   const [copied, setCopied] = useState(false)
   const editable = useMemo(() => canEditFile(state, content, path), [state, content, path])
 
+  const listed = useCachedProjectFiles(link, folder)
+  const files = useMemo(() => (listed ? new Set(listed.paths) : null), [listed])
+  const drawn = filePreviewKind(path)
+  // A reference to a line is about the text.
+  const [chosen, setChosen] = useState<Shown | null>(null)
+  const long = content?.kind === 'text' && content.text.length > DRAWN_CHARS
+  const shown: Shown = drawn === null ? 'text' : (chosen ?? (line || long ? 'text' : 'preview'))
+  const picture = drawn === 'svg' && content?.kind === 'media'
+
   const lines = useMemo(
     () => (content?.kind === 'text' ? content.text.split(/\r?\n/) : []),
     [content],
@@ -71,8 +94,13 @@ export default function FileScreen() {
   const target = line ? Math.min(Math.max(0, Number(line) - 4), Math.max(0, lines.length - 1)) : 0
   const marked = line ? Number(line) - 1 : -1
   const selectAll = () => {
-    if (content?.kind === 'text')
-      selectText({ text: content.text, mono: true, title: baseName(path) })
+    if (content?.kind !== 'text') return
+    const read = shown === 'preview' && drawn === 'markdown'
+    selectText({
+      text: read ? plainText(content.text) : content.text,
+      mono: !read,
+      title: baseName(path),
+    })
   }
 
   if (editing) {
@@ -99,6 +127,18 @@ export default function FileScreen() {
     body = <StateView text="这个会话没有项目，没有可看的文件。" icon={G.folder} />
   } else if (!content) {
     body = <StateView loading />
+  } else if (folder && drawn && (picture || (content.kind === 'text' && shown === 'preview'))) {
+    body = (
+      <FilePreview
+        kind={drawn}
+        sessionId={id}
+        folder={folder}
+        known={files}
+        path={path}
+        text={content.kind === 'text' ? content.text : null}
+        bottom={insets.bottom}
+      />
+    )
   } else if (content.kind === 'text') {
     body = (
       <ScrollView horizontal bounces={false} contentContainerStyle={{ minWidth: '100%' }}>
@@ -234,18 +274,26 @@ export default function FileScreen() {
           ) : null
         }
       />
-      {editable && folder && content?.kind === 'text' ? (
+      {folder && content?.kind === 'text' && (editable || drawn) ? (
         <View style={styles.edit}>
-          <Text style={{ color: c.textSecondary, flex: 1 }}>
-            {formatBytes(content.size)} · UTF-8
+          {drawn ? (
+            <View style={styles.choice}>
+              <SegmentedControl<Shown> segments={SHOWN} value={shown} onChange={setChosen} />
+            </View>
+          ) : null}
+          <Text style={{ color: c.textSecondary, flex: 1 }} numberOfLines={1}>
+            {formatBytes(content.size)}
+            {drawn ? '' : ' · UTF-8'}
           </Text>
-          <Button
-            label="编辑"
-            onPress={() => {
-              if (canEditFile(link.state, content, path))
-                setEditing({ link, folder, path, base: content })
-            }}
-          />
+          {editable ? (
+            <Button
+              label="编辑"
+              onPress={() => {
+                if (canEditFile(link.state, content, path))
+                  setEditing({ link, folder, path, base: content })
+              }}
+            />
+          ) : null}
         </View>
       ) : null}
       <View style={[styles.frame, { borderColor: s.codeBorder }]}>{body}</View>
@@ -259,7 +307,14 @@ const LINE = 18
 const EDGE = 10
 
 const styles = StyleSheet.create({
-  edit: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 8 },
+  edit: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingBottom: 8,
+  },
+  choice: { width: 160 },
   frame: { flex: 1, borderTopWidth: StyleSheet.hairlineWidth },
   actions: { flexDirection: 'row', gap: 8 },
   other: { flex: 1 },

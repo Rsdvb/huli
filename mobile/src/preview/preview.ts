@@ -6,10 +6,9 @@
 
 import { useSyncExternalStore } from 'react'
 import { Platform, Share } from 'react-native'
-import { CryptoDigestAlgorithm, digest } from 'expo-crypto'
-import { FileMode, type File } from 'expo-file-system'
+import type { File } from 'expo-file-system'
 import { router } from 'expo-router'
-import { DownloadError, downloadFile } from '@shared/file-download'
+import { DownloadError } from '@shared/file-download'
 import type { FileBytes, FileStamp } from '@shared/files'
 import type { HostLink } from '@shared/remote/link'
 import { HuliShare } from '../../modules/huli-system'
@@ -18,7 +17,8 @@ import { call, errorText, sessionFolder } from '../git'
 import { getHost } from '../host'
 import { showNotice } from '../ui/NoticeBar'
 import { baseName } from '../ui/session/format'
-import { downloadTarget, dropDownload, keep, kept, keyOf, opened, sweep, type Kept } from './cache'
+import { kept, keyOf, opened, sweep, type Kept } from './cache'
+import { downloadCopy } from './download'
 import { mimeTypeOf } from './kinds'
 
 /** A file of a session's folder, by its path relative to the folder, with `/`. */
@@ -239,52 +239,25 @@ async function download(
   key: string,
 ): Promise<Kept | null> {
   const name = baseName(of.target.path)
-  const target = downloadTarget(key, of.id)
-  let handle = target.open(FileMode.WriteOnly)
   let drawn = 0
-  try {
-    const result = await downloadFile({
-      read: (part, signal) =>
-        call(
-          link,
-          'files.readBytes',
-          { projectPath: folder, path: of.target.path, ...part },
-          signal,
-        ),
-      sha256: async (bytes) => hex(await digest(CryptoDigestAlgorithm.SHA256, bytes)),
-      write: (bytes) => handle.writeBytes(bytes),
-      restart: async () => {
-        handle.close()
-        target.delete()
-        target.create()
-        handle = target.open(FileMode.WriteOnly)
-      },
-      progress: (written, size) => {
-        const now = Date.now()
-        if (written < size && now - drawn < PROGRESS_MS) return
-        drawn = now
-        if (live(of) && phase.kind !== 'failed') {
-          set({ kind: 'downloading', name, written, size }, sheet)
-        }
-      },
-      signal: of.controller.signal,
-    })
-    handle.close()
-    if (result.kind === 'too-large') {
-      dropDownload(target)
-      fail(of, tooLarge(result.size, result.limit), false)
-      return null
-    }
-    return keep(key, name, result, target)
-  } catch (error) {
-    try {
-      handle.close()
-    } catch {
-      // Closed already.
-    }
-    dropDownload(target)
-    throw error
-  }
+  const result = await downloadCopy({
+    link,
+    folder,
+    path: of.target.path,
+    key,
+    progress: (written, size) => {
+      const now = Date.now()
+      if (written < size && now - drawn < PROGRESS_MS) return
+      drawn = now
+      if (live(of) && phase.kind !== 'failed') {
+        set({ kind: 'downloading', name, written, size }, sheet)
+      }
+    },
+    signal: of.controller.signal,
+  })
+  if (result.kind === 'kept') return result.copy
+  fail(of, tooLarge(result.size, result.limit), false)
+  return null
 }
 
 /** Shows the copy, or shares it, once the sheet is out of the way. */
@@ -349,12 +322,6 @@ async function share(of: Job, copy: Kept): Promise<void> {
   } catch {
     if (live(of)) set({ kind: 'failed', name: copy.name, text: '没能交给其他 App。', retry: false })
   }
-}
-
-function hex(buffer: ArrayBuffer): string {
-  let out = ''
-  for (const byte of new Uint8Array(buffer)) out += byte.toString(16).padStart(2, '0')
-  return out
 }
 
 function tooLarge(size: number, limit: number): string {

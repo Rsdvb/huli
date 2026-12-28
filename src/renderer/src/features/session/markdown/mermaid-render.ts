@@ -4,6 +4,13 @@ import {
   DEFAULT_STANDALONE_MERMAID_FONT_FAMILY,
   resolveStandaloneMermaidFontFamily,
 } from '@shared/mermaid-font'
+import {
+  MERMAID_FLOWCHART,
+  MERMAID_THEME_CSS,
+  mermaidThemeVariables,
+  type MermaidThemeVariables,
+  type MermaidThemeVariableValue,
+} from '@shared/mermaid-theme'
 import type { SettingsFile } from '@shared/settings'
 import { luminance, type Theme } from '@shared/themes'
 import { createCssColorResolver, normalizeCssColor, parseCssColor } from '@renderer/lib/css-color'
@@ -28,8 +35,7 @@ const IDLE_TIMEOUT_MS = 120
 // WCAG relative-luminance midpoint where black and white text have equal contrast.
 const DARK_LUMINANCE_THRESHOLD = 0.179
 
-export type MermaidThemeVariableValue = string | boolean
-export type MermaidThemeVariables = Record<string, MermaidThemeVariableValue>
+export type { MermaidThemeVariables }
 
 const DESKTOP_CACHE_LIMITS = {
   maxEntries: 96,
@@ -196,54 +202,20 @@ export function readMermaidThemeVariables(darkOverride?: boolean): MermaidThemeV
     const rawFontFamily =
       (document.body && getComputedStyle(document.body).fontFamily) || 'sans-serif'
     const fontFamily = resolveStandaloneMermaidFontFamily(rawFontFamily, readPageFontFamilies())
-    return {
+    return mermaidThemeVariables({
       darkMode,
-      background: labelBg,
-      mainBkg: primaryBg,
-      primaryColor: primaryBg,
-      secondaryColor: nodeBg,
-      tertiaryColor: clusterBg,
-      primaryBorderColor: primaryBorder,
-      secondaryBorderColor: nodeBorder,
-      tertiaryBorderColor: nodeBorder,
-      nodeBorder: primaryBorder,
-      clusterBkg: clusterBg,
-      clusterBorder: nodeBorder,
-      primaryTextColor: primaryInk,
-      secondaryTextColor: text,
-      tertiaryTextColor: text,
-      textColor: text,
-      titleColor: text,
-      labelColor: text,
-      labelBackground: labelBg,
-      edgeLabelBackground: labelBg,
-      lineColor: edge,
-      arrowheadColor: edge,
-      noteBkgColor: nodeBg,
-      noteTextColor: text,
-      noteBorderColor: nodeBorder,
-      activationBorderColor: nodeBorder,
-      sequenceNumberColor: labelBg,
-      altSectionBkgColor: labelBg,
-      excludeBkgColor: clusterBg,
-      gridColor: nodeBorder,
-      doneTaskBkgColor: nodeBg,
-      doneTaskBorderColor: nodeBorder,
-      taskTextClickableColor: primaryInk,
-      rowOdd: nodeBg,
-      rowEven: clusterBg,
-      attributeBackgroundColorOdd: nodeBg,
-      attributeBackgroundColorEven: clusterBg,
-      pieStrokeColor: nodeBorder,
-      pieOuterStrokeColor: nodeBorder,
-      branchLabelColor: text,
-      emUiFill: nodeBg,
-      emUiStroke: nodeBorder,
-      emSwimlaneBackgroundOdd: clusterBg,
-      emSwimlaneBackgroundStroke: nodeBorder,
+      text,
+      nodeBg,
+      nodeBorder,
+      primaryBg,
+      primaryBorder,
+      primaryInk,
+      clusterBg,
+      edge,
+      labelBg,
       fontFamily,
       fontSize: '12px',
-    }
+    })
   } finally {
     resolver.dispose()
   }
@@ -534,9 +506,8 @@ export function buildMermaidConfig(variables: MermaidThemeVariables): MermaidCon
     // and diagram renderers that read top-level `config.fontFamily` match `themeVariables`.
     fontFamily,
     themeVariables,
-    themeCSS:
-      '.node rect, .node polygon { rx: 8px; ry: 8px; } .cluster rect { rx: 10px; ry: 10px; stroke-dasharray: 4 3; }',
-    flowchart: { htmlLabels: false, padding: 14 },
+    themeCSS: MERMAID_THEME_CSS,
+    flowchart: { ...MERMAID_FLOWCHART },
   }
 }
 

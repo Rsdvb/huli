@@ -1,13 +1,14 @@
-import { evalGenUiExpr, type GenUiState } from '@shared/genui'
-import {
-  formatNumber,
-  isNumeric,
-  toNumber,
-  unitOf,
-  withUnit,
-  type ReplyCard,
-} from '@shared/reply-cards'
-import type { CardMemory, CardValue } from '@renderer/stores/reply-cards'
+import { evalGenUiExpr, type GenUiState } from '../genui'
+import type { ReplyCard } from './types'
+import { formatNumber, isNumeric, toNumber, unitOf, withUnit } from './values'
+
+/** What a form's value may be. */
+export type CardValue = string | number | boolean
+
+/** What the user changed of a form's values, by key. */
+export interface FormMemory {
+  values?: Readonly<Record<string, CardValue>>
+}
 
 type Control =
   | { type: 'range'; min: number; max: number; step: number }
@@ -101,7 +102,7 @@ export function readFields(card: ReplyCard): Field[] {
   })
 }
 
-export const valueOf = (field: Field, memory: CardMemory): CardValue =>
+export const valueOf = (field: Field, memory: FormMemory): CardValue =>
   memory.values?.[field.key] ?? field.start
 
 /** Long numbers are written out here, since the user sets them. */
@@ -111,7 +112,7 @@ export const written = (value: number): string =>
 /** The values as the user's message states them, one a line. */
 export function formLines(
   fields: readonly Field[],
-  memory: CardMemory,
+  memory: FormMemory,
   words: { on: string; off: string },
 ): { name: string; value: string }[] {
   return fields.map((field) => {
@@ -138,7 +139,7 @@ export interface Output {
   change: number
 }
 
-export function outputsOf(card: ReplyCard, fields: readonly Field[], memory: CardMemory): Output[] {
+export function outputsOf(card: ReplyCard, fields: readonly Field[], memory: FormMemory): Output[] {
   const state = (now: boolean): GenUiState =>
     Object.fromEntries(
       fields.map((field) => [field.key, now ? valueOf(field, memory) : field.start]),

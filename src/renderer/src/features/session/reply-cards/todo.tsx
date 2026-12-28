@@ -1,11 +1,11 @@
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { plainCell, type ReplyCard } from '@shared/reply-cards'
+import { DONE, readHow, type How } from '@shared/reply-cards/readers'
 import { CommandBar } from '../markdown/command-bar'
 import { useSessionPlatform } from '../markdown/command'
 import { useCard } from './card-context'
 import { CardButton, CardFooter, CardText, CopyValue, Icon, WaitRows } from './parts'
-import { DONE, readHow, type How } from './readers'
 import { useTicked } from './use-ticked'
 
 /** What only the user can do. Done, the agent goes on from there. */

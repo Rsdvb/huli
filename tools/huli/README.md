@@ -1316,6 +1316,47 @@ app's own viewer.
   The fake agent's `/documents` writes a PDF, a Word document and a 24 MB PDF for the simulator's
   `60-preview` and `61-preview-word` flows and the emulator's `preview` (see Workflows).
 
+### What the phone draws of a reply (手机上的图、公式和卡片)
+
+The phone drew a reply's text, code and tables, and showed the source of everything else the desktop
+draws. It draws these too:
+
+- `mermaid` and `svg` blocks, and an `<svg>` written into the text. `DrawingHost` (mounted in
+  `app/_layout.tsx`) keeps one hidden web view with Mermaid in it, made at the first diagram and let
+  go when idle; `ui/session/drawings.ts` queues what it draws and keeps the pictures. The page is
+  written by `mobile/scripts/build-drawing-page.js` from the `mermaid` package when Metro starts
+  (`drawing-page.generated.js`, not committed), runs with no network by its Content-Security-Policy,
+  and is styled by `src/shared/mermaid-theme.ts`, as the desktop's are. A diagram too wide for the
+  screen scrolls sideways, a tap shows it full screen, 看代码 shows its source, and one that cannot
+  be drawn shows its source and why.
+- Formulas (`$`, `$$`, `\(`, `\[`, bare environments, and a paragraph of TeX with no marks, as
+  `src/shared/markdown-bare-tex.ts` finds it), by MathJax in the app's own engine
+  (`ui/session/tex.ts`, loaded at the first formula) as paths (`texShape.ts`) that react-native-svg
+  draws, so none needs a web view. `src/shared/markdown-formulas.ts` tells a formula from money, for
+  the phone and the desktop alike.
+- GitHub's alerts, footnotes, `<details>`, reference links, common HTML tags and entities, `:short:`
+  codes, and the citation marks of Codex and its web search (`src/shared/codex-citations.ts`).
+- Pictures: a file of the session's folder shows in place, downloaded as File preview does, and so
+  does one written into the text. A picture on the web stays a link, since loading it would tell its
+  server that the reply was read.
+- The cards agents draw (`ui` blocks, all 20 kinds) and the findings of a review (`kite-review`), in
+  `mobile/src/components/cards/`. What a card says is read by `src/shared/reply-cards/`, moved there
+  from the desktop's folder and used by both, so a card reads the same on each. A card that asks
+  (choice, ask, form, todo, draft) sends its answer as the session's next message, in the words the
+  desktop sends, and folds once answered; in a session shared for reading, and in a subagent's, it
+  only shows. An `app` card runs after a tap, in a sandboxed frame of a web view with no network. A
+  marketplace card shows as its table, with a note that says so.
+- The file screen shows `.md`, `.svg` and `.mmd` files as what they describe, with 预览 / 源码 above
+  (`components/FilePreview.tsx`): a file's links and pictures start from its own folder, its lines
+  run together as Markdown has them, YAML before the text shows as code, and an `#anchor` link goes
+  to its heading even before the list has drawn it. A link to a line, or a file past 600,000
+  characters, opens as text.
+- 复制 and 选择文本 give the words as shown (`ui/session/plainText.ts`), and 朗读 reads what a card
+  says, on the desktop as well.
+- `mobile/test` runs without `mobile/node_modules`, so it covers the parsers and not MathJax or
+  Mermaid: `mobile/test/markdown.test.ts`. The cards' readers are covered by the desktop's
+  `smoke/reply-cards.render.test.tsx`.
+
 ### Comments on a diff's lines
 
 The lines of an agent's diff take comments that go back to the agent together, as Claude

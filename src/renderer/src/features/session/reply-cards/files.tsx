@@ -2,13 +2,13 @@ import type { CSSProperties, ReactNode } from 'react'
 import { FileAddIcon, FileEditIcon, FileRemoveIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ReplyCard } from '@shared/reply-cards'
+import { readFiles, type ChangedFile } from '@shared/reply-cards/readers'
 import { GlideList } from '@renderer/components/glide-list'
 import { useFileRef } from '@renderer/features/files/file-refs'
 import { openFile } from '@renderer/stores/files'
 import { useCard } from './card-context'
 import { px } from './measure'
 import { CardText, Icon, More, WaitRows } from './parts'
-import { readFiles, type ChangedFile } from './readers'
 
 const FIRST = 7
 const BAR = 52

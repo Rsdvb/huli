@@ -1,4 +1,5 @@
-import { toNumber, type ReplyCard } from '@shared/reply-cards'
+import type { ReplyCard } from './types'
+import { toNumber } from './values'
 
 /** "// (1)" at the end of a line, in the comment of most languages, or the bare "(1)". */
 const MARK =

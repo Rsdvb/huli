@@ -1,9 +1,9 @@
 import { useTranslation } from 'react-i18next'
 import type { ReplyCard } from '@shared/reply-cards'
+import { countChecks, PARTS, readChecks, type Check } from '@shared/reply-cards/read-checks'
 import { GlideList } from '@renderer/components/glide-list'
 import { useCard } from './card-context'
 import { CardText, More, StateIcon, WaitRows } from './parts'
-import { countChecks, PARTS, readChecks, type Check } from './read-checks'
 
 /** What was checked: how many passed at a glance, what did not in full, the rest folded. */
 export function Checks({ card }: { card: ReplyCard }) {

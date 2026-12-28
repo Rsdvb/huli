@@ -1,6 +1,6 @@
 import type { ReplyCard } from '@shared/reply-cards'
+import { DONE } from '@shared/reply-cards/readers'
 import { useCard } from './card-context'
-import { DONE } from './readers'
 
 /** The rows ticked now: those the user ticked, else those the agent says are done. */
 export function useTicked(card: ReplyCard): [number[], (next: number[]) => void] {

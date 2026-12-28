@@ -2,12 +2,6 @@ import { MinusSignIcon, PlusSignIcon } from '@hugeicons/core-free-icons'
 import type { CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatNumber, isCurrency, withUnit, type ReplyCard } from '@shared/reply-cards'
-import { SegmentedControl } from '@renderer/components/segmented-control'
-import { Switch } from '@renderer/components/ui/switch'
-import type { CardValue } from '@renderer/stores/reply-cards'
-import { useCard } from './card-context'
-import { px } from './measure'
-import { CardButton, CardFooter, Icon, WaitRows } from './parts'
 import {
   formLines,
   outputsOf,
@@ -16,7 +10,13 @@ import {
   written,
   type Field,
   type Output,
-} from './read-fields'
+} from '@shared/reply-cards/read-fields'
+import { SegmentedControl } from '@renderer/components/segmented-control'
+import { Switch } from '@renderer/components/ui/switch'
+import type { CardValue } from '@renderer/stores/reply-cards'
+import { useCard } from './card-context'
+import { px } from './measure'
+import { CardButton, CardFooter, Icon, WaitRows } from './parts'
 
 /** Values the user may change, with what comes of them worked out as they do. */
 export function Form({ card }: { card: ReplyCard }) {

@@ -1,13 +1,7 @@
 import { isCurrency, type ReplyCard } from '@shared/reply-cards'
+import { figureOf, toneOf, trendOf } from '@shared/reply-cards/read-figures'
+import { curve, type Point } from '@shared/reply-cards/series'
 import { CardText, Wait } from './parts'
-import { curve, type Point } from './series'
-
-const BETTER =
-  /好|快|少了|改善|达标|省|提升|better|faster|improved|fewer|saved|on target|mejor|besser|mieux/i
-const WORSE = /差|慢|超|变坏|恶化|worse|slower|over\b|missed|regress|peor|schlechter|pire/i
-
-const toneOf = (change: string) =>
-  BETTER.test(change) ? 'ok' : WORSE.test(change) ? 'bad' : undefined
 
 /** Two to four figures, a tile each; one with a trend carries it along its foot. */
 export function Stats({ card }: { card: ReplyCard }) {
@@ -39,15 +33,6 @@ export function Stats({ card }: { card: ReplyCard }) {
   )
 }
 
-function trendOf(cell: string | undefined): number[] {
-  const values = (cell ?? '')
-    .split(/[,\s]+/)
-    .filter(Boolean)
-    .map(Number)
-    .filter(Number.isFinite)
-  return values.length >= 3 ? values : []
-}
-
 function Tile({
   name,
   value,
@@ -59,8 +44,7 @@ function Tile({
   change: string
   trend: string | undefined
 }) {
-  const [, before = '', figure = value, after = ''] =
-    /^([^\d-]*?)(-?[\d.,]+)\s*(.*)$/s.exec(value) ?? []
+  const { before, figure, after } = figureOf(value)
   const tone = toneOf(change)
   return (
     <div className="rc-stat">

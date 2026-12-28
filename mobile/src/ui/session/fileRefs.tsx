@@ -21,6 +21,11 @@ export interface FileRefsContext {
   root: string | null
   /** The folder's files, once read; null until then, when nothing reads as a file. */
   known: ReadonlySet<string> | null
+  /**
+   * For the text of a file, the file's folder, relative to the root and '' at it: where its own
+   * links start. None for a reply, whose paths start at the root.
+   */
+  base?: string
 }
 
 export const FileRefs = createContext<FileRefsContext | null>(null)
@@ -74,11 +79,35 @@ export function parseFileRef(text: string, root: string): FileRef | null {
   return { path: value, line: line && line > 0 ? line : null }
 }
 
+/** A file's link, such as `../img/a.png` or `b.md#setup`, as a path from the root. */
+function fromBase(text: string, base: string): string | null {
+  const value = text.trim().replace(/[?#](?!L\d).*$/, '')
+  if (!value || SCHEME.test(value) || value.startsWith('//')) return null
+  // `/docs/a.md` starts at the root, as GitHub reads it.
+  const parts = value.startsWith('/') ? [] : base.split('/').filter((part) => part !== '')
+  for (const part of value.split('/')) {
+    if (part === '' || part === '.') continue
+    if (part !== '..') parts.push(part)
+    else if (parts.pop() === undefined) return null
+  }
+  return parts.join('/') || null
+}
+
+/** The file `text` names, in the folder or not: a path from where the text's own links start. */
+export function fileRefOf(text: string, refs: FileRefsContext | null): FileRef | null {
+  if (!refs?.root) return null
+  const own = refs.base === undefined ? null : fromBase(text, refs.base)
+  return parseFileRef(own ?? text, refs.root)
+}
+
 /** The reference when it names one of the folder's files, else null. */
 export function knownFileRef(text: string, refs: FileRefsContext | null): FileRef | null {
   if (!refs?.root || !refs.known) return null
-  const ref = parseFileRef(text, refs.root)
-  return ref && refs.known.has(ref.path) ? ref : null
+  const ref = fileRefOf(text, refs)
+  if (ref && refs.known.has(ref.path)) return ref
+  // What a file writes as code is as often a path from the root.
+  const plain = refs.base ? parseFileRef(text, refs.root) : null
+  return plain && refs.known.has(plain.path) ? plain : null
 }
 
 const foldersKept = new WeakMap<ReadonlySet<string>, ReadonlySet<string>>()
