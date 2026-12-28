@@ -4492,6 +4492,13 @@ one once upstream fixes the same thing:
   folders are removed, and more time for git and for writing many files (`vitest.config.mts` raises
   the defaults on Windows only).
 
+- A session's folders were all listed again, at once, each time the window took the focus or a
+  computer connected again, and often twice over. A project with a dozen folders kept the host at
+  it for seconds and held up opening a session. `src/shared/quiet-list-reads.ts` now
+  reads these two at a time per computer, once per reconnect, and skips for the focus a list read
+  in the last 10 s, or for longer (up to 2 min) when it was slow. A change that is known, on disk,
+  by a turn's end or by the user, is still read at once.
+
 ## Kept from Kettu
 
 The Marketplace's MCP Registry, GitHub skills and Claude and Codex plugins need no Kettu account and

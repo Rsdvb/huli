@@ -71,6 +71,7 @@ import { explainFolderLink } from './folder-link'
 import { isPathWithinRepo, sameRepoPath } from './project-repos'
 import { forgetOutsideFiles } from './outside-files'
 import { useProjectsStore } from './projects'
+import { QuietListReads } from '@shared/quiet-list-reads'
 import { useSessionsStore } from './sessions'
 import { useWebHostStore } from './web-host'
 import {
@@ -425,6 +426,16 @@ const isTrackedRoot = (projectPath: string): boolean =>
 /** Projects whose working tree changed since their list was read, while nothing showed it. */
 const staleLists = new Set<string>()
 
+// Huli: the reads of lists that no known change asks for.
+const quietReads = new QuietListReads({
+  read: (projectPath) => loadFiles(projectPath, { queue: true }),
+  running: (projectPath) => inFlight.get(projectPath),
+  failed: (projectPath) => Boolean(useFilesStore.getState().byProject[projectPath]?.error),
+  shown: isTrackedRoot,
+  mark: (projectPath) => staleLists.add(projectPath),
+  computer: hostOfPath,
+})
+
 /** The host's digest of each list read from it, which goes with that very snapshot. */
 const listDigests = new WeakMap<ProjectFiles, string>()
 
@@ -445,6 +456,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
     return running
   }
   staleLists.delete(projectPath)
+  quietReads.started(projectPath)
   const held = useFilesStore.getState().byProject[projectPath]
   const known = held && !held.error ? (listDigests.get(held) ?? held.hash) : undefined
   const request = host('files.list', { projectPath, ...(known && { known }) })
@@ -536,6 +548,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
       }
     })
     .then((files) => {
+      quietReads.ended(projectPath, files.error === null)
       const prev = useFilesStore.getState().byProject[projectPath]
       if (prev !== files) {
         const limit = isWebClient() ? MAX_CACHED_PROJECTS_WEB : MAX_CACHED_PROJECTS_DESKTOP
@@ -1266,21 +1279,15 @@ export function rewatchFiles(hostId: string | null = null): void {
   for (const projectPath of watchers.keys()) {
     if (hostOfPath(projectPath) === hostId) {
       watchOnHost(projectPath)
-      refreshFiles(projectPath)
-      if (!useFilesStore.getState().byProject[projectPath] && !inFlight.has(projectPath)) {
-        void loadFiles(projectPath)
-      }
       refreshed.add(projectPath)
     }
   }
   for (const projectPath of activeSessions.keys()) {
-    if (!refreshed.has(projectPath) && hostOfPath(projectPath) === hostId) {
-      refreshFiles(projectPath)
-      if (!useFilesStore.getState().byProject[projectPath] && !inFlight.has(projectPath)) {
-        void loadFiles(projectPath)
-      }
-      refreshed.add(projectPath)
-    }
+    if (hostOfPath(projectPath) === hostId) refreshed.add(projectPath)
+  }
+  for (const projectPath of refreshed) {
+    refreshShown(projectPath)
+    quietReads.reconnected(projectPath)
   }
   for (const projectPath of Object.keys(useFilesStore.getState().byProject)) {
     if (!refreshed.has(projectPath) && hostOfPath(projectPath) === hostId) {
@@ -1300,7 +1307,10 @@ export function refreshWatchedFiles(): void {
   invalidateAllMedia({ minIntervalMs: FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS })
   invalidateFilePreviewCache()
   const targets = new Set<string>([...watchers.keys(), ...activeSessions.keys()])
-  for (const projectPath of targets) refreshFiles(projectPath)
+  for (const projectPath of targets) {
+    refreshShown(projectPath)
+    if (useFilesStore.getState().byProject[projectPath]) quietReads.focused(projectPath)
+  }
 }
 
 function fresh(path: string, line: number | null, content: FileContent | null): OpenFile {
@@ -2773,6 +2783,14 @@ export async function saveAll(): Promise<boolean> {
 
 /** Lists the files and reads what the shown tab has again, after a change on disk or on focus. */
 export function refreshFiles(projectPath: string): void {
+  refreshShown(projectPath)
+  if (useFilesStore.getState().byProject[projectPath] || inFlight.has(projectPath)) {
+    void loadFiles(projectPath, { queue: true })
+  }
+}
+
+/** Reads what the shown tab has again, and checks the links of replies again, but not the list. */
+function refreshShown(projectPath: string): void {
   useFilesStore.setState((s) => ({
     refreshTick: { ...s.refreshTick, [projectPath]: (s.refreshTick[projectPath] ?? 0) + 1 },
   }))
@@ -2805,9 +2823,6 @@ export function refreshFiles(projectPath: string): void {
     // The working tree's side of a diff changes with the files.
     if (tab.kind === 'diff' && (tab.ref === null || tab.toWorkingTree)) void readDiff(owner, tab)
     else if (tab.kind === 'file') void readOpenFile(owner, tab.id)
-  }
-  if (useFilesStore.getState().byProject[projectPath] || inFlight.has(projectPath)) {
-    void loadFiles(projectPath, { queue: true })
   }
 }
 
