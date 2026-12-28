@@ -114,8 +114,8 @@ export class HostTasks {
     task.ended = Date.now()
     if (!task.id) return
     if (!this.#live.length) this.#timer = clearInterval(this.#timer)
-    this.changed()
     if (!task.reason) this.over()
+    this.changed()
   }
   /** `holds` says whether the owner still allows this. It is asked for as long as it runs. */
   start({ command, dir, title, holds, ...how }) {
@@ -295,8 +295,13 @@ export class HostTasks {
   get #untold() {
     return [...this.#tasks.values()].filter((t) => t.ended && !t.told)
   }
+  /** Takes them as heard. The answer takes that back, for a message that did not arrive. */
   tell() {
-    for (const task of this.#untold) task.told = true
+    const told = this.#untold
+    for (const task of told) task.told = true
+    return () => {
+      for (const task of told) task.told = false
+    }
   }
   /** Tasks that ended since the model last heard of them, for the end of another reply. */
   news() {
@@ -310,8 +315,12 @@ export class HostTasks {
     if (ended.every((t) => t.reason)) return ''
     return ended.map((t) => t.id + ' · ' + this.#state(t) + ' · ' + t.title).join('\n')
   }
-  /** The tasks as Kite's board takes them. */
-  rows() {
+  /**
+   * The tasks as Kite's board takes them. While the chat is about to go on with one that ended,
+   * `handing`, that one still counts as running, or the chat would seem done in between.
+   */
+  rows(handing = false) {
+    const over = (t) => t.ended && !(handing && !t.told && !t.reason)
     const shown = [...this.#tasks.values()].filter((t) => !t.cleared)
     return shown.map((t) => ({
       id: t.id,
@@ -319,9 +328,9 @@ export class HostTasks {
       title: t.title,
       command: t.command,
       startedAt: t.since,
-      endedAt: t.ended ?? null,
-      status: !t.ended ? 'running' : t.reason ? 'stopped' : t.failed ? 'failed' : 'completed',
-      summary: t.ended ? this.#state(t) : null,
+      endedAt: over(t) ? t.ended : null,
+      status: !over(t) ? 'running' : t.reason ? 'stopped' : t.failed ? 'failed' : 'completed',
+      summary: over(t) ? this.#state(t) : null,
     }))
   }
   /** All of the output so far, apart from what the model already read. */

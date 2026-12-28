@@ -1,6 +1,6 @@
 // What the VM's Claude asks the person: to allow a tool, to answer questions, to approve a plan.
 // Kite shows the last two as the cards its own chats with Claude have, by the `_meta` here.
-import { label } from './tasks.mjs'
+import { label, plainTitle } from './tasks.mjs'
 
 // Only built-in guest tools. New tool types, questions, plan transitions
 // and all host capabilities have separate authorization paths.
@@ -41,7 +41,7 @@ export function askCard(name, input, toolCallId) {
   if (asked)
     return {
       ...card,
-      title: label(asked.header) || label(asked.question) || name,
+      title: plainTitle(label(asked.header) || label(asked.question) || name),
       _meta: { 'kite/questions': input.questions },
     }
   if (name === 'ExitPlanMode')
@@ -55,7 +55,7 @@ export function askCard(name, input, toolCallId) {
   if (name === 'Bash' && typeof input.command === 'string')
     return {
       ...card,
-      title: label(input.description) || '虚拟机命令',
+      title: plainTitle(label(input.description) || '虚拟机命令'),
       rawInput: input,
       content: textContent('```\n' + input.command.replaceAll('```', "'''") + '\n```'),
     }

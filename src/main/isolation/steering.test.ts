@@ -268,7 +268,10 @@ test('guest task and permission streams share a live turn with steering', async 
   expect(f.send).toHaveBeenCalledWith(
     expect.objectContaining({
       method: '_kite/tasks',
-      params: { sessionId: 's', tasks: [expect.objectContaining({ id: 'bg', status: 'running' })] },
+      params: {
+        sessionId: 's',
+        tasks: [expect.objectContaining({ id: 'vm:bg', status: 'running' })],
+      },
     }),
   )
   await expect(f.steer('one more')).resolves.toEqual({ outcome: 'injected' })
@@ -278,7 +281,7 @@ test('guest task and permission streams share a live turn with steering', async 
       method: '_kite/tasks',
       params: {
         sessionId: 's',
-        tasks: [expect.objectContaining({ id: 'bg', status: 'completed' })],
+        tasks: [expect.objectContaining({ id: 'vm:bg', status: 'completed' })],
       },
     }),
   )

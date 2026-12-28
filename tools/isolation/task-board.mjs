@@ -3,9 +3,12 @@
 import { guestTask } from './guest-control.mjs'
 
 const running = (row) => row.status === 'running'
+// The VM names its own tasks, so none of them may pass for a command on this computer.
+const VM = 'vm:'
 
 export function publishTasks(bridge, s) {
-  const tasks = [...(s.guestTasks ?? []), ...(s.hostTasks?.rows() ?? [])]
+  const guest = (s.guestTasks ?? []).map((row) => ({ ...row, id: VM + row.id }))
+  const tasks = [...guest, ...(s.hostTasks?.rows(s.handing) ?? [])]
   // Running ones first, since the board takes only so many.
   tasks.sort((a, b) => running(b) - running(a))
   // Commands a reply waits for, which can still go to the background.
@@ -17,11 +20,8 @@ export async function boardRequest(bridge, s, method, params) {
   const { taskId, toolCallId } = params
   const id = String(taskId ?? '')
   const stop = method === '_kite/tasks/stop'
-  if (
-    (stop || method === '_kite/tasks/output') &&
-    (s.guestTasks ?? []).some((row) => row.id === id)
-  )
-    return guestTask(s, id, stop)
+  if ((stop || method === '_kite/tasks/output') && id.startsWith(VM))
+    return guestTask(s, id.slice(VM.length), stop)
   if (stop) return { stopped: (await s.hostTasks?.stop(id)) === true }
   if (method === '_kite/tasks/output') return { output: s.hostTasks?.peek(id) ?? '' }
   if (method === '_kite/tasks/clean') {

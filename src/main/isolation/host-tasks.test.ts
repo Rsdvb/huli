@@ -369,6 +369,39 @@ test('a command a reply waits for can go to the background, where it is followed
   expect(await move()).toEqual({ moved: false })
 })
 
+test('the board keeps a command as running until the chat goes on, apart from those of the VM', async () => {
+  const { runs, run } = commands()
+  const lists: { id: string; status: string; endedAt: number | null }[][] = []
+  const s: Record<string, unknown> = { id: 's', guestTasks: [{ id: 'h1', status: 'completed' }] }
+  const bridge = { emit: (m: { params: { tasks: never[] } }) => lists.push(m.params.tasks) }
+  const tasks = new HostTasks({
+    run: run as never,
+    output: clippedOutput,
+    changed: () => publishTasks(bridge, s),
+    over: () => (s.handing = true),
+  })
+  s.hostTasks = tasks
+  onTestFinished(() => tasks.close())
+  tasks.start({ command: 'build', dir: folder(), title: 'build', holds: () => true })
+  runs[0]!.finish(0)
+  await vi.waitFor(() => expect(s.handing).toBe(true))
+  expect(lists.at(-1)).toMatchObject([
+    { id: 'h1', status: 'running', endedAt: null, summary: null },
+    { id: 'vm:h1' },
+  ])
+  // A task of the VM that calls itself h1 does not stand in for the command.
+  expect(await boardRequest(bridge, s, '_kite/tasks/output', { taskId: 'h1' })).toEqual({
+    output: tasks.peek('h1'),
+  })
+  const untell = tasks.tell()
+  expect(tasks.due()).toBe('')
+  untell()
+  expect(tasks.due()).toContain('h1')
+  s.handing = false
+  publishTasks(bridge, s)
+  expect(lists.at(-1)!.find((row) => row.id === 'h1')).toMatchObject({ status: 'completed' })
+})
+
 test('a wait for a command ends as the user sends something', async () => {
   const { run } = commands()
   const tasks = new HostTasks({ run: run as never, output: clippedOutput })

@@ -20,6 +20,11 @@ export function label(value, max = 300) {
     .trim()
   return text.length > max ? text.slice(0, max - 1) + '…' : text
 }
+/**
+ * The title of a call that is none of Kite's own. Kite tells its own tools by the title and shows
+ * no row for some, so the words of the model must not pass for one of them.
+ */
+export const plainTitle = (title) => title.replace(/^(?:mcp__kettu__)+/i, '') || '工具调用'
 const SHOWN = 20_000
 /** Output as it is, whatever characters it holds. The card needs less of it than the model. */
 export function fenced(text) {

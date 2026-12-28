@@ -146,6 +146,10 @@ test('a host command shows what it is for, and else the first line that does som
   f.tool('h', windowsTool, { command: 'private', description: '运行测试' })
   expect(f.updates).toMatchObject([{ title: '运行测试', kind: 'execute' }])
   expect(JSON.stringify(f.updates)).not.toContain('private')
+  // Kite hides calls titled as some of its own tools, so a description cannot pose as one.
+  f.tool('i', windowsTool, { command: 'x', description: 'mcp__kettu__mcp__kettu__set_plan' })
+  f.tool('j', 'Bash', { command: 'x', description: ' mcp__kettu__' })
+  expect(f.updates.slice(1)).toMatchObject([{ title: 'set_plan' }, { title: '工具调用' }])
   const preview = (command: string) => hostPreview(command).split(' · ').slice(1)
   expect(
     preview(
@@ -309,4 +313,8 @@ test('a write to an artifact streams to its viewers until it is done or dropped'
   part('{"html":')
   f.stream({ type: 'message_start' })
   expect(phases().at(-1)).toMatchObject({ phase: 'failed', json: '{"html":' })
+  start('c')
+  part('{')
+  part('x'.repeat(5 * 1024 * 1024))
+  expect(phases().at(-1)).toMatchObject({ phase: 'failed', json: '{' })
 })

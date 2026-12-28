@@ -1,4 +1,4 @@
-import { backgroundTasks, fenced, isPlanTool, label, planResult } from './tasks.mjs'
+import { backgroundTasks, fenced, isPlanTool, label, plainTitle, planResult } from './tasks.mjs'
 import { fileToolOf, hostLabel, isShell, toolName, imageTool, taskTool } from './direct-ssh.mjs'
 import { fileKind, fileTitle } from './host-files.mjs'
 import { isAgentTool, trackAgents } from './guest-agents.mjs'
@@ -217,6 +217,7 @@ export function createActivity({
     const row = call.special
       ? { kind: call.does ?? 'other', title: about || call.special }
       : details(name, input)
+    row.title = plainTitle(row.title)
     if (row.title === call.title) return
     const { command, description } = input ?? {}
     const shown = full && name === 'Bash' && typeof command === 'string'
@@ -317,8 +318,13 @@ export function createActivity({
       typeof e.delta.partial_json === 'string'
     ) {
       const most = b.write ? STREAM_CHARS : 65536
-      if (b.json.length + e.delta.partial_json.length > most) blocks.delete(e.index)
-      else b.json += e.delta.partial_json
+      if (b.json.length + e.delta.partial_json.length > most) {
+        // The whole of it still comes with the message. Viewers stop waiting for the rest.
+        if (b.write && b.json) written(b, 'failed')
+        blocks.delete(e.index)
+        return
+      }
+      b.json += e.delta.partial_json
       // Each update holds the whole of it so far, so a long one is sent less often.
       if (b.write && Date.now() - (b.sent ?? 0) >= Math.max(STREAM_MS, b.json.length / 200)) {
         b.sent = Date.now()

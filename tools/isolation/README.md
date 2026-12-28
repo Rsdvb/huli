@@ -237,7 +237,8 @@ It does not import guest file contents, shell output or host file links for
 progress. Approval requests still show the proposed action. Background tasks of
 the VM are on the board while its CLI runs, which stops them and gives their
 output when asked (`guest-control.mjs`). They end with the reply, since the CLI
-does.
+does. Their ids start with `vm:`, so none passes for a command on this computer.
+For the same reason a description never gives a call the title of a Kite tool.
 
 When the CLI repeats a request, the chat says that it is reconnecting. When the
 CLI gives up because the connection dropped, the bridge sends it one message to
@@ -418,7 +419,9 @@ When a background command ends that nobody stopped, the model is told: in the
 running reply at its next step, else in a turn the chat starts by itself, as
 Claude Code does on the host (`self-turn.mjs`). Kite hears of that turn with
 `_kite/turn`. It never starts or unlocks a VM. A message sent at that moment
-follows it.
+follows it. Until that turn begins the board lists the command as running, so a
+chat waiting for this one does not take it for done. When the VM is locked or
+the turn fails, the next message of the user brings the news.
 
 `host_bash` is there when Git for Windows is installed. It runs Git Bash on the
 host, as the Bash tool of Claude Code does on Windows, and otherwise works like

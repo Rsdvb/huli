@@ -6,7 +6,7 @@ import {
   readContext,
 } from '../../../tools/isolation/guest-control.mjs'
 import { guestCommands } from '../../../tools/isolation/offers.mjs'
-import { joinSelf, wake } from '../../../tools/isolation/self-turn.mjs'
+import { joinSelf, wake, withNews } from '../../../tools/isolation/self-turn.mjs'
 import { boardRequest } from '../../../tools/isolation/task-board.mjs'
 
 type Told = { phase: string; response?: unknown; message?: string }
@@ -14,6 +14,7 @@ type Told = { phase: string; response?: unknown; message?: string }
 /** A chat with one ended command the model has not heard of, and a bridge that notes its turns. */
 function chat() {
   const told: Told[] = []
+  const boards: boolean[] = []
   const prompts: string[] = []
   const state = {
     up: true,
@@ -22,11 +23,22 @@ function chat() {
   }
   const s: Record<string, unknown> = {
     id: 's',
-    hostTasks: { due: () => state.news, tell: () => (state.news = '') },
+  }
+  s.hostTasks = {
+    due: () => state.news,
+    tell: () => {
+      const { news } = state
+      state.news = ''
+      return () => (state.news = news)
+    },
+    rows: (handing: boolean) => (boards.push(handing), []),
+    held: () => [],
   }
   const bridge = {
     sessions: new Map([['s', s]]),
-    emit: (m: { params: Told }) => told.push(m.params),
+    emit: (m: { method: string; params: Told }) => {
+      if (m.method === '_kite/turn') told.push(m.params)
+    },
     reachable: async () => state.up,
     dropIdle: () => {},
     prompt: async (_s: unknown, blocks: { text: string }[]) => {
@@ -38,7 +50,7 @@ function chat() {
   }
   onTestFinished(() => clearTimeout(s.waking as never))
   const phases = () => told.map((t) => t.phase)
-  return { s, bridge, state, told, prompts, phases }
+  return { s, bridge, state, told, boards, prompts, phases }
 }
 
 test('an idle chat goes on by itself once, with what ended', async () => {
@@ -46,6 +58,9 @@ test('an idle chat goes on by itself once, with what ended', async () => {
   wake(f.bridge, f.s, 1)
   await vi.waitFor(() => expect(f.prompts).toHaveLength(1))
   expect(f.prompts[0]).toContain('h1 · 已结束 · 构建')
+  // The board lets go of the command once the turn began.
+  expect(f.phases()).toEqual(['started'])
+  expect(f.boards).toEqual([false])
   const response = { stopReason: 'end_turn' }
   f.state.finish(response)
   await vi.waitFor(() => expect(f.phases()).toEqual(['started', 'ended']))
@@ -61,6 +76,8 @@ test('a stopped VM stays stopped, and a closed chat stays quiet', async () => {
   f.state.up = false
   wake(f.bridge, f.s, 1)
   await new Promise((done) => setTimeout(done, 20))
+  expect(f.s.handing).toBe(false)
+  expect(f.boards).toEqual([false])
   f.state.up = true
   f.bridge.sessions.clear()
   wake(f.bridge, f.s, 1)
@@ -103,6 +120,17 @@ test('a message that crosses such a turn follows it, unless it was stopped', asy
   f.state.finish(new Error('private path'))
   await vi.waitFor(() => expect(f.phases().at(-1)).toBe('failed'))
   expect(JSON.stringify(f.told)).not.toContain('private')
+  // What it could not say goes with the next message, and stays when that fails too.
+  const turn: { untell?: () => void } = {}
+  const typed = (text: string) => withNews(f.s, turn, [{ type: 'text', text }])
+  expect(typed('/compact')).toHaveLength(1)
+  expect(typed('接着做').map((b: { text: string }) => b.text)).toEqual([
+    expect.stringContaining('h1 · 已结束'),
+    '接着做',
+  ])
+  expect(typed('接着做')).toHaveLength(1)
+  turn.untell!()
+  expect(typed('接着做')).toHaveLength(2)
 })
 
 const usage = {
@@ -145,11 +173,11 @@ test('questions to the CLI end with their answer, a refusal or its end', async (
   expect(await contextRequest(undefined)).toEqual({ context: null })
   expect(contextOf({ categories: [] })).toBeNull()
 
-  s.guestTasks = [{ id: 'b1', status: 'running' }]
+  s.guestTasks = [{ id: 'h1', status: 'running' }]
   const board = (method: string) =>
-    boardRequest({ emit: () => {} }, s, '_kite/tasks/' + method, { taskId: 'b1' })
+    boardRequest({ emit: () => {} }, s, '_kite/tasks/' + method, { taskId: 'vm:h1' })
   const stop = board('stop')
-  expect(sent.at(-1)!.request).toEqual({ subtype: 'stop_task', task_id: 'b1' })
+  expect(sent.at(-1)!.request).toEqual({ subtype: 'stop_task', task_id: 'h1' })
   answer('success')
   expect(await stop).toEqual({ stopped: true })
   const output = board('output')

@@ -40,7 +40,7 @@ import { isFull, localEndpoint, surfaces } from './surfaces.mjs'
 import { callLane, hostCall, hostTools } from './host-calls.mjs'
 import { createQueue } from './host-tasks.mjs'
 import { createActivity } from './activity.mjs'
-import { planInstruction, planSettings } from './tasks.mjs'
+import { plainTitle, planInstruction, planSettings } from './tasks.mjs'
 import {
   createRecovery,
   isErrorLine,
@@ -63,7 +63,7 @@ import {
 import { expandCommand } from './host-commands.mjs'
 import { contextRequest, guestControl, readContext } from './guest-control.mjs'
 import { commandsOf, learnCommands } from './offers.mjs'
-import { joinSelf, wake } from './self-turn.mjs'
+import { joinSelf, wake, withNews } from './self-turn.mjs'
 import { boardRequest, publishTasks } from './task-board.mjs'
 import {
   guestFiles,
@@ -1091,7 +1091,9 @@ export class Bridge {
       const typed = extra?.windows ? expandCommand(content, project, this.workspaceHome) : content
       const given = hostAttachments(typed, extra?.windows)
       const prepared = await guestFiles(
-        extra?.windows ? withNotes(s, turn, given, hostNotes(project, this.workspaceHome)) : given,
+        extra?.windows
+          ? withNotes(s, turn, withNews(s, turn, given), hostNotes(project, this.workspaceHome))
+          : given,
         this.cli,
         childEnvironment(profile),
         turn.abort.signal,
@@ -1110,6 +1112,7 @@ export class Bridge {
       throw error
     } finally {
       clearTimeout(late)
+      turn.untell?.()
       leave?.()
       this.rooms.release(s)
       this.clear(s)
@@ -1341,7 +1344,7 @@ export class Bridge {
               this.update(room ? { id: room } : s, {
                 sessionUpdate: 'tool_call_update',
                 toolCallId: id,
-                title,
+                title: plainTitle(title),
                 ...more,
                 status: 'in_progress',
               })
@@ -1704,6 +1707,7 @@ export class Bridge {
         // The CLI already has what was said, even when the turn did not finish.
         const held = replies.end(done)
         if (held && turn.notes) s.notes = turn.notes
+        if (held) delete turn.untell
         const kept = held || s.used
         if (turn.cancelled) meter.stopped()
         if (kept && (!done || turn.cancelled || failure))

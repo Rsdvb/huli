@@ -357,7 +357,12 @@ test('a chat goes on by itself once a command ended, and a message then waits it
   expect(await first).toMatchObject(end)
   const s = f.bridge.sessions.get(id)
   let news = 'h1 · 已结束，退出码 0'
-  s.hostTasks = { due: () => news, tell: () => (news = ''), rows: () => [], held: () => [] }
+  const tell = () => {
+    const last = news
+    news = ''
+    return () => (news = last)
+  }
+  s.hostTasks = { due: () => news, tell, rows: () => [], held: () => [] }
   s.hostTasks.close = () => {}
   // A VM that was locked meanwhile is left alone.
   f.vmState.asleep = 'locked'
