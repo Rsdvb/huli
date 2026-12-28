@@ -194,7 +194,7 @@ export function IsolationAccess({
         }}
       >
         <HugeiconsIcon icon={Shield01Icon} strokeWidth={1.9} />
-        {title}
+        <span className="kettu-vm-label">{title}</span>
       </Button>
       <Dialog
         open={open}

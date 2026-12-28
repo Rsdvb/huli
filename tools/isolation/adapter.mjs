@@ -77,6 +77,7 @@ import {
   childEnvironment,
   clientLabel,
   defaultClient,
+  startCage,
   validateStatus,
 } from './engine.mjs'
 import { Rooms, turnShares } from './rooms.mjs'
@@ -104,6 +105,7 @@ import {
   readModels,
   refreshCatalog,
   applyCatalog,
+  awake,
 } from './models.mjs'
 
 const ignore = () => {}
@@ -453,6 +455,7 @@ export class Bridge {
     runtime = import.meta.dirname,
     start = spawn,
     call = callCage,
+    power = startCage,
     discover = readModels,
     pick = pickDirect,
     hostAvailable = nativeGrants,
@@ -472,6 +475,7 @@ export class Bridge {
       runtime,
       start,
       call,
+      power,
       discover,
       collection,
       workspaceHome,
@@ -1106,7 +1110,7 @@ export class Bridge {
       review = s.autoReview
       verify()
       if (restored) this.text(s, accessText(s) + '\n\n')
-      const snapshot = await call('status')
+      const snapshot = await awake(this, s, profile, turn, call)
       if (turn.cancelled) return { stopReason: 'cancelled' }
       const open = snapshot.projects?.includes(project) && trusted(project)
       if (!s.used && extra?.windows && !shared && !open) {

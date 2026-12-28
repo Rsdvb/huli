@@ -14,12 +14,12 @@ export function vmReading(
     selected && row?.value === choice && row.description?.startsWith('kite-vm:')
       ? row.description.slice(8)
       : ''
-  const wake = state === 'offline' || state === 'stopped'
+  const wake = state === 'offline' || state === 'stopped' || state === 'locked'
   const live = state === 'ready'
   // On a cold start the confirmed choice can arrive before the first status.
   const follow = selected && row?.value === choice && (wake || state === 'starting' || !state)
   const notes: Record<string, string> = {
-    locked: tr('请在隔离环境中解锁账号', 'Unlock the account in Cage'),
+    locked: tr('虚拟机已锁定，发送消息时自动解锁', 'VM locked, unlocks when you send'),
     storage: tr('请在隔离环境中检查虚拟机存储目录', 'Check the VM storage folder in Cage'),
     share: tr('请检查虚拟机当前共享的项目', 'Check the VM’s shared project'),
     starting: tr('虚拟机正在启动，等待就绪', 'Waiting for VM startup'),
@@ -27,10 +27,25 @@ export function vmReading(
     setup: tr('请先在隔离环境中完成初始化或更新', 'Finish setup or updates in Cage first'),
     network: tr('请检查隔离环境的网络验证', 'Check network verification in Cage'),
     failed: tr('启动失败，请检查隔离环境', 'Could not start the VM'),
-    stopped: tr('虚拟机已关机', 'VM stopped'),
-    offline: tr('隔离服务未连接', 'Cage disconnected'),
+    stopped: tr('虚拟机已关机，发送消息时自动启动', 'VM stopped, starts when you send'),
+    offline: tr('隔离服务未连接，发送消息时自动启动', 'Cage disconnected, starts when you send'),
     changed: tr('环境有变，请重新选择', 'Select the VM again'),
     models: tr('请检查所选虚拟机的账号登录状态', 'Check the account sign-in in the selected VM'),
+  }
+  // Beside the message box there is room for a word or two. The message is its tooltip.
+  const words: Record<string, string> = {
+    locked: tr('解锁', 'Unlock'),
+    storage: tr('检查存储', 'Check storage'),
+    share: tr('检查共享', 'Check sharing'),
+    starting: tr('启动中', 'Starting'),
+    busy: tr('虚拟机忙', 'VM busy'),
+    setup: tr('待初始化', 'Set up'),
+    network: tr('检查网络', 'Check network'),
+    failed: tr('启动失败', 'Start failed'),
+    stopped: tr('启动', 'Start'),
+    offline: tr('启动', 'Start'),
+    changed: tr('重新选择', 'Select again'),
+    models: tr('检查登录', 'Check sign-in'),
   }
   const preset = config
     ?.find((o) => o.category === 'model')
@@ -43,7 +58,8 @@ export function vmReading(
     : live
       ? tr('模型与思考档位来自虚拟机', 'Options from the VM')
       : [notes[state], source].filter(Boolean).join(' · ')
-  return { wake, live, message, follow }
+  const short = selected && !live ? (words[state] ?? '') : ''
+  return { wake, live, message, short, follow }
 }
 export function isolationSessions<
   T extends Pick<SessionSummary, 'agentId' | 'isolationChoice' | 'updatedAt' | 'guest'> & {

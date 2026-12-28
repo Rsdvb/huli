@@ -21,8 +21,16 @@ On the desktop or a paired owner's phone, turn on **Start VM on selection**
 to start a stopped VM when choosing it for a new chat. Each device keeps its
 own preference. To do this once, choose **Start and load models**. Refreshing
 models keeps the draft and its session grants. Quota checks and resuming a
-chat leave a stopped VM asleep. Complete setup, unlock and storage recovery
-in the workbench before starting.
+chat leave a stopped VM asleep. Complete setup and storage recovery in the
+workbench before starting.
+
+Closing a workbench window locks its account while the VM goes on running.
+With **Remember me** on in that VM (Settings, Account), Kite unlocks it
+without a window through the engine's own `cage start`: when a message is
+sent, when the VM is chosen with **Start VM on selection** on, on **Start and
+load models**, and when the models of a running VM are read. A message also
+starts a stopped VM, says so in the chat and is sent once the VM is ready. An
+account locked by hand stays locked until it is unlocked in the workbench.
 
 The CLI shares its working directory. Discovery reuses a share only when the
 current project was already confirmed for this account. Otherwise

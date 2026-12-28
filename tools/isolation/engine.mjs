@@ -97,6 +97,30 @@ export function callCage(cli, profile, action, payload, signal) {
   })
 }
 
+// The engine's own start: its service, the account when "Remember me" is on in
+// that VM's workbench, then the VM. It opens no window, joins a start already
+// under way, does nothing for a VM that is ready, and leaves an account the
+// user locked. Resolves to whether all of that worked.
+export function startCage(cli, profile) {
+  return new Promise((resolve) => {
+    const proc = execFile(
+      cli,
+      ['start'],
+      {
+        env: childEnvironment(profile),
+        cwd: path.dirname(cli),
+        timeout: 240000,
+        shell: false,
+        windowsHide: true,
+      },
+      // Never echo CLI output.
+      (error) => resolve(!error),
+    )
+    proc.stdin?.on('error', () => {})
+    proc.stdin?.end()
+  })
+}
+
 /** The folders the VM has, once its state allows a chat in `dir`. */
 export function validateStatus(data, dir) {
   check(

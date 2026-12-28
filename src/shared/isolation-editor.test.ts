@@ -171,7 +171,7 @@ test('older hosts can still read settings without retrying any write', async () 
   expect(request).toHaveBeenCalledTimes(3)
   expect(ui.read().error).toBeTruthy()
 })
-test('only a stopped or unavailable selected VM is eligible for automatic start', () => {
+test('only a stopped, unavailable or locked selected VM is one to wake', () => {
   const key = 'cage-' + 'a'.repeat(24)
   for (const status of ['offline', 'stopped', 'locked', 'share', 'network', 'busy', 'ready']) {
     const config = [
@@ -184,7 +184,7 @@ test('only a stopped or unavailable selected VM is eligible for automatic start'
         description: 'kite-vm:' + status,
       },
     ]
-    expect(vmReading(config, key).wake).toBe(['offline', 'stopped'].includes(status))
+    expect(vmReading(config, key).wake).toBe(['offline', 'stopped', 'locked'].includes(status))
     expect(vmReading(config, 'cage-default').wake).toBe(false)
   }
 })
@@ -262,7 +262,8 @@ test('new chat follows a starting VM or a confirmed choice with missing status',
   }
   expect(vmReading([vm], key).follow).toBe(true)
   expect(vmReading([{ ...vm, description: 'kite-vm:starting' }], key).follow).toBe(true)
-  expect(vmReading([{ ...vm, description: 'kite-vm:locked' }], key).follow).toBe(false)
+  expect(vmReading([{ ...vm, description: 'kite-vm:locked' }], key).follow).toBe(true)
+  expect(vmReading([{ ...vm, description: 'kite-vm:network' }], key).follow).toBe(false)
   expect(vmReading([vm], 'cage-' + 'b'.repeat(24)).follow).toBe(false)
 })
 

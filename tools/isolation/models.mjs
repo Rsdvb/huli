@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } 
 import { mkdtemp, realpath, rmdir } from 'node:fs/promises'
 import path from 'node:path'
 import { probePath } from './rooms.mjs'
+import { UserError } from './workspaces.mjs'
 
 const aliases = {
   default: '跟随环境',
@@ -201,48 +202,67 @@ function stateOf(data) {
     : 'network'
 }
 
-// Only the explicit owner RPC reaches here. Option probes, resumes and usage
+/** Whether a message has to wait for the VM to be started, unlocked or both. */
+export const asleep = (data) =>
+  !data || ['locked', 'offline', 'stopped', 'starting'].includes(stateOf(data))
+
+// Only the explicit owner RPC and a message reach here. Option probes, resumes and usage
 // reads must never wake a guest. Never retry a mutation with an unknown outcome.
+// `start` is the engine's own start, which also unlocks. It runs beside the polling.
 export async function ensureEnvironment({
   call,
   current,
+  start = /** @type {(() => Promise<boolean>) | undefined} */ (undefined),
+  // Leave time within the host RPC for Claude initialization and share cleanup.
+  limit = 75000,
   wait = () => new Promise((r) => setTimeout(r, 1300)),
 }) {
   if (!current()) return 'changed'
-  // Leave time within the host RPC for Claude initialization and share cleanup.
-  const end = Date.now() + 75000
+  const end = Date.now() + limit
   let data
+  let started = false
+  const begin = () => {
+    started = true
+    void Promise.resolve(start()).finally(() => (started = false))
+  }
   try {
     data = await call('status')
   } catch {
     if (!current()) return 'changed'
-    const service = await call('service.start')
-    if (!current()) return 'changed'
-    if (service?.service_ready !== true) return 'offline'
-    data = await call('status')
+    if (start) begin()
+    else {
+      const service = await call('service.start')
+      if (!current()) return 'changed'
+      if (service?.service_ready !== true) return 'offline'
+      data = await call('status')
+    }
   }
   if (!current()) return 'changed'
-  const state = stateOf(data)
-  if (state === 'stopped') {
+  const state = started ? 'starting' : stateOf(data)
+  if (state === 'locked' && start) begin()
+  else if (state === 'stopped') {
     const init = await call('initialization.status')
     if (!current()) return 'changed'
     if (init?.desktop_active || init?.required !== false || init?.prepared !== true) return 'setup'
     await call('environment.start')
   } else if (state !== 'starting') return state
   let misses = 0
-  for (let i = 0; i < 58 && Date.now() < end; i++) {
+  for (let i = 0; i < limit / 1290 && Date.now() < end; i++) {
     await wait()
     if (!current()) return 'changed'
+    // Read before the status: one from before the start ended says nothing final.
+    const busy = started
     try {
       data = await call('status')
       misses = 0
     } catch {
       if (!current()) return 'changed'
-      if (++misses >= 3) return 'offline'
+      if (!busy && ++misses >= 3) return 'offline'
       continue
     }
     if (!current()) return 'changed'
     const next = stateOf(data)
+    if (busy && ['locked', 'offline', 'stopped'].includes(next)) continue
     if (
       next === 'ready' ||
       next === 'locked' ||
@@ -256,17 +276,58 @@ export async function ensureEnvironment({
     if (!data.job?.running && (data.job?.error || data.job?.canceled)) return 'failed'
     if (next === 'stopped' && data.job?.kind === 'stop') return 'stopped'
   }
-  return stateOf(data)
+  return data ? stateOf(data) : 'offline'
+}
+
+// A message is the user's own start. It wakes and unlocks the VM it is for, and says so.
+export async function awake(bridge, s, profile, turn, call) {
+  const data = await call('status').catch(() => undefined)
+  if (turn.cancelled || !asleep(data)) return data
+  bridge.update(s, {
+    sessionUpdate: 'notice',
+    severity: 'info',
+    title: data?.vm_running ? '正在解锁虚拟机…' : '正在启动虚拟机，就绪后自动发送…',
+  })
+  const state = await ensureEnvironment({
+    call,
+    current: () => !turn.cancelled,
+    start: () => bridge.power(bridge.cli, profile),
+    limit: 180000,
+  })
+  if (turn.cancelled) return
+  if (state === 'locked')
+    throw new UserError(
+      '虚拟机没能自动解锁：它被手动锁定过，或没有开启「记住登录」。请打开隔离工作台解锁一次，并在「设置 → 账户」开启「记住登录」',
+    )
+  if (state === 'offline' || state === 'failed' || state === 'stopped')
+    throw new UserError('虚拟机没能启动，请打开隔离工作台查看原因')
+  return call('status')
 }
 
 // "account run" shares cwd. Reuse only a confirmed share for this account,
 // otherwise provide an empty temporary directory and revoke only that one.
 export async function readModels(
   { profile, selector },
-  { cli, env, status, call, approved, current, note = () => {}, report = () => {} },
+  {
+    cli,
+    env,
+    status,
+    call,
+    approved,
+    current,
+    start = /** @type {(() => Promise<boolean>) | undefined} */ (undefined),
+    note = () => {},
+    report = /** @type {(state: string) => void} */ (() => {}),
+  },
 ) {
   report('offline')
-  const before = await call('status')
+  let before = await call('status')
+  // Closing a workbench window locks a VM that goes on running. Unlocking wakes nothing.
+  if (start && stateOf(before) === 'locked' && before.vm_running === true) {
+    await start()
+    if (!current()) return
+    before = await call('status')
+  }
   const state = stateOf(before)
   if (state !== 'ready') {
     report(state)
@@ -355,12 +416,13 @@ async function loadCatalog(bridge, s, services, wake, token) {
       bridge.sessions.get(s.id) === s &&
       selectAccount(bridge.profile, value, profile).selector === chosen.selector
     const call = (action, payload) => bridge.call(bridge.cli, profile, action, payload)
+    const start = bridge.power && (() => bridge.power(bridge.cli, profile))
     const report = (state) => {
       if (current()) s.readState = state
     }
     if (wake) {
       report('failed')
-      const state = await ensureEnvironment({ call, current })
+      const state = await ensureEnvironment({ call, current, start })
       if (state !== 'ready' || !current()) {
         report(state)
         return
@@ -375,6 +437,7 @@ async function loadCatalog(bridge, s, services, wake, token) {
       approved: (root) => approved(chosen, root),
       note: (dir) => bridge.rooms.note(profile, dir),
       call,
+      start,
       report,
     })
     if (current() && applyCatalog(s, rows, catalogFile(value))) report('ready')

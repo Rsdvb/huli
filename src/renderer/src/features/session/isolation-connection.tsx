@@ -35,7 +35,7 @@ interface Props {
 export function SessionIsolation(props: Props) {
   const choice = props.config?.find((o) => o.id === 'cage-environment')?.value
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-0.5">
+    <div className="flex shrink-0 items-center gap-3">
       <IsolationAccess {...props} choice={choice} />
       <IsolationConnection
         key={JSON.stringify([props.sessionId, choice])}
@@ -128,29 +128,46 @@ export function IsolationConnection({
       : zh
         ? '重读模型'
         : 'Refresh models'
-  // Beside the message box a refresh is only its icon. Starting the VM always says so.
-  const quiet = compact && !status.wake
+  // Beside the message box a refresh is only its icon, and a VM that needs something is a word
+  // on it: a sentence there wrapped the row over the next one. The tooltip holds the sentence.
+  if (compact) {
+    if (!ready) return null
+    const word = busy ? '' : error ? (zh ? '连接失败' : 'Failed') : status.short
+    const more = error || (status.live ? label : status.message)
+    return (
+      <Button
+        type="button"
+        variant="quiet"
+        size="sm"
+        className={error ? 'text-danger' : undefined}
+        aria-label={word ? word + '。' + more : label}
+        title={busy ? label : more}
+        disabled={busy || disabled}
+        onClick={() => void connect()}
+      >
+        <HugeiconsIcon
+          icon={RefreshIcon}
+          strokeWidth={1.9}
+          className={'size-3.5 ' + (busy ? 'animate-spin motion-reduce:animate-none' : '')}
+        />
+        {word}
+      </Button>
+    )
+  }
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs">
-      {(!compact || !!error || (!status.live && !status.wake && !busy)) && (
-        <span
-          role="status"
-          className={'wrap-anywhere ' + (error ? 'text-danger' : 'text-muted-foreground')}
-        >
-          {error || (busy ? label : status.message)}
-        </span>
-      )}
+      <span
+        role="status"
+        className={'wrap-anywhere ' + (error ? 'text-danger' : 'text-muted-foreground')}
+      >
+        {error || (busy ? label : status.message)}
+      </span>
       {ready && (
         <Button
           type="button"
           variant="quiet"
-          size={quiet ? 'icon-sm' : 'sm'}
-          aria-label={label}
-          title={
-            quiet
-              ? label
-              : status.message + (zh ? '。必要时启动虚拟机。' : '. Starts the VM if required.')
-          }
+          size="sm"
+          title={status.message + (zh ? '。必要时启动虚拟机。' : '. Starts the VM if required.')}
           disabled={busy || disabled}
           onClick={() => void connect()}
         >
@@ -159,7 +176,7 @@ export function IsolationConnection({
             strokeWidth={1.9}
             className={busy ? 'animate-spin motion-reduce:animate-none' : undefined}
           />
-          {!quiet && label}
+          {label}
         </Button>
       )}
     </div>

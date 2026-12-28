@@ -760,6 +760,14 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
     overflow: hidden;
     clip-path: inset(50%);
   }
+  /* Huli: the VM's permissions keep their icon, so the model and send stay in the row. */
+  .kettu-composer .ui-ccc__tools .kettu-vm-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }
 /* The permission's name shows down to a phone's narrowest split, over affectUI's own rule. */
 .kettu-composer .ui-ccc__approval:not(.kettu-option) {

@@ -2,6 +2,7 @@ import { expect, test, vi } from 'vitest'
 import {
   ensureEnvironment,
   modelOptions,
+  readModels,
   refreshCatalog,
 } from '../../../tools/isolation/models.mjs'
 import { Rooms } from '../../../tools/isolation/rooms.mjs'
@@ -194,6 +195,50 @@ test('never installs, unlocks, overrides paused networking, or starts after a se
     'changed',
   )
   expect(call).toHaveBeenCalledTimes(2)
+})
+
+test('the engine start unlocks, and only its own end makes a lock final', async () => {
+  const locked = { ...on, account_locked: true }
+  let end = () => {}
+  const start = vi.fn(() => new Promise<boolean>((done) => (end = () => done(true))))
+  const call = vi
+    .fn()
+    .mockRejectedValueOnce(Error('no service'))
+    .mockRejectedValueOnce(Error('no service'))
+    .mockResolvedValueOnce(locked)
+    .mockResolvedValueOnce({ ...on, ready: false, job: { kind: 'start', running: true } })
+    .mockResolvedValue(on)
+  expect(await ensureEnvironment({ call, start, current, wait })).toBe('ready')
+  expect(start).toHaveBeenCalledTimes(1)
+  expect(call.mock.calls.every(([k]) => k === 'status')).toBe(true)
+  end()
+  // The user's own lock: the start ends and it is still locked.
+  const refused = vi.fn(async () => false)
+  const still = vi.fn().mockResolvedValue(locked)
+  const pause = () => new Promise<void>((done) => setTimeout(done, 1))
+  expect(await ensureEnvironment({ call: still, start: refused, current, wait: pause })).toBe(
+    'locked',
+  )
+  expect(refused).toHaveBeenCalledTimes(1)
+})
+
+test('reading models unlocks a VM that runs, and never starts one', async () => {
+  const start = vi.fn(async () => true)
+  const states: string[] = []
+  const read = (data: object) =>
+    readModels(
+      { profile: 'work', selector: 'account' },
+      {
+        ...{ cli: '', env: () => ({}), status: () => [], approved: () => false, start },
+        ...{ call: async () => data, current: () => true, report: (s: string) => states.push(s) },
+      },
+    )
+  await read({ account_locked: true, vm_running: false })
+  await read({ ...off })
+  expect(start).not.toHaveBeenCalled()
+  await read({ account_locked: true, vm_running: true })
+  expect(start).toHaveBeenCalledTimes(1)
+  expect(states.filter((s) => s !== 'offline')).toEqual(['locked', 'stopped', 'locked'])
 })
 
 test('a start stops polling when the user switches VM or stops it from the workbench', async () => {

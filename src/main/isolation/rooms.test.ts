@@ -33,6 +33,8 @@ function vm(full = false) {
   const titles: string[] = []
   const removed: string[] = []
   const labels: (string | undefined)[] = []
+  const notices: string[] = []
+  const vmState = { asleep: '', unlocks: true, starts: 0 }
   const state = { answer: true, open: '' }
   const options = {
     cli: join(dir, 'config.json'),
@@ -54,6 +56,8 @@ function vm(full = false) {
       ...{ ticket: undefined, target: '-' },
     }),
     send: (msg: { method?: string; id?: string; params?: { toolCall?: { title: string } } }) => {
+      const update = (msg.params as { update?: { sessionUpdate: string; title: string } })?.update
+      if (update?.sessionUpdate === 'notice') notices.push(update.title)
       if (msg.method !== 'session/request_permission') return
       titles.push(msg.params!.toolCall!.title)
       if (!state.answer) return
@@ -68,10 +72,17 @@ function vm(full = false) {
         removed.push(data!.workspace)
       }
       const until = new Date(Date.now() + 60_000).toISOString()
+      if (vmState.asleep === 'offline') throw Error('no service')
+      if (vmState.asleep) return { account_locked: true, ready: true, vm_running: true }
       return {
         ...{ ready: true, vm_running: true, network_open: true, projects: [...shares] },
         safety: { gate: { mode: 'open', policy_verified: true, until } },
       }
+    },
+    power: async () => {
+      vmState.starts++
+      if (vmState.unlocks) vmState.asleep = ''
+      return vmState.unlocks
     },
     start: ((
       _exe: string,
@@ -144,7 +155,7 @@ function vm(full = false) {
   }
   return {
     ...{ bridge, again, project, shares, runs, titles },
-    ...{ removed, labels, state, say, open, running },
+    ...{ notices, vmState, removed, labels, state, say, open, running },
   }
 }
 const pause = () => new Promise((done) => setTimeout(done, 20))
@@ -204,6 +215,26 @@ test('Claude Code in the VM starts with the label the host gives for that messag
     expect(await said).toMatchObject(end)
   }
   expect(f.labels).toEqual(['kettu', 'kite-dev', '纸鸢 dev', 'kettu', 'kettu'])
+})
+
+test('a message unlocks or starts its VM by itself, and says why when it cannot', async () => {
+  const f = vm()
+  const chat = await f.open(f.project('甲'))
+  for (const asleep of ['locked', 'offline']) {
+    f.vmState.asleep = asleep
+    const said = f.say(chat, '一')
+    await vi.waitFor(() => expect(f.runs).toHaveLength(1), 5000)
+    f.runs[0]!.answer()
+    f.runs[0]!.finish()
+    expect(await said).toMatchObject(end)
+  }
+  expect(f.vmState.starts).toBe(2)
+  expect(f.notices).toEqual(['正在解锁虚拟机…', '正在启动虚拟机，就绪后自动发送…'])
+  // The user's own lock stays.
+  Object.assign(f.vmState, { asleep: 'locked', unlocks: false })
+  await expect(f.say(chat, '二')).rejects.toThrow('记住登录')
+  expect(f.runs).toHaveLength(0)
+  expect(f.bridge.rooms.busy).toBe(false)
 })
 
 test('Stop ends the wait for another start, and an open question holds up nobody', async () => {
