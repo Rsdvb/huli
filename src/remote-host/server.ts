@@ -101,6 +101,7 @@ import {
   AGENT_LIST_KNOWN_FEATURE,
   ARCHIVED_SESSIONS_LAZY_FEATURE,
   DEMO_FEATURE,
+  DEMO_HOST_VERSION,
   GUEST_FEATURE,
   GUEST_FOLDER_FEATURE,
   GUEST_WATCH_FEATURE,
@@ -2616,7 +2617,9 @@ class DeviceSession {
     const welcome: Welcome = {
       type: 'welcome',
       protocol: this.version,
-      host: this.server.options.host,
+      host: this.server.options.demo
+        ? { ...this.server.options.host, version: DEMO_HOST_VERSION }
+        : this.server.options.host,
       features: [
         BYTES_FEATURE,
         LOAD_FEATURE,

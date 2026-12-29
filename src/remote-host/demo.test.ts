@@ -7,6 +7,7 @@ import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { deviceId } from '@shared/remote/device'
+import { isOlderApp } from '@shared/remote/app-version'
 import { guestKindOf } from '@shared/remote/guest-may'
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
 import { parsePairingLink, type PairingState } from '@shared/remote/pairing'
@@ -362,6 +363,14 @@ describe("Huli: a demo device's requests", () => {
       requestId: 'c2',
     })
     expect(t.logs.filter((line) => line.includes('may not call'))).toEqual([])
+  })
+
+  it('are not told the computer runs an old app, whatever release the phone is', async () => {
+    const t = await setup()
+    const phone = await t.pairWith(t.secret, await generateKeyPair())
+    const welcome = (await phone.first) as { host: { name: string; version: string } }
+    expect(welcome.host).toMatchObject({ name: 'Kite Demo', version: 'demo' })
+    expect(isOlderApp(welcome.host.version, '0.20991231.9999')).toBe(false)
   })
 
   it('hear nothing of the other devices, which would name the other reviewers', async () => {

@@ -179,6 +179,12 @@ export const GUEST_WATCH_FEATURE = 'guest-watch'
 
 /** Huli: the review demo computer, which refuses all but the list in `demo.ts`. */
 export const DEMO_FEATURE = 'review-demo'
+/**
+ * Huli: the version the review demo computer gives itself. It is deployed apart from the releases
+ * and has no release number, and a phone calls a computer old by its numbers alone (`isOlderApp`),
+ * so this one is never called old, however new the phone.
+ */
+export const DEMO_HOST_VERSION = 'demo'
 
 /**
  * Explicit device list polling capability: hosts advertise this in `welcome.features` to indicate

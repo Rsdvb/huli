@@ -4871,7 +4871,9 @@ A message and a new session may carry the ids the phone sends them under (`clien
 `mobile/src/sendOnce.ts`); a field the phone comes to add there needs a place in the list too, or
 the reviewer can send nothing, which `mobile/test/guest-phone.test.ts` checks with the phone's own
 code. The welcome says `review-demo` (`DEMO_FEATURE`), so the phone leaves out the tabs and buttons
-the list refuses, as it does for a guest (`src/shared/remote/guest-may.ts`). The server's demo must
+the list refuses, as it does for a guest (`src/shared/remote/guest-may.ts`). It gives its version as
+`demo` (`DEMO_HOST_VERSION`), not the daemon's `0.1.0`, which a phone took for an old app and told
+the reviewer to update. The server's demo must
 be deployed again before a review of a newer phone app: the one of 2026-11-30 refuses every message
 of a phone app from 2026-12-25 on. Everything else is refused with `forbidden`, among it:
 
