@@ -348,6 +348,11 @@ server {
         default_type text/html;
         alias /var/www/huli-static/privacy.html;
     }
+    # The demo videos App Review is given a link to, put there by hand (tools/huli/README.md).
+    location ^~ /review/ {
+        alias /var/www/huli-static/review/;
+        add_header X-Robots-Tag noindex always;
+    }
     # No trailing slash: nginx answers a bare /v1/hosts (the account's host list) with a 301 to
     # /v1/hosts/ when the prefix ends in one, and clients do not follow it.
     location /v1/hosts {

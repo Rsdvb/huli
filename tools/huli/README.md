@@ -4975,6 +4975,14 @@ deploy in the ops log: what was installed, the user, the units, the paths and ho
   `rm -r /opt/kite-demo /opt/kite-demo.prev /etc/kite-demo /var/lib/kite-demo`, `userdel kitedemo`,
   `systemctl daemon-reload`, and remove the account (`huli-cloud.mjs user remove kite-demo`, run as in cloud/README.md).
 
+**Demo video.** App Review rejected build 36 (2.1, Information Needed) for want of a video of the
+current version on a physical iPhone; the notes link one. Record the screen from the Home Screen:
+signing in as `kite-demo`, scanning the demo code, a message, allowing a command, the changes, and
+Settings › 账号 › 注销账号, with the phone unpaired from the owner's computers first, or their account
+shows. Convert it to H.264 without sound or metadata, and put it on oracle-relay in
+`/var/www/huli-static/review/` (root, 0644), which nginx serves at `/review/<file>` with no listing
+(`cloud/deploy/install.sh`).
+
 **Review notes** (App Store Connect › TestFlight › Test Information › Beta App Review; put
 `kite-demo` and its password in the sign-in fields, and the demo pairing link where the notes say
 so: TestFlight's review information takes no attachment, so the QR code only goes with a reply to
