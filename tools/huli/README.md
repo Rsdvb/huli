@@ -5092,6 +5092,8 @@ disables every other workflow after each merge, new ones included.
   checksums, the next release leaves their update feeds in place. Skipped nights and dry runs
   do not count. Run `gh workflow run huli-build.yml --ref main -f all_platforms=true` for an
   earlier full build, which starts the interval again. The iOS dry run still takes precedence.
+  With `-f windows_first=true` Windows goes on the update channel as soon as it is built, and the
+  release job adds the other platforms, the notes and the tag once they are.
   A change confined to this workflow and this guide does not start a nightly app build.
   The macOS app and the iOS app build on GitHub's `macos-26` runners; `tools/huli/restore-apple-keys.sh`
   first unpacks the `HULI_APPLE_KEYS` secret (the Developer ID and Apple Distribution certificates,

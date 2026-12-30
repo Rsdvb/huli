@@ -24,6 +24,10 @@ on:
         description: Include Android and Linux this time, even if the last two releases include them
         type: boolean
         default: false
+      windows_first:
+        description: Put Windows on the update channel once it is built, before the other platforms
+        type: boolean
+        default: false
       retry_mac_run:
         description: Rebuild only macOS for a failed full release, using its Actions run ID
         type: string
@@ -279,6 +283,58 @@ jobs:
           compression-level: 0
           path: sealed/huli-${{ matrix.os }}.sealed
           if-no-files-found: error
+
+  # Windows alone, as soon as it is built: Mac takes over half an hour longer. The release job sends
+  # the same files again, with the same signatures, and adds the notes, the tag and the rest.
+  windows-first:
+    name: Windows ahead
+    needs: [version, desktop]
+    if: ${{ inputs.windows_first && !inputs.ios_dry_run && !inputs.retry_mac_run }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            tools/workflow
+            tools/huli/seal-artifacts.mjs
+            src/main/update-keys.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: huli-windows-latest
+          path: artifacts
+      - name: Open and sign
+        env:
+          HULI_ARTIFACT_KEY: ${{ secrets.HULI_ARTIFACT_KEY }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          node tools/huli/seal-artifacts.mjs open artifacts/huli-windows-latest.sealed files
+          mkdir channel
+          find files -type f \( -name '*-setup.exe' -o -name '*-setup.exe.blockmap' \
+            -o -name 'latest.yml' \) -exec cp {} channel/ \;
+          test -s "channel/Kite-$VERSION-x64-setup.exe"
+          grep -Fq "version: $VERSION" channel/latest.yml
+          node tools/workflow/sign-update-files.mjs channel/latest.yml
+          ls -l channel
+      - name: Upload to Huli's update channel
+        env:
+          KEY: ${{ secrets.HULI_UPLOAD_KEY }}
+          KNOWN_HOSTS: ${{ secrets.HULI_UPLOAD_KNOWN_HOSTS }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          install -d -m 700 ~/.ssh
+          (umask 077 && printf '%s\n' "$KEY" > ~/.ssh/huli_upload)
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh="ssh -i $HOME/.ssh/huli_upload -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          host=huli-upload@132.145.200.0
+          rsync -rt --mkpath --chmod=D755,F644 -e "$ssh" channel/ "$host:download/v$VERSION/"
+          rsync -rt --mkpath --chmod=D755,F644 -e "$ssh" channel/latest.yml* "$host:latest/download/"
+          rm -f ~/.ssh/huli_upload
 
   mac:
     name: macOS arm64
@@ -833,7 +889,7 @@ jobs:
   # when one failed, except for the sealed, one-day full-release retry window.
   cleanup:
     name: Delete the artifacts
-    needs: [changes, desktop, mac, cloud, ios, android, release]
+    needs: [changes, desktop, windows-first, mac, cloud, ios, android, release]
     if: always() && needs.changes.outputs.build == 'true' && (!inputs.all_platforms || needs.release.result == 'success')
     runs-on: ubuntu-24.04
     permissions:
