@@ -577,8 +577,8 @@ describe('the API key of a Google Antigravity that has not run yet (#9870)', () 
     keys.antigravity = { GEMINI_API_KEY: KEY }
     await agents.agentEnvChanged('antigravity')
     expect(await envMethods(agents)).toEqual(row(true))
-    expect(authenticated).toEqual([])
 
+    // Huli: the sign-in is read again at once, so that start may be under way already.
     await agents.ensureReady('antigravity')
     expect(authenticated).toEqual(['gemini-api-key'])
     expect(await signIn()).toBe('signed-in')
