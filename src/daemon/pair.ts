@@ -37,6 +37,7 @@ const ENDS: Record<PairingEnd, string> = {
   closed: 'The code was closed.',
   replaced: 'Another pairing code replaced this one.',
   stopped: 'Remote access stopped, and the code with it.',
+  guest: 'The guest was removed, and the code with them.',
 }
 
 const DISCOVERY_ENDS: Record<Exclude<DiscoveryEnd, 'added'>, string> = {

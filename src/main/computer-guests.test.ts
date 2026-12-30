@@ -275,4 +275,22 @@ describe('Huli: the computer’s guests', () => {
     const t = setup()
     expect((await t.guests.newLanGuest('Bob')).id).toMatch(/^lan-[0-9a-f]{24}$/)
   })
+
+  it('gives one more device of a LAN guest there is the same guest, and no other', async () => {
+    const t = setup()
+    const lan = 'lan-0123456789abcdef01234567'
+    expect(await t.guests.lanGuest(lan)).toEqual({ id: lan, name: 'Alice' })
+    await t.guests.limit(lan, { kind: 'watch' })
+    expect(await t.guests.lanGuest(lan)).toEqual({
+      id: lan,
+      name: 'Alice',
+      limit: { kind: 'watch' },
+    })
+    // An account's devices join by themselves, and one never paired or removed is nobody.
+    await t.guests.add('labmate')
+    expect(await t.guests.lanGuest('labmate-id')).toBeNull()
+    expect(await t.guests.lanGuest('lan-ffffffffffffffffffffffff')).toBeNull()
+    await t.guests.remove(lan)
+    expect(await t.guests.lanGuest(lan)).toBeNull()
+  })
 })

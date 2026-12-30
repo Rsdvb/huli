@@ -48,6 +48,7 @@
     "none": "No computer of the account takes requests now.",
     "connecting": "Asking the computer through Kite Cloud…",
     "compare": "{{name}} shows Add this device? Check that it shows these digits, then click Add there.",
+    "shared": "{{owner}} already lets you use this computer. Nothing shows there; just choose Connect.",
     "same": "The digits match",
     "differ": "They differ",
     "waiting": "Waiting for Add on the computer…",

@@ -243,6 +243,7 @@ import {
   type OutboxTrace,
   type OutboxWriteTiming,
 } from './outbox'
+import { guestNow, ofItsAccount, sameUser } from './guest-identity'
 import type { PairingCode, PairingCodes } from './pairing'
 import { SessionTitles } from './titles'
 import { UploadCounts, UploadError, Uploads } from './uploads'
@@ -600,6 +601,7 @@ export class RemoteServer {
    * sessions closed at once. The devices that were removed.
    */
   async removeGuest(id: string): Promise<string[]> {
+    this.options.pairing.guestRemoved(id)
     const devices = this.options.devices.list().filter((device) => device.guest?.id === id)
     const results = await Promise.allSettled(
       devices.map((device) => this.removeDevice(device.id, 'owner')),
@@ -618,13 +620,9 @@ export class RemoteServer {
     void this.holdToLimits()
   }
 
-  /**
-   * Huli: the guest a paired device is now: a Kite Cloud guest as the owner's list has it, one
-   * paired with a code as its device does. Undefined for the owner's own devices.
-   */
+  /** Huli: the guest a paired device is now; undefined for the owner's own devices. */
   guestAs(device: Pick<PairedDevice, 'guest'>): DeviceGuest | undefined {
-    if (!device.guest || isLanGuest(device.guest.id)) return device.guest
-    return this.options.guests?.().find((guest) => guest.id === device.guest!.id) ?? device.guest
+    return guestNow(device, this.options.guests?.())
   }
 
   /**
@@ -809,6 +807,10 @@ export class RemoteServer {
     const before = key.length === 32 ? this.options.devices.withKey(key) : null
     const added = await this.options.devices.add(device, store)
     if (added) {
+      // Huli: paired again as somebody else, what it has open as who it was before ends.
+      if (before && !sameUser(before, added, this.options.guests?.())) {
+        void Promise.all(this.closeDevice(added.id, 'unavailable'))
+      }
       this.held.delete(added.id)
       this.options.activity.record(
         added.id,
@@ -1633,6 +1635,8 @@ class DeviceConnection {
     if (guest && hello.role === 'data') return this.failPairing('invalid')
     if (!guest && account !== null && hostAccount !== null && account !== hostAccount) {
       // Neither a failed try at the code nor a request the owner hears of: the code stays open.
+      // Huli: whoever shows it is told that it is not for somebody else's device.
+      if (this.pairing) this.server.options.pairing.turnedAway(this.pairing.code)
       if (this.device) this.server.options.devices.noteAccount(this.device.id, account)
       this.server.options.log(
         'info',
@@ -1788,15 +1792,20 @@ class DeviceConnection {
       void this.close('rejected')
       return null
     }
-    const added = await this.server.addDevice({
-      publicKey: Buffer.from(publicKey).toString('base64'),
-      name: normalizeDeviceName(answer.name) ?? name,
-      model,
-      kind,
-      platform,
-      account: hello.account ?? null,
-      ...(code.guest ? { guest: code.guest } : {}),
-    })
+    const added = await this.server.addDevice(
+      {
+        publicKey: Buffer.from(publicKey).toString('base64'),
+        name: normalizeDeviceName(answer.name) ?? name,
+        model,
+        kind,
+        platform,
+        account: hello.account ?? null,
+        ...(code.guest ? { guest: code.guest } : {}),
+      },
+      'code',
+      // Huli: a guest removed since the answer does not come back with this device.
+      code.guest ? () => options.pairing.holds(code) : undefined,
+    )
     if (!added || this.state !== 'confirming') return null
     options.pairing.added(code, added)
     this.pairing = null
@@ -1886,17 +1895,10 @@ class DeviceConnection {
     return added
   }
 
-  /**
-   * Huli: whether a paired device is still who it was paired as: a guest still let in, and over the
-   * official relay, of the account it was paired under (the owner's for the owner's own devices).
-   */
+  /** Huli: whether a paired device is still who it was paired as, and a guest still let in. */
   private identityHolds(device: PairedDevice): boolean {
     if (device.guest && !this.server.guestAllowed(device.guest)) return false
-    const named = this.relayAccount
-    if (!named) return true
-    if (device.guest) return named.id === device.guest.id
-    const host = this.server.account
-    return host === null || named.id === host
+    return ofItsAccount(device, this.relayAccount, this.server.account)
   }
 
   /** Closes the connection; a pairing one also spends one of its code's attempts. */

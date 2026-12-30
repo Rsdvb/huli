@@ -146,6 +146,8 @@ export function GuestsPanel({ enabled }: { enabled: boolean }) {
           <GuestRow
             key={guest.id}
             guest={guest}
+            codeReady={enabled}
+            onAddDevice={() => setPairing({ id: guest.id, name: guest.name })}
             onEdit={() => setEditing(guest)}
             onRemove={() => setRemoving(guest)}
           />
@@ -268,10 +270,15 @@ function useLimitLine(limit: GuestLimit | undefined): string {
 
 function GuestRow({
   guest,
+  codeReady,
+  onAddDevice,
   onEdit,
   onRemove,
 }: {
   guest: ComputerGuest
+  /** Remote access is on, so a pairing code can be made. */
+  codeReady: boolean
+  onAddDevice: () => void
   onEdit: () => void
   onRemove: () => void
 }) {
@@ -307,6 +314,16 @@ function GuestRow({
         </small>
       </Thing>
       <span className="ui-sg-control">
+        {/* An account's devices join by themselves. */}
+        {guest.kind === 'lan' && (
+          <SetButton
+            disabled={!codeReady}
+            title={t(codeReady ? 'remote.guests.addDeviceHint' : 'remote.guests.codeNeedsRemote')}
+            onClick={onAddDevice}
+          >
+            {t('remote.guests.addDevice')}
+          </SetButton>
+        )}
         <SetButton onClick={onEdit}>{t('remote.guests.limit.edit')}</SetButton>
         <DangerButton onClick={onRemove}>{t('remote.guests.remove')}</DangerButton>
       </span>

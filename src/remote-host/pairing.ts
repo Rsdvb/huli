@@ -38,6 +38,8 @@ interface Code extends PairingCode {
   attempts: number
   state: CodeState
   timer: ReturnType<typeof setTimeout> | null
+  /** Huli: a device of another account tried it. */
+  otherAccount?: true
   answer: ((answer: PairingAnswer | null) => void) | null
 }
 
@@ -156,6 +158,21 @@ export class PairingCodes {
     this.wait(held)
   }
 
+  /** Huli: a device of another account was turned away, which the asker is told as it waits on. */
+  turnedAway(code: PairingCode): void {
+    if (this.code === code) this.code.otherAccount = true
+  }
+
+  /** Huli: whether the code is still the one a device may be added with. */
+  holds(code: PairingCode): boolean {
+    return code === this.code
+  }
+
+  /** Huli: the owner removed the guest: a code for one more of its devices is void. */
+  guestRemoved(guestId: string): void {
+    if (this.code?.guest?.id === guestId) this.end(this.code, 'guest')
+  }
+
   /** Remote access stops or resets: the code is void. */
   stop(): void {
     if (this.code) this.end(this.code, 'stopped')
@@ -176,7 +193,12 @@ export class PairingCodes {
       // A code held for a device keeps its question; it expires if the device leaves.
       if (this.code === code && code.state === 'open') this.end(code, 'expired')
     }, code.expiresAt - this.now())
-    this.options.send(code.codeId, { state: 'waiting', link, expiresAt: code.expiresAt })
+    this.options.send(code.codeId, {
+      state: 'waiting',
+      link,
+      expiresAt: code.expiresAt,
+      ...(code.otherAccount ? { otherAccount: true } : {}),
+    })
   }
 
   private end(code: Code, reason: PairingEnd): void {

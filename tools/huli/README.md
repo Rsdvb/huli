@@ -2630,7 +2630,8 @@ section is gone, its catalog entries keep their ids under `remote`):
   computer's row (rename, version, load), prevent sleep.
 - **我的设备**: devices paired as the owner (`PairedDevice.guest` unset), and 添加设备.
 - **访客**: Kite Cloud and pairing-code guests in one list; 添加访客 picks 配对码 (the same code,
-  pairing the device as the named guest) or Kite Cloud 账号.
+  pairing the device as the named guest) or Kite Cloud 账号. A pairing-code guest's row has 添加设备
+  for their next device; an account's devices join by themselves.
 - **我连接的其他电脑**: the computers this one connects to, the account's computers it may add, and
   添加电脑…, whose one field takes a code, a link or an SSH address (`sshDraftOf`).
 - **高级 · …**: relay, the client's relay nodes, direct connections and port, discovery, port
@@ -4706,8 +4707,20 @@ or through the relay, carries the same identity and no hello can make a guest th
   device's user still compares the code.
 - A **pairing-code guest** without any cloud account: 添加访客 › 配对码 names the guest and opens
   the same kind of pairing code as the owner's devices get, which pairs the scanning device as
-  `lan-<24 hex>` under that name, asked of the owner as any code. It reaches the computer by any
-  route the code names (LAN, Tailscale, or the relay when signed in).
+  `lan-<24 hex>` under that name, asked of the owner as any code. It reaches the computer over the LAN
+  or Tailscale; Kite Cloud's relay lets another account in only where the computer is shared with
+  it, so someone elsewhere is added by username. Each 添加访客 makes a new
+  guest, whatever the name. 添加设备 in a guest's row (`guests:pair-device`) opens a code for one
+  more device of that same guest, which sees the same sessions and is held to the same. The device
+  takes the limit the guest's others have by then (`DeviceStore.add`), not the one the code was
+  opened with, and removing the guest voids the code (`PairingEnd` `guest`). A device paired as
+  another guest that uses the code moves over: what it had open as who it was ends
+  (`RemoteServer.addDevice`), and its earlier sessions stay with the owner under the former guest.
+
+A code of 我的设备 › 添加设备 takes no device signed in to another account (`other_account`). Both
+sides say so: the asker's `waiting` carries `otherAccount`, and the device is told to have the
+owner add a guest. A guest's device pairing with a computer shared with its account has nothing to
+compare, as the owner is never asked: it shows 连接 instead of the digits.
 
 The owner's own devices (QR code, the owner's account) have no `guest`. Over the relay a device must
 also be of the account it was paired under (`identityHolds` in `src/remote-host/server.ts`); a guest

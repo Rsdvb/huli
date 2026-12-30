@@ -126,8 +126,17 @@ async function setup() {
     return paired !== null
   }
 
-  /** Opens a pairing code, as a guest's when `guest` is given; pairs `key` with it. */
-  const pairWithCode = async (key: KeyPair, guest: DeviceGuest | null, codeId = 1) => {
+  /**
+   * Opens a pairing code, as a guest's when `guest` is given; pairs `key` with it. `asked` runs
+   * while the owner is asked about the device.
+   */
+  const pairWithCode = async (
+    key: KeyPair,
+    guest: DeviceGuest | null,
+    codeId = 1,
+    asked?: () => Promise<unknown>,
+    hello: object = PHONE,
+  ) => {
     pairing.open(codeId, guest)
     const waiting = heard.get(codeId)!.at(-1)!
     if (waiting.state !== 'waiting') throw new Error('The code is not waiting')
@@ -138,9 +147,11 @@ async function setup() {
       hostKey: hostKey.publicKey,
       key,
       psk: parsePairingLink(waiting.link)!.secret,
-      hello: PHONE,
+      hello,
     })
+    if (hello !== PHONE && !guest) return device
     await expect.poll(() => heard.get(codeId)!.at(-1)!.state).toBe('confirm')
+    await asked?.()
     pairing.answer(codeId, { add: true, name: 'Lab phone' })
     return device
   }
@@ -155,6 +166,7 @@ async function setup() {
     connect,
     ask,
     pairWithCode,
+    heard,
     setGuests: (next: DeviceGuest[]) => {
       guests = next
       server.guestsChanged()
@@ -238,6 +250,125 @@ describe('Huli: who a device is', () => {
     expect(await again.first).toMatchObject({ type: 'welcome' })
     expect(t.ports.at(-1)?.guest).toEqual(guest)
     again.close()
+  })
+})
+
+describe('Huli: a code and a device of another account', () => {
+  const theirs = { ...PHONE, account: STRANGER.id }
+
+  it('turns it away from the owner’s own code, and tells whoever shows the code', async () => {
+    const t = await setup()
+    const device = await t.pairWithCode(await generateKeyPair(), null, 1, undefined, theirs)
+    expect(await device.closing).toEqual({ type: 'closing', reason: 'other_account' })
+    await expect
+      .poll(() => t.heard.get(1)!.at(-1))
+      .toMatchObject({ state: 'waiting', otherAccount: true })
+    expect(t.devices.list()).toEqual([])
+  })
+
+  it('takes it with a guest’s code', async () => {
+    const t = await setup()
+    const guest: DeviceGuest = { id: 'lan-aaaaaaaaaaaaaaaaaaaaaaaa', name: 'Bob' }
+    const device = await t.pairWithCode(await generateKeyPair(), guest, 1, undefined, theirs)
+    expect(await device.first).toMatchObject({ type: 'welcome' })
+    expect(t.devices.list().map((d) => d.guest)).toEqual([guest])
+    device.close()
+  })
+})
+
+describe('Huli: one more device of a pairing-code guest', () => {
+  const BOB: DeviceGuest = { id: 'lan-aaaaaaaaaaaaaaaaaaaaaaaa', name: 'Bob' }
+  const EVE: DeviceGuest = { id: 'lan-bbbbbbbbbbbbbbbbbbbbbbbb', name: 'Eve' }
+  type Paired = Awaited<ReturnType<Awaited<ReturnType<typeof setup>>['pairWithCode']>>
+  const sessionsOf = async (device: Paired) =>
+    ((await device.port.request('sessions.list', {})) as { id: string }[]).map(({ id }) => id)
+  const start = async (device: Paired) =>
+    (
+      (await device.port.request('sessions.create', {
+        agentId: 'fake-agent',
+        projectPath: agent!.project,
+      })) as { id: string }
+    ).id
+
+  it('sees and works in the same sessions as the others, and another guest in none', async () => {
+    const t = await setup()
+    const phone = await t.pairWithCode(await generateKeyPair(), BOB)
+    const computer = await t.pairWithCode(await generateKeyPair(), BOB, 2)
+    const other = await t.pairWithCode(await generateKeyPair(), EVE, 3)
+    for (const device of [phone, computer, other]) {
+      expect(await device.first).toMatchObject({ type: 'welcome' })
+    }
+    const [onPhone, onComputer] = [await start(phone), await start(computer)]
+    for (const device of [phone, computer]) {
+      expect((await sessionsOf(device)).sort()).toEqual([onPhone, onComputer].sort())
+    }
+    await computer.port.request('sessions.rename', { sessionId: onPhone, title: 'From the PC' })
+    expect(await sessionsOf(other)).toEqual([])
+
+    // Removing the guest takes every device of theirs, and nobody else's.
+    expect(await t.server.removeGuest(BOB.id)).toHaveLength(2)
+    expect(t.devices.list().map((d) => d.guest?.name)).toEqual(['Eve'])
+    other.close()
+  })
+
+  it('is held as the others are by the time it is added', async () => {
+    const t = await setup()
+    await (
+      await t.pairWithCode(await generateKeyPair(), BOB)
+    ).first
+    const computer = await t.pairWithCode(await generateKeyPair(), BOB, 2, () =>
+      t.server.limitGuest(BOB.id, { kind: 'watch' }),
+    )
+    expect(await computer.first).toMatchObject({
+      features: expect.arrayContaining(['guest-watch']),
+    })
+    expect(t.devices.list().map((d) => d.guest?.limit)).toEqual([
+      { kind: 'watch' },
+      { kind: 'watch' },
+    ])
+    computer.close()
+  })
+
+  it('is not added once the guest was removed, and the code says why it is void', async () => {
+    const t = await setup()
+    await (
+      await t.pairWithCode(await generateKeyPair(), BOB)
+    ).first
+    const late = await t.pairWithCode(await generateKeyPair(), BOB, 2, () =>
+      t.server.removeGuest(BOB.id),
+    )
+    expect(await late.closing).toMatchObject({ type: 'closing' })
+    expect(t.heard.get(2)!.at(-1)).toEqual({ state: 'void', reason: 'guest' })
+    expect(t.devices.list()).toEqual([])
+    // Removing one guest leaves a code for another alone.
+    const eve = await t.pairWithCode(await generateKeyPair(), EVE, 3, () =>
+      t.server.removeGuest(BOB.id),
+    )
+    expect(await eve.first).toMatchObject({ type: 'welcome' })
+    eve.close()
+  })
+
+  it('moves a device paired as another guest over, ending what it had open as that one', async () => {
+    const t = await setup()
+    const key = await generateKeyPair()
+    const before = await t.pairWithCode(key, EVE)
+    await before.first
+    const own = await start(before)
+    const after = await t.pairWithCode(key, BOB, 2)
+    expect(await before.closing).toMatchObject({ reason: 'unavailable' })
+    expect(await after.first).toMatchObject({ type: 'welcome' })
+    expect(t.devices.list().map((d) => d.guest?.name)).toEqual(['Bob'])
+    expect(await sessionsOf(after)).not.toContain(own)
+
+    // Its owner's device paired again as the owner's keeps what it has open.
+    const mine = await generateKeyPair()
+    const first = await t.pairWithCode(mine, null, 3)
+    await first.first
+    const again = await t.pairWithCode(mine, null, 4)
+    expect(await again.first).toMatchObject({ type: 'welcome' })
+    expect(await first.port.request('sessions.list', {})).toHaveLength(1)
+    again.close()
+    after.close()
   })
 })
 

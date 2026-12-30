@@ -1949,6 +1949,11 @@ export function registerIpcHandlers({
     const guest = await computerGuests.newLanGuest(lanGuestName(name), limit)
     return event.sender.isDestroyed() ? null : openCode(event.sender, guest)
   })
+  handle('guests:pair-device', 1, async ({ event }, id) => {
+    const guest = await computerGuests.lanGuest(guestIdArg(id))
+    if (!guest) return 'gone'
+    return event.sender.isDestroyed() ? null : openCode(event.sender, guest)
+  })
   handle('guests:list', 0, () => computerGuests.list())
   handle('guests:add', 2, (_, username, limit) => computerGuests.add(username, limit))
   handle('guests:check-limit', 2, (_, limit, id) =>

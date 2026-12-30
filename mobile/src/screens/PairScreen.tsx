@@ -44,7 +44,8 @@ const FAILURES: Record<PairFailure, string> = {
   update_host: '电脑上的纸鸢版本太旧，请先更新电脑端。',
   relay_off: '这个配对码需要中转。请在电脑上检查中转设置，或使用直连配对码。',
   wrong_account: '这个配对码属于另一个账号。',
-  other_account: '这台电脑登录的是另一个纸鸢账号，请用同一个账号登录后再配对。',
+  other_account:
+    '这个码只给电脑主人自己的设备用，而这台手机登录的是另一个账号。请主人在电脑的「设置 › 远程与电脑 › 访客」里点「添加访客」，按你的 Kite Cloud 用户名添加，或者用那里生成的码。',
   host_offline: '电脑现在不在线。',
   own_relay: '请检查电脑提供的自建中转地址和证书，或使用直连配对码。',
   other_relay: '这个配对码不经过这台中继。请在电脑上重新显示二维码。',
@@ -317,7 +318,7 @@ function AccountOption() {
     return (
       <AccountComputers
         header="Kite Cloud 账号里的电脑"
-        footer="点一台电脑，在电脑上核对数字并同意，就配对好了。"
+        footer="点一台电脑，在电脑上核对数字并同意，就配对好了。别人共享给你的电脑不用在那边同意。"
         unpairedOnly
       />
     )

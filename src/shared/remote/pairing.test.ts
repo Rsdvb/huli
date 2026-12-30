@@ -18,6 +18,7 @@ import {
   ownRelayPairingLink,
   PAIRING_VERSION,
   PINNED_PAIRING_VERSION,
+  type PairingEnd,
   type PairingPayload,
 } from './pairing'
 import vectors from './relay-vectors.json'
@@ -538,5 +539,21 @@ describe('out-of-band pairing verification codes', () => {
     expect(isPairingState({ state: 'confirm', device, code: '1234567' })).toBe(false)
     expect(isPairingState({ state: 'confirm', device, code: 'abcdef' })).toBe(false)
     expect(isPairingState({ state: 'confirm', device, code: 123456 })).toBe(false)
+  })
+
+  it('passes on every reason a code may be void for, and no other', () => {
+    const reasons: PairingEnd[] = [
+      'expired',
+      'attempts',
+      'rejected',
+      'closed',
+      'replaced',
+      'stopped',
+      'guest',
+    ]
+    for (const reason of reasons) expect(isPairingState({ state: 'void', reason })).toBe(true)
+    for (const reason of ['', 'other', 7, null, undefined]) {
+      expect(isPairingState({ state: 'void', reason })).toBe(false)
+    }
   })
 })

@@ -55,6 +55,8 @@ export function AccountComputersPairing({ options }: { options: AccountPairingOp
   if (computers === undefined) return null
   const pairable = (computers ?? []).filter((c) => c.online && c.pairable && c.key)
   const name = chosen?.name ?? ''
+  // A computer shared with this account lets it in by itself and shows no digits to compare.
+  const owner = chosen?.sharedBy
   const working = progress && progress.state !== 'failed'
 
   return (
@@ -76,24 +78,32 @@ export function AccountComputersPairing({ options }: { options: AccountPairingOp
         >
           {progress.state === 'compare' ? (
             <>
-              <p className="text-sm">{t('pairing.compare', { name })}</p>
-              <p
-                className="text-center font-mono text-3xl font-semibold tracking-[0.3em] tabular-nums"
-                aria-label={progress.code.split('').join(' ')}
-              >
-                {`${progress.code.slice(0, 3)} ${progress.code.slice(3)}`}
+              <p className="text-sm">
+                {owner ? t('pairing.shared', { owner }) : t('pairing.compare', { name })}
               </p>
+              {!owner && (
+                <p
+                  className="text-center font-mono text-3xl font-semibold tracking-[0.3em] tabular-nums"
+                  aria-label={progress.code.split('').join(' ')}
+                >
+                  {`${progress.code.slice(0, 3)} ${progress.code.slice(3)}`}
+                </p>
+              )}
               {progress.matched ? (
                 <span className="flex items-center gap-2 text-sm text-secondary">
                   <Spinner />
-                  {t('pairing.waiting')}
+                  {t(owner ? 'pairing.connecting' : 'pairing.waiting')}
                 </span>
               ) : (
                 <div className="flex gap-2">
-                  <Button onClick={() => pairing.current?.match(true)}>{t('pairing.same')}</Button>
-                  <Button variant="ghost" onClick={() => pairing.current?.match(false)}>
-                    {t('pairing.differ')}
+                  <Button onClick={() => pairing.current?.match(true)}>
+                    {t(owner ? 'pairing.connect' : 'pairing.same')}
                   </Button>
+                  {!owner && (
+                    <Button variant="ghost" onClick={() => pairing.current?.match(false)}>
+                      {t('pairing.differ')}
+                    </Button>
+                  )}
                 </div>
               )}
             </>

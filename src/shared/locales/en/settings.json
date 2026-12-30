@@ -4292,7 +4292,7 @@
       "rejected": "The host did not add this computer.",
       "unreachable": "Could not reach that computer. Check that remote access is on there and that both computers share a network or a Tailscale account, or are signed in to Kite Cloud.",
       "wrong_account": "The Kettu relay joins only computers signed in to the host’s account. Sign in here with the account the host is signed in to, then try again.",
-      "other_account": "This computer belongs to another Kettu account. Sign in with that account to use it.",
+      "other_account": "This code is only for the owner’s own devices, and you are signed in to another account. Ask the owner to choose Add guest under Settings › Remote & computers › Guests, and add your Kite Cloud username or use the code made there.",
       "signed_out": "This code reaches its host through the Kettu relay, which needs a Kettu account. Sign in here in Settings › Account, then try again.",
       "self": "This is this computer’s own pairing code. To connect another device to this computer, scan or paste it on that device.",
       "other_host": "This pairing link is for a different computer, not {{name}}. Open Add device on {{name}} and paste that link instead.",
@@ -4730,7 +4730,8 @@
         "differs": "If it differs, cancel: another computer may be answering.",
         "matched": "Codes match. Approve this computer on {{name}}, or on a paired phone or desktop app.",
         "daemonHint": "On a headless server with no paired app yet, run kettu requests in its terminal to check the code, then kettu requests add.",
-        "match": "Codes match"
+        "match": "Codes match",
+        "shared": "{{owner}} already lets you use this computer. Nothing shows there; just choose Connect."
       },
       "failed": {
         "void": "The request ended before {{name}} added this computer: it expired or was closed there. Try again.",
@@ -5177,6 +5178,7 @@
       "copy": "Copy",
       "copied": "Copied",
       "waiting": "Waiting for a device to scan…",
+      "otherAccount": "A device signed in to another account just used this code and was not let in. This code is only for your own devices; to lend this computer, close this window and choose Add guest under Guests below.",
       "qr": "Pairing QR code",
       "failed": "Kettu could not make a code: {{message}}",
       "newCode": "New code",
@@ -5205,6 +5207,11 @@
           "short": "Remote access stopped",
           "title": "Remote access stopped, so this code is void",
           "body": "Make a new code once remote access is on again."
+        },
+        "guest": {
+          "short": "Guest removed",
+          "title": "This guest was removed, so this code is void",
+          "body": "To let them use this computer again, add them as a guest again."
         }
       },
       "confirm": {
@@ -5918,6 +5925,11 @@
       "next": "Make a pairing code",
       "pairTitle": "Add guest {{name}}",
       "pairDescription": "Have {{name}} scan this code with their Kite, or paste the link into Add computer. It is the same kind of code as for your own devices; once paired they are a guest and may use only what you just chose.",
+      "addDevice": "Add device",
+      "addDeviceHint": "Add another of their devices, which sees the same sessions",
+      "deviceTitle": "Add another device of {{name}}",
+      "deviceDescription": "Have {{name}} scan this code with Kite on the other device, or paste the link into Add computer. Once paired it is the same guest as their other devices: it sees the same sessions and may use the same things.",
+      "gone": "This guest is not on the list any more.",
       "none": "Nobody else can use this computer yet.",
       "loading": "Loading…",
       "cloud": "Kite Cloud",
@@ -5949,8 +5961,8 @@
       "sessions_other": "{{count}} sessions",
       "addButton": "Add guest",
       "addDescription": "Guests connect from their own Kite and do not see the sessions you have not shared.",
-      "wayCodeHint": "The same kind of code as for your own devices; the only difference is that the device it pairs is recorded as this guest. They scan it with their Kite or paste the link into Add computer. Works over the local network, Tailscale or the relay.",
-      "wayAccountHint": "When they use Kite Cloud, add them by username: their devices connect through Kite Cloud’s relay without scanning.",
+      "wayCodeHint": "The same kind of code as for your own devices; the only difference is that the device it pairs is recorded as this guest. They scan it with their Kite or paste the link into Add computer. You both need to be on the same local network or Tailscale; otherwise use Kite Cloud above. For another device of the same guest, choose Add device in their row instead of adding them again.",
+      "wayAccountHint": "When they use Kite Cloud, add them by username: their devices connect through Kite Cloud’s relay without scanning. The phone and computer signed in to that account are one guest and see the same sessions.",
       "codeNeedsRemote": "Turn on remote access above to make a pairing code.",
       "limit": {
         "label": "What they may use",

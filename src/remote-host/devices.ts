@@ -11,6 +11,7 @@ import {
   isDeviceField,
   isDeviceModel,
   isDeviceName,
+  isLanGuest,
   parseDeviceGuest,
   type NewDevice,
   type PairedDevice,
@@ -216,6 +217,9 @@ export class DeviceStore {
     const id = await deviceId(key)
     if (!this.byId.has(id) && this.byId.size >= MAX_DEVICES) return null
     if (store && !store()) return null
+    // Huli: one more device of a code's guest is held as that guest's others are by now.
+    const others =
+      guest && isLanGuest(guest.id) && this.list().find((d) => d.guest?.id === guest.id)
     const added: PairedDevice = {
       id,
       publicKey: device.publicKey,
@@ -226,7 +230,7 @@ export class DeviceStore {
       addedAt: this.now(),
       lastConnectedAt: null,
       account,
-      ...(guest ? { guest } : {}),
+      ...(guest ? { guest: (others && others.guest) || guest } : {}),
     }
     this.put(added)
     // Paired again, it starts over and sets its notifications anew.

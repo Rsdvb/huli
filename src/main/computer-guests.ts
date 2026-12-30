@@ -333,6 +333,15 @@ export class ComputerGuests {
     return { id, name, ...(limit ? { limit } : {}) }
   }
 
+  /**
+   * A LAN guest there is, for a code that pairs one more of its devices, so that they see the same
+   * sessions; null for one that is gone, and for an account, whose devices join by themselves.
+   */
+  async lanGuest(id: string): Promise<DeviceGuest | null> {
+    await this.load()
+    return (isLanGuest(id) && this.everyGuest().find((guest) => guest.id === id)) || null
+  }
+
   /** The folders guests had, which the owner has not looked through since. */
   private leftFolders(): string[] {
     const held = this.view().flatMap(({ limit }) => (limit?.kind === 'folder' ? [limit.path] : []))

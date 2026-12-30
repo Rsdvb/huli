@@ -58,10 +58,8 @@ export type Shown =
   | { kind: 'failed'; message: string; revoked?: boolean }
   | { kind: 'pairing'; pairing: PairingState }
 
-export interface PairedGuest {
-  name: string
-  limit: GuestLimit | null
-}
+/** Whom a guest code pairs: a new guest, or one there is (`id`) with one more device. */
+export type PairedGuest = { name: string; limit: GuestLimit | null } | { id: string; name: string }
 
 /** What Add device may do with the question while it is shown. */
 export interface ConfirmHandle {
@@ -80,7 +78,7 @@ export function PairDialog({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** Huli: the code pairs a LAN guest of this name, held to its limit unless that is null. */
+  /** Huli: the code pairs a device of this LAN guest. */
   guest?: PairedGuest
 }) {
   // Each opening, and each new code, starts afresh.
@@ -156,10 +154,19 @@ export function PairFlow({
       if (codeId === code.current) take(pairing)
       else if (code.current === null) early.set(codeId, pairing)
     })
-    ;(guest ? api.remote.pairGuest(guest.name, guest.limit) : api.remote.pair())
+    const opened = !guest
+      ? api.remote.pair()
+      : 'id' in guest
+        ? api.remote.pairGuestDevice(guest.id)
+        : api.remote.pairGuest(guest.name, guest.limit)
+    opened
       .then((codeId) => {
         if (!live) {
-          if (codeId !== null) void api.remote.closePairing(codeId)
+          if (typeof codeId === 'number') void api.remote.closePairing(codeId)
+          return
+        }
+        if (codeId === 'gone') {
+          setShown({ kind: 'failed', message: t('remote.guests.gone') })
           return
         }
         if (codeId === null) {
@@ -203,7 +210,7 @@ export function PairFlow({
         <Confirm ref={confirmRef} pairing={confirm} onAnswer={answer} />
       ) : (
         <>
-          <PairHeader guestName={guest?.name} />
+          <PairHeader guest={guest} />
           <CodeBody shown={shown} link={link} revoked={failedRevoked} />
           <SettingsDialogFooter>
             {failedRevoked ? (
@@ -244,14 +251,18 @@ export function PairFlow({
   )
 }
 
-function PairHeader({ guestName }: { guestName?: string | undefined }) {
+function PairHeader({ guest }: { guest?: PairedGuest | undefined }) {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
   const onHost = useHostContext()
-  if (guestName) {
+  if (guest) {
+    const more = 'id' in guest
+    const { name } = guest
     return (
-      <SettingsDialogHeader title={t('remote.guests.pairTitle', { name: guestName })}>
-        {t('remote.guests.pairDescription', { name: guestName })}
+      <SettingsDialogHeader
+        title={t(more ? 'remote.guests.deviceTitle' : 'remote.guests.pairTitle', { name })}
+      >
+        {t(more ? 'remote.guests.deviceDescription' : 'remote.guests.pairDescription', { name })}
       </SettingsDialogHeader>
     )
   }
@@ -408,6 +419,11 @@ export function CodeBody({
         </>
       ) : null}
       {!browserUnavailable && <LinkBox link={link} disabled={!waiting} />}
+      {waiting?.otherAccount && (
+        <p role="alert" className="kettu-sd__error">
+          {t('remote.pair.otherAccount')}
+        </p>
+      )}
       {waiting && (
         <div className="kettu-sd__waiting">
           <TurnDots phase="working" className="size-3" />

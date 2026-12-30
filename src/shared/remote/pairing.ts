@@ -598,8 +598,19 @@ export function parseBrowserPairingLink(link: string): PairingPayload | null {
 /**
  * Why a code no longer takes devices: its five minutes ran out, five handshakes failed, the owner
  * rejected the device, Add device closed, another Add device opened, or remote access stopped.
+ * Huli: `guest`, the guest whose device it was to pair was removed.
  */
-export type PairingEnd = 'expired' | 'attempts' | 'rejected' | 'closed' | 'replaced' | 'stopped'
+export type PairingEnd = (typeof PAIRING_ENDS)[number]
+
+const PAIRING_ENDS = [
+  'expired',
+  'attempts',
+  'rejected',
+  'closed',
+  'replaced',
+  'stopped',
+  'guest',
+] as const
 
 /** The device whose secret checked out, as its hello describes it. */
 export interface PairingDevice {
@@ -636,19 +647,11 @@ export async function pairingCode(handshakeHash: Uint8Array): Promise<string> {
 
 /** A code's progress, for whoever opened Add device. */
 export type PairingState =
-  | { state: 'waiting'; link: string; expiresAt: number }
+  /** Huli: `otherAccount`, a device of another account tried the code, which only a guest's takes. */
+  | { state: 'waiting'; link: string; expiresAt: number; otherAccount?: true }
   | { state: 'confirm'; device: PairingDevice; code?: string }
   | { state: 'added'; device: PairedDevice }
   | { state: 'void'; reason: PairingEnd }
-
-const PAIRING_ENDS: readonly string[] = [
-  'expired',
-  'attempts',
-  'rejected',
-  'closed',
-  'replaced',
-  'stopped',
-]
 
 /** A pairing state as a host reports it, checked where it crosses a process. */
 export function isPairingState(value: unknown): value is PairingState {
@@ -673,7 +676,7 @@ export function isPairingState(value: unknown): value is PairingState {
     case 'added':
       return typeof (pairing.device as { id?: unknown } | null)?.id === 'string'
     case 'void':
-      return PAIRING_ENDS.includes(pairing.reason as string)
+      return (PAIRING_ENDS as readonly unknown[]).includes(pairing.reason)
     default:
       return false
   }

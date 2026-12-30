@@ -228,11 +228,11 @@ export function useRemoteSection(): SectionDef {
   const head: RowDef[] = [
     ...(isWeb ? webHost : []),
     switchRow,
-    topologyRow,
-    ...remoteDesktopRows,
     ...(enabled || local ? [routesRow] : []),
     ...(selfRow ? [selfRow] : []),
   ]
+  // Huli: after every row of `reach`, whose group would be drawn twice with these in between.
+  const overview: RowDef[] = [topologyRow, ...remoteDesktopRows]
   const danger: RowDef[] =
     !readOnly && resettable !== false
       ? [
@@ -252,6 +252,7 @@ export function useRemoteSection(): SectionDef {
       ...base,
       rows: [
         ...head,
+        ...overview,
         ...(owners.length > 0 || canPair ? deviceRows : []),
         ...guestRows,
         ...computerRows,
@@ -333,6 +334,7 @@ export function useRemoteSection(): SectionDef {
           } satisfies RowDef,
         ]
       : []),
+    ...overview,
     ...deviceRows,
     ...guestRows,
     ...computerRows,

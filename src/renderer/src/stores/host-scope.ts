@@ -907,6 +907,7 @@ function createScope(hostId: string): OtherScope {
     pair: () => admin('remote.pair'),
     // Huli: who may use a computer is managed on that computer alone.
     pairGuest: () => Promise.reject(new Error('Guests are managed on the computer itself')),
+    pairGuestDevice: () => Promise.reject(new Error('Guests are managed on the computer itself')),
     guests: () => Promise.reject(new Error('Guests are managed on the computer itself')),
     addGuest: () => Promise.reject(new Error('Guests are managed on the computer itself')),
     removeGuest: () => Promise.reject(new Error('Guests are managed on the computer itself')),

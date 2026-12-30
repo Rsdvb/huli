@@ -438,6 +438,8 @@ export function AccountPairFlow({
       : matched
         ? t('hosts.account.pair.waiting', { name })
         : null
+  // Huli: a computer shared with this account lets it in by itself and shows no code to compare.
+  const owner = host.sharedBy
   const leave = onBack ?? (() => onDone(null))
   return (
     <>
@@ -455,9 +457,11 @@ export function AccountPairFlow({
           </p>
         ) : (
           <>
-            <PairCode code={code} />
+            {!owner && <PairCode code={code} />}
             <div className="kettu-sd__pair-text">
-              {step.kind === 'connecting' ? (
+              {owner ? (
+                <p>{t('hosts.account.pair.shared', { owner })}</p>
+              ) : step.kind === 'connecting' ? (
                 <p>{t('hosts.account.pair.intro', { name })}</p>
               ) : matched ? (
                 <>
@@ -507,7 +511,7 @@ export function AccountPairFlow({
             </SetButton>
             {!matched && (
               <SetButton size="md" variant="primary" disabled={code === null} onClick={match}>
-                {t('hosts.account.pair.match')}
+                {t(owner ? 'hosts.account.connect' : 'hosts.account.pair.match')}
               </SetButton>
             )}
           </>

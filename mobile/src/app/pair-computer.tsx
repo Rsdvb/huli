@@ -1,7 +1,8 @@
 // 连接账号里的电脑: pairs with a computer of the phone's Huli Cloud account without its code. The
 // phone asks the computer through the relay, both show the same six digits, the computer's owner
 // allows the phone there and the user here says the digits match; then it is kept like a computer
-// paired by its code.
+// paired by its code. A computer another account shares with this one lets the phone in by itself,
+// with nothing shown there, so there are no digits to compare.
 
 import { useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native'
@@ -46,6 +47,7 @@ export default function PairComputer() {
   const params = useLocalSearchParams<{ id?: string; name?: string; platform?: string }>()
   const [step, setStep] = useState<Step>({ kind: 'connecting' })
   const [attempt, setAttempt] = useState(0)
+  const [owner, setOwner] = useState<string | null>(null)
   const pairing = useRef<AccountPairing | null>(null)
   const name = params.name || '电脑'
 
@@ -67,6 +69,7 @@ export default function PairComputer() {
       if (!listed) return setStep({ kind: 'failed', text: '读不到账号里的电脑，检查网络后再试。' })
       if (!computer?.key) return setStep({ kind: 'failed', text: '账号里没有这台电脑了。' })
       if (!computer.online) return setStep({ kind: 'failed', text: FAILURES.host_offline })
+      setOwner(computer.sharedBy ?? null)
       const started = await pairWithAccount({ id: computer.id, key: computer.key }, (state) => {
         if (!live) return
         if (state.state === 'compare') {
@@ -125,23 +128,26 @@ export default function PairComputer() {
           {step.kind === 'compare' ? (
             <>
               <Text style={[typeScale.body, { color: c.textSecondary }]}>
-                电脑上会弹出「要添加这台设备吗？」。核对那里的数字和下面一样，再在电脑上点「添加」。
-                不一样的话，点「不一致」——可能有人在冒充这台电脑。
+                {owner
+                  ? `${owner} 已经允许你用这台电脑，那边不会弹窗，点「连接」就行。`
+                  : '电脑上会弹出「要添加这台设备吗？」。核对那里的数字和下面一样，再在电脑上点「添加」。不一样的话，点「不一致」——可能有人在冒充这台电脑。'}
               </Text>
-              <View
-                style={[styles.codeBox, { backgroundColor: c.surface, borderColor: c.border }]}
-                accessible
-                accessibilityLabel={`配对数字 ${step.code.split('').join(' ')}`}
-              >
-                <Text style={[styles.code, { color: c.text }]} selectable={false}>
-                  {`${step.code.slice(0, 3)} ${step.code.slice(3)}`}
-                </Text>
-              </View>
+              {owner ? null : (
+                <View
+                  style={[styles.codeBox, { backgroundColor: c.surface, borderColor: c.border }]}
+                  accessible
+                  accessibilityLabel={`配对数字 ${step.code.split('').join(' ')}`}
+                >
+                  <Text style={[styles.code, { color: c.text }]} selectable={false}>
+                    {`${step.code.slice(0, 3)} ${step.code.slice(3)}`}
+                  </Text>
+                </View>
+              )}
               {step.matched ? (
                 <View style={[styles.working, { backgroundColor: c.fill }]}>
                   <ActivityIndicator color={c.textSecondary} />
                   <Text style={[typeScale.callout, styles.flex, { color: c.text }]}>
-                    请在电脑上点「添加」，让这台手机连接。
+                    {owner ? '正在连接…' : '请在电脑上点「添加」，让这台手机连接。'}
                   </Text>
                 </View>
               ) : (
@@ -152,15 +158,19 @@ export default function PairComputer() {
                     style={[styles.primary, { backgroundColor: c.accent }]}
                   >
                     <Icon name="check" size={18} color={c.onAccent} weight="semibold" />
-                    <Text style={[typeScale.headline, { color: c.onAccent }]}>数字一致</Text>
+                    <Text style={[typeScale.headline, { color: c.onAccent }]}>
+                      {owner ? '连接' : '数字一致'}
+                    </Text>
                   </Press>
-                  <Press
-                    onPress={() => answer(false)}
-                    accessibilityRole="button"
-                    style={[styles.secondary, { backgroundColor: c.fillStrong }]}
-                  >
-                    <Text style={[typeScale.headline, { color: c.danger }]}>不一致</Text>
-                  </Press>
+                  {owner ? null : (
+                    <Press
+                      onPress={() => answer(false)}
+                      accessibilityRole="button"
+                      style={[styles.secondary, { backgroundColor: c.fillStrong }]}
+                    >
+                      <Text style={[typeScale.headline, { color: c.danger }]}>不一致</Text>
+                    </Press>
+                  )}
                 </View>
               )}
             </>
@@ -184,8 +194,9 @@ export default function PairComputer() {
           ) : null}
 
           <Text style={[typeScale.footnote, { color: c.textTertiary }]}>
-            Kite Cloud
-            只负责转交加密的连接，看不到内容；它也无法替你完成配对——那需要电脑上的同意和这里的数字核对。
+            {owner
+              ? 'Kite Cloud 只负责转交加密的连接，看不到内容。'
+              : 'Kite Cloud 只负责转交加密的连接，看不到内容；它也无法替你完成配对——那需要电脑上的同意和这里的数字核对。'}
           </Text>
         </ScrollView>
       </Screen>

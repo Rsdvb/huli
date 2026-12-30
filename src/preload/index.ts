@@ -267,6 +267,7 @@ const api: KettuApi = {
     status: () => invoke('remote:status'),
     pair: () => invoke('remote:pair'),
     pairGuest: (name, limit) => invoke('guests:pair', name, limit),
+    pairGuestDevice: (id) => invoke('guests:pair-device', id),
     guests: () => invoke('guests:list'),
     addGuest: (username, limit) => invoke('guests:add', username, limit),
     checkGuestLimit: (limit, id) => invoke('guests:check-limit', limit, id),

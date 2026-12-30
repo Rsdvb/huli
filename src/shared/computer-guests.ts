@@ -51,6 +51,8 @@ export interface GuestInvokes {
   'guests:remove': { args: [id: string]; result: ComputerGuestsResult }
   // A pairing code for a LAN guest of that name.
   'guests:pair': { args: [name: string, limit: GuestLimit | null]; result: number | null }
+  // A pairing code for one more device of a LAN guest there is, or `gone`.
+  'guests:pair-device': { args: [id: string]; result: number | null | 'gone' }
 }
 
 /** The same as the page calls them, among `remote`'s. */
@@ -60,6 +62,11 @@ export interface GuestsPart {
    * as `pair` otherwise.
    */
   pairGuest(name: string, limit: GuestLimit | null): Promise<number | null>
+  /**
+   * Opens a pairing code for one more device of the LAN guest `id`, held to what the guest is;
+   * `gone` once there is no such guest.
+   */
+  pairGuestDevice(id: string): Promise<number | null | 'gone'>
   /** Who the owner lets use this computer. */
   guests(): Promise<ComputerGuestsResult>
   addGuest(username: string, limit: GuestLimit | null): Promise<ComputerGuestsResult>

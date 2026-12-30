@@ -2827,6 +2827,15 @@ export function startRemoteHost(
       case 'remote-host:pair':
         if (Number.isSafeInteger(message.codeId)) {
           const guest = message.guest === undefined ? null : parseDeviceGuest(message.guest)
+          // A guest that does not read gets no code: it must never pair as the owner's device.
+          if (message.guest !== undefined && !guest) {
+            send({
+              type: 'remote-host:pairing',
+              codeId: message.codeId,
+              pairing: { state: 'void', reason: 'stopped' },
+            })
+            break
+          }
           withServing(({ server: s }) => s.options.pairing.open(message.codeId, guest))
         }
         break
