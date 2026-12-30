@@ -55,6 +55,8 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/lib/protected-surface-core.test.ts',
   'src/renderer/src/stores/artifacts-isolation.test.ts',
   'src/renderer/src/stores/bots-targets-isolation.test.ts',
+  // Huli: which computers are another person's, and so what this one may ask of them.
+  'src/renderer/src/stores/guest-hosts.test.ts',
   'src/renderer/src/stores/media-grants.test.ts',
   'src/renderer/src/stores/routines-isolation.test.ts',
   'src/renderer/src/stores/store-sync.test.ts',

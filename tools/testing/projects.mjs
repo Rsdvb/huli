@@ -120,6 +120,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/isolation/host-tools.test.ts',
   'src/daemon/remote-updater.test.ts',
   'src/agent-host/acp/agy-shell-variables.test.ts',
+  'src/agent-host/agent-manager/cli-auth-sync.test.ts',
   'src/agent-host/bots/bot-chats.test.ts',
   'src/agent-host/bots/bots.test.ts',
   'src/agent-host/bots/webhooks.test.ts',
