@@ -99,6 +99,13 @@ import {
 } from '@renderer/stores/files'
 import { receiveGitStatus, refreshGitProject, useGitStore } from '@renderer/stores/git'
 import {
+  beginRevertDiffChangeSelection,
+  beginUndoRevertDiffChangeSelection,
+  cancelRevertDiffChangeSelection,
+  cancelUndoRevertDiffChangeSelection,
+  completeRevertDiffChangeSelection,
+  reconcilePartialSelections,
+  resolveExcludedKeysForSnapshot,
   restoreFileSelection,
   snapshotFileSelection,
   syncDiffSnapshot,
@@ -324,7 +331,12 @@ export function DiffPreview({
   )
 
   const handleRevertChange = useCallback(
-    async (changeIndex: number, change: DiffChangeRef, totalChanges: number, scrollTop: number) => {
+    async (
+      changeIndex: number,
+      change: DiffChangeRef,
+      allChanges: readonly DiffChangeRef[],
+      scrollTop: number,
+    ) => {
       if (
         readOnly ||
         ref !== null ||
@@ -338,7 +350,25 @@ export function DiffPreview({
       const newVersion = result?.newVersion ?? null
       if (!oldVersion || !newVersion) return
       const repoProjectPath = repoPath ?? projectPath
-      const savedSelection = snapshotFileSelection(repoProjectPath, path, oldPath)
+      const savedSelection = snapshotFileSelection(repoProjectPath, path, oldPath, {
+        snapshot: {
+          path,
+          oldPath,
+          oldVersion,
+          newVersion,
+          changes: allChanges,
+        },
+        changeIndex,
+      })
+      const removedKey = savedSelection.revertedChange?.revertedKey ?? null
+      const pendingToken =
+        removedKey !== null
+          ? beginRevertDiffChangeSelection(repoProjectPath, path, {
+              oldVersion,
+              fromNewVersion: newVersion,
+              removedKey,
+            })
+          : null
       const runKey = activeKeyRef.current
       mutationBusyRef.current = true
       setRevertingState({ key: runKey, index: changeIndex })
@@ -353,9 +383,20 @@ export function DiffPreview({
           newVersion,
           change,
         })
-        if (activeKeyRef.current !== runKey) return
+        if (pendingToken !== null) {
+          completeRevertDiffChangeSelection(
+            repoProjectPath,
+            path,
+            pendingToken,
+            outcome.afterVersion,
+          )
+        }
         receiveGitStatus(outcome.status)
-        const remaining = totalChanges - 1
+        if (activeKeyRef.current !== runKey) {
+          void reconcilePartialSelections(repoProjectPath, undefined, [path])
+          return
+        }
+        const remaining = allChanges.length - 1
         pendingRestoreRef.current = {
           scrollTop,
           nextChange: remaining > 0 ? Math.min(changeIndex, remaining - 1) : null,
@@ -374,6 +415,9 @@ export function DiffPreview({
         })
         scheduleToastDismiss()
       } catch (err) {
+        if (pendingToken !== null) {
+          cancelRevertDiffChangeSelection(repoProjectPath, path, pendingToken)
+        }
         if (activeKeyRef.current !== runKey) return
         setRevertToast(null)
         if (errorCode(err) === 'conflict') {
@@ -414,12 +458,13 @@ export function DiffPreview({
     if (!revertToast || revertToast.undoing || mutationBusyRef.current) return
     const snapshot = revertToast
     const runKey = activeKeyRef.current
+    const repoProjectPath = repoPath ?? projectPath
+    const undoGuardToken = beginUndoRevertDiffChangeSelection(repoProjectPath, path)
     mutationBusyRef.current = true
     clearToastTimer()
     setRevertNotice(null)
     setRevertToast((prev) => (prev ? { ...prev, undoing: true } : null))
     try {
-      const repoProjectPath = repoPath ?? projectPath
       const outcome = await host('git.undoRevertDiffChange', {
         projectPath: repoProjectPath,
         path,
@@ -428,9 +473,9 @@ export function DiffPreview({
         currentVersion: snapshot.afterVersion,
         undoToken: snapshot.undoToken,
       })
-      if (activeKeyRef.current !== runKey) return
       restoreFileSelection(repoProjectPath, path, oldPath, snapshot.savedSelection)
       receiveGitStatus(outcome.status)
+      if (activeKeyRef.current !== runKey) return
       pendingRestoreRef.current = {
         scrollTop: snapshot.scrollTop,
         nextChange: snapshot.changeIndex,
@@ -438,6 +483,7 @@ export function DiffPreview({
       setRevertToast(null)
       await reloadOpenDiff(projectPath, target)
     } catch (err) {
+      cancelUndoRevertDiffChangeSelection(repoProjectPath, path, undoGuardToken)
       if (activeKeyRef.current !== runKey) return
       setRevertToast(null)
       if (errorCode(err) === 'conflict') {
@@ -935,7 +981,7 @@ function Changes({
   onRevertChange: (
     changeIndex: number,
     change: DiffChangeRef,
-    totalChanges: number,
+    allChanges: readonly DiffChangeRef[],
     scrollTop: number,
   ) => void
   pendingRestoreRef: RefObject<PendingPostMutation | null>
@@ -1342,14 +1388,30 @@ function Changes({
     if (fileWhollyLeftOut) {
       return new Set(changeRefs.map((_, i) => i))
     }
-    if (!partialEntry || partialEntry.excludedKeys.length === 0) return EMPTY_EXCLUDED_SET
-    const excludedKeys = new Set(partialEntry.excludedKeys)
+    const effectiveExcluded = resolveExcludedKeysForSnapshot(
+      repoProjectPath,
+      { path: diff.path, oldVersion, newVersion },
+      changeKeys,
+      partialEntry,
+    )
+    if (effectiveExcluded.length === 0) return EMPTY_EXCLUDED_SET
+    const excludedKeys = new Set(effectiveExcluded)
     const indices = new Set<number>()
     for (let i = 0; i < changeKeys.length; i++) {
       if (excludedKeys.has(changeKeys[i]!)) indices.add(i)
     }
     return indices
-  }, [canPickChanges, fileWhollyLeftOut, changeRefs, partialEntry, changeKeys])
+  }, [
+    canPickChanges,
+    fileWhollyLeftOut,
+    changeRefs,
+    repoProjectPath,
+    diff.path,
+    oldVersion,
+    newVersion,
+    changeKeys,
+    partialEntry,
+  ])
 
   const handleTogglePartialChange = useCallback(
     (changeIndex: number) => {
@@ -1382,7 +1444,7 @@ function Changes({
     (changeIndex: number, scrollTop: number) => {
       const refItem = changeRefs[changeIndex]
       if (!refItem) return
-      onRevertChange(changeIndex, refItem, changeRefs.length, scrollTop)
+      onRevertChange(changeIndex, refItem, changeRefs, scrollTop)
     },
     [changeRefs, onRevertChange],
   )

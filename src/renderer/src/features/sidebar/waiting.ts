@@ -1,8 +1,8 @@
 import type { SessionSummary } from '@shared/agent-host'
 import type { ThreadEntry } from '@shared/thread'
 
-/** Where a row's wait is: the session itself, one of its sub-agents, or one of its sub-sessions. */
-export type WaitingPlace = 'here' | 'subagent' | 'subSession'
+/** Where a row's wait is: the session itself, a sub-agent, a side chat or a sub-session of it. */
+export type WaitingPlace = 'here' | 'subagent' | 'side' | 'subSession'
 
 /** A session that waits for the user, as a row counts it. */
 export interface WaitingSource {
@@ -28,13 +28,14 @@ export type WaitingKind =
 
 /**
  * The sessions whose requests a row counts, oldest first: the session, its sub-agents at any depth,
- * and with `subSessions` its sub-sessions at any depth with their sub-agents, as the sidebar's tree
- * adds them up.
+ * with `sides` its side chats, and with `subSessions` its sub-sessions at any depth with their
+ * sub-agents, as the sidebar's tree adds them up.
  */
 export function waitingSources(
   byId: Readonly<Record<string, SessionSummary>>,
   rootId: string,
   subSessions: boolean,
+  sides = false,
 ): WaitingSource[] {
   const kids = new Map<string, SessionSummary[]>()
   for (const s of Object.values(byId)) {
@@ -52,7 +53,9 @@ export function waitingSources(
     const children = (kids.get(summary.id) ?? []).sort((a, b) => a.createdAt - b.createdAt)
     for (const child of children) {
       if (child.origin === 'subagent') visit(child, 'subagent')
-      else if (subSessions) visit(child, 'subSession')
+      else if (child.side) {
+        if (sides) visit(child, 'side')
+      } else if (subSessions) visit(child, 'subSession')
     }
   }
   const root = byId[rootId]
@@ -62,15 +65,19 @@ export function waitingSources(
 
 /**
  * The sources of a row's `count`: the session and its sub-agents, and when they wait for fewer, as
- * a collapsed parent or a row of Needs you counts, its sub-sessions too.
+ * a collapsed parent or a row of Needs you counts, its sub-sessions too. `sides` where the count
+ * has its side chats in it.
  */
 export function rowWaitingSources(
   byId: Readonly<Record<string, SessionSummary>>,
   rootId: string,
   count: number,
+  sides = false,
 ): WaitingSource[] {
-  const own = waitingSources(byId, rootId, false)
-  return own.reduce((n, s) => n + s.count, 0) < count ? waitingSources(byId, rootId, true) : own
+  const own = waitingSources(byId, rootId, false, sides)
+  return own.reduce((n, s) => n + s.count, 0) < count
+    ? waitingSources(byId, rootId, true, sides)
+    : own
 }
 
 /** Huli: whether the user may allow what waits there: not as a guest its owner left that to. */

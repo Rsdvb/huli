@@ -161,6 +161,8 @@ const OWNER_EVENT_GROUPS: readonly string[] = [
   'protocolBridge.',
   // What every session's agents asked or reported.
   'agentInbox.',
+  // How far taking over another app's sessions got.
+  'migration.',
 ]
 const OWNER_EVENTS: ReadonlySet<string> = new Set([
   'agents.signInLink',

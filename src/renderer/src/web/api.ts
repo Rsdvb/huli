@@ -117,6 +117,7 @@ import type { WebSettings } from './settings'
 import { followTabFront, noteTabAttention } from './tab-attention'
 import { REFUSED_HOSTS, refused as unsupported } from './refused-hosts'
 import { webReports } from './report'
+import { pushWebPerfRecords } from './perf-buffer'
 import { pickThemeFile, webThemes, type AdminCall } from './themes'
 import { createWebUpdateController } from './update-restart'
 
@@ -746,8 +747,15 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       releaseGuestFolder: () =>
         Promise.reject(new Error('Guests are managed on the computer itself')),
       closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
-      answerPairing: (codeId, add, name) =>
-        done(admin('remote.answerPairing', { codeId, add, name })),
+      answerPairing: (codeId, add, name, attempt) =>
+        done(
+          admin('remote.answerPairing', {
+            codeId,
+            add,
+            name,
+            ...(attempt !== undefined ? { attempt } : {}),
+          }),
+        ),
       createShortCode: (link, expiresAt) =>
         HOSTED
           ? createShortPairingCode({ base: accountUrl, link, expiresAt })
@@ -925,7 +933,14 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       setAgentColor: (agentId, color) => done(admin('settings.setAgentColor', { agentId, color })),
       setAgentSharedConfig: (agentId, sharedConfig) =>
         done(admin('settings.setAgentSharedConfig', { agentId, sharedConfig })),
-      removeAgent: (agentId, trash) => done(admin('settings.removeAgent', { agentId, trash })),
+      removeAgent: (agentId, trash, options) =>
+        done(
+          admin('settings.removeAgent', {
+            agentId,
+            trash,
+            ...(options?.permanent ? { permanent: true } : {}),
+          }),
+        ),
     },
     shortcuts: {
       globalStatus: async () => ({ shortcut: '', state: 'disabled', wayland: false }),
@@ -1038,8 +1053,39 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     }),
     diagnostics: {
       clearVerbose: () => done(admin('diagnostics.clearVerbose')),
-      // The host logs what a browser's requests do; the page itself keeps no log.
+      // The host logs what a browser's requests do; the page keeps recent perf metrics in memory.
       recordActions: () => undefined,
+      recordPerf: (records) => pushWebPerfRecords(records),
+      isPerfSampling: async () => {
+        const status = await readDiagnostics()
+        return Boolean(
+          status && (status.debug.on || status.recording !== null || status.perfRecording != null),
+        )
+      },
+      onPerfSamplingChanged: (listener) =>
+        adminEvent('diagnostics.changed', (event) =>
+          listener(
+            Boolean(
+              event.status.debug.on ||
+              event.status.recording !== null ||
+              event.status.perfRecording != null,
+            ),
+          ),
+        ),
+      perfRecording: async () => (await readDiagnostics())?.perfRecording ?? null,
+      recordPerfSession: async (on) => {
+        if (on) {
+          const status = await admin('diagnostics.startPerfRecording')
+          await syncWebDiagnostics(status)
+          return status.perfRecording ?? null
+        }
+        const result = await admin('diagnostics.stopPerfRecording')
+        await syncWebDiagnostics(result.status)
+        if (result.span) open({ kind: 'report-problem', span: result.span, perf: true })
+        return null
+      },
+      onPerfRecording: (listener) =>
+        adminEvent('diagnostics.changed', (event) => listener(event.status.perfRecording ?? null)),
     },
     storage: {
       scan: () => admin('storage.scan'),
@@ -1148,6 +1194,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       status: () => Promise.resolve({ state: 'off' }),
       retry: () => Promise.resolve(),
       onChanged: () => () => {},
+      displays: () => Promise.resolve([]),
+      onDisplaysChanged: () => () => {},
     },
     // Web 浏览器客户端不承载本机桌面原生插件（Tier 3）。
     nativePlugins: {
@@ -1375,6 +1423,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       externalRevokeTab: () => unsupported('revoke a Chrome tab'),
       externalFocusTab: () => unsupported('focus a Chrome tab'),
       externalCloseTab: () => unsupported('close a Chrome tab'),
+      externalCloseAllTabs: () => unsupported('close Chrome tabs'),
       externalRegisterHost: () => unsupported('register the browser extension host'),
       externalSetDefaultInstance: () => unsupported('select the default browser profile'),
       externalPingInstance: async () => ({ ok: false, error: 'Unavailable in web client' }),
@@ -1412,6 +1461,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         link.request(method, params)) as KettuApi['agents']['request'],
       onEvent: (listener) => link.onHostEvent((event) => listener(event as HostEvent)),
       onConnection: connectionListener,
+      // Only the computer's own windows are told: to a browser a host that hangs is one that is away.
+      onSilent: (listener) => {
+        listener(null)
+        return () => {}
+      },
       // The link connects again by itself; a host that stopped its agent host starts it here.
       restart: async () => {
         link.wake()

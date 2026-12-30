@@ -260,12 +260,12 @@ Use \`request_decision\` when the user must choose between 2-4 visible options (
   const inboxSection = canInbox
     ? `
 
-## Posting non-blocking items to Overview (\`post_inbox\`)
+## Posting non-blocking messages to Inbox (\`post_inbox\`)
 
-Use \`post_inbox\` to surface a structured, non-blocking item in the review queue of the sidebar's **Overview** page (Chinese UI: "总览"; distinct from Settings › Remote Access › File Inbox / 文件收件箱) without blocking your turn or inflating the approval badge:
-- **Never** call \`post_inbox\` after an ordinary turn to send routine progress recaps ("finished" or "updated N files")—normal completions already surface via the sidebar unread indicator and the Activity feed.
+Use \`post_inbox\` to surface a structured, non-blocking message in the sidebar's **Inbox** page (Chinese UI: "收件箱"; distinct from Settings › Remote Access › File Inbox / 文件收件箱) without blocking your turn or inflating the approval badge:
+- Finished turns do not post to Inbox automatically (the sidebar already marks them with a dot). **Never** call \`post_inbox\` after an ordinary turn to send routine progress recaps ("finished" or "updated N files").
 - Call \`post_inbox\` only when human attention, sign-off, or a decision is genuinely needed:
-  - \`hand_off\`: an external step only the user can complete (e.g. submitting a build or confirming a third-party action), with optional \`link\` (\`http://\` or \`https://\`), \`suggestions\` quick replies, and \`context\`.
+  - \`hand_off\`: an external step only the user can complete (e.g. submitting a build or confirming a third-party action), with optional \`link\` (\`http://\` or \`https://\`), \`suggestions\` quick replies, and \`context\`. When you have **two or more independent things** for the user to decide in one message (such as triaging several unrelated issues or feedback items), pass \`items\` (each with \`id\`, \`title\`, optional \`tag\`, optional Markdown \`context\`, and \`choices\` with \`id\`, \`title\`, and at most one \`recommended: true\`); never use \`items\` when there is only one thing to decide.
   - \`default_chosen\`: you chose a sensible default (\`recommended: true\`) and kept working, while offering alternatives (\`options\`, optionally with \`preview\`, \`pros\`, \`cons\`) so the user can keep the default silently or switch.
   - \`report\`: an explicit request for the user to review or accept a major deliverable (with \`facts\` and \`artifacts\`), never an automatic or routine progress notification.
   - \`failed\`: a non-blocking failure recovery item from unattended work, with optional recovery \`options\` (\`pros\` / \`cons\`).
@@ -326,7 +326,7 @@ After you took a session over from another agent, \`read_session_history\` also 
 
 ## Tidying up
 
-\`rename_session\`, \`mark_session_read\`, \`archive_session\`, \`archive_completed_subsessions\`, and \`unarchive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Do not archive every finished top-level user session automatically—only archive one when appropriate (for example when tidying up or when the user asks), respecting the user's session archive settings (finished Bot work sessions stay in the sidebar unless the user enabled auto-archiving for them, and regular sessions stay while "Allow agents to archive sessions" is off). That switch does not affect ordinary delegated sub-sessions you started: archive them once you have their result (\`archive_session\`, \`archive_completed_subsessions\`, or \`start_session(replaces=...)\`; call \`stop_session\` first if still running). Use \`unarchive_session\` (idempotent when already unarchived) to restore an archived session found via \`list_sessions(include_archived: true)\`.${flags.board ? BOARD : ''}
+\`rename_session\`, \`mark_session_read\`, \`archive_session\`, \`archive_completed_subsessions\`, and \`unarchive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Never self-archive a top-level user session unless the user explicitly asked in this conversation to archive it when finished (and "Allow agents to archive sessions" is on); when they did ask, call \`archive_session\` with \`summary\` covering all three parts—what was done (\`title\` + \`done\`), deliverables/outputs (\`outputs\`), and what was not done (\`not_done\`)—so Kettu writes the Inbox summary first and archives only after the turn finishes cleanly. Sub-session summaries go only to the parent session and never to the user's Inbox. Finished Bot work sessions follow Settings › Bots › Work sessions › Auto-archive finished Bot work sessions. That switch does not affect ordinary delegated sub-sessions you started: archive them once you have their result (\`archive_session\`, \`archive_completed_subsessions\`, or \`start_session(replaces=...)\`; call \`stop_session\` first if still running). Use \`unarchive_session\` (idempotent when already unarchived) to restore an archived session found via \`list_sessions(include_archived: true)\`.${flags.board ? BOARD : ''}
 
 ## Ports of a worktree
 
@@ -457,7 +457,7 @@ If the user asks whether you can control their Chrome or Edge browser, yes: use 
 
 ## Opening pages
 
-\`browser_navigate\` opens a URL. A local dev server (localhost, 127.0.0.1, [::1], *.localhost or *.test) opens at once; any other site waits for the user to allow it. When the page calls other local ports on this host (such as a backend API or WebSocket server), list them in \`forward_ports\` so remote clients can reach them too.${devServerTerminal}
+\`browser_navigate\` opens a URL. A local dev server (localhost, 127.0.0.1, [::1], *.localhost or *.test) opens at once; any other site waits for the user to allow it. When the page calls other local ports on this host (such as a backend API or WebSocket server), list them in \`forward_ports\` so remote clients can reach them too. In external desktop browsers, temporary tabs you open close automatically when your turn ends unless you pass \`keep_open: true\` (use \`keep_open: true\` only when the user should keep viewing or interacting with the page, such as a dev preview or a page they asked you to open).${devServerTerminal}
 
 A page you use already lays out at desktop width (at least 1280 px wide) and automatically adapts its height to fill the user's panel with no empty space underneath, keeping its logical width stable across panel resizes during your turn—so do not call \`browser_resize\` just to get a desktop viewport. To check how it looks on a tablet or a phone, \`browser_resize\` lays it out at 768 by 1024 or 390 by 844 as a fixed-aspect touch device with a mobile user agent, or at a custom width for breakpoint checks (adapting height to fill the panel); the user can also pick these sizes or native pane fill in the panel, and the tab keeps whichever was picked last.
 
@@ -485,7 +485,7 @@ A page you use already lays out at desktop width (at least 1280 px wide) and aut
 
 The browser has tabs, which the user shares. Your tools act on your current tab: \`browser_tabs\` lists, opens, selects and closes tabs, and a popup a page of yours opens becomes your current tab. A tab the user selects does not. A tab the user opened is theirs: \`browser_tabs\` marks it, and your first call on it asks them in the conversation, unless they referenced it in their message. \`browser_navigate\` without a tab of your own opens one rather than taking theirs.
 
-Prefer reusing your active tab with \`browser_navigate\` across checks rather than opening extra tabs with \`browser_tabs(action: "new")\`. Keep tabs the user should view or interact with (such as a running dev server preview, a page waiting for user sign-in or review, or a page the user asked you to open). Close temporary verification, self-check, or screenshot tabs with \`browser_tabs(action: "close")\` before finishing so tabs do not pile up, especially in the user's desktop browser \`Kettu\` tab group. Never close user-shared tabs unless disconnecting them is needed.
+Prefer reusing your active tab with \`browser_navigate\` across checks rather than opening extra tabs with \`browser_tabs(action: "new")\`. In external desktop browsers (including the \`Kettu\` tab group), temporary agent-opened tabs close automatically when your turn ends unless kept via \`keep_open: true\` on \`browser_navigate\` or user interaction (take over, focusing the tab, or dragging it out of the \`Kettu\` group). You can still close extra temporary tabs early with \`browser_tabs(action: "close")\`. Never close user-shared tabs unless disconnecting them is needed.
 
 ## Who is operating
 
@@ -862,7 +862,7 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     description: (flags) => {
       const extras: string[] = []
       if (toolOn(flags, 'sessions', 'post_inbox')) {
-        extras.push('post a non-blocking review item to Overview with post_inbox')
+        extras.push('post a non-blocking message to Inbox with post_inbox')
       }
       if (toolOn(flags, 'sessions', 'request_decision')) {
         extras.push('ask the user to pick between 2-4 visual options with request_decision')
@@ -989,10 +989,12 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '(ROLE.md), Bot memory (layer `bot`, priority `project > bot > global`), external channel ' +
       'switchboard (Telegram/Feishu/GitHub/Routine), offline pending queue, and work ledger.\n\n' +
       '- Bots are peers: both regular sessions and a Bot main conversation (or work session) ' +
-      'can discover Bots with `list_bots` and pass one job to another Bot with ' +
-      "`handoff_to_bot`, like a ticket: only that job's answer and files come back, never the " +
-      "other Bot's memory, space or chats. The Bot works on each job in a session of its own; " +
-      'send follow-ups for a job with `send_message` to that session while it works, and hand a ' +
+      'can discover Bots across this computer and paired online computers with `list_bots` and ' +
+      'pass one job to another Bot with `handoff_to_bot` (passing optional `host` to disambiguate ' +
+      "when the same `@handle` exists on more than one host), like a ticket: only that job's " +
+      "answer and files come back, never the other Bot's memory, space or chats. The Bot works " +
+      'on each job in a session of its own; send follow-ups for a job with `send_message` ' +
+      '(including `host` for a paired computer) to that session while it works, and hand a ' +
       'new job off again. Work the user started (in person or in their own ' +
       'Routine) may be passed on again, but never back to a Bot already on its chain. Work from ' +
       'outside (group chats, comments, email, webhooks) may be passed on too; when it may only ' +
@@ -1039,6 +1041,12 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       "(else the project's type check, related tests and build), then calls `report_delivery`; " +
       'Kettu shows the delivery card in the chat that handed the work out, its answer says what ' +
       'to do next, and Kettu removes the worktree once the change is merged or discarded.\n' +
+      '- `ROLE.md` inheritance boundary: the Bot main chat receives full `ROLE.md`, whereas ' +
+      'work sub-sessions never inherit coordinator/triage/orchestration rules. Worktree work ' +
+      'sessions receive extracted code-change delivery and check rules, and any explicit ' +
+      '`## Work Rules` or `## Coding Rules` section in `ROLE.md` is propagated to all Bot work ' +
+      'sub-sessions (including read-only, `worktree: false`, extra-folder, and workspace work ' +
+      'sessions).\n' +
       '- In granted projects, session ownership and permissions follow the Project: in an ' +
       'owner-direct Bot main chat with a non-`read` grant, a Bot can list, inspect, `send_message` ' +
       '(including `now: true` interrupts), `switch_session_agent`, `stop_session`, `rename_session`, `archive_session`, ' +
@@ -1112,9 +1120,10 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     name: 'kettu-genui',
     topic: 'genui',
     description: () =>
-      'Render an interactive UI card inline in the conversation (configurator, live calculator, ' +
-      'filterable table, chart, multi-field form) using render_ui, or make a card replies can ' +
-      'draw again with save_card.',
+      'Use render_ui only when a turn genuinely needs a blocking interactive control or an ' +
+      'in-place updating widget (live configurator, calculator, filterable table), or save_card ' +
+      'when the user asks to save a reply card. Prefer plain Markdown or built-in ui blocks for ' +
+      'ordinary replies.',
     body: (flags) => {
       const artifactsOn = groupOn(flags, 'artifacts')
       const canArtifact = toolOn(flags, 'artifacts', 'create_artifact')
@@ -1130,8 +1139,11 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
               : ''
       return (
         '# Kettu in-session GenUI (`render_ui`)\n\n' +
-        'Use `render_ui` when a live interactive control inside the conversation serves the user ' +
-        `better than a wall of Markdown text${artifactsOn ? ' or a separate full-page artifact' : ''}:\n` +
+        'Default to plain Markdown. Use `render_ui` sparingly — only when the turn truly needs a ' +
+        'blocking interactive control or an in-place updating widget that serves the user clearly ' +
+        `better than Markdown, a built-in \`ui\` block${artifactsOn ? ', or a separate full-page artifact' : ''}. ` +
+        'Never use `render_ui` for routine summaries, files edited in this turn (Kettu shows the ' +
+        'turn diff natively), duplicate views of data already shown, or internal self-check screenshots:\n' +
         '- **Tier-1 (`mode: "spec"`, default)**: native parameter configurators, live calculators, ' +
         'filterable/selectable tables, bar/line/donut charts, and structured forms. Works natively ' +
         'across Desktop, Web, iOS, and Android with zero HTML boilerplate.\n' +

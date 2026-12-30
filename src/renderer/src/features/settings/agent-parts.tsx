@@ -62,6 +62,7 @@ import {
   SetButton,
 } from './controls'
 import { GroupLabel, Notice, RowFrame, RowGroup, RowShell, RowText } from './rows'
+import { AtLimitRow } from './at-limit-row'
 import { openInstall } from './harness-install'
 
 /**
@@ -599,6 +600,7 @@ export function LogCopyButton({ task }: { task: AgentTask }) {
  */
 const LIMITS_FROM_SESSIONS: ReadonlySet<HarnessId> = new Set(['claude-code', 'codex'])
 
+const GOOGLE_VERIFY_FALLBACK_URL = 'https://myaccount.google.com/security'
 const GOOGLE_VERIFY_LEARN_MORE_URL = 'https://support.google.com/accounts?p=al_alert'
 const VERIFY_ACCOUNT_ERROR_RE = /\bVALIDATION_REQUIRED\b|verify\s+your\s+account/i
 
@@ -625,7 +627,12 @@ function resolveLimitsErrorAction(
   if (VERIFY_ACCOUNT_ERROR_RE.test(readError)) {
     return {
       kind: 'verify-account',
-      ...(status.harnessId === 'antigravity' ? { learnMoreUrl: GOOGLE_VERIFY_LEARN_MORE_URL } : {}),
+      ...(status.harnessId === 'antigravity'
+        ? {
+            url: GOOGLE_VERIFY_FALLBACK_URL,
+            learnMoreUrl: GOOGLE_VERIFY_LEARN_MORE_URL,
+          }
+        : {}),
     }
   }
   return null
@@ -642,7 +649,8 @@ function LimitsVerifyNotice({
 }) {
   const { t } = useTranslation('settings')
   const isAntigravity = status.harnessId === 'antigravity'
-  const verifyUrl = safeHttpsUrl(action.url)
+  const verifyUrl = safeHttpsUrl(action.url) ?? (isAntigravity ? GOOGLE_VERIFY_FALLBACK_URL : null)
+  const isFallbackVerify = isAntigravity && verifyUrl === GOOGLE_VERIFY_FALLBACK_URL
   const learnMoreUrl = safeHttpsUrl(action.learnMoreUrl)
   return (
     <Notice
@@ -675,7 +683,15 @@ function LimitsVerifyNotice({
         </p>
       }
     >
-      {t(isAntigravity ? 'agents.verifyAccount.antigravityBody' : 'agents.verifyAccount.body')}
+      <WithCode
+        text={t(
+          isAntigravity
+            ? isFallbackVerify
+              ? 'agents.verifyAccount.antigravityFallbackBody'
+              : 'agents.verifyAccount.antigravityBody'
+            : 'agents.verifyAccount.body',
+        )}
+      />
       {verifyUrl && learnMoreUrl && (
         <>
           {' '}
@@ -699,8 +715,9 @@ export function UsageGroup({
   running: boolean
 }) {
   const reading = asked || status.limitsPending === true
-  const { request } = useHostScope()
+  const { request, useSettingsStore } = useHostScope()
   const { t } = useTranslation(['settings', 'composer', 'usage'])
+  const showAtLimit = useSettingsStore((s) => s.settings.atLimit !== undefined)
   const view = useLimitView()
   const now = useNow()
   const [checkingFor, setCheckingFor] = useState<string | null>(null)
@@ -919,22 +936,54 @@ export function UsageGroup({
         <RowGroup>
           {limitRows}
           <BalanceRows status={status} now={now} />
+          {showAtLimit && <AtLimitRow status={status} />}
         </RowGroup>
       ) : limitsReason ? (
-        <p className="k-reading">{limitsReason}</p>
+        <>
+          <p className="k-reading">{limitsReason}</p>
+          {showAtLimit && (
+            <RowGroup>
+              <AtLimitRow status={status} />
+            </RowGroup>
+          )}
+        </>
       ) : (reading || status.readingSignIn) && status.capabilities.reports ? (
-        <p className="k-reading">
-          <span className="k-end">
-            <LoadingDots decorative className="size-3" />
-            {t('agents.readingUsage')}
-          </span>
-        </p>
+        <>
+          <p className="k-reading">
+            <span className="k-end">
+              <LoadingDots decorative className="size-3" />
+              {t('agents.readingUsage')}
+            </span>
+          </p>
+          {showAtLimit && (
+            <RowGroup>
+              <AtLimitRow status={status} />
+            </RowGroup>
+          )}
+        </>
       ) : status.signIn === 'required' && status.capabilities.reports ? (
-        <p className="k-reading">{t('agents.usageAfterSignIn', { name: status.name })}</p>
+        <>
+          <p className="k-reading">{t('agents.usageAfterSignIn', { name: status.name })}</p>
+          {showAtLimit && (
+            <RowGroup>
+              <AtLimitRow status={status} />
+            </RowGroup>
+          )}
+        </>
       ) : showCheckRow ? (
-        <RowGroup>{checkRow}</RowGroup>
+        <RowGroup>
+          {checkRow}
+          {showAtLimit && <AtLimitRow status={status} />}
+        </RowGroup>
       ) : (
-        <p className="k-reading">{t('agents.usageNotReported', { name: status.name })}</p>
+        <>
+          <p className="k-reading">{t('agents.usageNotReported', { name: status.name })}</p>
+          {showAtLimit && (
+            <RowGroup>
+              <AtLimitRow status={status} />
+            </RowGroup>
+          )}
+        </>
       )}
       {showReadError &&
         readError &&

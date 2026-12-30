@@ -23,6 +23,12 @@ import {
   type SessionTotals,
   type UsageRow,
 } from '../model'
+import {
+  detectSessionUnknownUsage,
+  hasExplicitUnknownUsage,
+  hasGeneratedOutputContent,
+  isZeroOutputUnknownUsage,
+} from '../unknown-usage'
 import { discoverExtraClaudeHomes } from './discovery'
 
 const AGENT_ID = 'claude-code'
@@ -39,18 +45,23 @@ interface Line {
   timestamp?: unknown
   sessionId?: unknown
   cwd?: unknown
+  isApiErrorMessage?: unknown
   /** On a line a fork copied from another session's log. */
   forkedFrom?: { sessionId?: unknown } | null
   message?: {
-    content?: unknown
     id?: unknown
     model?: unknown
     stop_reason?: unknown
+    content?: unknown
+    usage_unknown?: unknown
     usage?: {
       input_tokens?: unknown
       output_tokens?: unknown
       cache_read_input_tokens?: unknown
       cache_creation_input_tokens?: unknown
+      usage_unknown?: unknown
+      unknown?: unknown
+      estimated?: unknown
       cache_creation?: {
         ephemeral_1h_input_tokens?: unknown
       } | null
@@ -96,6 +107,9 @@ const START_SLACK_MS = 10 * 60_000
 interface Message {
   row: UsageRow
   stopped: boolean
+  stopReason: string | null
+  hasOutputContent: boolean
+  explicitUnknown: boolean
 }
 
 /** Huli: the images the log's context holds, and their bytes as base64. */
@@ -424,28 +438,44 @@ function readLine(
   const message = line?.message
   const usage = message?.usage
   if (line?.type !== 'assistant' || typeof message?.id !== 'string' || usage == null) return
+  const rawModel = text(message.model)
+  if (line.isApiErrorMessage === true || rawModel === '<synthetic>') return
   const id = message.id
   const written = typeof line.timestamp === 'string' ? Date.parse(line.timestamp) : NaN
   const at = Number.isFinite(written) ? written : fallbackAt
   const origin = text(line.forkedFrom?.sessionId)
   totals?.message(at, text(line.cwd), origin !== null)
-  const stopped = typeof message.stop_reason === 'string'
+  const stopReason = typeof message.stop_reason === 'string' ? message.stop_reason : null
+  const stopped = stopReason !== null
   const output = count(usage.output_tokens)
-  const known = messages.get(id)
   const cacheWrite1h = count(usage.cache_creation?.ephemeral_1h_input_tokens)
-  if (!replaces(known, stopped, output, cacheWrite1h)) return
+  const existing = messages.get(id)
+  const hasOutputContent =
+    (existing?.hasOutputContent ?? false) || hasGeneratedOutputContent(message.content)
+  const explicitUnknown =
+    (existing?.explicitUnknown ?? false) || hasExplicitUnknownUsage(message, usage)
+  if (!replaces(existing, stopped, output, cacheWrite1h)) {
+    if (existing) {
+      existing.hasOutputContent = hasOutputContent
+      existing.explicitUnknown = explicitUnknown
+    }
+    return
+  }
   // The images as the message's first line found them, which its request carried.
-  const images = known ? (known.row.images ?? 0) : main ? held.count : 0
-  const imageBytes = known ? (known.row.imageBytes ?? 0) : main ? held.bytes : 0
+  const images = existing ? (existing.row.images ?? 0) : main ? held.count : 0
+  const imageBytes = existing ? (existing.row.imageBytes ?? 0) : main ? held.bytes : 0
   messages.set(id, {
     stopped,
+    stopReason,
+    hasOutputContent,
+    explicitUnknown,
     row: {
       key: `claude:${id}`,
       source: 'log',
       agentId,
       sessionId: origin ?? text(line.sessionId),
       project: text(line.cwd),
-      model: normalizeModel(text(message.model)),
+      model: normalizeModel(rawModel),
       at,
       input: count(usage.input_tokens),
       output,
@@ -491,9 +521,28 @@ export async function readLog(
     },
   )
   const rows: UsageRow[] = []
-  for (const { row } of messages.values()) {
+  for (const entry of messages.values()) {
+    const { row } = entry
+    const unknown =
+      entry.explicitUnknown ||
+      isZeroOutputUnknownUsage({
+        output: row.output,
+        stopReason: entry.stopReason,
+        hasOutputContent: entry.hasOutputContent,
+      })
+    if (unknown) {
+      row.usageUnknown = true
+      rows.push(row)
+      continue
+    }
     // Requests that end without a stop_reason still count when they used anything.
     if (row.input > 0 || row.output > 0 || row.cacheRead > 0 || row.cacheWrite > 0) rows.push(row)
+  }
+  const sessionUnknown = detectSessionUnknownUsage(rows)
+  if (sessionUnknown.size > 0) {
+    for (const row of rows) {
+      if (sessionUnknown.has(row.key)) row.usageUnknown = true
+    }
   }
   return {
     rows,

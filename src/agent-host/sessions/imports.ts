@@ -19,9 +19,16 @@ import {
   type SessionImportTier,
 } from '@shared/session-import'
 import { supportsDiskDiscovery } from '../session-import/config-dirs'
+import {
+  currentSessionImportBatch,
+  SessionImportCancelledError,
+  withSessionImportBatch,
+  type SessionImportBatchState,
+} from '../session-import/batch-cache'
 import type { ImportedLookupMatch, ImportSource } from '../session-import/discovery-service'
 import type { DiskReplicaTurn } from '../session-import/reader-types'
 import { attributeDirectory } from '../session-import/worktree-attribution'
+import os from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { CANNOT_LIST } from '@shared/agent-history'
 import type { ImportableSession, SessionSummary } from '@shared/agent-host'
@@ -34,6 +41,7 @@ import {
   type ThreadEntry,
 } from '@shared/thread'
 import { agentError } from '../agent-manager/errors'
+import { withHiddenSession } from '../agent-manager/hidden-activity'
 import type { ListedSession } from '../connection'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
@@ -43,11 +51,13 @@ import { mapLimit } from '../map-limit'
 import type { JsonFileSaveOptions, SessionRecord, WorktreeRecord } from '../storage'
 import { storedSession, type PositionedEntry } from '../threads/model'
 import type { Live, ResolvedImport } from './live'
+import { resolveImportedZCodeProvider } from './zcode-import'
 import type { SessionManagerDeps } from './deps'
 import { OUTSIDE_WINDOW_MS, LISTED_SESSIONS } from './constants'
-import { sanitizedTitle, isIgnoredCodexTitle } from './titles'
+import { sanitizedTitle, isIgnoredUpstreamTitle } from './titles'
 import { isListAllFallbackError, classifyImportBatchError } from './notices'
 import { outsideValuesOf } from './config-values'
+import { readImportedKimiGoal } from './kimi-goal'
 import { refuseMovedChat } from './moved-bot-chats'
 
 /** Huli: the fields `importSession` takes over from another app's index. */
@@ -96,6 +106,7 @@ export interface SessionImportsHost {
   syncUpstreamArchive(items: readonly SessionRecord[], archive: boolean): Promise<void>
   removeThreads(sessionIds: string[]): void
   refuseHeld(agentId: AgentId, acpSessionId: string, configDir: string | null): Promise<void>
+  syncLiveOutside?(sessionId: string): Promise<Live | null>
 }
 
 /** Bringing in sessions that other apps on this computer hold. */
@@ -250,7 +261,7 @@ export class SessionImports {
         return {
           sessions: visible.map((item): ImportableSession => ({
             acpSessionId: item.acpSessionId,
-            title: isIgnoredCodexTitle(agentId, item.title) ? null : sanitizedTitle(item.title),
+            title: isIgnoredUpstreamTitle(agentId, item.title) ? null : sanitizedTitle(item.title),
             updatedAt: item.updatedAt,
             imported: here.has(item.acpSessionId) || item.imported,
             ...(item.cwd ? { cwd: item.cwd } : {}),
@@ -300,58 +311,57 @@ export class SessionImports {
     // 某些 ACP Agent（如 agy acp）会忽略 session/list 的 params.cwd 而返回所有目录会话，
     // 在「当前项目」模式下按规范化 cwd 严格过滤，若整页为空则继续向后翻页避免出现空分页。
     const MAX_FILTER_PAGES = 20
-    for (let step = 0; step < MAX_FILTER_PAGES; step++) {
-      if (seenCursors.has(nextCursor)) {
-        nextCursor = null
-        break
-      }
-      seenCursors.add(nextCursor)
-      let page: { sessions: ListedSession[]; nextCursor: string | null }
-      try {
-        page = await runtime.connection.listSessions(listAll ? null : canonical, nextCursor)
-      } catch (error) {
-        // 若上游 CLI 拒绝首页省略 `cwd` 的 `session/list` 请求，则先回退按当前项目目录查询：
-        // 带 `cwd` 成功说明仅不支持跨目录列表，自动降级为当前项目并关闭 `listAllSessions`；
-        // 若带 `cwd` 同样失败，则透传原始错误避免掩盖真实故障。
-        if (listAll && step === 0 && nextCursor === null && isListAllFallbackError(error)) {
-          try {
-            page = await runtime.connection.listSessions(canonical, null)
-          } catch {
+    await withHiddenSession(runtime, async () => {
+      for (let step = 0; step < MAX_FILTER_PAGES; step++) {
+        if (seenCursors.has(nextCursor)) {
+          nextCursor = null
+          break
+        }
+        seenCursors.add(nextCursor)
+        let page: { sessions: ListedSession[]; nextCursor: string | null }
+        try {
+          page = await runtime.connection.listSessions(listAll ? null : canonical, nextCursor)
+        } catch (error) {
+          if (listAll && step === 0 && nextCursor === null && isListAllFallbackError(error)) {
+            try {
+              page = await runtime.connection.listSessions(canonical, null)
+            } catch {
+              throw agentError(error)
+            }
+            listAll = false
+            runtime.init.capabilities.listAllSessions = false
+            this.host.deps.agents.markListAllSessionsUnsupported?.(agentId)
+            this.host.deps.diagnostics?.log(
+              'warn',
+              `${this.host.deps.agents.name(agentId)}: session/list without cwd failed (${(error as Error)?.message ?? String(error)}); falling back to current project folder`,
+            )
+          } else {
             throw agentError(error)
           }
-          listAll = false
-          runtime.init.capabilities.listAllSessions = false
-          this.host.deps.agents.markListAllSessionsUnsupported?.(agentId)
-          this.host.deps.diagnostics?.log(
-            'warn',
-            `${this.host.deps.agents.name(agentId)}: session/list without cwd failed (${(error as Error)?.message ?? String(error)}); falling back to current project folder`,
-          )
-        } else {
-          throw agentError(error)
         }
-      }
-      const sessions = page.sessions.map((item) => {
-        const cwd = item.cwd ? normalizeLocalPath(item.cwd, this.host.deps.platform) : item.cwd
-        return cwd === item.cwd ? item : { ...item, cwd }
-      })
-      for (const item of sessions) {
-        if (!deleted.has(item.sessionId)) this.remember(agentId, item)
-      }
-      nextCursor = page.nextCursor || null
-      if (nextCursor !== null && seenCursors.has(nextCursor)) {
-        nextCursor = null
-      }
-      if (listAll) {
-        append(matched, sessions)
-        break
-      }
-      for (const item of sessions) {
-        if (!item.cwd || samePath(item.cwd, canonical, this.host.deps.platform)) {
-          matched.push(item)
+        const sessions = page.sessions.map((item) => {
+          const cwd = item.cwd ? normalizeLocalPath(item.cwd, this.host.deps.platform) : item.cwd
+          return cwd === item.cwd ? item : { ...item, cwd }
+        })
+        for (const item of sessions) {
+          if (!deleted.has(item.sessionId)) this.remember(agentId, item)
         }
+        nextCursor = page.nextCursor || null
+        if (nextCursor !== null && seenCursors.has(nextCursor)) {
+          nextCursor = null
+        }
+        if (listAll) {
+          append(matched, sessions)
+          break
+        }
+        for (const item of sessions) {
+          if (!item.cwd || samePath(item.cwd, canonical, this.host.deps.platform)) {
+            matched.push(item)
+          }
+        }
+        if (matched.length > 0 || nextCursor === null) break
       }
-      if (matched.length > 0 || nextCursor === null) break
-    }
+    })
     // Huli: one deleted here whose agent keeps it stays deleted.
     const listed = matched.filter((item) => !deleted.has(item.sessionId))
     const recent = listAll
@@ -370,7 +380,7 @@ export class SessionImports {
         const earlier = existing === undefined && this.takenEarlier(agentId, item.sessionId)
         return {
           acpSessionId: item.sessionId,
-          title: isIgnoredCodexTitle(agentId, item.title) ? null : sanitizedTitle(item.title),
+          title: isIgnoredUpstreamTitle(agentId, item.title) ? null : sanitizedTitle(item.title),
           updatedAt: item.updatedAt,
           imported: here.has(item.sessionId) || existing !== undefined || earlier,
           ...(item.cwd ? { cwd: item.cwd } : {}),
@@ -426,7 +436,7 @@ export class SessionImports {
     this.listed.delete(key)
     const cwd = item.cwd ? normalizeLocalPath(item.cwd, this.host.deps.platform) : null
     this.listed.set(key, {
-      title: isIgnoredCodexTitle(agentId, item.title) ? null : item.title,
+      title: isIgnoredUpstreamTitle(agentId, item.title) ? null : item.title,
       updatedAt: item.updatedAt,
       cwd,
     })
@@ -882,12 +892,15 @@ export class SessionImports {
         this.host.takeBackSubSessions(existing)
         changed = true
       }
+      const isIgnoredImportTitle = (title: string): boolean =>
+        isIgnoredUpstreamTitle(targetAgentId, title) ||
+        isIgnoredUpstreamTitle(sourceHarnessId, title)
       const listed = this.listed.get(`${targetAgentId}\n${lookupSessionId}`)
       const listedImportTitle =
         sanitizedTitle(params.title ?? null) ??
-        (listed?.title && !isIgnoredCodexTitle(targetAgentId, listed.title)
+        (listed?.title && !isIgnoredImportTitle(listed.title)
           ? listed.title
-          : candidate?.session.title && !isIgnoredCodexTitle(targetAgentId, candidate.session.title)
+          : candidate?.session.title && !isIgnoredImportTitle(candidate.session.title)
             ? candidate.session.title
             : null)
       if (existing.title === null && listedImportTitle) {
@@ -911,8 +924,15 @@ export class SessionImports {
       }
       // Huli: importing one that is here already brings in what another folder carried on.
       // A live one does so through its reload, once its own Claude Code is not at work.
-      if (this.host.live.has(existing.id)) await this.host.followOutside(existing.id, true)
-      else await this.host.syncOutside(existing)
+      const syncing = this.host.live.has(existing.id)
+        ? this.host.followOutside(existing.id, true)
+        : this.host.syncOutside(existing).then(() => this.host.syncLiveOutside?.(existing.id))
+      await syncing.catch((error: unknown) => {
+        this.host.deps.diagnostics?.log(
+          'warn',
+          `Could not sync external updates for re-imported session ${existing.id}: ${(error as Error).message}`,
+        )
+      })
       return this.host.summary(existing.id)
     }
 
@@ -932,6 +952,20 @@ export class SessionImports {
         ? this.host.deps.agents.name(params.agentId)
         : sourceHarnessId
     const sourceConfigDir = source.canonicalConfigDir || undefined
+    const importedGoal =
+      sourceHarnessId === 'kimi'
+        ? await readImportedKimiGoal({
+            acpSessionId: params.acpSessionId,
+            cwd: execCwd,
+            configDir: candidate?.session.configDir ?? source.configDir,
+            sourceFile: candidate?.sourceFile ?? null,
+            pauseOnDisk: effectiveTier !== 'replica' && !params.fork,
+            env: process.env,
+            home: os.homedir(),
+            platform: this.host.deps.platform,
+            now,
+          }).catch(() => null)
+        : null
 
     // --- Tier C: Transcript Replica + Switch-Agent Continuation ---
     if (effectiveTier === 'replica') {
@@ -951,7 +985,11 @@ export class SessionImports {
         this.listed.get(`${params.agentId}\n${params.acpSessionId}`)?.title ??
         null
       const importedTitle =
-        rawTitle && !isIgnoredCodexTitle(targetAgentId, rawTitle) ? sanitizedTitle(rawTitle) : null
+        rawTitle &&
+        !isIgnoredUpstreamTitle(targetAgentId, rawTitle) &&
+        !isIgnoredUpstreamTitle(sourceHarnessId, rawTitle)
+          ? sanitizedTitle(rawTitle)
+          : null
       const createdAt =
         params.replica?.createdAt ??
         (candidate?.session.createdAt ? Date.parse(candidate.session.createdAt) : NaN)
@@ -992,6 +1030,7 @@ export class SessionImports {
           : {}),
         imported: true,
         importInfo,
+        ...(importedGoal ? { goal: importedGoal } : {}),
       }
       return this.addImported(record, autoAddProject, noProject, kept, params.acpSessionId, () =>
         this.seedImportedThread(record, turns, {
@@ -1008,7 +1047,11 @@ export class SessionImports {
       const rawTitle =
         sanitizedTitle(params.title ?? null) ?? candidate?.session.title ?? listed?.title ?? null
       const importedTitle =
-        rawTitle && !isIgnoredCodexTitle(targetAgentId, rawTitle) ? sanitizedTitle(rawTitle) : null
+        rawTitle &&
+        !isIgnoredUpstreamTitle(targetAgentId, rawTitle) &&
+        !isIgnoredUpstreamTitle(sourceHarnessId, rawTitle)
+          ? sanitizedTitle(rawTitle)
+          : null
       const createdAt = candidate?.session.createdAt ? Date.parse(candidate.session.createdAt) : NaN
       const updatedAt = candidate?.session.updatedAt
         ? Date.parse(candidate.session.updatedAt)
@@ -1033,6 +1076,11 @@ export class SessionImports {
         ...(historyInOriginalTool ? { historyInOriginalTool: true as const } : {}),
         ...(externalWorktreeRecord ? { externalWorktree: true as const } : {}),
       }
+      const importedZCodeProvider = resolveImportedZCodeProvider(
+        this.host.deps,
+        targetAgentId,
+        candidate?.session.model ?? null,
+      )
       const record: SessionRecord = {
         id: randomUUID(),
         agentId: targetAgentId,
@@ -1047,13 +1095,19 @@ export class SessionImports {
         origin: 'user',
         description: null,
         branch: externalWorktreeRecord?.branch ?? execAttr.branch ?? null,
-        ...(candidate?.session.model ? { model: candidate.session.model } : {}),
+        ...(importedZCodeProvider ? { provider: importedZCodeProvider } : {}),
+        ...(importedZCodeProvider?.model
+          ? { model: importedZCodeProvider.model }
+          : candidate?.session.model
+            ? { model: candidate.session.model }
+            : {}),
         ...(externalWorktreeRecord
           ? { worktree: externalWorktreeRecord, externalWorktree: true as const }
           : {}),
         ...(localTurns.length > 0 ? { hasMessages: true as const } : {}),
         imported: true,
         importInfo,
+        ...(importedGoal ? { goal: importedGoal } : {}),
       }
       return this.addImported(record, autoAddProject, noProject, kept, params.acpSessionId, () =>
         this.seedImportedThread(record, localTurns, { tier: 'resumable', sourceLabel }),
@@ -1061,6 +1115,21 @@ export class SessionImports {
     }
 
     // --- Tier A: Native Hot Resume (with optional Fork Copy & Claude Prompt-Cache Preservation) ---
+    // Internal/subagent rollouts confirmed on disk are never natively resumable; reject them
+    // immediately without spawning the agent or paginating listSessions.
+    if (
+      !params.fork &&
+      candidate === null &&
+      this.host.deps.importDiscovery?.isKnownInternal?.({
+        harnessId: sourceHarnessId,
+        canonicalConfigDir: source.canonicalConfigDir,
+        nativeSessionId: params.acpSessionId,
+      })
+    ) {
+      throw notFound(
+        t('session.internalNotResumable', { agent: this.host.deps.agents.name(targetAgentId) }),
+      )
+    }
     // Skip re-paginating protocol `listSessions` when already confirmed via disk discovery or cache.
     const found: ListedSession | null =
       params.fork || candidate !== null
@@ -1098,7 +1167,11 @@ export class SessionImports {
     const rawTitle =
       sanitizedTitle(params.title ?? null) ?? listed?.title ?? candidate?.session.title ?? null
     const importedTitle =
-      rawTitle && !isIgnoredCodexTitle(targetAgentId, rawTitle) ? rawTitle : null
+      rawTitle &&
+      !isIgnoredUpstreamTitle(targetAgentId, rawTitle) &&
+      !isIgnoredUpstreamTitle(sourceHarnessId, rawTitle)
+        ? rawTitle
+        : null
     const createdAt = candidate?.session.createdAt ? Date.parse(candidate.session.createdAt) : NaN
     const updatedAt = listed?.updatedAt
       ? Date.parse(listed.updatedAt)
@@ -1141,6 +1214,7 @@ export class SessionImports {
         : {}),
       imported: true,
       importInfo,
+      ...(importedGoal ? { goal: importedGoal } : {}),
     }
     return this.addImported(record, autoAddProject, noProject, kept, params.acpSessionId)
   }
@@ -1209,68 +1283,70 @@ export class SessionImports {
     )
     const addedProjects = new Map<string, string>()
 
-    const results = await mapLimit(
-      params.items,
-      concurrency,
-      async (item, index): Promise<SessionImportBatchItemResult<SessionSummary>> => {
-        const autoAddProject = item.autoAddProject ?? defaultAutoAdd
-        const effectiveAgentId: AgentId | undefined =
-          item.agentId ?? item.harnessId ?? item.continueWithAgentId
-        if (!effectiveAgentId) {
-          return {
-            index,
-            ...(item.clientKey !== undefined ? { clientKey: item.clientKey } : {}),
-            acpSessionId: item.acpSessionId,
-            ok: false,
-            error: {
-              code: 'invalid_params',
-              message: 'agentId, continueWithAgentId, or harnessId is required',
-            },
-          }
-        }
-        try {
-          const summary = await this.importSession({
-            agentId: effectiveAgentId,
-            acpSessionId: item.acpSessionId,
-            ...(item.projectPath !== undefined ? { projectPath: item.projectPath } : {}),
-            ...(item.overrideCwd !== undefined ? { overrideCwd: item.overrideCwd } : {}),
-            ...(item.harnessId !== undefined ? { sourceHarnessId: item.harnessId } : {}),
-            ...(item.configDir !== undefined ? { configDir: item.configDir } : {}),
-            ...(item.fork === true ? { fork: true } : {}),
-            ...(item.tier !== undefined ? { tier: item.tier } : {}),
-            ...(item.continueWithAgentId !== undefined
-              ? { continueWithAgentId: item.continueWithAgentId }
-              : {}),
-            ...(item.remoteSessionId !== undefined
-              ? { remoteSessionId: item.remoteSessionId }
-              : {}),
-            ...(item.replica !== undefined ? { replica: item.replica } : {}),
-            autoAddProject,
-          })
-          if (autoAddProject && !summary.scratch) {
-            const pKey = pathKey(summary.projectPath, this.host.deps.platform)
-            if (!registeredBefore.has(pKey) && !addedProjects.has(pKey)) {
-              addedProjects.set(pKey, summary.projectPath)
+    const results = await withSessionImportBatch(() =>
+      mapLimit(
+        params.items,
+        concurrency,
+        async (item, index): Promise<SessionImportBatchItemResult<SessionSummary>> => {
+          const autoAddProject = item.autoAddProject ?? defaultAutoAdd
+          const effectiveAgentId: AgentId | undefined =
+            item.agentId ?? item.harnessId ?? item.continueWithAgentId
+          if (!effectiveAgentId) {
+            return {
+              index,
+              ...(item.clientKey !== undefined ? { clientKey: item.clientKey } : {}),
+              acpSessionId: item.acpSessionId,
+              ok: false,
+              error: {
+                code: 'invalid_params',
+                message: 'agentId, continueWithAgentId, or harnessId is required',
+              },
             }
           }
-          return {
-            index,
-            ...(item.clientKey !== undefined ? { clientKey: item.clientKey } : {}),
-            acpSessionId: item.acpSessionId,
-            ok: true,
-            session: summary,
-            tier: summary.importInfo?.tier ?? 'native',
+          try {
+            const summary = await this.importSession({
+              agentId: effectiveAgentId,
+              acpSessionId: item.acpSessionId,
+              ...(item.projectPath !== undefined ? { projectPath: item.projectPath } : {}),
+              ...(item.overrideCwd !== undefined ? { overrideCwd: item.overrideCwd } : {}),
+              ...(item.harnessId !== undefined ? { sourceHarnessId: item.harnessId } : {}),
+              ...(item.configDir !== undefined ? { configDir: item.configDir } : {}),
+              ...(item.fork === true ? { fork: true } : {}),
+              ...(item.tier !== undefined ? { tier: item.tier } : {}),
+              ...(item.continueWithAgentId !== undefined
+                ? { continueWithAgentId: item.continueWithAgentId }
+                : {}),
+              ...(item.remoteSessionId !== undefined
+                ? { remoteSessionId: item.remoteSessionId }
+                : {}),
+              ...(item.replica !== undefined ? { replica: item.replica } : {}),
+              autoAddProject,
+            })
+            if (autoAddProject && !summary.scratch) {
+              const pKey = pathKey(summary.projectPath, this.host.deps.platform)
+              if (!registeredBefore.has(pKey) && !addedProjects.has(pKey)) {
+                addedProjects.set(pKey, summary.projectPath)
+              }
+            }
+            return {
+              index,
+              ...(item.clientKey !== undefined ? { clientKey: item.clientKey } : {}),
+              acpSessionId: item.acpSessionId,
+              ok: true,
+              session: summary,
+              tier: summary.importInfo?.tier ?? 'native',
+            }
+          } catch (error) {
+            return {
+              index,
+              ...(item.clientKey !== undefined ? { clientKey: item.clientKey } : {}),
+              acpSessionId: item.acpSessionId,
+              ok: false,
+              error: classifyImportBatchError(error),
+            }
           }
-        } catch (error) {
-          return {
-            index,
-            ...(item.clientKey !== undefined ? { clientKey: item.clientKey } : {}),
-            acpSessionId: item.acpSessionId,
-            ok: false,
-            error: classifyImportBatchError(error),
-          }
-        }
-      },
+        },
+      ),
     )
 
     let importedCount = 0
@@ -1296,6 +1372,30 @@ export class SessionImports {
     projectPath: string,
     acpSessionId: string,
   ): Promise<ListedSession> {
+    const batch = currentSessionImportBatch()
+    if (batch?.signal?.aborted) {
+      throw new SessionImportCancelledError()
+    }
+
+    const listKey = (cwd: string | null): string =>
+      `${agentId}\0${cwd === null ? '*' : pathKey(cwd, this.host.deps.platform)}`
+    const allKey = listKey(null)
+
+    // Reuse an already-populated global session list for this agent inside a bulk batch without
+    // waking the agent again for missing items.
+    if (batch && !batch.listAllUnsupported.has(agentId)) {
+      const existingAll = batch.protocolLists.get(allKey)
+      if (existingAll) {
+        const allMap = await existingAll
+        const hit = allMap.get(acpSessionId)
+        if (hit) {
+          this.remember(agentId, hit)
+          return hit
+        }
+        throw notFound(t('session.notInAgent', { agent: this.host.deps.agents.name(agentId) }))
+      }
+    }
+
     const runtime = await this.host.deps.agents.ensureReady(agentId)
     if (!runtime.init.capabilities.listSessions) {
       throw new HostError(
@@ -1303,22 +1403,65 @@ export class SessionImports {
         t('session.cannotList', { agent: this.host.deps.agents.name(agentId) }),
       )
     }
-    const search = async (cwd: string | null): Promise<ListedSession | null> => {
-      const asked = new Set<string | null>()
-      let cursor: string | null = null
-      // A cursor the agent gives twice would never end.
-      while (!asked.has(cursor)) {
-        asked.add(cursor)
-        const page = await runtime.connection.listSessions(cwd, cursor)
-        const found = page.sessions.find((item) => item.sessionId === acpSessionId)
-        if (found) return found
-        if (page.nextCursor === null) break
-        cursor = page.nextCursor
-      }
-      return null
+
+    const paginateAll = (
+      cwd: string | null,
+      activeBatch: SessionImportBatchState,
+    ): Promise<Map<string, ListedSession>> => {
+      const key = listKey(cwd)
+      const existing = activeBatch.protocolLists.get(key)
+      if (existing) return existing
+      const load = withHiddenSession(runtime, async () => {
+        const collected = new Map<string, ListedSession>()
+        const asked = new Set<string | null>()
+        let cursor: string | null = null
+        while (!asked.has(cursor)) {
+          if (activeBatch.signal?.aborted) {
+            throw new SessionImportCancelledError()
+          }
+          asked.add(cursor)
+          const page = await runtime.connection.listSessions(cwd, cursor)
+          for (const item of page.sessions) {
+            collected.set(item.sessionId, item)
+            this.remember(agentId, item)
+          }
+          if (page.nextCursor === null) break
+          cursor = page.nextCursor
+        }
+        return collected
+      }).catch((error) => {
+        activeBatch.protocolLists.delete(key)
+        throw error
+      })
+      activeBatch.protocolLists.set(key, load)
+      return load
     }
+
+    const search = async (cwd: string | null): Promise<ListedSession | null> => {
+      if (batch) {
+        const listedMap = await paginateAll(cwd, batch)
+        return listedMap.get(acpSessionId) ?? null
+      }
+      return withHiddenSession(runtime, async () => {
+        const asked = new Set<string | null>()
+        let cursor: string | null = null
+        // A cursor the agent gives twice would never end.
+        while (!asked.has(cursor)) {
+          asked.add(cursor)
+          const page = await runtime.connection.listSessions(cwd, cursor)
+          const found = page.sessions.find((item) => item.sessionId === acpSessionId)
+          if (found) return found
+          if (page.nextCursor === null) break
+          cursor = page.nextCursor
+        }
+        return null
+      })
+    }
+
     try {
-      const canListAll = runtime.init.capabilities.listAllSessions === true
+      const canListAll =
+        runtime.init.capabilities.listAllSessions === true &&
+        !(batch?.listAllUnsupported.has(agentId) ?? false)
       const cachedCwd = this.listed.get(`${agentId}\n${acpSessionId}`)?.cwd ?? null
       if (canListAll && cachedCwd && !samePath(cachedCwd, projectPath, this.host.deps.platform)) {
         try {
@@ -1328,7 +1471,8 @@ export class SessionImports {
             return fromOriginal
           }
         } catch (error) {
-          // 历史目录可能已移动或删除，若上游仅因原路径不可用报错，继续回退到当前目录与全量检索。
+          if (batch?.signal?.aborted) throw error
+          // Original folder may have moved or been deleted; fall back to project and global lists.
           if (!isListAllFallbackError(error)) throw error
         }
       }
@@ -1345,14 +1489,16 @@ export class SessionImports {
             return fromAny
           }
         } catch (error) {
-          // 当前项目目录的 session/list 已成功，省略 cwd 报错说明上游不支持跨目录检索，
-          // 降级标记并按未找到处理，避免将参数错误伪装为导入失败。
+          if (batch?.signal?.aborted) throw error
+          // Folder-scoped listing succeeded, so failing on cwd=null means global listing is unsupported.
           if (!isListAllFallbackError(error)) throw error
           runtime.init.capabilities.listAllSessions = false
+          batch?.listAllUnsupported.add(agentId)
           this.host.deps.agents.markListAllSessionsUnsupported?.(agentId)
         }
       }
     } catch (error) {
+      if (error instanceof SessionImportCancelledError) throw error
       throw agentError(error)
     }
     throw notFound(t('session.notInAgent', { agent: this.host.deps.agents.name(agentId) }))

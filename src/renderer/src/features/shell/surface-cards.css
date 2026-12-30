@@ -1,0 +1,528 @@
+/* The blank tab of the side panel: up to eight cards in a fixed two-column grid, then the rest
+   as rows and recently closed side chats below. */
+.ksc {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  padding: calc(20px * var(--ui-scale)) 20px 14px;
+  container-type: inline-size;
+  font-size: var(--ui-size);
+  color: var(--shell-row);
+}
+.ksc-list {
+  flex: none;
+  width: 100%;
+  max-width: calc(440px * var(--ui-scale));
+  margin: 0 auto;
+}
+.ksc-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.ksc-rows {
+  position: relative;
+  isolation: isolate;
+  margin-top: 8px;
+  --glide-fill-bg: var(--bg-hover);
+}
+.ksc-rows:first-child {
+  margin-top: 0;
+}
+/* A row's letter looks as it does on a card. */
+.ksc-rows kbd {
+  min-width: 0;
+  padding: 0;
+  background: none;
+  font-size: var(--text-caption);
+  color: var(--text-disabled);
+}
+.ksc-lab {
+  padding: 12px 9px 4px;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.ksc-side-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--attention-dot);
+}
+.ksc-side-note {
+  flex: none;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.ksc-side-note--wait {
+  color: var(--attention);
+}
+
+.ksc-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  background: var(--bg-app);
+  box-shadow: 0 0 0 1px var(--border-default);
+  text-align: left;
+  outline: none;
+}
+/* Outside the card, where the picture does not cover it. */
+.ksc-card:focus-visible {
+  outline: 2px solid var(--control-on);
+  outline-offset: 1px;
+}
+.ksc-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: calc(34px * var(--ui-scale));
+  padding: 0 11px;
+  color: var(--shell-ink);
+  transition: background-color var(--duration-fast) ease-out;
+}
+.ksc-foot > svg {
+  color: var(--icon-default);
+}
+.ksc-foot kbd {
+  margin-left: auto;
+  font-size: var(--text-caption);
+  color: var(--text-disabled);
+}
+.ksc-foot__name {
+  flex: none;
+}
+.ksc-foot__why {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ksc-card[aria-disabled='true'] {
+  cursor: default;
+}
+.ksc-card[aria-disabled='true'] .ksc-picture {
+  opacity: 0.45;
+  filter: grayscale(1);
+}
+.ksc-card[aria-disabled='true'] :is(.ksc-foot > svg, .ksc-foot__name) {
+  opacity: 0.5;
+}
+@media (hover: hover) {
+  .ksc-card:not([aria-disabled='true']):hover .ksc-foot {
+    background: var(--bg-hover);
+  }
+  .ksc-card:not([aria-disabled='true']):hover .ksc-foot > svg {
+    color: var(--shell-ink);
+  }
+}
+
+/* ---- The pictures: a small window of the kind on a ground of its hue ---- */
+.ksc-picture {
+  /* Each kind's hue, which its picture is drawn in, and how much of it washes the ground. */
+  --launch-terminal: var(--project-icon-slate);
+  --launch-browser: var(--project-icon-blue);
+  --launch-side: var(--project-icon-pink);
+  --launch-files: var(--limit-warn);
+  --launch-git: var(--project-icon-purple);
+  --launch-artifacts: var(--attention-dot);
+  --launch-requests: var(--project-icon-red);
+  --launch-devices: var(--context-3);
+  --wash: 20%;
+  --hue: var(--launch-terminal);
+  --paper: var(--bg-surface);
+  --rule: color-mix(in srgb, var(--text-tertiary) 22%, var(--paper));
+  --lift: 0 0 0 1px var(--border-default), 0 3px 10px rgb(from var(--scrim) r g b / 8%);
+
+  position: relative;
+  display: block;
+  height: calc(86px * var(--ui-scale));
+  overflow: hidden;
+  background: color-mix(in srgb, var(--hue) var(--wash), var(--bg-app));
+  font-family: var(--font-mono);
+  font-size: calc(10.5px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+[data-theme='dark'] .ksc-picture {
+  --wash: 32%;
+}
+.ksc-picture[data-kind='browser'] {
+  --hue: var(--launch-browser);
+}
+.ksc-picture[data-kind='side'] {
+  --hue: var(--launch-side);
+}
+.ksc-picture[data-kind='files'] {
+  --hue: var(--launch-files);
+}
+.ksc-picture[data-kind='git'] {
+  --hue: var(--launch-git);
+}
+.ksc-picture[data-kind='artifacts'] {
+  --hue: var(--launch-artifacts);
+}
+.ksc-picture[data-kind='requests'] {
+  --hue: var(--launch-requests);
+}
+.ksc-picture[data-kind='devices'] {
+  --hue: var(--launch-devices);
+}
+.ksc-paper {
+  position: absolute;
+  inset: calc(15px * var(--ui-scale)) 16px -8px;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 10px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--paper);
+  box-shadow: var(--lift);
+}
+.ksc-paper > span {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.ksc-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ksc-blank {
+  gap: 9px;
+  padding-top: 12px;
+}
+.ksc-blank > i {
+  flex: none;
+  width: 100%;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--rule);
+}
+.ksc-blank > i:nth-child(2) {
+  width: 65%;
+}
+.ksc-blank > i:nth-child(3) {
+  width: 80%;
+}
+
+/* A terminal is dark in both themes here, so it is told apart from the sheets of paper. */
+.ksc-term {
+  background: var(--night);
+  color: var(--on-fill);
+}
+.ksc-term__folder {
+  overflow: hidden;
+  color: color-mix(in srgb, var(--launch-browser) 55%, var(--on-fill));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ksc-term b {
+  font-weight: inherit;
+  color: color-mix(in srgb, var(--launch-devices) 70%, var(--on-fill));
+}
+.ksc-term i {
+  width: 6px;
+  height: 12px;
+  background: currentColor;
+  opacity: 0.85;
+}
+
+.ksc-web {
+  padding: 0;
+}
+.ksc-web > .ksc-web__bar {
+  gap: 4px;
+  height: 19px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--rule);
+}
+.ksc-web__bar i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--limit-bad);
+}
+.ksc-web__bar i:nth-child(2) {
+  background: var(--limit-warn);
+}
+.ksc-web__bar i:nth-child(3) {
+  background: var(--status-dot-live);
+}
+.ksc-web__bar b {
+  flex: 1;
+  height: 7px;
+  margin-left: 5px;
+  border-radius: 4px;
+  background: var(--rule);
+}
+.ksc-web > .ksc-web__page {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+  padding: 8px 9px;
+}
+.ksc-web__page i {
+  --part: var(--launch-artifacts);
+
+  display: grid;
+  place-items: center;
+  height: calc(40px * var(--ui-scale));
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--part) 24%, var(--paper));
+}
+.ksc-web__page i:nth-child(2) {
+  --part: var(--launch-browser);
+}
+.ksc-web__page i:nth-child(3) {
+  --part: var(--launch-devices);
+}
+.ksc-web__page i::before {
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  background: var(--part);
+  content: '';
+}
+.ksc-web__page i:nth-child(2)::before {
+  border-radius: 50%;
+}
+.ksc-web__page i:nth-child(3)::before {
+  border-radius: 9px 9px 3px 3px;
+}
+
+.ksc-files > [data-inside] {
+  padding-left: 14px;
+}
+.ksc-files__badge {
+  flex: none;
+  margin-left: auto;
+}
+.ksc-git {
+  gap: 2px;
+}
+.ksc-git .ksc-git__branch {
+  padding: 0 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--launch-git) 16%, var(--paper));
+  color: color-mix(in srgb, var(--launch-git) 78%, var(--text-primary));
+}
+.ksc-git > .ksc-git__clean {
+  font-family: var(--font-sans);
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.ksc-squares {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  margin-left: auto;
+}
+.ksc-squares i {
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: var(--rule);
+}
+.ksc-squares [data-change='added'] {
+  background: var(--pane-added);
+}
+.ksc-squares [data-change='removed'] {
+  background: var(--danger);
+}
+
+/* The newest artifact in front, the two before it fanned behind. */
+.ksc-sheet {
+  position: absolute;
+  top: calc(15px * var(--ui-scale));
+  left: 50%;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 84px;
+  height: 96px;
+  margin-left: -42px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--paper);
+  box-shadow: var(--lift);
+  color: var(--text-tertiary);
+}
+.ksc-sheet:nth-child(2) {
+  z-index: 0;
+  translate: -42px 7px;
+  rotate: -8deg;
+}
+.ksc-sheet:nth-child(3) {
+  z-index: 0;
+  translate: 42px 7px;
+  rotate: 8deg;
+}
+.ksc-sheet > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top left;
+}
+
+/* No artifact yet: the front sheet is ruled. */
+.ksc-sheet > .ksc-blank {
+  inset: 0;
+  gap: 6px;
+  padding: 12px 10px;
+  box-shadow: none;
+}
+
+/* Side chat illustration: main thread lines behind a small floating side-chat card. */
+.ksc-main {
+  gap: 7px;
+  padding-top: 12px;
+}
+.ksc-main > i {
+  flex: none;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--rule);
+}
+.ksc-mini {
+  position: absolute;
+  right: 22px;
+  bottom: -6px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 46%;
+  height: calc(60px * var(--ui-scale));
+  padding: 9px;
+  border-radius: 8px;
+  background: var(--paper);
+  box-shadow: var(--lift);
+}
+.ksc-mini > i {
+  flex: none;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--rule);
+}
+.ksc-mini > i:first-child {
+  align-self: flex-end;
+  width: 58%;
+  height: 11px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--launch-side) 45%, var(--paper));
+}
+
+/* Requests card: session token bar and last three requests with cache hit rates. */
+.ksc-req {
+  gap: 1px;
+}
+.ksc-req > .ksc-req__bar {
+  gap: 2px;
+  height: 6px;
+  margin: 1px 0 4px;
+}
+.ksc-req__bar > i {
+  height: 6px;
+  border-radius: 2px;
+  background: var(--context-2);
+}
+.ksc-req__bar > i[data-seg='read'] {
+  background: var(--context-3);
+}
+.ksc-req__bar > i[data-seg='write'] {
+  background: var(--context-1);
+}
+.ksc-req em {
+  flex: none;
+  margin-left: auto;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+.ksc-req em[data-tone='good'] {
+  color: var(--success);
+}
+.ksc-req em[data-tone='warn'] {
+  color: var(--warning);
+}
+.ksc-req em[data-tone='bad'] {
+  color: var(--danger);
+}
+
+.ksc-devices > span {
+  position: absolute;
+  left: 50%;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  align-content: start;
+  border: 3px solid var(--night);
+  box-shadow: var(--lift);
+}
+.ksc-devices > .ksc-phone {
+  top: calc(14px * var(--ui-scale));
+  gap: 4px;
+  width: 42px;
+  height: 100px;
+  margin-left: -58px;
+  padding: 14px 6px;
+  border-radius: 10px;
+  background: linear-gradient(170deg, var(--launch-devices), var(--launch-browser) 75%);
+}
+.ksc-devices > .ksc-tablet {
+  top: calc(26px * var(--ui-scale));
+  gap: 6px;
+  width: 84px;
+  height: 96px;
+  margin-left: -26px;
+  padding: 12px 10px 12px 26px;
+  border-radius: 9px;
+  background: linear-gradient(150deg, var(--launch-git), var(--project-icon-pink) 90%);
+}
+.ksc-devices i {
+  aspect-ratio: 1;
+  border-radius: 28%;
+  background: color-mix(in srgb, var(--on-fill) 88%, transparent);
+}
+.ksc-devices i:nth-child(2) {
+  background: var(--launch-files);
+}
+
+/* Two cards in the narrowest panel leave the pictures little width. */
+@container (max-width: 380px) {
+  .ksc-paper {
+    right: 11px;
+    left: 11px;
+  }
+  .ksc-paper:not(.ksc-web) {
+    padding-inline: 8px;
+  }
+  .ksc-foot {
+    gap: 6px;
+    padding: 0 9px;
+  }
+  .ksc-files > [data-inside] {
+    padding-left: 7px;
+  }
+  .ksc-sheet {
+    width: 66px;
+    margin-left: -33px;
+  }
+  .ksc-sheet:nth-child(2) {
+    translate: -30px 7px;
+  }
+  .ksc-sheet:nth-child(3) {
+    translate: 30px 7px;
+  }
+}

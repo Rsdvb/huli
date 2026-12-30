@@ -244,7 +244,7 @@ import {
   type OutboxWriteTiming,
 } from './outbox'
 import { guestNow, ofItsAccount, sameUser } from './guest-identity'
-import type { PairingCode, PairingCodes } from './pairing'
+import type { PairingAttempt, PairingCode, PairingCodes } from './pairing'
 import { SessionTitles } from './titles'
 import { UploadCounts, UploadError, Uploads } from './uploads'
 
@@ -269,8 +269,10 @@ const NOTED = {
 /** Huli: the requests by which a device writes to a session, starting or steering its turn. */
 const PROMPTS: ReadonlySet<string> = new Set([
   'sessions.prompt',
+  'sessions.send',
   'sessions.queue',
   'sessions.steer',
+  'sessions.interruptSteer',
 ])
 
 /** The requests of one connection waiting for an answer to note; more are not noted. */
@@ -1248,11 +1250,11 @@ class DeviceConnection {
   /** Watches a welcomed device that answers pings for a silence, which ends the connection. */
   private keepalive: Keepalive | null = null
   /**
-   * The code this connection's handshake used, its key and handshake hash, until it is added;
+   * The pairing attempt this connection claimed, its key and handshake hash, until it is added;
    * `demo` for the demo computer's code, which asks nobody.
    */
   private pairing: {
-    code: PairingCode
+    attempt: PairingAttempt
     publicKey: Uint8Array
     hash: Uint8Array | null
     demo: boolean
@@ -1530,7 +1532,8 @@ class DeviceConnection {
     if (demo && demoCode) {
       const opened = await this.readPairing(message, demoCode)
       if (opened && demo.claim(demoCode)) {
-        this.pairing = { code: demoCode, publicKey: opened.publicKey, hash: null, demo: true }
+        const attempt = { code: demoCode, id: '' }
+        this.pairing = { attempt, publicKey: opened.publicKey, hash: null, demo: true }
         return opened.responder
       }
     }
@@ -1541,8 +1544,9 @@ class DeviceConnection {
       options.pairing.failed(code)
       return null
     }
-    if (!options.pairing.claim(code)) return null
-    this.pairing = { code, publicKey: opened.publicKey, hash: null, demo: false }
+    const attempt = options.pairing.claim(code)
+    if (!attempt) return null
+    this.pairing = { attempt, publicKey: opened.publicKey, hash: null, demo: false }
     return opened.responder
   }
 
@@ -1577,7 +1581,7 @@ class DeviceConnection {
     if (!held) return
     this.pairing = null
     if (held.demo) this.server.options.demo?.pairing.release()
-    else this.server.options.pairing.release(held.code)
+    else this.server.options.pairing.release(held.attempt)
   }
 
   private receive(message: ChannelMessage): void {
@@ -1623,7 +1627,7 @@ class DeviceConnection {
     const guest = this.discovery
       ? this.server.cloudGuest(this.relayAccount)
       : this.pairing
-        ? this.pairing.code.guest
+        ? this.pairing.attempt.code.guest
         : (this.device?.guest ?? null)
     if (!joining && this.device && !this.identityHolds(this.device)) {
       this.server.options.log(
@@ -1636,7 +1640,7 @@ class DeviceConnection {
     if (!guest && account !== null && hostAccount !== null && account !== hostAccount) {
       // Neither a failed try at the code nor a request the owner hears of: the code stays open.
       // Huli: whoever shows it is told that it is not for somebody else's device.
-      if (this.pairing) this.server.options.pairing.turnedAway(this.pairing.code)
+      if (this.pairing) this.server.options.pairing.turnedAway(this.pairing.attempt.code)
       if (this.device) this.server.options.devices.noteAccount(this.device.id, account)
       this.server.options.log(
         'info',
@@ -1764,7 +1768,7 @@ class DeviceConnection {
    * as added, or null when it was not.
    */
   private async confirm(hello: Hello): Promise<PairedDevice | null> {
-    const { code, publicKey, hash, demo } = this.pairing!
+    const { attempt, publicKey, hash, demo } = this.pairing!
     const { options } = this.server
     if (!hello.device) {
       this.failPairing('invalid')
@@ -1772,12 +1776,13 @@ class DeviceConnection {
     }
     this.state = 'confirming'
     if (demo) return this.addDemoDevice(hello, publicKey)
+    const { guest } = attempt.code
     const verificationCode = hash ? await pairingCode(hash) : undefined
     if (this.state !== 'confirming') return null
     const { name, model } = hello.device
     const { kind, platform } = hello.client
     const answer = await options.pairing.ask(
-      code,
+      attempt,
       {
         name,
         model,
@@ -1800,14 +1805,14 @@ class DeviceConnection {
         kind,
         platform,
         account: hello.account ?? null,
-        ...(code.guest ? { guest: code.guest } : {}),
+        ...(guest ? { guest } : {}),
       },
       'code',
       // Huli: a guest removed since the answer does not come back with this device.
-      code.guest ? () => options.pairing.holds(code) : undefined,
+      guest ? () => options.pairing.holds(attempt.code) : undefined,
     )
     if (!added || this.state !== 'confirming') return null
-    options.pairing.added(code, added)
+    options.pairing.added(attempt, added)
     this.pairing = null
     return added
   }
@@ -1903,7 +1908,7 @@ class DeviceConnection {
 
   /** Closes the connection; a pairing one also spends one of its code's attempts. */
   private failPairing(reason: ClosingReason): Promise<void> {
-    const code = this.pairing?.demo ? undefined : this.pairing?.code
+    const code = this.pairing?.demo ? undefined : this.pairing?.attempt.code
     const closed = this.close(reason)
     if (!code) return closed
     return closed.then(() => this.server.options.pairing.failed(code))

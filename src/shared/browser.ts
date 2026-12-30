@@ -382,9 +382,9 @@ export interface BrowserCertException {
 export type BrowserNotice =
   | { kind: 'downloaded'; name: string }
   | { kind: 'download-failed'; name: string }
-  | { kind: 'download-blocked' }
   | { kind: 'form-resubmit'; origin: string }
   | { kind: 'load-failed'; description: string; httpFallbackUrl?: string }
+  | { kind: 'media-range-unsupported'; url: string }
   | { kind: 'cert-error'; error: BrowserCertError }
   | { kind: 'crashed' }
   | { kind: 'unresponsive' }

@@ -34,18 +34,15 @@ import type {
   ExternalActiveSession,
   ExternalBrowserNotice,
   ExternalBrowserSessionState,
-  ExternalBrowserStatus,
-  ExternalChromeTabChoice,
-  ExternalExtensionPingResult,
   PanePageSizeMode,
   SavedStateSummary,
-  SessionBrowserEngine,
 } from './browser'
 import type { ForwardResult, PortForward, PortListResult } from './port-forwards'
 import type {
   BrowserExtensionDownloadTarget,
   BrowserExtensionUpdateStatus,
 } from './browser-extension-updates'
+import type { ExternalBrowserApi, ExternalBrowserInvokeContract } from './browser-ipc'
 import type {
   ConfigSyncApi,
   ConfigSyncBotTakeoverFallback,
@@ -186,13 +183,14 @@ import type {
   ThemeTweakSaveResult,
 } from './theme-tweaks'
 import type { ThemeInstallResult, ThemeMarketplaceInstallResult, ThemesState } from './themes'
-import type { IslandState } from './island'
+import type { IslandDisplayInfo, IslandState } from './island'
 import type { NativePluginId, NativePluginRecord, NativePluginsSnapshot } from './native-plugins'
 import type { PluginSlotKey } from './plugin-slot-key'
 import type { AgentId, HarnessId } from './thread'
 import type * as tray from './tray'
 import type { CaretPart } from './caret-blink'
 import type { CrashInvokes, CrashSends, GraphicsApi } from './crashes'
+import type { PerfEvents, PerfInvokes, PerfSends, RendererPerfRecord } from './perf'
 import type { WindowMainKind, WindowSideKind } from './window-content'
 import type {
   BetaVerificationSnapshot,
@@ -206,6 +204,11 @@ import type {
 } from './updates'
 
 /** Optional configuration passed when creating an added agent. */
+export interface RemoveAgentOptions {
+  /** Permanently delete Kettu's managed folder via `fs.rm` instead of moving it to Trash. */
+  permanent?: boolean
+}
+
 export interface AddAgentOptions {
   sharedConfig?: boolean
 }
@@ -362,15 +365,17 @@ export type AppCommand =
   /** Cmd+W: the page closes the part used last, else the shown session, else the window. */
   | { kind: 'close'; browser?: true }
   /** Report a problem, from the Help menu or the end of a recording, with its span then. */
-  | { kind: 'report-problem'; span?: { from: number; to: number } }
+  | { kind: 'report-problem'; span?: { from: number; to: number }; perf?: true }
   /** A computer's screen comes back from the window of its own that shows it. */
   | { kind: 'show-screen'; handover: screens.ScreenHandover }
   /** An area capture finished, which `area-capture:take` hands over. */
   | { kind: 'area-captured' }
-  /** 主窗口因关闭隐藏、隐藏、最小化或 macOS 应用隐藏而不可见，当前页会话不计为前台已读。 */
-  | { kind: 'window-hidden' }
+  /** 主窗口因关闭隐藏、隐藏、最小化、失焦超时或 macOS 应用隐藏而不可见，当前页会话不计为前台已读。 */
+  | { kind: 'window-hidden'; blurredOnly?: boolean }
   /** 主窗口恢复可见，重新上报当前前台会话。 */
   | { kind: 'window-shown' }
+  /** Chromium GPU process crashed; renderer disables WebGL and falls back to DOM rendering. */
+  | { kind: 'gpu-crashed' }
   /** External `kettu://provider/import` link opened the app to prefill a model provider. */
   | { kind: 'import-provider'; draft: ProviderImportLink }
   /** External `kettu://provider/import` link was malformed and could not be imported. */
@@ -479,7 +484,8 @@ export interface IpcInvokeContract
     SharingPageInvokes,
     CrashInvokes,
     GuestInvokes,
-    ComputerInvokes {
+    ComputerInvokes,
+    ExternalBrowserInvokeContract {
   'app:get-info': { args: []; result: AppInfo }
   'app:choose-data-home': { args: []; result: 'cancelled' | 'scheduled' | 'failed' | 'unsupported' }
   'app:isolation': { args: [IsolationRequest]; result: IsolationResult }
@@ -574,8 +580,11 @@ export interface IpcInvokeContract
     args: [agentId: AgentId, sharedConfig: boolean]
     result: void
   }
-  // `trash`: move the folder Kettu made for the agent to the trash.
-  'settings:remove-agent': { args: [agentId: AgentId, trash: boolean]; result: void }
+  // `trash`: remove the folder Kettu made for the agent (to Trash by default, or permanently via `options.permanent`).
+  'settings:remove-agent': {
+    args: [agentId: AgentId, trash: boolean, options: RemoveAgentOptions | null]
+    result: void
+  }
   'dialog:choose-shell': { args: []; result: string | null }
   // Huli: a folder of an agent's sessions kept elsewhere, for the import from the agents to read.
   'dialog:choose-history-folder': { args: []; result: string | null }
@@ -611,6 +620,9 @@ export interface IpcInvokeContract
     result: GrantedAttachment[] | null
   }
   'diagnostics:clear-verbose': { args: []; result: void }
+  'perf:get-sampling': PerfInvokes['perf:get-sampling']
+  'perf:recording': PerfInvokes['perf:recording']
+  'perf:record': PerfInvokes['perf:record']
   'storage:scan': { args: []; result: StorageScanResult }
   'storage:clean': { args: [categories: CleanableStorageCategoryId[]]; result: StorageCleanResult }
   'debug:get': { args: []; result: DebugStatus }
@@ -654,6 +666,7 @@ export interface IpcInvokeContract
   }
   'island:status': { args: []; result: IslandState }
   'island:retry': { args: []; result: void }
+  'island:displays': { args: []; result: IslandDisplayInfo[] }
   /** 客户端原生插件（Tier 3）：列出、安装、卸载、启停与重启本机原生插件。 */
   'native-plugins:list': { args: []; result: NativePluginRecord[] }
   /** A recalled plugin is installed or turned on only with that recall's id as the user's yes. */
@@ -848,7 +861,10 @@ export interface IpcInvokeContract
   // progress comes as `remote:pairing` under the id.
   'remote:pair': { args: []; result: number | null }
   'remote:pair-close': { args: [codeId: number]; result: void }
-  'remote:pair-answer': { args: [codeId: number, add: boolean, name: string]; result: void }
+  'remote:pair-answer': {
+    args: [codeId: number, add: boolean, name: string, attempt?: string]
+    result: void
+  }
   // Short-lived 8-character alias for a pairing link backed by the Kettu account service.
   'remote:short-code-create': {
     args: [link: string, expiresAt: number]
@@ -1228,86 +1244,6 @@ export interface IpcInvokeContract
     args: [operation: 'save' | 'open', value: string]
     result: ChatFileResult
   }
-  /** Probes installed desktop browsers and Chrome 144+ DevToolsActivePort readiness. */
-  'browser:external-status': { args: []; result: ExternalBrowserStatus }
-  /** Actively tests connecting to Chrome 144+ DevToolsActivePort (may prompt Chrome Allow). */
-  'browser:external-test': { args: []; result: ExternalBrowserStatus }
-  /** Disconnects the active external Chrome CDP WebSocket. */
-  'browser:external-disconnect': { args: []; result: void }
-  /** Reads the external browser session snapshot (engine, tabs, private count, control). */
-  'browser:external-session-state': {
-    args: [sessionId: string]
-    result: ExternalBrowserSessionState
-  }
-  /** Switches a session between built-in browser and external Chrome AutoConnect. */
-  'browser:set-session-engine': {
-    args: [sessionId: string, engine: SessionBrowserEngine]
-    result: ExternalBrowserSessionState
-  }
-  /** Switches a session directly to a specific connected browser extension profile. */
-  'browser:set-session-extension-instance': {
-    args: [sessionId: string, instanceId: string]
-    result: ExternalBrowserSessionState
-  }
-  /** Lists open Chrome tabs for the user's own share-tab picker UI (never exposed to agents). */
-  'browser:external-chrome-tabs': {
-    args: [sessionId: string]
-    result: ExternalChromeTabChoice[]
-  }
-  /** Explicitly shares a user-opened Chrome tab with `sessionId`. */
-  'browser:external-share-tab': {
-    args: [sessionId: string, targetId: string]
-    result: ExternalBrowserSessionState
-  }
-  /** Revokes a previously shared user Chrome tab from `sessionId`. */
-  'browser:external-revoke-tab': {
-    args: [sessionId: string, targetId: string]
-    result: ExternalBrowserSessionState
-  }
-  /** Brings a Chrome tab to the foreground in desktop Chrome. */
-  'browser:external-focus-tab': { args: [targetId: string]; result: void }
-  /** Closes an agent-created Chrome tab (or unshares a user-shared one). */
-  'browser:external-close-tab': {
-    args: [sessionId: string, targetId: string]
-    result: ExternalBrowserSessionState
-  }
-  /** Syncs kettu-browser-host and registers Native Messaging manifests across Chromium browsers. */
-  'browser:external-register-host': { args: []; result: ExternalBrowserStatus }
-  /** Sets the default connected extension profile instance for external browser sessions. */
-  'browser:external-set-default-instance': {
-    args: [instanceId: string]
-    result: ExternalBrowserStatus
-  }
-  /** Pings a specific connected extension profile instance and measures latency. */
-  'browser:external-ping-instance': {
-    args: [instanceId: string]
-    result: ExternalExtensionPingResult
-  }
-  /** Reads the current offline browser extension update status. */
-  'browser:extension-update-status': {
-    args: []
-    result: BrowserExtensionUpdateStatus
-  }
-  /** Checks for newer official offline browser extension releases. */
-  'browser:check-extension-updates': {
-    args: []
-    result: BrowserExtensionUpdateStatus
-  }
-  /** Downloads and verifies the offline browser extension archive for `target` (null = auto-inferred). */
-  'browser:download-extension-update': {
-    args: [target: BrowserExtensionDownloadTarget | null]
-    result: BrowserExtensionUpdateStatus
-  }
-  /** Reveals the most recently verified downloaded extension archive in Finder / Explorer. */
-  'browser:reveal-extension-download': {
-    args: []
-    result: boolean
-  }
-  /** Persists or clears the dismissed offline browser extension release version. */
-  'browser:dismiss-extension-update': {
-    args: [version: string | null]
-    result: BrowserExtensionUpdateStatus
-  }
   /** Other connected hosts' agents for the menu bar panel, taken from the panel's page alone. */
   'tray:host-agents': { args: []; result: tray.TrayHostAgents[] }
   /** A switch tile's action in the menu bar panel. */
@@ -1340,6 +1276,8 @@ export interface IpcEventContract extends screens.ScreenWindowEvents, unread.Unr
   'app:confirm-quit': QuitRequest
   /** Dismisses an open quit confirmation dialog when resolved remotely or cancelled by main. */
   'app:confirm-quit-resolved': number
+  /** Asks a window with pending work (such as delayed Inbox answers) to flush before hosts stop. */
+  'app:flush-before-quit': number
   'debug:changed': DebugStatus
   'app:command': AppCommand
   /** To the focused window: a session's turn ended, failed or waits, in place of a notification. */
@@ -1349,6 +1287,8 @@ export interface IpcEventContract extends screens.ScreenWindowEvents, unread.Unr
   /** The window gained or lost the system's focus. */
   'window:focus': boolean
   'report:recording-changed': ReportRecording | null
+  'perf:sampling-changed': PerfEvents['perf:sampling-changed']
+  'perf:recording-changed': PerfEvents['perf:recording-changed']
   'app:shortcut': ForwardedKey
   'artifact:blocked': ArtifactBlockedEvent
   'artifact:stopped': ArtifactStoppedEvent
@@ -1371,6 +1311,7 @@ export interface IpcEventContract extends screens.ScreenWindowEvents, unread.Unr
   /** 配置 E2EE 云同步状态、待确认门禁、冲突或密钥转交请求实时推送。 */
   'config-sync:changed': ConfigSyncState
   'island:changed': IslandState
+  'island:displays-changed': IslandDisplayInfo[]
   /** 客户端原生插件（Tier 3）列表、下载进度或运行状态变更推送。 */
   'native-plugins:changed': NativePluginsSnapshot
   /** Sent only to the page that opened the code. */
@@ -1457,11 +1398,16 @@ export interface IpcSendContract
   /** The window's port to the sessions on other hosts, as `host-sessions:port`. */
   'host-sessions:connect': []
   'perf:interactive': []
+  'perf:records': PerfSends['perf:records']
   'diagnostics:actions': [actions: ActionReport[]]
   /** The page has no `onConfirmQuit` listener, so main asks with a native dialog instead. */
   'app:confirm-quit-unhandled': [id: number]
   /** The page received `app:confirm-quit` and is showing the confirmation dialog. */
   'app:confirm-quit-shown': [id: number]
+  /** The page finished flushing pending work requested by `app:flush-before-quit`. */
+  'app:flush-before-quit-done': [id: number]
+  /** Whether the page holds pending work that must flush before main stops background hosts. */
+  'app:set-pending-flush': [pending: boolean]
   /** Every file with unsaved edits, whenever that changes, so quitting can ask without a round trip. */
   'app:set-unsaved': [files: UnsavedFile[]]
   /** Dirty shared unsaved-guard editor names (e.g. Role editor, Bot memory) for close/quit checks. */
@@ -1499,7 +1445,7 @@ export interface HostResetEvent {
   /** Main revoked this window's IPC access until it reloads; the host itself may still be running. */
   revoked?: boolean
   /**
-   * Huli: the host stopped because nothing used it; the page connects again with its next
+   * The host stopped cleanly because nothing used it; the page connects again with its next
    * request, which starts it.
    */
   idle?: boolean
@@ -1507,14 +1453,23 @@ export interface HostResetEvent {
   reason?: string
 }
 
+/** Payload of `<channel>:silent`: the host runs and has answered nothing for a while. */
+export interface HostSilentEvent {
+  /** Since when, in epoch ms; null once it answers again or its process is gone. */
+  since: number | null
+}
+
 /** Messages main sends to the preload alone; they are never forwarded to the page. */
 export interface PreloadEventContract {
   'agent-host:port': [] // the MessagePort travels in the event's ports
   'agent-host:reset': HostResetEvent
+  'agent-host:silent': HostSilentEvent
   'terminal-host:port': []
   'terminal-host:reset': HostResetEvent
+  'terminal-host:silent': HostSilentEvent
   'device-host:port': []
   'device-host:reset': HostResetEvent
+  'device-host:silent': HostSilentEvent
   'remote-desktop:port': []
   'remote-desktop:viewer-port': [sessionId: number]
   'remote-desktop:reset': HostResetEvent
@@ -1588,6 +1543,10 @@ export interface KettuApi
     restart(): Promise<void>
     onConfirmQuit(listener: (request: QuitRequest) => void): () => void
     onConfirmQuitResolved(listener: (id: number) => void): () => void
+    /** Registers an async flush hook run once exit is committed, before main stops the hosts. */
+    onBeforeQuitFlush?(listener: () => Promise<void> | void): () => void
+    /** Tells main whether this window has pending work to flush before stopping hosts on exit. */
+    setPendingFlush?(pending: boolean): void
     setUnsaved(files: UnsavedFile[]): void
     setUnsavedGuards(names: string[]): void
     setPageVisibility?(hidden: boolean): void
@@ -1801,7 +1760,7 @@ export interface KettuApi
     /** Add device closed, which voids its code. */
     closePairing(codeId: number): Promise<void>
     /** Adds the device the code paired, under `name`, or rejects it. */
-    answerPairing(codeId: number, add: boolean, name: string): Promise<void>
+    answerPairing(codeId: number, add: boolean, name: string, attempt?: string): Promise<void>
     /** Mints a best-effort 8-character short code for a pairing link; null when cloud is off or unreachable. */
     createShortCode(link: string, expiresAt: number): Promise<ShortPairingCode | null>
     /** Exchanges a user-entered 8-character short code for its underlying pairing link. */
@@ -2018,7 +1977,7 @@ export interface KettuApi
     setAgentColor(agentId: AgentId, color: AgentColor): Promise<void>
     /** Toggles whether an added Antigravity agent links `~/.gemini/config`. */
     setAgentSharedConfig(agentId: AgentId, sharedConfig: boolean): Promise<void>
-    removeAgent(agentId: AgentId, trash: boolean): Promise<void>
+    removeAgent(agentId: AgentId, trash: boolean, options?: RemoveAgentOptions): Promise<void>
   }
   /** Desktop global shortcut registration status; web clients return a disabled snapshot. */
   shortcuts: {
@@ -2182,6 +2141,18 @@ export interface KettuApi
     clearVerbose(): Promise<void>
     /** Adds what the user did to the log, in batches. */
     recordActions(actions: ActionReport[]): void
+    /** Sends batched local-only renderer performance metrics to main's log folder. */
+    recordPerf(records: RendererPerfRecord[]): void
+    /** Whether L1 local performance sampling is active in this run. */
+    isPerfSampling(): Promise<boolean>
+    /** Fires when L1 local performance sampling turns on or off. */
+    onPerfSamplingChanged(listener: (on: boolean) => void): () => void
+    /** Active independent local performance recording, or null when idle. */
+    perfRecording(): Promise<ReportRecording | null>
+    /** Starts or stops independent local performance recording; stopping opens the report dialog. */
+    recordPerfSession(on: boolean): Promise<ReportRecording | null>
+    /** Fires when independent local performance recording starts or stops. */
+    onPerfRecording(listener: (recording: ReportRecording | null) => void): () => void
   }
   /** Lossless local storage scan and safe cleanup (never modifies threads.db). */
   storage: {
@@ -2240,6 +2211,9 @@ export interface KettuApi
     /** Starts it again after it stopped on repeated crashes. */
     retry(): Promise<void>
     onChanged(listener: (state: IslandState) => void): () => void
+    /** Lists connected macOS displays for Dynamic Island's Display setting. */
+    displays(): Promise<IslandDisplayInfo[]>
+    onDisplaysChanged(listener: (displays: IslandDisplayInfo[]) => void): () => void
   }
   /** 客户端原生插件（Tier 3）：按需装卸、启停、独立更新与运行状态订阅。 */
   nativePlugins: {
@@ -2435,65 +2409,7 @@ export interface KettuApi
     onFindResult(listener: (event: BrowserFindResult) => void): () => void
     /** Console errors updated for a session's selected tab. */
     onConsoleErrors(listener: (event: BrowserConsoleErrorsEvent) => void): () => void
-    /** Probes installed Chromium browsers and Chrome 144+ DevToolsActivePort status. */
-    externalStatus(): Promise<ExternalBrowserStatus>
-    /** Actively connects to Chrome 144+ DevToolsActivePort and returns live status. */
-    externalTest(): Promise<ExternalBrowserStatus>
-    /** Disconnects the active external Chrome CDP WebSocket. */
-    externalDisconnect(): Promise<void>
-    /** Reads the current external browser state for `sessionId`. */
-    externalSessionState(sessionId: string): Promise<ExternalBrowserSessionState>
-    /** Switches a session between Kettu built-in and external Chrome AutoConnect. */
-    setSessionEngine(
-      sessionId: string,
-      engine: SessionBrowserEngine,
-    ): Promise<ExternalBrowserSessionState>
-    /** Switches a session directly to a specific connected browser extension profile. */
-    setSessionExtensionInstance(
-      sessionId: string,
-      instanceId: string,
-    ): Promise<ExternalBrowserSessionState>
-    /** Lists open user Chrome tabs strictly for the user's share-tab picker UI. */
-    externalChromeTabs(sessionId: string): Promise<ExternalChromeTabChoice[]>
-    /** Explicitly shares a user Chrome tab into `sessionId`. */
-    externalShareTab(sessionId: string, targetId: string): Promise<ExternalBrowserSessionState>
-    /** Revokes a shared user Chrome tab from `sessionId`. */
-    externalRevokeTab(sessionId: string, targetId: string): Promise<ExternalBrowserSessionState>
-    /** Focuses a Chrome tab inside the user's desktop Chrome window. */
-    externalFocusTab(targetId: string): Promise<void>
-    /** Closes a Kettu-created Chrome tab (or revokes a shared tab). */
-    externalCloseTab(sessionId: string, targetId: string): Promise<ExternalBrowserSessionState>
-    /** Syncs kettu-browser-host and registers Native Messaging manifests across detected browsers. */
-    externalRegisterHost(): Promise<ExternalBrowserStatus>
-    /** Selects which connected browser extension profile is the default external target. */
-    externalSetDefaultInstance(instanceId: string): Promise<ExternalBrowserStatus>
-    /** Pings a connected browser extension profile instance. */
-    externalPingInstance(instanceId: string): Promise<ExternalExtensionPingResult>
-    /** 向主进程同步当前聚焦的会话，供浏览器扩展一键共享标签页时绑定。 */
-    setActiveSession(active: ExternalActiveSession | null): void
-    /** Subscribes to external browser state updates for sessions. */
-    onExternalState(listener: (state: ExternalBrowserSessionState) => void): () => void
-    /** 订阅浏览器扩展共享/暂存/拒绝等轻提示事件。 */
-    onExternalNotice(listener: (notice: ExternalBrowserNotice) => void): () => void
-    /** Reads the current offline browser extension update status. */
-    extensionUpdateStatus(): Promise<BrowserExtensionUpdateStatus>
-    /** Checks for newer offline browser extension releases. */
-    checkExtensionUpdates(): Promise<BrowserExtensionUpdateStatus>
-    /** Downloads and verifies the offline browser extension package into Downloads. */
-    downloadExtensionUpdate(
-      target?: BrowserExtensionDownloadTarget,
-    ): Promise<BrowserExtensionUpdateStatus>
-    /** Reveals the last verified downloaded extension package in Finder / Explorer. */
-    revealExtensionDownload(): Promise<boolean>
-    /** Dismisses or restores notifications for a specific offline browser extension version. */
-    dismissExtensionUpdate(version: string | null): Promise<BrowserExtensionUpdateStatus>
-    /** Subscribes to offline browser extension update status broadcasts. */
-    onExtensionUpdateChanged(listener: (status: BrowserExtensionUpdateStatus) => void): () => void
-    /** Subscribes to extension popup requests to open the in-app extension update dialog. */
-    onOpenExtensionUpdateDialog(
-      listener: (payload: { target?: BrowserExtensionDownloadTarget } | null) => void,
-    ): () => void
-  }
+  } & ExternalBrowserApi
   /** Sign-ins brought from the user's own browsers into Kettu's, by site. */
   signIns: {
     sources(): Promise<SignInSource[]>

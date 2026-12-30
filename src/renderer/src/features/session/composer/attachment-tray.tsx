@@ -1,12 +1,13 @@
 import { lazyPart } from '@renderer/components/lazy-part'
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { motion, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { EMBED_BYTES, embedsText, readTextThumb } from '@shared/attachments'
 import { ATTACHMENT_IMAGE_TILE_LAYOUT } from '@shared/attachment-tile-layout'
 import type { AttachmentRemovalKey } from '@shared/composer-attachments'
 import type { UploadProgress, UploadRoute } from '@shared/remote/upload-progress'
 import type { AgentId } from '@shared/thread'
+import { VisitPresence } from '@renderer/features/split/each-visit'
 import { bytes, traffic } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { isMod } from '@renderer/lib/platform'
@@ -91,7 +92,7 @@ export function AttachmentTray({
       ? (agentsOn(s, hostId).byId[agentId]?.capabilities.prompt?.embeddedContext ?? null)
       : null,
   )
-  const reduceMotion = useReducedMotion()
+  const reduceMotion = useReducedMotionConfig()
   const row = useRef<HTMLDivElement>(null)
   const [active, setActive] = useState(0)
   const [announcement, setAnnouncement] = useState('')
@@ -250,7 +251,7 @@ export function AttachmentTray({
             className,
           )}
         >
-          <AnimatePresence initial={false}>
+          <VisitPresence initial={false}>
             {items.map((item, i) => (
               <motion.div
                 key={item.key}
@@ -285,7 +286,7 @@ export function AttachmentTray({
                 />
               </motion.div>
             ))}
-          </AnimatePresence>
+          </VisitPresence>
         </div>
       )}
       <span className="sr-only" aria-live="polite">

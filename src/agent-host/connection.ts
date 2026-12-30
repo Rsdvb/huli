@@ -246,6 +246,11 @@ export interface ConnectionHooks {
    * Returns whether that was done; a report nothing acted on is made again.
    */
   unresponsive?(reason: string): boolean
+  /**
+   * Called when an agent reports a likely network/proxy stall (for example, Codex `account/read`
+   * stalling while the process itself stays responsive), prompting a system proxy refresh.
+   */
+  networkTrouble?(): void
   /** Codex refused to resume a thread that another process has loaded; who does is only logged. */
   threadHeld?(threadId: string, codexHome: string): void
   log(level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>): void
@@ -328,6 +333,8 @@ export interface AgentInit {
     quietSteering?: boolean
     /** Reads a `betweenSteps` steer at its next step, where the others would stop or move work. */
     stepSteering?: boolean
+    /** Can answer a mid-turn steer quickly without interrupting the active step. */
+    quickReply?: boolean
     /** Cuts a session's conversation before a turn, for an edit from a message. */
     rewind?: boolean
     /** The cut also takes back the files the agent changed since, staged as the edit goes back. */
@@ -345,6 +352,11 @@ export interface AgentInit {
     prompt: PromptCapabilities
   }
   authMethods: AuthMethodInfo[]
+  /**
+   * Initial session config options advertised directly in `initialize._meta` (such as Grok's
+   * `_meta.modelState`), usable when hidden-session probing is unavailable.
+   */
+  initialConfig?: ConfigOption[]
   /** The capabilities as the agent sent them, for diagnostics. */
   raw: unknown
 }
@@ -802,10 +814,22 @@ export interface PromptOptions {
    */
   betweenSteps?: true
   /**
-   * Called as the agent takes a `betweenSteps` message, by those that can tell when they read it:
-   * resolves false when a stop or the end of the agent's process came before that.
+   * Called as the agent takes a `betweenSteps` or `quickReply` message, by those that can tell
+   * when they read it: resolves false when a stop or the end of the agent's process came before
+   * that.
    */
   read?(read: Promise<boolean>): void
+  /**
+   * Ask the agent to send an immediate short reply without interrupting the running step, then
+   * handle this message at the next step. Falls back to an ordinary steer when the running session
+   * does not advertise support.
+   */
+  quickReply?: true
+  /**
+   * Called synchronously during `steer` with the agent's message ref (e.g. Claude Code's user
+   * message uuid) when the steer was actually dispatched in non-interrupting quick-reply mode.
+   */
+  onQuickReplySent?(ref: string): void
 }
 
 /** What Kettu opens a session no thread shows for. */
@@ -940,6 +964,8 @@ export interface SessionOptions {
   titled?: boolean
   /** Native branch leaf id to restore when reopening or reconnecting the session (Pi). */
   branchLeafId?: string | null
+  /** Saved DeepSeek Harness agent preset id carried when resuming an existing session. */
+  agentPreset?: string
   /**
    * Enforce Kettu's permission gate on every tool call (used for Routines, workflow steps, Bot
    * work sessions, and delegated sub-sessions on harnesses such as Pi that enforce tool
@@ -1290,6 +1316,14 @@ export interface AgentConnection {
     prompt: readonly PromptBlock[],
     options?: PromptOptions,
   ): Promise<'injected' | 'promptRequired'>
+  /**
+   * Escalates an unread non-interrupting quick-reply steer (`messageRef`) to an immediate
+   * interrupting steer if the main turn has not yet started reading it.
+   */
+  promoteSteer?(
+    sessionId: string,
+    messageRef: string,
+  ): Promise<{ interrupted: boolean; ref?: string }>
   cancel(sessionId: string): Promise<void>
   /** Stops one of the session's background tasks. Absent where the agent reports none. */
   stopTask?(sessionId: string, taskId: string): Promise<void>
@@ -1414,7 +1448,7 @@ export interface AgentConnection {
    * The current use of the agent's plan limits, answered by the agent itself. Without it the host
    * runs the agent's report command in a hidden session.
    */
-  readLimits?(): Promise<PlanLimit[]>
+  readLimits?(options?: { fresh?: boolean }): Promise<PlanLimit[]>
   /**
    * What the last `readLimits` read beside the windows: balances that pay once a window runs out;
    * null before a read.

@@ -26,6 +26,7 @@ import { followWindowFront } from '@renderer/app/window-front'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
 import { allPanes, focusedPane, MAX_PANES, readLayout } from '@renderer/features/split/layout'
 import { pluginForgotMemory } from '@renderer/features/marketplace/plugin-forgot-memory'
+import { pluginInstallHostClosed } from '@renderer/features/marketplace/plugin-hooks'
 import { openCatalogRow } from '@renderer/features/marketplace/plugin-landing'
 import { frameTold } from '@renderer/lib/plugin-frame/told'
 import { pluginViewChanged } from '@renderer/features/plugin-views/view-changes'
@@ -56,12 +57,14 @@ import {
 import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { syncScrollbarStyles } from '@renderer/lib/conditional-styles'
+import { installFocusVisibleAncestors } from '@renderer/lib/focus-visible-ancestors'
 import { installScrollbars } from '@renderer/lib/scrollbars'
 import { isHosted, isWeb, multiHost, platform } from '@renderer/lib/platform'
 import {
   followPageVisibility,
   followWindowFocus,
   isWindowUnfocused,
+  setHostWindowHidden,
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
@@ -156,6 +159,7 @@ import { loadGitHubStar, receiveGitHubStar } from '@renderer/stores/github-star'
 import {
   marketConnectionChanged,
   marketKeysChanged,
+  pluginProgressed,
   skillProgressed,
   useMarketplaceStore,
   marketPluginsChanged,
@@ -219,7 +223,8 @@ import {
   inboxHostOpened,
   observeInboxSessionSummary,
   receiveInboxSuggestion,
-} from '@renderer/features/overview/use-inbox-requests'
+} from '@renderer/features/inbox/use-requests'
+import { notifyInboxMessageArrived } from '@renderer/features/inbox/inbox-notify'
 import {
   agentInboxHostClosed,
   agentInboxHostOpened,
@@ -572,9 +577,14 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       useSuggestionsStore.getState().receive(event.suggestion)
       receiveInboxSuggestion(event.suggestion)
       return
-    case 'agentInbox.changed':
+    case 'agentInbox.changed': {
+      const existed = event.item ? Boolean(useAgentInboxStore.getState().byId[event.item.id]) : true
       useAgentInboxStore.getState().receive(event, hostId)
+      if (event.item && !existed) {
+        notifyInboxMessageArrived(event.item, hostId)
+      }
       return
+    }
     case 'reminder.changed':
       receiveReminder(event, hostId)
       return
@@ -677,6 +687,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       break
     case 'market.skillProgress':
       skillProgressed(event)
+      break
+    case 'market.pluginProgress':
+      pluginProgressed(event)
       break
     case 'market.skillTerminalChanged':
       if (useMarketplaceStore.getState().skillTerminal)
@@ -945,8 +958,10 @@ let lastShownBot: { botId: string | null; chat: string | null } = { botId: null,
 // Keep main-window hidden state so minimized/hidden windows do not report foreground sessions.
 let windowHidden = false
 
-/** Syncs main-window hidden/visible state and refreshes foreground session reporting. */
-export function setWindowHidden(hidden: boolean): void {
+/** Syncs main-window hidden/visible state, page visibility pause, and foreground session reporting. */
+export function setWindowHidden(hidden: boolean, options?: { blurredOnly?: boolean }): void {
+  const surfaceHidden = hidden && options?.blurredOnly !== true
+  setHostWindowHidden(surfaceHidden)
   if (windowHidden === hidden) return
   windowHidden = hidden
   showFront(true)
@@ -972,10 +987,11 @@ function visibleFrontSessionIds(): string[] {
   )
 }
 
-/** With the side chats whose windows are open over them, as far as `sessions.show` takes them. */
+/** With the side chats currently visible over them, as far as `sessions.show` takes them. */
 function withSides(sessionIds: string[]): string[] {
   const sides = shownSides(sessionIds)
-  return sides.length > 0 ? [...sessionIds, ...sides].slice(0, MAX_PANES) : sessionIds
+  if (sides.length === 0) return sessionIds
+  return [...new Set([...sessionIds, ...sides])].slice(0, MAX_PANES)
 }
 
 /** The sessions and the task the user opened since the last call, which ends their unread marks. */
@@ -1124,6 +1140,7 @@ export function bootstrap(): Promise<unknown> {
   document.documentElement.dataset.platform = platform
   syncScrollbarStyles()
   installScrollbars()
+  installFocusVisibleAncestors()
   document.documentElement.dataset.client = window.kettu.client
   followWindowFront()
   followCaretHold()
@@ -1159,6 +1176,7 @@ export function bootstrap(): Promise<unknown> {
   followProjectMoves()
   resumeFolderChange()
   window.kettu.sshVault?.onChanged((snapshot) => receiveSshVault(null, snapshot))
+  agents.onSilent((silentSince) => useConnectionStore.setState({ silentSince }))
   agents.onConnection((state) => {
     useConnectionStore.setState({ agentHost: state })
     if (state === 'failed') void explainStoppedHost()
@@ -1170,6 +1188,7 @@ export function bootstrap(): Promise<unknown> {
       remindersHostLost()
       clearHostSessionBrowserTabs(null)
       clearHostPluginProjectAdds(null)
+      pluginInstallHostClosed(null)
       return
     }
     if (!wasDisconnected) {
@@ -1335,6 +1354,7 @@ export function bootstrap(): Promise<unknown> {
         draftReportHostClosed(hostId)
         clearHostSessionBrowserTabs(hostId)
         clearHostPluginProjectAdds(hostId)
+        pluginInstallHostClosed(hostId)
         hostRequestsClosed(hostId)
         artifactsHostClosed(hostId)
         routinesHostClosed(hostId)
@@ -1398,6 +1418,9 @@ export function bootstrap(): Promise<unknown> {
     reportWindowContent()
     reportPageLoad()
   }
+  void import('@renderer/lib/perf-monitor')
+    .then(({ startRendererPerfMonitor }) => startRendererPerfMonitor())
+    .catch((error: unknown) => console.warn('Could not start perf monitor', error))
   if (isHosted) void initAccount()
   initTerminals()
   // The terminal command exiting is the only signal a sign-in finished. Read the account again,

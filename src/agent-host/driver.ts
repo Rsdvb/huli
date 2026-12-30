@@ -54,6 +54,8 @@ export interface DriverContext {
   platform?: Platform
   /** 启动该智能体主进程时的 PID 与启动时间戳，用于定向终止其后台子进程。 */
   process?: ProcessId
+  /** Opt-in hard abort cap for consecutive identical tool-call loops, or null when off. */
+  toolLoopAbortCap?: () => number | null
   /** The label of the user's own for Claude Code's processes, as the settings say now; null for none. */
   claudeTestEntrypoint?(): string | null
   /** Huli: the VMs kept for guests held to one, which no other session may run in. */

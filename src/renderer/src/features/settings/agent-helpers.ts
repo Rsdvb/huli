@@ -43,6 +43,7 @@ export const VENDORS: Partial<Record<HarnessId, string>> = {
   zcode: 'Z.ai',
   trae: 'ByteDance',
   deveco: 'Huawei',
+  'gitlab-duo': 'GitLab',
   auggie: 'Augment',
   nova: 'Compass',
 }

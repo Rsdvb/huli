@@ -56,7 +56,6 @@ import {
   useResolvedMarketplaceScope,
 } from './multi-host'
 import { usePeople } from './people-data'
-import { usePluginRetryHost } from './plugin-hooks'
 import { PublishSheetHost } from './publish-sheet-host'
 import { usePublishedStore } from './published-hooks'
 
@@ -81,10 +80,6 @@ function rememberScroll(key: string, top: number): void {
   pageScroll.delete(key)
   pageScroll.set(key, top)
   if (pageScroll.size > REMEMBERED) pageScroll.delete(pageScroll.keys().next().value!)
-}
-
-function PluginInstallHost() {
-  return <>{usePluginRetryHost()}</>
 }
 
 export default function MarketplacePage({
@@ -436,6 +431,7 @@ function MarketplaceShell({
           showSync={syncOn}
           disabled={chosenOffline}
           installedNeeds={summary.attentionCount}
+          installedUpdates={summary.updateCount}
           publishNeeds={signedIn ? listingsNeeds + (unanswered ?? 0) : 0}
           onAdd={() => addController.openAdd()}
           onPrefetchInstalled={prefetchInstalled}
@@ -493,7 +489,6 @@ function MarketplaceShell({
               )}
             </div>
             {COMMUNITY_PUBLISHING && <PublishSheetHost />}
-            <PluginInstallHost />
             <SkillSheetHost />
             <BotAvatarChooserHost />
             {addController.dialogs}

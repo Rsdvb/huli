@@ -246,15 +246,16 @@ vi.mock('zustand', async () => {
 })
 
 const toastMock = vi.fn()
-const undoToastMock = vi.fn()
 const dismissToastMock = vi.fn()
 const emitAppEventMock = vi.fn()
+const appEventListeners = new Set<(event: { kind: string }) => void>()
 const releaseUnusedSavedAttachmentsMock = vi.fn()
 const restoreSavedAttachmentsMock = vi.fn()
 const setDraftQuotesMock = vi.fn()
 const setDraftMentionsMock = vi.fn()
 const setDraftSessionMentionsMock = vi.fn()
 const setDraftModelMentionsMock = vi.fn()
+const setDraftHostMentionsMock = vi.fn()
 const setDraftArtifactAttachmentsMock = vi.fn()
 const setDraftBrowserAnnotationsMock = vi.fn()
 const setDraftDelegateTargetMock = vi.fn()
@@ -270,13 +271,17 @@ vi.mock('@renderer/lib/i18n', () => ({
 
 vi.mock('@renderer/components/ui/toast', () => ({
   toast: (...args: unknown[]) => toastMock(...args),
-  undoToast: (...args: unknown[]) => undoToastMock(...args),
   dismissToast: (...args: unknown[]) => dismissToastMock(...args),
 }))
 
 vi.mock('@renderer/app/events', () => ({
   emitAppEvent: (...args: unknown[]) => emitAppEventMock(...args),
-  onAppEvent: () => () => {},
+  onAppEvent: (listener: (event: { kind: string }) => void) => {
+    appEventListeners.add(listener)
+    return () => {
+      appEventListeners.delete(listener)
+    }
+  },
 }))
 
 vi.mock('@renderer/features/split/pane-context', () => ({
@@ -318,6 +323,11 @@ vi.mock('./draft-quotes', () => ({
   draftQuotes: () => [],
   referencedDraftQuotes: () => [],
   setDraftQuotes: (...args: unknown[]) => setDraftQuotesMock(...args),
+}))
+
+vi.mock('./host-mentions', () => ({
+  draftHostMentions: () => [],
+  setDraftHostMentions: (...args: unknown[]) => setDraftHostMentionsMock(...args),
 }))
 
 vi.mock('./model-mentions', () => ({
@@ -417,15 +427,16 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
   beforeEach(() => {
     vi.resetModules()
     toastMock.mockReset()
-    undoToastMock.mockReset()
     dismissToastMock.mockReset()
     emitAppEventMock.mockReset()
+    appEventListeners.clear()
     releaseUnusedSavedAttachmentsMock.mockReset()
     restoreSavedAttachmentsMock.mockReset()
     setDraftQuotesMock.mockReset()
     setDraftMentionsMock.mockReset()
     setDraftSessionMentionsMock.mockReset()
     setDraftModelMentionsMock.mockReset()
+    setDraftHostMentionsMock.mockReset()
     setDraftArtifactAttachmentsMock.mockReset()
     setDraftBrowserAnnotationsMock.mockReset()
     setDraftDelegateTargetMock.mockReset()
@@ -498,6 +509,7 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
     expect(setDraftMentionsMock).not.toHaveBeenCalled()
     expect(setDraftSessionMentionsMock).not.toHaveBeenCalled()
     expect(setDraftModelMentionsMock).not.toHaveBeenCalled()
+    expect(setDraftHostMentionsMock).not.toHaveBeenCalled()
     expect(setDraftArtifactAttachmentsMock).not.toHaveBeenCalled()
     expect(setDraftBrowserAnnotationsMock).not.toHaveBeenCalled()
     expect(setDraftDelegateTargetMock).not.toHaveBeenCalled()
@@ -542,7 +554,7 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
     expect(reloadedStash.stashedPrompts().map((item) => item.text)).toEqual([draftB])
     expect(toastMock).not.toHaveBeenCalled()
     expect(emitAppEventMock).toHaveBeenCalledWith({
-      kind: 'stash-tray',
+      kind: 'stash-menu',
       scopeKey: sessionId,
       paneId: 'pane-1',
       action: 'close',
@@ -719,8 +731,13 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
 
   it('does not evict other entries or release attachments when delete or clear fails to persist, while shrinking deletes still free quota', async () => {
     const stashStore = await import('@renderer/stores/prompt-stash')
-    const { clearStashedPromptEntriesForScope, removeStashedPromptEntry } =
-      await import('./use-prompt-stash')
+    const {
+      clearStashedPromptEntriesForScope,
+      removeStashedPromptEntry,
+      undoStashRemoval,
+      useStashUndoStore,
+    } = await import('./stash-undo')
+    const offered = () => useStashUndoStore.getState().byScope['session-target']
 
     const attOther = sampleAttachment('att-other-session')
     const attTarget = sampleAttachment('att-target-session')
@@ -755,12 +772,12 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
     // When storage writes fail completely, single delete and scoped clear must roll back,
     // keep other sessions untouched, avoid scheduling Undo attachment cleanup, and warn.
     storage.failSet = true
-    removeStashedPromptEntry(target.entry!.id)
+    removeStashedPromptEntry('session-target', target.entry!.id)
     expect(stashStore.stashedPrompts().map((item) => item.id)).toEqual([
       target.entry!.id,
       other.entry!.id,
     ])
-    expect(undoToastMock).not.toHaveBeenCalled()
+    expect(offered()).toBeUndefined()
     expect(releaseUnusedSavedAttachmentsMock).not.toHaveBeenCalled()
     expect(toastMock).toHaveBeenLastCalledWith('composer:stash.updateStorageFailed', undefined, {
       tone: 'warning',
@@ -773,7 +790,7 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
       target.entry!.id,
       other.entry!.id,
     ])
-    expect(undoToastMock).not.toHaveBeenCalled()
+    expect(offered()).toBeUndefined()
     expect(toastMock).toHaveBeenLastCalledWith('composer:stash.updateStorageFailed', undefined, {
       tone: 'warning',
       description: 'composer:stash.updateStorageFailedHint',
@@ -787,16 +804,16 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
     storage.setItem(fillerKey, 'x'.repeat(storage.remainingCodeUnits() - fillerKey.length))
     expect(storage.remainingCodeUnits()).toBe(0)
 
-    removeStashedPromptEntry(target.entry!.id)
+    removeStashedPromptEntry('session-target', target.entry!.id)
     expect(stashStore.stashedPrompts().map((item) => item.id)).toEqual([other.entry!.id])
     expect(storage.remainingCodeUnits()).toBeGreaterThan(200)
-    expect(undoToastMock).toHaveBeenCalledTimes(1)
+    expect(offered()?.entries.map((item) => item.id)).toEqual([target.entry!.id])
     expect(toastMock).not.toHaveBeenCalled()
 
     // If storage fills back up before clicking Undo, Undo restores in memory and warns.
     storage.setItem('refill', 'y'.repeat(storage.remainingCodeUnits() - 'refill'.length))
-    const undoAction = undoToastMock.mock.calls[0]![1] as { onClick: () => void }
-    undoAction.onClick()
+    undoStashRemoval('session-target')
+    expect(offered()).toBeUndefined()
     expect(stashStore.stashedPrompts().map((item) => item.id)).toEqual([
       target.entry!.id,
       other.entry!.id,
@@ -804,6 +821,51 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
     expect(toastMock).toHaveBeenCalledWith('composer:stash.stashedMemoryOnly', undefined, {
       tone: 'warning',
     })
+  })
+
+  it('brings back everything removed within the window together, and releases attachments after it', async () => {
+    vi.useFakeTimers()
+    try {
+      const stashStore = await import('@renderer/stores/prompt-stash')
+      const undo = await import('./stash-undo')
+      const scopeKey = 'session-undo'
+      const stash = (text: string, now: number) =>
+        stashStore.stashPrompt(
+          {
+            scopeKey,
+            text,
+            attachments: [sampleAttachment(`att-${text}`)],
+            mentions: [],
+            quotes: [],
+            artifacts: [],
+            browserAnnotations: [],
+          },
+          now,
+        ).entry!
+      const texts = () => stashStore.stashedPrompts().map((item) => item.text)
+      const first = stash('first', 1_000)
+      stash('second', 2_000)
+      stash('third', 3_000)
+
+      undo.removeStashedPromptEntry(scopeKey, first.id)
+      vi.advanceTimersByTime(undo.STASH_UNDO_WINDOW_MS - 1)
+      undo.clearStashedPromptEntriesForScope(scopeKey)
+      vi.advanceTimersByTime(undo.STASH_UNDO_WINDOW_MS - 1)
+      expect(texts()).toEqual([])
+      expect(releaseUnusedSavedAttachmentsMock).not.toHaveBeenCalled()
+
+      undo.undoStashRemoval(scopeKey)
+      expect(texts()).toEqual(['third', 'second', 'first'])
+      vi.advanceTimersByTime(undo.STASH_UNDO_WINDOW_MS)
+      expect(releaseUnusedSavedAttachmentsMock).not.toHaveBeenCalled()
+
+      undo.removeStashedPromptEntry(scopeKey, first.id)
+      vi.advanceTimersByTime(undo.STASH_UNDO_WINDOW_MS)
+      expect(releaseUnusedSavedAttachmentsMock).toHaveBeenCalledExactlyOnceWith(first.attachments)
+      expect(undo.useStashUndoStore.getState().byScope[scopeKey]).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('restores into an empty composer without evicting other entries and warns if storage update fails', async () => {
@@ -1029,6 +1091,69 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
       b.stashPrompt(input('two', 'other'), 3_000, { requirePersist: true })
       a.stashPrompt(input('one', 'last'), 4_000, { requirePersist: true })
       expect(texts(await openWindow())).toEqual(['last', 'other', 'unsaved'])
+    })
+  })
+
+  describe('persistent stash menu toggle (#13070)', () => {
+    it('toggles the stash menu via toggleMenu and Alt+Shift+S even with 0 stashed items', async () => {
+      const drafts = await import('./drafts')
+      const { usePromptStash } = await import('./use-prompt-stash')
+
+      const sessionId = 'session-empty-toggle'
+      const fake = createFakeBox(sessionId, '', drafts)
+      const hook = mountHook(() => usePromptStash({ box: fake.box, hostId: null }))
+
+      hook.current.toggleMenu()
+      expect(emitAppEventMock).toHaveBeenLastCalledWith({
+        kind: 'stash-menu',
+        scopeKey: sessionId,
+        paneId: 'pane-1',
+        action: 'toggle',
+      })
+
+      emitAppEventMock.mockClear()
+      for (const listener of appEventListeners) listener({ kind: 'stash-prompt' })
+      expect(emitAppEventMock).toHaveBeenCalledWith({
+        kind: 'stash-menu',
+        scopeKey: sessionId,
+        paneId: 'pane-1',
+        action: 'toggle',
+      })
+
+      hook.unmount()
+    })
+
+    it('keeps disabled composers from stashing while still allowing viewing existing stashes', async () => {
+      const drafts = await import('./drafts')
+      const stashStore = await import('@renderer/stores/prompt-stash')
+      const { usePromptStash } = await import('./use-prompt-stash')
+
+      const sessionId = 'session-disabled-view'
+      stashStore.stashPrompt(
+        {
+          scopeKey: sessionId,
+          text: 'Saved prompt',
+          attachments: [],
+          mentions: [],
+          quotes: [],
+          artifacts: [],
+          browserAnnotations: [],
+        },
+        1_000,
+      )
+
+      const fake = createFakeBox(sessionId, '', drafts)
+      const hook = mountHook(() => usePromptStash({ box: fake.box, hostId: null, disabled: true }))
+
+      for (const listener of appEventListeners) listener({ kind: 'stash-prompt' })
+      expect(emitAppEventMock).toHaveBeenCalledWith({
+        kind: 'stash-menu',
+        scopeKey: sessionId,
+        paneId: 'pane-1',
+        action: 'toggle',
+      })
+
+      hook.unmount()
     })
   })
 })

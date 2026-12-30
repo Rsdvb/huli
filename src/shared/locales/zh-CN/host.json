@@ -68,6 +68,7 @@
     "heldOutside": "这个会话还开在终端里。先在那边输入 /exit 再试，或者复制一份在 Kettu 里接着做。",
     "cannotList": "{{agent}} 无法列出它的会话",
     "notInAgent": "{{agent}} 在这个文件夹里没有这个会话，它可能已被删除。",
+    "internalNotResumable": "这条 {{agent}} 内部会话（子代理或审阅）不支持原生热接续。",
     "configBetweenTurns": "{{option}} 只能在两轮对话之间更改",
     "providerHandoffWhileRunning": "跨协议或跨官方服务商切换需要交接新建原生会话，请等待当前回合结束或新建会话后再切换。",
     "ultracodeDescription": "大型任务的工作流",
@@ -309,6 +310,10 @@
   "notice": {
     "pluginRouted": "{{plugin}} 把这一轮交给了 {{to}}",
     "pluginHeld": "{{plugin}} 拦下了这条消息",
+    "toolLoopAborted": {
+      "title": "已中止重复工具调用循环",
+      "description": "连续 {{count}} 次调用相同的 `{{tool}}` 且结果完全一致（上限 {{cap}} 次），Kettu 已自动中止本轮。"
+    },
     "commitsSaved": {
       "title_other": "保留了已删除工作树的 {{count}} 个提交",
       "description": "它们已经不在任何分支上，会在 {{repo}} 里以 {{ref}} 保留 {{days}} 天。要找回，在那里运行：git branch recovered {{ref}}"
@@ -401,6 +406,7 @@
     },
     "effortLowered": {
       "title": "思考强度已从 {{from}} 降至 {{to}}",
+      "titleChanged": "思考强度已从 {{from}} 调整为 {{to}}",
       "titleCleared": "思考强度 {{from}} 当前不可用",
       "description": "该模型当前不再提供 {{from}} 档位。如果后续恢复提供，Kettu 会自动还原为 {{from}}。"
     },
@@ -494,6 +500,10 @@
       "key": "它需要的值还没有填。在市场里打开这个服务器的页面填好，然后重启会话。",
       "signIn": "它需要你登录。在市场里打开这个服务器的页面登录，然后重启会话。",
       "failed": "{{server}} 没有连上",
+      "workflowFallback": {
+        "title": "{{agent}} 未连上 Kettu MCP",
+        "description": "本会话未能通过 HTTP 连上 Kettu MCP，因此无法调用 report_step 上报步骤。{{agent}} 后续新建会话已切换为 stdio 桥接，请重试该步骤以开启新会话。"
+      },
       "held": {
         "title_other": "{{server}} 有 {{count}} 个工具被拦下",
         "description": "你接受它的工具以后，服务器改动或新增了 {{names}}，所以智能体暂时用不了。在市场里打开这个服务器的页面，看过改动后接受即可。"
@@ -524,15 +534,23 @@
       "heldOutside": "此会话正在外部终端中打开，请在外部退出后再手动继续。",
       "failed": "自动恢复失败：{{reason}}"
     },
-    "continueColdCachePaused": {
-      "title": "已暂停自动继续（提示词缓存已过期）",
-      "description": "等待限额重置期间，当前会话的提示词缓存已过期且上下文较大（约 {{tokens}} tokens）。为避免冷缓存全量重写消耗大量额度，已暂停自动继续。你可以选择手动继续、压缩上下文或开启新会话。"
+    "atLimit": {
+      "tookOverTitle": "{{to}}接着跑",
+      "tookOverBody": "{{session}} · {{from}}额度用完",
+      "tookOverDisabledBody": "{{session}} · {{from}}已停用",
+      "tookOverRevokedBody": "{{session}} · {{from}}没登录",
+      "waitTitle": "{{time}} 自动继续",
+      "waitOwnBody": "{{session}} · {{from}}额度用完",
+      "waitOtherBody": "{{session}} · {{who}}最先刷新",
+      "stopTitle": "已停下，等你处理",
+      "stopBody": "{{session}} · {{from}}额度用完",
+      "resumedTitle": "{{agent}}接着跑",
+      "resumedBody": "{{session}} · 额度已刷新"
     },
     "workflowApproved": {
       "title": "已批准工作流「{{name}}」{{version}}",
       "description": "这个会话是完全访问，智能体带来的这一版没有问你就批准了。"
     },
-    "backgroundEnded": "后台任务结束",
     "restarted": {
       "title": "会话已重启",
       "fewer_other": "少了 {{count}} 个工具",
@@ -633,7 +651,9 @@
     "botSshAccess": "「{{bot}}」请求访问服务器「{{server}}」",
     "computerElevated": "想以管理员权限使用 {{app}}",
     "secretRequest": "需要你提供 {{title}}",
-    "themeChange": "想更换纸鸢的主题颜色"
+    "themeChange": "想更换纸鸢的主题颜色",
+    "notDone": "没做的：{{text}}",
+    "changedFiles_other": "改了 {{count}} 个文件"
   },
   "routines": {
     "busy": "此定时任务已经有一个运行正在工作",
@@ -935,7 +955,6 @@
       "uv": "请从 docs.astral.sh/uv 安装 uv，然后在设置中点击「重新加载环境」。",
       "opencode": "请安装 OpenCode，或在「设置 › Harness」中选择它的程序。",
       "pi": "请用 `npm install -g --ignore-scripts @earendil-works/pi-coding-agent` 或 pi.dev 上的安装程序安装 pi。",
-      "minimax": "请在「设置 › Harness」中安装 MiniMax Code，或在那里选择它的程序。",
       "cursor": "请安装 Cursor，或在「设置 › Harness」中选择它的程序。",
       "kimi": "请用「安装」按钮安装 Kimi Code。",
       "amp": "请安装 Amp，或在「设置 › Harness」中选择它的程序。",
@@ -1420,6 +1439,294 @@
   "devin": {
     "auth": {
       "loginDescription": "在这台电脑上登录 Devin"
+    }
+  },
+  "doubao": {
+    "name": "豆包",
+    "unsupported": "豆包 CLI 只支持 Windows x64、Apple 芯片的 macOS 和 Linux x64。",
+    "failed": "豆包 CLI 没能完成这一轮。",
+    "exited": "豆包 CLI 退出，代码 {{code}}。",
+    "emptyPrompt": "消息是空的。",
+    "promptTooLong": "消息超过了豆包 CLI 能接收的 1 MB。",
+    "signInNeeded": "豆包需要你登录。",
+    "auth": {
+      "qr": "用豆包 App 扫码",
+      "qrDescription": "显示一个二维码：用手机上的豆包 App 扫码，并在手机上确认。",
+      "cancelled": "已取消登录。",
+      "login": "使用豆包账号登录",
+      "loginDescription": "在终端中运行 `doubao login` 扫码登录"
+    },
+    "account": {
+      "plan": "免费"
+    },
+    "mode": {
+      "name": "模式",
+      "askAlways": "沙箱",
+      "askAlwaysDescription": "在沙箱里运行，只能改项目里的文件；越出沙箱的操作会被拒绝，因为 Kettu 无法回答豆包的确认。",
+      "askRisky": "拒绝风险操作",
+      "askRiskyDescription": "不用沙箱，能改任何文件；豆包认为有风险的操作（如删除文件）会被拒绝，因为 Kettu 无法回答它的确认。",
+      "alwaysAllow": "完全访问",
+      "alwaysAllowDescription": "不用沙箱，所有操作都直接运行，不做确认。"
+    },
+    "model": "模型",
+    "effort": {
+      "name": "推理强度",
+      "none": "关",
+      "minimal": "最低",
+      "low": "低",
+      "medium": "中",
+      "high": "高",
+      "xhigh": "超高",
+      "max": "最高"
+    },
+    "tool": {
+      "outputTooLong": "输出太长，豆包 CLI 没有传过来。"
+    },
+    "notice": {
+      "denied_other": "豆包拒绝了 {{count}} 个需要你确认的操作",
+      "deniedHint": "Kettu 无法回答豆包 CLI 的确认，所以它自己拒绝了。要允许这类操作，请给这个会话换一个更宽的模式。",
+      "deniedReason": "豆包 CLI 请求确认，Kettu 无法回答。"
+    },
+    "queue": {
+      "title_other": "豆包同一时间只能运行一个会话，前面还有 {{count}} 个",
+      "description": "前面的会话结束后，这条消息会自动发出。"
+    }
+  },
+  "terminal": {
+    "noResume": "{{agent}} 自己的 CLI 不能在终端中继续这个会话。",
+    "notStarted": "这个会话在 Agent 那边还没有对话，没有可以继续的内容。",
+    "running": "这个会话正在这里运行。先停止它，再到终端中继续。",
+    "subagent": "子 Agent 的会话在它的上级会话里继续。"
+  },
+  "effortLevel": {
+    "none": "关",
+    "off": "关",
+    "minimal": "最低",
+    "low": "低",
+    "medium": "中",
+    "high": "高",
+    "xhigh": "超高",
+    "max": "最高"
+  },
+  "githubFlow": {
+    "notOnGithub": "这个项目的远程仓库不在 GitHub 上。",
+    "notThisSession": "这个拉取请求不属于这个会话。",
+    "noRepoAccess": "gh 读不了这个仓库：{{error}}",
+    "issuePrompt": "请处理这个 GitHub 议题，{{repo}}#{{number}}：{{title}}\n{{url}}",
+    "issueNoBody": "（这个议题没有写描述。）",
+    "event": {
+      "header": "这次运行由一个 GitHub 事件触发：",
+      "issue": "新议题 {{title}}",
+      "pr": "新拉取请求 {{title}}",
+      "checks": "拉取请求 {{title}} 的检查失败了",
+      "pushed": "有新提交推送到了 {{branch}}，它现在指向 {{oid}}。",
+      "behindTitle_other": "{{branch}} 落后 {{base}} {{count}} 个提交",
+      "behind_other": "分支 {{branch}} 落后 {{base}} {{count}} 个提交。"
+    }
+  },
+  "risk": {
+    "level": {
+      "low": "低风险",
+      "medium": "中风险",
+      "high": "高风险"
+    },
+    "withLevel": "{{text}} · {{level}}",
+    "detail": "{{reason}}：{{detail}}",
+    "reason": {
+      "readProject": "只读取项目内的内容",
+      "readCommand": "只读命令",
+      "projectCheck": "运行项目的测试、检查或构建",
+      "editProject": "修改项目内的文件",
+      "editConfig": "修改工具或 Agent 的配置",
+      "readOutside": "读取项目外的内容",
+      "install": "安装或移除依赖包",
+      "download": "下载并运行软件包",
+      "network": "访问网络",
+      "projectScript": "运行项目里的脚本或程序",
+      "outsideProject": "在项目文件夹外运行",
+      "gitWrite": "修改 Git 仓库",
+      "mcp": "调用 MCP 工具，效果由该服务决定",
+      "globRead": "通配符可能读到隐藏文件",
+      "unclearScope": "涉及的范围不明确",
+      "grant": "扩大沙箱权限",
+      "unsafe": "可能删除、改权限、结束进程，或运行看不到的命令",
+      "delete": "删除文件",
+      "gitDanger": "改写、丢弃或推送 Git 历史",
+      "writeOutside": "写入项目外",
+      "gitDir": "修改 .git 文件夹",
+      "sensitive": "涉及凭据或密钥",
+      "system": "涉及系统文件",
+      "unparsed": "无法确定这条命令会做什么",
+      "unknownCommand": "未识别的程序",
+      "unknown": "无法判断的操作",
+      "globalInstall": "安装到项目外（全局或整台电脑）",
+      "publish": "发布、部署或改动外部服务",
+      "upload": "通过网络发送数据或文件",
+      "mcpDanger": "可能删除、发送或执行操作的 MCP 工具",
+      "input": "向正在运行的命令输入内容"
+    }
+  },
+  "sandbox": {
+    "tier": {
+      "native": "Agent 自带沙箱",
+      "container": "容器"
+    },
+    "network": {
+      "none": "命令不联网",
+      "model": "只允许模型接口",
+      "agent": "只走 Agent 网络的出口",
+      "open": "不限制网络"
+    },
+    "unsupported": "{{agent}} 在这台电脑上不能用「{{tier}}」加「{{network}}」，会话没有启动。请给它换个沙箱，或改项目的沙箱设置。",
+    "unknown": "这个会话的沙箱是更新版本的纸鸢设的，当前版本读不懂。重新选一次沙箱就能启动。",
+    "noExit": "Agent 网络没有给 {{agent}} 单独的出口，选「只走 Agent 网络的出口」就等于没有网。请在 Agent 网络里给它选节点或网卡，或者换一个网络选项。",
+    "prepared": "沙箱要在发第一条消息前选好。",
+    "betweenTurns": "沙箱只能在两轮之间换。",
+    "codexFullAccess": "「完全访问」不在沙箱里运行，开着沙箱的会话不能用它。要用的话先关掉这个会话的沙箱。",
+    "codexNetwork": "Codex 的沙箱只能整体开关网络，不能只走某个出口。请选「不联网」或「不限制网络」。",
+    "codexWindowsSetup": "这台电脑还没设置 Codex 的 Windows 沙箱，会话没有启动。请先在 Codex 里设置（config.toml 里的 `windows.sandbox`，或 Codex 自己的设置流程），或者换个沙箱。",
+    "codexWindowsUpdate": "Codex 更新后需要重新设置它的 Windows 沙箱，会话没有启动。请重新运行 Codex 的沙箱设置，或者换个沙箱。",
+    "container": {
+      "unsupported": "{{agent}} 暂时还不能在容器里运行。",
+      "noPrepare": "容器里的会话从第一条消息开始启动。",
+      "engineNotFound": "没找到容器引擎，会话没有启动。请装 Docker（Windows 上用 Docker Desktop 或 WSL 里的 Docker）或 Podman，或者换个沙箱。",
+      "engineNotRunning": "容器引擎没有响应，会话没有启动。请先启动 Docker 或 Podman，或者换个沙箱。",
+      "imageMissing": "纸鸢的容器镜像还没下载（{{mb}} MB），会话没有启动。可以在 设置 › 智能体 › 沙箱 里下载，或者换个沙箱。",
+      "install": "没能把 {{agent}} 装进容器的数据卷：{{detail}}",
+      "failed": "{{agent}} 没能在容器里启动：{{detail}}",
+      "mount": "这个文件夹不能挂进容器（{{reason}}），会话没有启动。",
+      "mountReason": {
+        "notAbsolute": "不是完整路径",
+        "dotSegments": "路径里有 . 或 ..",
+        "badCharacters": "路径里有挂载带不了的字符",
+        "devicePath": "是设备路径",
+        "root": "是整个磁盘或文件系统的根目录",
+        "home": "是你的用户主文件夹",
+        "aboveHome": "里面有你的主文件夹或别的用户的文件夹",
+        "system": "是系统文件夹",
+        "credentials": "里面放着登录信息、密钥或设置",
+        "kiteData": "是纸鸢自己的数据文件夹",
+        "missing": "不存在"
+      },
+      "noModelHosts": "纸鸢不知道 {{agent}} 的模型接口地址，选「只允许模型接口」它就连不上任何地方。请改选「只走 Agent 网络的出口」或「不限制网络」。"
+    }
+  },
+  "projectFolders": {
+    "refused": {
+      "notAbsolute": "{{folder}} 不是完整路径",
+      "devicePath": "{{folder}} 是设备路径，不能作为项目文件夹",
+      "root": "磁盘或文件系统的根目录不能作为项目文件夹",
+      "home": "主目录不能作为项目文件夹，请添加它里面的文件夹",
+      "aboveHome": "{{folder}} 包含你的主目录，不能作为项目文件夹",
+      "kiteData": "{{folder}} 包含纸鸢自己的数据，不能作为项目文件夹"
+    },
+    "own": "这是项目本身的文件夹",
+    "tooMany": "一个项目最多 {{count}} 个文件夹",
+    "note": "除了你工作的文件夹，这个项目还包括下面这些文件夹。完成任务时你也可以按完整路径读取和修改其中的文件：",
+    "mount": "沙盒无法挂载项目文件夹 {{folder}}：{{reason}}"
+  },
+  "featureOff": "「{{name}}」已在 设置 › 更多选项 里关闭。",
+  "newProject": {
+    "parentMissing": "{{path}} 不是这台电脑上的文件夹",
+    "parentNotOffered": "只能选这台电脑列出的位置",
+    "targetTaken": "{{name}} 已经存在，不是能用的文件夹",
+    "targetNotEmpty": "已经有一个叫 {{name}} 的文件夹，里面有东西",
+    "cloneRunning": "这个克隆已经在进行了",
+    "tooManyClones": "已经有 4 个克隆在进行，等一个完成再试",
+    "noGit": "这台电脑没有安装 Git",
+    "initFailed": "git init 失败：{{detail}}",
+    "cloneFailed": "克隆失败：{{detail}}",
+    "cloneTimedOut": "克隆超过 30 分钟，已停止",
+    "cancelled": "已取消克隆",
+    "url": {
+      "empty": "填写仓库地址",
+      "tooLong": "地址太长了",
+      "malformed": "这不像是一个仓库地址",
+      "option": "地址不能以 - 开头",
+      "local": "这里只能克隆远程仓库，不能用文件夹或 file:// 地址",
+      "scheme": "请用 https://、ssh:// 或 git@主机:路径 形式的地址",
+      "password": "地址里别写密码，会用这台电脑上 Git 自己的登录"
+    },
+    "name": {
+      "empty": "填写文件夹名",
+      "tooLong": "文件夹名太长了",
+      "chars": "文件夹名不能包含 / \\ : * ? \" < > | 或控制字符",
+      "dots": "文件夹名不能是 . 或 ..",
+      "edge": "文件夹名开头结尾不能是空格，结尾不能是句点",
+      "reserved": "这个名字被 Windows 留给设备用了，换一个吧"
+    }
+  },
+  "webReader": {
+    "busy": "正在下载或删除 Moli，请等它完成。",
+    "unsupported": "Moli 没有适合这台电脑系统和处理器的版本。",
+    "stopped": "Moli 的下载已停止。",
+    "stalled": "下载卡住了",
+    "downloadFailed": "Moli 下载失败：{{reason}}。请检查网络，或设置 › 高级里的代理。",
+    "hashMismatch": "{{file}} 和纸鸢内置的 SHA-256 不符，已删除，没有安装。",
+    "extractFailed": "Moli 的压缩包解压失败：{{reason}}",
+    "doesNotRun": "Moli 已解压，但在这台电脑上运行不起来。",
+    "inUse": "有 Agent 正在用 Moli 读网页，等它读完再试。"
+  },
+  "sessionMcp": {
+    "cannotReconnect": "{{agent}} 不能重新连接这个 MCP 服务器",
+    "cannotToggle": "{{agent}} 不能关闭或打开这个 MCP 服务器",
+    "cannotReload": "{{agent}} 不重启就不能重新加载技能和插件",
+    "unsupported": "{{agent}} 不支持在纸鸢里这样做",
+    "loginPage": "{{agent}} 没有给出可以登录的网页",
+    "noticeGone": "这条提示已经不在会话里了"
+  },
+  "review": {
+    "subagent": "子 Agent 的改动请在它所属的会话里审查",
+    "running": "这个会话的审查还在进行",
+    "unsupported": "这个 Agent 没有自己的审查模式",
+    "notSent": "审查请求还没发出就被移出了队列",
+    "turnFailed": "审查改动的这一轮失败了",
+    "noBlock": "回复里没有按纸鸢要求的格式给出审查结果",
+    "gone": "这次审查已经不是会话最新的了",
+    "findingGone": "审查里已经没有这些问题了",
+    "titleNothing": "这个会话还没有对话内容",
+    "titleFailed": "{{agent}} 没能写出标题：{{reason}}",
+    "notice": {
+      "failed": "改动的审查没能完成",
+      "clean": "审查完成：没有发现问题",
+      "found_other": "审查完成：发现 {{count}} 个问题"
+    },
+    "severity": {
+      "critical": "严重",
+      "high": "高",
+      "medium": "中",
+      "low": "低"
+    },
+    "fix": {
+      "one": "请修复审查改动时发现的这个问题：",
+      "many": "请修复审查改动时发现的这 {{count}} 个问题：",
+      "item": "{{n}}. [{{severity}}] {{place}} — {{title}}",
+      "after": "只改需要改的地方，改完简单说说改了什么。"
+    }
+  },
+  "pluginCatalog": {
+    "tooLarge": "{{file}} 太大，纸鸢不读。",
+    "notJson": "{{file}} 不是纸鸢能读的 JSON。",
+    "noList": "{{file}} 里没有插件列表。",
+    "noFile": "这个仓库里没有 {{file}}。",
+    "noSuchPlugin": "插件列表里已经没有 {{name}} 了。请刷新列表后再试。"
+  },
+  "handoff": {
+    "prompt": "请写一份交接摘要，让一个新会话不看之前的对话也能接着做这件事。写清楚：目标；现在的状态，哪些做完了、哪些还没做；做过的决定和原因；相关的文件和路径；还没解决的问题；接下来的步骤，按顺序。具体、完整，但要简短。只回复这份摘要，用 Markdown，写它的时候不要改文件、不要运行命令。",
+    "intro": "这个会话接着「{{title}}」继续，换了一个新的上下文。上一个会话的智能体留下了这份交接摘要：",
+    "outro": "需要时再去读摘要里提到的文件。先简短回复目标和你打算做的下一步，然后等用户确认再动手。",
+    "title": "{{title}}（续）",
+    "topLevel": "只有顶层会话可以接力到新会话",
+    "already": "这个会话正在写交接摘要",
+    "notice": "没有接力到新会话",
+    "stopped": "写交接摘要的这一轮没有完成。",
+    "noSummary": "智能体没有写出交接摘要。",
+    "failed": "新会话没能启动：{{error}}"
+  },
+  "gitlabDuo": {
+    "auth": {
+      "config": "配置 GitLab 登录凭据",
+      "configDescription": "在终端中运行 `duo config edit` 配置 GitLab 实例地址与个人访问令牌（也支持 `glab auth login` 或 `GITLAB_TOKEN`）"
     }
   },
   "trae": {
@@ -2023,6 +2330,27 @@
       "fullAccess": "完全访问",
       "fullAccessDescription": "什么都不问直接运行"
     },
+    "agentPreset": {
+      "name": "Agent 预设",
+      "description": "为新会话选择 Agent 的工具集和工作方式",
+      "locked": "会话开始后预设已锁定，如需切换请新建会话。",
+      "group": {
+        "builtIn": "内置",
+        "custom": "自定义"
+      },
+      "builtIn": {
+        "standard": "标准模式",
+        "standardDescription": "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。",
+        "chat": "聊天模式",
+        "chatDescription": "接近 DeepSeek 网页端的对话体验：按需联网搜索、阅读链接后作答，不读写文件也不运行命令。",
+        "ptc": "PTC 模式",
+        "ptcDescription": "包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。",
+        "minimal": "极简模式",
+        "minimalDescription": "使用终端和图片读取工具，并支持上下文压缩，适合测试和对比基础表现。",
+        "cordis": "创造模式",
+        "cordisDescription": "用对话定制 DeepSeek Harness：编写插件添加能力，或组合工具和提示词创建自定义预设。"
+      }
+    },
     "model": "模型",
     "effort": {
       "name": "推理强度",
@@ -2451,6 +2779,7 @@
   "tasks": {
     "notFound": "没有这个需求",
     "noStep": "这个需求里没有这一步",
+    "heldAtStart": "Kettu 带着这个需求连续两次没能启动，所以先暂停了这一步。点「重试」继续。",
     "cannotStep": "{{agent}} 不能做 工作流 的步骤",
     "missingRole": "{{role}}（{{steps}}）",
     "missingRoleStepOn": "{{host}} 上的 {{step}}",
@@ -3416,7 +3745,8 @@
     "fileTooLarge": "文件超过 {{mb}} MB。",
     "scheduleUnsupported": "Kettu 不支持它的定时规则：{{schedule}}",
     "scriptProjectMissing": "它所属的项目不在 Kettu 中：{{path}}",
-    "scriptInvalid": "Kettu 无法保存这个脚本：{{reason}}"
+    "scriptInvalid": "Kettu 无法保存这个脚本：{{reason}}",
+    "memoryFull_other": "这个 Bot 的记忆已满，从“{{title}}”起有 {{count}} 条未导入。"
   },
   "bot": {
     "external": {
@@ -3647,285 +3977,5 @@
     "extractFailed": "Node.js 压缩包解压失败：{{reason}}",
     "doesNotRun": "Node.js {{version}} 已解压，但在这台电脑上运行不了。",
     "inUse": "还有 Agent 在用纸鸢的 Node.js。先停止它的会话，再试一次。"
-  },
-  "doubao": {
-    "name": "豆包",
-    "unsupported": "豆包 CLI 只支持 Windows x64、Apple 芯片的 macOS 和 Linux x64。",
-    "failed": "豆包 CLI 没能完成这一轮。",
-    "exited": "豆包 CLI 退出，代码 {{code}}。",
-    "emptyPrompt": "消息是空的。",
-    "promptTooLong": "消息超过了豆包 CLI 能接收的 1 MB。",
-    "signInNeeded": "豆包需要你登录。",
-    "auth": {
-      "qr": "用豆包 App 扫码",
-      "qrDescription": "显示一个二维码：用手机上的豆包 App 扫码，并在手机上确认。",
-      "cancelled": "已取消登录。"
-    },
-    "account": {
-      "plan": "免费"
-    },
-    "mode": {
-      "name": "模式",
-      "askAlways": "沙箱",
-      "askAlwaysDescription": "在沙箱里运行，只能改项目里的文件；越出沙箱的操作会被拒绝，因为 Kettu 无法回答豆包的确认。",
-      "askRisky": "拒绝风险操作",
-      "askRiskyDescription": "不用沙箱，能改任何文件；豆包认为有风险的操作（如删除文件）会被拒绝，因为 Kettu 无法回答它的确认。",
-      "alwaysAllow": "完全访问",
-      "alwaysAllowDescription": "不用沙箱，所有操作都直接运行，不做确认。"
-    },
-    "model": "模型",
-    "effort": {
-      "name": "推理强度",
-      "none": "关",
-      "minimal": "最低",
-      "low": "低",
-      "medium": "中",
-      "high": "高",
-      "xhigh": "超高",
-      "max": "最高"
-    },
-    "tool": {
-      "outputTooLong": "输出太长，豆包 CLI 没有传过来。"
-    },
-    "notice": {
-      "denied_other": "豆包拒绝了 {{count}} 个需要你确认的操作",
-      "deniedHint": "Kettu 无法回答豆包 CLI 的确认，所以它自己拒绝了。要允许这类操作，请给这个会话换一个更宽的模式。",
-      "deniedReason": "豆包 CLI 请求确认，Kettu 无法回答。"
-    },
-    "queue": {
-      "title_other": "豆包同一时间只能运行一个会话，前面还有 {{count}} 个",
-      "description": "前面的会话结束后，这条消息会自动发出。"
-    }
-  },
-  "terminal": {
-    "noResume": "{{agent}} 自己的 CLI 不能在终端中继续这个会话。",
-    "notStarted": "这个会话在 Agent 那边还没有对话，没有可以继续的内容。",
-    "running": "这个会话正在这里运行。先停止它，再到终端中继续。",
-    "subagent": "子 Agent 的会话在它的上级会话里继续。"
-  },
-  "effortLevel": {
-    "none": "关",
-    "off": "关",
-    "minimal": "最低",
-    "low": "低",
-    "medium": "中",
-    "high": "高",
-    "xhigh": "超高",
-    "max": "最高"
-  },
-  "githubFlow": {
-    "notOnGithub": "这个项目的远程仓库不在 GitHub 上。",
-    "notThisSession": "这个拉取请求不属于这个会话。",
-    "noRepoAccess": "gh 读不了这个仓库：{{error}}",
-    "issuePrompt": "请处理这个 GitHub 议题，{{repo}}#{{number}}：{{title}}\n{{url}}",
-    "issueNoBody": "（这个议题没有写描述。）",
-    "event": {
-      "header": "这次运行由一个 GitHub 事件触发：",
-      "issue": "新议题 {{title}}",
-      "pr": "新拉取请求 {{title}}",
-      "checks": "拉取请求 {{title}} 的检查失败了",
-      "pushed": "有新提交推送到了 {{branch}}，它现在指向 {{oid}}。",
-      "behindTitle_other": "{{branch}} 落后 {{base}} {{count}} 个提交",
-      "behind_other": "分支 {{branch}} 落后 {{base}} {{count}} 个提交。"
-    }
-  },
-  "risk": {
-    "level": {
-      "low": "低风险",
-      "medium": "中风险",
-      "high": "高风险"
-    },
-    "withLevel": "{{text}} · {{level}}",
-    "detail": "{{reason}}：{{detail}}",
-    "reason": {
-      "readProject": "只读取项目内的内容",
-      "readCommand": "只读命令",
-      "projectCheck": "运行项目的测试、检查或构建",
-      "editProject": "修改项目内的文件",
-      "editConfig": "修改工具或 Agent 的配置",
-      "readOutside": "读取项目外的内容",
-      "install": "安装或移除依赖包",
-      "download": "下载并运行软件包",
-      "network": "访问网络",
-      "projectScript": "运行项目里的脚本或程序",
-      "outsideProject": "在项目文件夹外运行",
-      "gitWrite": "修改 Git 仓库",
-      "mcp": "调用 MCP 工具，效果由该服务决定",
-      "globRead": "通配符可能读到隐藏文件",
-      "unclearScope": "涉及的范围不明确",
-      "grant": "扩大沙箱权限",
-      "unsafe": "可能删除、改权限、结束进程，或运行看不到的命令",
-      "delete": "删除文件",
-      "gitDanger": "改写、丢弃或推送 Git 历史",
-      "writeOutside": "写入项目外",
-      "gitDir": "修改 .git 文件夹",
-      "sensitive": "涉及凭据或密钥",
-      "system": "涉及系统文件",
-      "unparsed": "无法确定这条命令会做什么",
-      "unknownCommand": "未识别的程序",
-      "unknown": "无法判断的操作",
-      "globalInstall": "安装到项目外（全局或整台电脑）",
-      "publish": "发布、部署或改动外部服务",
-      "upload": "通过网络发送数据或文件",
-      "mcpDanger": "可能删除、发送或执行操作的 MCP 工具",
-      "input": "向正在运行的命令输入内容"
-    }
-  },
-  "sandbox": {
-    "tier": {
-      "native": "Agent 自带沙箱",
-      "container": "容器"
-    },
-    "network": {
-      "none": "命令不联网",
-      "model": "只允许模型接口",
-      "agent": "只走 Agent 网络的出口",
-      "open": "不限制网络"
-    },
-    "unsupported": "{{agent}} 在这台电脑上不能用「{{tier}}」加「{{network}}」，会话没有启动。请给它换个沙箱，或改项目的沙箱设置。",
-    "unknown": "这个会话的沙箱是更新版本的纸鸢设的，当前版本读不懂。重新选一次沙箱就能启动。",
-    "noExit": "Agent 网络没有给 {{agent}} 单独的出口，选「只走 Agent 网络的出口」就等于没有网。请在 Agent 网络里给它选节点或网卡，或者换一个网络选项。",
-    "prepared": "沙箱要在发第一条消息前选好。",
-    "betweenTurns": "沙箱只能在两轮之间换。",
-    "codexFullAccess": "「完全访问」不在沙箱里运行，开着沙箱的会话不能用它。要用的话先关掉这个会话的沙箱。",
-    "codexNetwork": "Codex 的沙箱只能整体开关网络，不能只走某个出口。请选「不联网」或「不限制网络」。",
-    "codexWindowsSetup": "这台电脑还没设置 Codex 的 Windows 沙箱，会话没有启动。请先在 Codex 里设置（config.toml 里的 `windows.sandbox`，或 Codex 自己的设置流程），或者换个沙箱。",
-    "codexWindowsUpdate": "Codex 更新后需要重新设置它的 Windows 沙箱，会话没有启动。请重新运行 Codex 的沙箱设置，或者换个沙箱。",
-    "container": {
-      "unsupported": "{{agent}} 暂时还不能在容器里运行。",
-      "noPrepare": "容器里的会话从第一条消息开始启动。",
-      "engineNotFound": "没找到容器引擎，会话没有启动。请装 Docker（Windows 上用 Docker Desktop 或 WSL 里的 Docker）或 Podman，或者换个沙箱。",
-      "engineNotRunning": "容器引擎没有响应，会话没有启动。请先启动 Docker 或 Podman，或者换个沙箱。",
-      "imageMissing": "纸鸢的容器镜像还没下载（{{mb}} MB），会话没有启动。可以在 设置 › 智能体 › 沙箱 里下载，或者换个沙箱。",
-      "install": "没能把 {{agent}} 装进容器的数据卷：{{detail}}",
-      "failed": "{{agent}} 没能在容器里启动：{{detail}}",
-      "mount": "这个文件夹不能挂进容器（{{reason}}），会话没有启动。",
-      "mountReason": {
-        "notAbsolute": "不是完整路径",
-        "dotSegments": "路径里有 . 或 ..",
-        "badCharacters": "路径里有挂载带不了的字符",
-        "devicePath": "是设备路径",
-        "root": "是整个磁盘或文件系统的根目录",
-        "home": "是你的用户主文件夹",
-        "aboveHome": "里面有你的主文件夹或别的用户的文件夹",
-        "system": "是系统文件夹",
-        "credentials": "里面放着登录信息、密钥或设置",
-        "kiteData": "是纸鸢自己的数据文件夹",
-        "missing": "不存在"
-      },
-      "noModelHosts": "纸鸢不知道 {{agent}} 的模型接口地址，选「只允许模型接口」它就连不上任何地方。请改选「只走 Agent 网络的出口」或「不限制网络」。"
-    }
-  },
-  "projectFolders": {
-    "refused": {
-      "notAbsolute": "{{folder}} 不是完整路径",
-      "devicePath": "{{folder}} 是设备路径，不能作为项目文件夹",
-      "root": "磁盘或文件系统的根目录不能作为项目文件夹",
-      "home": "主目录不能作为项目文件夹，请添加它里面的文件夹",
-      "aboveHome": "{{folder}} 包含你的主目录，不能作为项目文件夹",
-      "kiteData": "{{folder}} 包含纸鸢自己的数据，不能作为项目文件夹"
-    },
-    "own": "这是项目本身的文件夹",
-    "tooMany": "一个项目最多 {{count}} 个文件夹",
-    "note": "除了你工作的文件夹，这个项目还包括下面这些文件夹。完成任务时你也可以按完整路径读取和修改其中的文件：",
-    "mount": "沙盒无法挂载项目文件夹 {{folder}}：{{reason}}"
-  },
-  "featureOff": "「{{name}}」已在 设置 › 更多选项 里关闭。",
-  "newProject": {
-    "parentMissing": "{{path}} 不是这台电脑上的文件夹",
-    "parentNotOffered": "只能选这台电脑列出的位置",
-    "targetTaken": "{{name}} 已经存在，不是能用的文件夹",
-    "targetNotEmpty": "已经有一个叫 {{name}} 的文件夹，里面有东西",
-    "cloneRunning": "这个克隆已经在进行了",
-    "tooManyClones": "已经有 4 个克隆在进行，等一个完成再试",
-    "noGit": "这台电脑没有安装 Git",
-    "initFailed": "git init 失败：{{detail}}",
-    "cloneFailed": "克隆失败：{{detail}}",
-    "cloneTimedOut": "克隆超过 30 分钟，已停止",
-    "cancelled": "已取消克隆",
-    "url": {
-      "empty": "填写仓库地址",
-      "tooLong": "地址太长了",
-      "malformed": "这不像是一个仓库地址",
-      "option": "地址不能以 - 开头",
-      "local": "这里只能克隆远程仓库，不能用文件夹或 file:// 地址",
-      "scheme": "请用 https://、ssh:// 或 git@主机:路径 形式的地址",
-      "password": "地址里别写密码，会用这台电脑上 Git 自己的登录"
-    },
-    "name": {
-      "empty": "填写文件夹名",
-      "tooLong": "文件夹名太长了",
-      "chars": "文件夹名不能包含 / \\ : * ? \" < > | 或控制字符",
-      "dots": "文件夹名不能是 . 或 ..",
-      "edge": "文件夹名开头结尾不能是空格，结尾不能是句点",
-      "reserved": "这个名字被 Windows 留给设备用了，换一个吧"
-    }
-  },
-  "webReader": {
-    "busy": "正在下载或删除 Moli，请等它完成。",
-    "unsupported": "Moli 没有适合这台电脑系统和处理器的版本。",
-    "stopped": "Moli 的下载已停止。",
-    "stalled": "下载卡住了",
-    "downloadFailed": "Moli 下载失败：{{reason}}。请检查网络，或设置 › 高级里的代理。",
-    "hashMismatch": "{{file}} 和纸鸢内置的 SHA-256 不符，已删除，没有安装。",
-    "extractFailed": "Moli 的压缩包解压失败：{{reason}}",
-    "doesNotRun": "Moli 已解压，但在这台电脑上运行不起来。",
-    "inUse": "有 Agent 正在用 Moli 读网页，等它读完再试。"
-  },
-  "sessionMcp": {
-    "cannotReconnect": "{{agent}} 不能重新连接这个 MCP 服务器",
-    "cannotToggle": "{{agent}} 不能关闭或打开这个 MCP 服务器",
-    "cannotReload": "{{agent}} 不重启就不能重新加载技能和插件",
-    "unsupported": "{{agent}} 不支持在纸鸢里这样做",
-    "loginPage": "{{agent}} 没有给出可以登录的网页",
-    "noticeGone": "这条提示已经不在会话里了"
-  },
-  "review": {
-    "subagent": "子 Agent 的改动请在它所属的会话里审查",
-    "running": "这个会话的审查还在进行",
-    "unsupported": "这个 Agent 没有自己的审查模式",
-    "notSent": "审查请求还没发出就被移出了队列",
-    "turnFailed": "审查改动的这一轮失败了",
-    "noBlock": "回复里没有按纸鸢要求的格式给出审查结果",
-    "gone": "这次审查已经不是会话最新的了",
-    "findingGone": "审查里已经没有这些问题了",
-    "titleNothing": "这个会话还没有对话内容",
-    "titleFailed": "{{agent}} 没能写出标题：{{reason}}",
-    "notice": {
-      "failed": "改动的审查没能完成",
-      "clean": "审查完成：没有发现问题",
-      "found_other": "审查完成：发现 {{count}} 个问题"
-    },
-    "severity": {
-      "critical": "严重",
-      "high": "高",
-      "medium": "中",
-      "low": "低"
-    },
-    "fix": {
-      "one": "请修复审查改动时发现的这个问题：",
-      "many": "请修复审查改动时发现的这 {{count}} 个问题：",
-      "item": "{{n}}. [{{severity}}] {{place}} — {{title}}",
-      "after": "只改需要改的地方，改完简单说说改了什么。"
-    }
-  },
-  "pluginCatalog": {
-    "tooLarge": "{{file}} 太大，纸鸢不读。",
-    "notJson": "{{file}} 不是纸鸢能读的 JSON。",
-    "noList": "{{file}} 里没有插件列表。",
-    "noFile": "这个仓库里没有 {{file}}。",
-    "noSuchPlugin": "插件列表里已经没有 {{name}} 了。请刷新列表后再试。"
-  },
-  "handoff": {
-    "prompt": "请写一份交接摘要，让一个新会话不看之前的对话也能接着做这件事。写清楚：目标；现在的状态，哪些做完了、哪些还没做；做过的决定和原因；相关的文件和路径；还没解决的问题；接下来的步骤，按顺序。具体、完整，但要简短。只回复这份摘要，用 Markdown，写它的时候不要改文件、不要运行命令。",
-    "intro": "这个会话接着「{{title}}」继续，换了一个新的上下文。上一个会话的智能体留下了这份交接摘要：",
-    "outro": "需要时再去读摘要里提到的文件。先简短回复目标和你打算做的下一步，然后等用户确认再动手。",
-    "title": "{{title}}（续）",
-    "topLevel": "只有顶层会话可以接力到新会话",
-    "already": "这个会话正在写交接摘要",
-    "notice": "没有接力到新会话",
-    "stopped": "写交接摘要的这一轮没有完成。",
-    "noSummary": "智能体没有写出交接摘要。",
-    "failed": "新会话没能启动：{{error}}"
   }
 }

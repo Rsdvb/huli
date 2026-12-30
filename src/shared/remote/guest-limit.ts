@@ -7,7 +7,7 @@
 // which alone knows the sessions and follows the folder's links.
 
 import { ISOLATION_AGENT_ID } from '../isolation'
-import { sharedContent, type SharedAccess } from './guest'
+import { MESSAGE_METHODS, sharedContent, type SharedAccess } from './guest'
 
 /** What a guest is held to; a guest without one is a full guest. */
 export type GuestLimit =
@@ -151,14 +151,14 @@ const THREAD_READS: ReadonlySet<string> = new Set([
 
 /** What a guest sends in a session shared to send in, or in one of its own. */
 const SENDS: ReadonlySet<string> = new Set([
-  'sessions.prompt',
-  'sessions.queue',
+  ...MESSAGE_METHODS,
   'sessions.attachEarly',
   'sessions.cancel',
   'sessions.unqueue',
   'sessions.restoreUnqueued',
   'sessions.discardUnqueued',
   'sessions.steer',
+  'sessions.interruptSteer',
   'sessions.sendNow',
   'sessions.retry',
   'sessions.retryEmpty',
@@ -188,6 +188,8 @@ const OWN: Readonly<Record<string, Check | true>> = {
   'sessions.delete': true,
   'sessions.discard': true,
   'sessions.cancelContinue': true,
+  'sessions.planContinue': true,
+  'sessions.goalAction': true,
   'sessions.dismissNotice': true,
   'sessions.limitPause': true,
   'permissions.respondAll': true,
@@ -302,11 +304,10 @@ export function limitAllowsSession(
     if (method === 'sessions.retry') {
       return only(fields, access === 'own' ? ['sessionId', 'startOver'] : ['sessionId'])
     }
-    if (method !== 'sessions.prompt' && method !== 'sessions.queue') return true
-    return (
-      only(fields, ['sessionId', 'content', 'language', 'clientId', 'requestId']) &&
-      isPlain(fields.content)
-    )
+    if (!MESSAGE_METHODS.has(method)) return true
+    const keys = ['sessionId', 'content', 'language', 'clientId', 'requestId']
+    // Its own it may bring back from the archive with a message, as it may without one.
+    return only(fields, access === 'own' ? [...keys, 'unarchive'] : keys) && isPlain(fields.content)
   }
   if (access !== 'own' || limit.kind !== 'folder') return false
   if (Object.hasOwn(OWN, method)) return passes(OWN[method]!, fields, limit)

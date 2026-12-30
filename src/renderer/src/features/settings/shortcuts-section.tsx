@@ -7,11 +7,14 @@ import { useTranslation } from 'react-i18next'
 import { defaultStopShortcut } from '@shared/computer-use'
 import {
   CUSTOMIZABLE_SHORTCUTS,
+  customStopSessionBinding,
   findAllShortcutConflicts,
   findCaptureAreaConflict,
+  findStopSessionConflict,
   findToggleWindowConflict,
   isCustomizedShortcut,
   resetAllShortcuts,
+  sanitizeStopSessionShortcut,
   type CustomizableShortcutId,
   type GlobalShortcutId,
   type GlobalShortcutStatus,
@@ -23,10 +26,15 @@ import { useViewStore } from '@renderer/stores/view'
 import { ControlError, SetButton, SettingSwitch } from './controls'
 import { systemHas, type GroupDef, type RowDef, type SectionDef } from './model'
 import { GroupNote } from './rows'
-import { GlobalShortcutControl, ShortcutsCheatSheet, ShortcutsFilterInput } from './shortcuts-rows'
+import {
+  GlobalShortcutControl,
+  ShortcutsCheatSheet,
+  ShortcutsFilterInput,
+  StopSessionShortcutControl,
+} from './shortcuts-rows'
 import { FixedKeys, ScreenshotControl } from './shortcut-rows'
 
-type RecordingTarget = CustomizableShortcutId | GlobalShortcutId | null
+type RecordingTarget = CustomizableShortcutId | GlobalShortcutId | 'stopSession' | null
 
 const NO_STATUS: Record<GlobalShortcutId, GlobalShortcutStatus | null> = {
   toggleWindow: null,
@@ -45,6 +53,9 @@ export function useShortcutsSection(): SectionDef {
   const captureAreaGlobal = useSettingsStore(
     (s) => s.settings.shortcuts?.captureAreaGlobal ?? false,
   )
+  const stopSession = useSettingsStore((s) =>
+    sanitizeStopSessionShortcut(s.settings.shortcuts?.stopSession),
+  )
   const rawStopShortcut = useSettingsStore((s) => s.settings.computerUse.stopShortcut)
   const rawScreenshot = useSettingsStore((s) => s.settings.keyboard.screenshot)
   const shown = useViewStore((s) => s.settings.open && s.settings.section === 'shortcuts')
@@ -62,6 +73,7 @@ export function useShortcutsSection(): SectionDef {
   const activeToggleWindow = desktop && toggleWindow ? toggleWindow : undefined
   const capturesArea = desktop && systemHas('shortcuts.captureArea')
   const activeCaptureArea = capturesArea && captureArea ? captureArea : undefined
+  const activeStopSessionCustom = customStopSessionBinding(stopSession) ?? undefined
 
   const setStatus = useCallback(
     (id: GlobalShortcutId, status: GlobalShortcutStatus) =>
@@ -126,22 +138,41 @@ export function useShortcutsSection(): SectionDef {
         desktop,
         stopShortcut,
         screenshot,
+        stopSessionShortcut: activeStopSessionCustom,
         toggleWindowShortcut: activeToggleWindow,
         captureAreaShortcut: activeCaptureArea,
       }),
-    [overrides, desktop, stopShortcut, screenshot, activeToggleWindow, activeCaptureArea],
+    [
+      overrides,
+      desktop,
+      stopShortcut,
+      screenshot,
+      activeStopSessionCustom,
+      activeToggleWindow,
+      activeCaptureArea,
+    ],
   )
 
   const toggleWindowConflictOf = (candidate: string) =>
     findToggleWindowConflict(candidate, overrides, platform, {
       desktop,
       stopShortcut,
+      stopSessionShortcut: activeStopSessionCustom,
       captureAreaShortcut: activeCaptureArea,
     })
   const captureAreaConflictOf = (candidate: string) =>
     findCaptureAreaConflict(candidate, overrides, platform, {
       stopShortcut,
+      stopSessionShortcut: activeStopSessionCustom,
       toggleWindowShortcut: activeToggleWindow,
+    })
+  const stopSessionConflictOf = (candidate: string) =>
+    findStopSessionConflict(candidate, overrides, platform, {
+      desktop,
+      stopShortcut,
+      screenshot,
+      toggleWindowShortcut: activeToggleWindow,
+      captureAreaShortcut: activeCaptureArea,
     })
 
   const resetAll = () => {
@@ -166,6 +197,11 @@ export function useShortcutsSection(): SectionDef {
   const captureGroup: GroupDef = {
     id: 'capture-area',
     label: t('shortcuts.groups.captureArea'),
+  }
+
+  const sessionsGroup: GroupDef = {
+    id: 'sessions',
+    label: t('shortcuts.groups.sessions'),
   }
 
   const globalGroup: GroupDef = {
@@ -198,11 +234,16 @@ export function useShortcutsSection(): SectionDef {
       <ShortcutsCheatSheet
         filter={filter}
         recordingId={
-          recordingId === 'toggleWindow' || recordingId === 'captureArea' ? null : recordingId
+          recordingId === 'toggleWindow' ||
+          recordingId === 'captureArea' ||
+          recordingId === 'stopSession'
+            ? null
+            : recordingId
         }
         persistedConflicts={persistedConflicts}
         stopShortcut={stopShortcut}
         screenshot={screenshot}
+        stopSessionShortcut={activeStopSessionCustom}
         toggleWindowShortcut={activeToggleWindow}
         captureAreaShortcut={activeCaptureArea}
         onRecordingChange={(next) => setRecordingId(next)}
@@ -274,6 +315,21 @@ export function useShortcutsSection(): SectionDef {
         ] satisfies RowDef[])
       : []),
     {
+      id: 'shortcut-stopSession',
+      setting: 'shortcuts.stopSession',
+      group: sessionsGroup,
+      render: () => (
+        <StopSessionShortcutControl
+          recording={recordingId === 'stopSession'}
+          persistedConflict={
+            (activeStopSessionCustom && stopSessionConflictOf(activeStopSessionCustom)) || undefined
+          }
+          findConflict={stopSessionConflictOf}
+          onRecordingChange={(active) => setRecordingId(active ? 'stopSession' : null)}
+        />
+      ),
+    },
+    {
       id: 'shortcuts-sheet',
       setting: 'shortcuts.newSession',
       unsearched: true,
@@ -301,7 +357,12 @@ export function useShortcutsSection(): SectionDef {
               id: 'screenshot',
               setting: 'shortcuts.screenshot',
               group: globalGroup,
-              render: () => <ScreenshotControl stopShortcut={stopShortcut} />,
+              render: () => (
+                <ScreenshotControl
+                  stopShortcut={stopShortcut}
+                  stopSessionShortcut={activeStopSessionCustom}
+                />
+              ),
             } satisfies RowDef,
           ]
         : []),

@@ -15,14 +15,15 @@ import { isHiddenSidebarPageActive, partitionSidebarPages } from '@shared/sideba
 import { newSession, resolveCurrentNewSessionDraft } from '@renderer/app/actions'
 import { Icon, type AppShellProps, type ShellNavItem } from '@renderer/components/affect/app-shell'
 import { useLocalMarketplaceSummary } from '@renderer/features/marketplace/hooks'
-import { useOverviewBadge } from '@renderer/features/overview/use-overview'
+import { openLocalMarketplaceInbox } from '@renderer/features/marketplace/needs-inbox-store'
+import { useOverviewNavBadge } from '@renderer/features/overview/overview-model'
 import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
 import {
   runningRoutinesCount,
   strongestSignal,
   signalText,
 } from '@renderer/features/routines/model'
-import { useShownRoutines } from '@renderer/features/routines/window-routines'
+import { useOnlineShownRoutines } from '@renderer/features/routines/window-routines'
 import { useEntry } from '@renderer/lib/features'
 import { useSidebarPages, type SidebarPageEntry } from '@renderer/features/slots/sidebar-slot'
 import { useThemeComponent, useThemeLayout } from '@renderer/features/theme-components/hooks'
@@ -66,6 +67,7 @@ export interface SidebarNavModel {
   /** Read with `useHasSessionDraft` by the row that marks it, so a draft renders that row alone. */
   newSessionDraftKey: string
   overviewWaiting: number
+  overviewUnread: number
   routineSignal: ReturnType<typeof strongestSignal>
   routineRunningCount: number
   routines: { end: ReactNode; name: string | undefined }
@@ -87,7 +89,7 @@ export function useSidebarNavModel(): SidebarNavModel {
   const allPages = useSidebarPages()
   const pages = routinesOn ? allPages : allPages.filter((page) => page.key !== 'routines')
   const routines = useRoutinesRow()
-  const overviewBadge = useOverviewBadge()
+  const overviewBadge = useOverviewNavBadge()
   const remoteDesktop = useRemoteDesktopAvailability()
   const marketplaceSummary = useLocalMarketplaceSummary()
   const marketplaceSignal = deriveSidebarMarketplaceSignal(marketplaceSummary)
@@ -99,11 +101,9 @@ export function useSidebarNavModel(): SidebarNavModel {
     return pages.find((page) => page.shows(s.main))?.key ?? null
   })
   const openMarketplaceSmart = () => {
-    if (current !== 'marketplace') {
-      if (marketplaceSummary.attentionCount > 0 || marketplaceSummary.updateCount > 0) {
-        openMarketplace({ tab: 'installed' })
-        return
-      }
+    if (marketplaceSummary.attentionCount > 0 || marketplaceSummary.updateCount > 0) {
+      openLocalMarketplaceInbox()
+      return
     }
     openMarketplace()
   }
@@ -149,6 +149,7 @@ export function useSidebarNavModel(): SidebarNavModel {
     moreActive,
     newSessionDraftKey,
     overviewWaiting: overviewBadge.waiting,
+    overviewUnread: overviewBadge.unread,
     routineSignal: routines.signal,
     routineRunningCount: routines.runningCount,
     routines: { end: routines.end, name: routines.name },
@@ -177,6 +178,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     moreActive,
     newSessionDraftKey,
     overviewWaiting,
+    overviewUnread,
     routines,
     marketplaceSignal,
     remoteDesktop,
@@ -222,11 +224,16 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   }
   const ends: Record<OwnSidebarPage, PageEnd> = {
     overview: {
-      end: overviewWaiting > 0 ? <OverviewBadge waiting={overviewWaiting} /> : undefined,
+      end:
+        overviewWaiting > 0 || overviewUnread > 0 ? (
+          <OverviewBadge waiting={overviewWaiting} unread={overviewUnread} />
+        ) : undefined,
       detail:
         overviewWaiting > 0
           ? t('activityBar.signals.overviewWaiting', { count: overviewWaiting })
-          : undefined,
+          : overviewUnread > 0
+            ? t('activityBar.signals.overviewUnread', { count: overviewUnread })
+            : undefined,
     },
     artifacts: {},
     routines: { end: routines.end, ariaLabel: routines.name, detail: routines.name },
@@ -294,16 +301,21 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
       ),
     },
     ...visiblePages.map((page) => {
-      const { key: id, label, icon } = page
+      const { key: id, icon } = page
+      const label = page.title ?? page.label
       const { end, ariaLabel, detail } = endOf(page)
       return {
         id,
         label,
         icon,
         end,
-        ariaLabel,
+        ariaLabel: ariaLabel ?? page.title,
         wrap: (row: ReactElement) => (
-          <NavMenu row={draw(row, { id, label, icon }, end, detail)} page={page} />
+          <NavMenu
+            row={draw(row, { id, label, icon }, end, detail)}
+            page={page}
+            tooltip={page.hostLabel ? label : undefined}
+          />
         ),
       }
     }),
@@ -376,7 +388,7 @@ function useRoutinesRow(): {
   runningCount: number
 } {
   const { t: tr } = useTranslation('routines')
-  const routines = useShownRoutines()
+  const routines = useOnlineShownRoutines()
   const signal = strongestSignal(routines)
   const runningCount = runningRoutinesCount(routines)
   if (!signal) return { end: undefined, name: undefined, signal: null, runningCount }

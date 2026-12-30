@@ -8,8 +8,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  DIAL_TIMEOUT_MS,
   failedUnsent,
-  HANDSHAKE_TIMEOUT_MS,
   hello,
   HostLink,
   type LinkRoute,
@@ -228,7 +228,7 @@ describe('a route whose handshake never ends', () => {
     })
     cleanups.push(() => link.stop())
     link.start()
-    await vi.advanceTimersByTimeAsync(HANDSHAKE_TIMEOUT_MS - 100)
+    await vi.advanceTimersByTimeAsync(DIAL_TIMEOUT_MS - 100)
     expect(asked).toEqual([])
     await vi.advanceTimersByTimeAsync(200)
     expect(asked).toEqual([1])

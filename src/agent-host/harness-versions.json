@@ -498,6 +498,50 @@
         }
       },
       {
+        "id": "gitlab-duo",
+        "version": "10.11.0",
+        "distribution": {
+          "binary": {
+            "darwin-aarch64": {
+              "archive": "https://gitlab.com/api/v4/projects/46519181/packages/generic/duo-cli/10.11.0/duo-darwin-arm64",
+              "cmd": "./duo-darwin-arm64",
+              "args": ["acp"],
+              "sha256": "a95c6f32b9e4c5d47eb69835bc0e7e383c2878bd54211f204f02e930e9aeaea8"
+            },
+            "darwin-x86_64": {
+              "archive": "https://gitlab.com/api/v4/projects/46519181/packages/generic/duo-cli/10.11.0/duo-darwin-x64-baseline",
+              "cmd": "./duo-darwin-x64-baseline",
+              "args": ["acp"],
+              "sha256": "28cacfc05229c247526d4cbfc27bc603fb3aad725937605287f38cfe3a5298fd"
+            },
+            "linux-aarch64": {
+              "archive": "https://gitlab.com/api/v4/projects/46519181/packages/generic/duo-cli/10.11.0/duo-linux-arm64",
+              "cmd": "./duo-linux-arm64",
+              "args": ["acp"],
+              "sha256": "861179b322affb8e5211ed83971838a47892fe8b5b740af12b96bb1e07766372"
+            },
+            "linux-x86_64": {
+              "archive": "https://gitlab.com/api/v4/projects/46519181/packages/generic/duo-cli/10.11.0/duo-linux-x64",
+              "cmd": "./duo-linux-x64",
+              "args": ["acp"],
+              "sha256": "070e5e56713cff55011402f08cb1b7b8fe6aa1503c245a0eda6880385a0a3913"
+            },
+            "windows-aarch64": {
+              "archive": "https://gitlab.com/api/v4/projects/46519181/packages/generic/duo-cli/10.11.0/duo-windows-arm64.exe",
+              "cmd": "./duo-windows-arm64.exe",
+              "args": ["acp"],
+              "sha256": "f07745365d26c2b5bc00e8b73f48fca23bfe03b27a0070f4a113f3bf7b6e6ca0"
+            },
+            "windows-x86_64": {
+              "archive": "https://gitlab.com/api/v4/projects/46519181/packages/generic/duo-cli/10.11.0/duo-windows-x64-baseline.exe",
+              "cmd": "./duo-windows-x64-baseline.exe",
+              "args": ["acp"],
+              "sha256": "55b693d08ced9088b804e95c40b2324f1c869365f01b575cee5342f7d0dd7437"
+            }
+          }
+        }
+      },
+      {
         "id": "glm-acp-agent",
         "version": "1.21.1",
         "distribution": {
@@ -1200,64 +1244,14 @@
     ]
   },
   "kettu": {
-    "autohand": {
-      "version": "0.2.1"
-    },
     "claude-code": {
       "version": "0.3.358"
     },
     "deepseek": {
-      "version": "0.3.0-rc.5"
+      "version": "0.4.0-rc.1"
     },
     "minion": {
       "version": "0.1.45"
-    },
-    "muse": {
-      "version": "1.4.28-R10562.1",
-      "archives": {
-        "darwin-aarch64": {
-          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.28-R10562.1&file=muse-aarch64-macos",
-          "sha256": "b1d3a4032de4adceb19e247e1a423d1c4b0edaf425b1627333413382411a956e",
-          "cmd": "muse",
-          "args": ["acp"],
-          "bare": true
-        },
-        "darwin-x86_64": {
-          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.28-R10562.1&file=muse-x86-macos",
-          "sha256": "1325a2dc30e34766dd0306e3fa90a4b3155af677861cbaa59e021289c4ad4497",
-          "cmd": "muse",
-          "args": ["acp"],
-          "bare": true
-        },
-        "linux-aarch64": {
-          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.28-R10562.1&file=muse-aarch64-linux",
-          "sha256": "393b3b966506ea0d6576ac3e7dc0327873d1c1fb2845561033061a631b708246",
-          "cmd": "muse",
-          "args": ["acp"],
-          "bare": true
-        },
-        "linux-x86_64": {
-          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.28-R10562.1&file=muse-x86-linux",
-          "sha256": "987080744b3928c3dd9b6ad1165632991b089c044609af7daec1efcd303d4202",
-          "cmd": "muse",
-          "args": ["acp"],
-          "bare": true
-        },
-        "windows-aarch64": {
-          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.28-R10562.1&file=muse-aarch64-windows.exe",
-          "sha256": "ef2fce93ab754ef2b041cefbc12aeb1c167cefccc52876e61c8b3ae2a6aacc0e",
-          "cmd": "muse.exe",
-          "args": ["acp"],
-          "bare": true
-        },
-        "windows-x86_64": {
-          "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.28-R10562.1&file=muse-x86-windows.exe",
-          "sha256": "9f136c24a4613b672e414282f0414cdd9ac373f13fb4cf66f020370fb3611330",
-          "cmd": "muse.exe",
-          "args": ["acp"],
-          "bare": true
-        }
-      }
     },
     "qoder-cn": {
       "version": "1.2.5"

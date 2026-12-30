@@ -37,7 +37,7 @@ import {
   type HostStatus as RemoteHostStatus,
   type SshAddress,
 } from '@shared/remote/hosts'
-import { parsePairingLink, type PairingState } from '@shared/remote/pairing'
+import { isPairingAttempt, parsePairingLink, type PairingState } from '@shared/remote/pairing'
 import { isRelayHostId, isRelayRoutingMode, type RelayRoutingMode } from '@shared/remote/relay'
 import {
   parseReportRequest,
@@ -188,7 +188,10 @@ export interface ControlCalls {
    */
   'pair.open': { params: undefined; result: { codeId: number } }
   /** Adds the device this connection's code was asked about, under `name`, or rejects it. */
-  'pair.answer': { params: { codeId: number; add: boolean; name: string }; result: null }
+  'pair.answer': {
+    params: { codeId: number; add: boolean; name: string; attempt?: string }
+    result: null
+  }
   'direct.get': { params: undefined; result: DirectReport }
   /**
    * Listens on another port, or tries the same one again after it could not be opened; settles
@@ -238,6 +241,11 @@ export interface ControlCalls {
   'report.build': { params: { request: ReportRequest }; result: ReportBuildResult }
   /** Turns the detailed records on for 24 hours, or off; when they end, or null. */
   'verbose.set': { params: { on: boolean }; result: { until: number | null } }
+  /** Turns local-only performance logs on (default 30 min, max 24h) or off; no prompts/code. */
+  'perf.set': {
+    params: { on: boolean; minutes?: number }
+    result: { on: boolean; until: number | null; keptByDebugOrVerbose: boolean }
+  }
   /** Reads the account file again, as after `kettu login` or `kettu logout` changed it. */
   'account.reload': { params: undefined; result: null }
   /** Huli: the review demo computer's code, as its QR code carries it; null while it cannot. */
@@ -504,14 +512,22 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
   },
   'pair.open': none,
   'pair.answer': (raw) => {
-    const { codeId, add, name } = record(raw)
+    const { codeId, add, name, attempt } = record(raw)
     if (!Number.isSafeInteger(codeId)) {
       throw new ControlError('invalid_params', 'codeId must be an integer')
     }
     if (typeof add !== 'boolean') throw new ControlError('invalid_params', 'add must be a boolean')
+    if (attempt !== undefined && !isPairingAttempt(attempt)) {
+      throw new ControlError('invalid_params', 'attempt must be a valid pairing attempt id')
+    }
     const kept = add ? normalizeDeviceName(name) : ''
     if (kept === null) throw new ControlError('invalid_params', 'The name must not be empty')
-    return { codeId: codeId as number, add, name: kept }
+    return {
+      codeId: codeId as number,
+      add,
+      name: kept,
+      ...(attempt !== undefined ? { attempt } : {}),
+    }
   },
   'direct.get': none,
   'direct.port': (raw) => {
@@ -651,6 +667,21 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
       throw new ControlError('invalid_params', 'forget must be a boolean')
     }
     return { forget }
+  },
+  'perf.set': (raw) => {
+    const { on, minutes } = record(raw)
+    if (typeof on !== 'boolean') throw new ControlError('invalid_params', 'on must be a boolean')
+    if (minutes !== undefined) {
+      if (
+        typeof minutes !== 'number' ||
+        !Number.isInteger(minutes) ||
+        minutes < 1 ||
+        minutes > 1440
+      ) {
+        throw new ControlError('invalid_params', 'minutes must be an integer from 1 to 1440')
+      }
+    }
+    return { on, ...(minutes !== undefined ? { minutes } : {}) }
   },
   'hosts.list': none,
   'hosts.discover': none,

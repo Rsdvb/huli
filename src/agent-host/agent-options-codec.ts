@@ -58,6 +58,7 @@ export function stripKettuToolSkills(commands: readonly SlashCommand[]): SlashCo
       ...(command.inputHint !== undefined ? { inputHint: command.inputHint } : {}),
       ...(command.kind !== undefined ? { kind: command.kind } : {}),
       ...(command.stackable ? { stackable: true } : {}),
+      ...(command.agentBuiltin ? { agentBuiltin: true } : {}),
       ...(command.source !== undefined ? { source: { ...command.source } } : {}),
     })
   }
@@ -284,6 +285,7 @@ function slashCommandOf(value: unknown): SlashCommand | null {
     ...(typeof value.inputHint === 'string' ? { inputHint: value.inputHint } : {}),
     ...(kind !== undefined ? { kind } : {}),
     ...(value.stackable === true ? { stackable: true } : {}),
+    ...(value.agentBuiltin === true ? { agentBuiltin: true } : {}),
     ...(source !== undefined ? { source } : {}),
   }
 }

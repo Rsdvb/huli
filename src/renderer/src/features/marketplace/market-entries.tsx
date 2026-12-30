@@ -65,6 +65,7 @@ import {
   useInstalledPlugins,
   usePluginInstall,
   usePluginOfListing,
+  useSourceProgress,
   useSourceReading,
 } from './plugin-hooks'
 import { PluginUpdateDialog } from './plugin-update'
@@ -498,11 +499,13 @@ function WorkflowCard({ entry, view }: { entry: WireWorkflowEntry; view: EntryVi
   const steps = entry.workflow ? localSteps(entry.workflow, i18n.language) : []
   const maker: Maker = kettuPublisher(entry)
     ? KETTU_MAKER
-    : {
-        name: entry.origin?.kind === 'community' ? entry.origin.handle : t('workflow.by.you'),
-        page: null,
-        shape: 'person',
-      }
+    : entry.origin?.kind === 'community'
+      ? listingMaker({ handle: entry.origin.handle, official: entry.origin.official === true })
+      : {
+          name: t('workflow.by.you'),
+          page: null,
+          shape: 'person',
+        }
   return (
     <MarketCard
       {...view}
@@ -678,6 +681,7 @@ function PluginCard({ item, view }: { item: CommunityItem; view: EntryView }) {
   const plugin = usePluginOfListing(item.id)
   const source = { kind: 'kettu', id: item.id } as const
   const reading = useSourceReading(source)
+  const progress = useSourceProgress(source)
   const updating = useBusy(plugin ? pluginBusy(plugin.id) : '')
   const [reviewing, setReviewing] = useState(false)
   const label = useActionLabel(listed.name)
@@ -687,12 +691,19 @@ function PluginCard({ item, view }: { item: CommunityItem; view: EntryView }) {
   if (hasMultipleComputers && needsDesktopApp(item) && chosen.desktop === false) {
     action = <NotThere platform={chosen.platform} />
   } else if (!plugin) {
+    const progressText =
+      progress && progress.total > 0 ? t('plugin.download.compact', progress) : undefined
     action = (
       <CardButton
         deed="get"
         busy={reading}
-        label={reading ? t('market.is.installing') : t('market.do.install')}
-        ariaLabel={label(t('market.do.install'))}
+        busyText={reading ? progressText : undefined}
+        label={reading ? (progressText ?? t('market.is.installing')) : t('market.do.install')}
+        ariaLabel={
+          reading && progress && progress.total > 0
+            ? label(t('plugin.download.filesRead', progress))
+            : label(t('market.do.install'))
+        }
         disabled={offline}
         onClick={() =>
           void install.start(source, { meta: { publisher: item.handle, official: item.official } })

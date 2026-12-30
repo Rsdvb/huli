@@ -383,6 +383,11 @@ export function ExternalBrowserPanel({
     useBrowserStore.getState().receiveExternal(next)
   }
 
+  const closeAllTabs = async (): Promise<void> => {
+    const next = await window.kettu.browser.externalCloseAllTabs(sessionId)
+    useBrowserStore.getState().receiveExternal(next)
+  }
+
   const focusTab = (targetId: string): void => {
     void window.kettu.browser.externalFocusTab(targetId).catch(() => {})
   }
@@ -586,7 +591,12 @@ export function ExternalBrowserPanel({
                   {t('external.kettuTabs')} · {ownedTabs.length}
                 </span>
               </span>
-              <span className="k-ext-sec-sub">{t('external.kettuTabsHint')}</span>
+              <div className="flex items-center gap-2">
+                <span className="k-ext-sec-sub">{t('external.kettuTabsHint')}</span>
+                <Button variant="ghost" size="xs" onClick={() => void closeAllTabs()}>
+                  {t('external.closeAllTabs')}
+                </Button>
+              </div>
             </div>
             <div ref={TABS_GLIDE} className="k-ext-list">
               {ownedTabs.map((tab) => (

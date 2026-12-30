@@ -3,7 +3,8 @@
 import { execFile, type ChildProcess, type ExecFileException } from 'node:child_process'
 import { stat } from 'node:fs/promises'
 import type { Platform } from '@shared/platform'
-import { t, tEnglish } from '../i18n'
+import { t, tEnglish, type HostKey } from '../i18n'
+import { recordHostGitTiming } from '../perf'
 import {
   descendantsOf,
   processControl,
@@ -11,6 +12,12 @@ import {
   type ToolOptions,
 } from '../process-tree'
 import { findExecutable } from './executable'
+import {
+  hardenGitExec,
+  isGitExecutable,
+  NETWORK_GIT_SUBCOMMANDS,
+  parseGitInvocation,
+} from './safe-config'
 
 export type ExecFailure =
   'not-found' | 'cwd-missing' | 'timeout' | 'max-buffer' | 'killed' | 'spawn'
@@ -74,6 +81,7 @@ export interface ExecRunner {
 export const CHILD_ENV: NodeJS.ProcessEnv = {
   GIT_OPTIONAL_LOCKS: '0',
   GIT_TERMINAL_PROMPT: '0',
+  GIT_PAGER: 'cat',
   GCM_INTERACTIVE: 'never',
   GH_PROMPT_DISABLED: '1',
   GH_NO_UPDATE_NOTIFIER: '1',
@@ -95,38 +103,14 @@ export const GH_QUEUE_TIMEOUT_MULTIPLIER = 6
 /** Multiplies `timeoutMs` for `git status` queue waiting so queued scans do not starve behind a slow repo. */
 export const STATUS_QUEUE_TIMEOUT_MULTIPLIER = 6
 
-const GIT_GLOBAL_VALUE_FLAGS = new Set([
-  '-C',
-  '-c',
-  '--git-dir',
-  '--work-tree',
-  '--namespace',
-  '--super-prefix',
-  '--config-env',
-])
-const NETWORK_GIT_SUBCOMMANDS = new Set(['fetch', 'pull', 'push', 'ls-remote', 'clone'])
-
 export type ExecPoolKind = 'local' | 'status' | 'network' | 'gh'
-
-function gitSubcommand(args: readonly string[]): string | null {
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!
-    if (GIT_GLOBAL_VALUE_FLAGS.has(arg)) {
-      i++
-      continue
-    }
-    if (arg.startsWith('-')) continue
-    return arg
-  }
-  return null
-}
 
 /** Separates heavy `git status`, network git, and `gh`/`glab` from fast local git commands. */
 export function classifyExecPool(file: string, args: readonly string[]): ExecPoolKind {
   const base = file.replace(/^.*[\\/]/, '').toLowerCase()
   if (base === 'gh' || base === 'gh.exe' || base === 'glab' || base === 'glab.exe') return 'gh'
-  if (base === 'git' || base === 'git.exe') {
-    const subcommand = gitSubcommand(args)
+  if (isGitExecutable(file)) {
+    const { subcommand } = parseGitInvocation(args, undefined)
     if (subcommand === 'status') return 'status'
     if (subcommand !== null && NETWORK_GIT_SUBCOMMANDS.has(subcommand)) return 'network'
   }
@@ -404,7 +388,10 @@ export function createExec(
     const poolKind = classifyExecPool(file, args)
     if (ready && (poolKind === 'network' || poolKind === 'gh')) await ready()
     const startedAt = Date.now()
-    const env = { ...getEnv(), ...CHILD_ENV, ...options.env }
+    const baseEnv = { ...getEnv(), ...CHILD_ENV, ...options.env }
+    const { args: execArgs, env } = isGitExecutable(file)
+      ? hardenGitExec(args, baseEnv, options.cwd, options.env)
+      : { args, env: baseEnv }
     const command = await commandPath(file, env)
     if (command === null) return failed('not-found', `${file} was not found on PATH`)
     if (stopped) return failed('killed', 'The git service was disposed')
@@ -424,8 +411,13 @@ export function createExec(
     const queueDeadline = (separateQueueTimeout ? Date.now() : startedAt) + queueTimeoutMs
     const pool = pools[poolKind]
     const priority: ExecPriority = options.priority ?? 'normal'
+    const queueStartedAt = Date.now()
     const slot = await acquireSlot(pool, queueTimeoutMs, queueDeadline, options.signal, priority)
     if (!slot.granted) return slot.result
+    const queueMs = Math.max(0, Date.now() - queueStartedAt)
+    const parsedCmd = isGitExecutable(file)
+      ? (parseGitInvocation(args, undefined).subcommand ?? 'git')
+      : file.replace(/^.*[\\/]/, '').toLowerCase()
 
     try {
       await nextSpawnTurn()
@@ -447,7 +439,7 @@ export function createExec(
       }
 
       const execStartedAt = Date.now()
-      return await new Promise<ExecResult>((resolve) => {
+      const result = await new Promise<ExecResult>((resolve) => {
         const elapsedMs = (): number => Math.max(0, Date.now() - execStartedAt)
         let child: ChildProcess
         let timer: ReturnType<typeof setTimeout> | undefined
@@ -464,7 +456,7 @@ export function createExec(
         try {
           child = runFile(
             command,
-            [...args],
+            [...execArgs],
             {
               cwd: options.cwd,
               env,
@@ -569,6 +561,15 @@ export function createExec(
           child.stdin?.end()
         }
       })
+      recordHostGitTiming(
+        poolKind,
+        parsedCmd,
+        queueMs,
+        result.durationMs ?? Math.max(0, Date.now() - execStartedAt),
+        children.size + 1,
+        result.failure,
+      )
+      return result
     } finally {
       slot.release()
     }
@@ -622,7 +623,9 @@ async function isDirectory(path: string): Promise<boolean> {
   }
 }
 
-function failureLine(result: ExecResult, say: typeof t): string {
+type Say = (key: HostKey, params?: Record<string, string>) => string
+
+function failureLine(result: ExecResult, say: Say): string {
   const detail = result.stderr.trim() || result.message
   switch (result.failure) {
     case 'timeout':
@@ -640,12 +643,12 @@ function failureLine(result: ExecResult, say: typeof t): string {
 
 /** The result as one line for logs, always in English. */
 export function describeFailure(result: ExecResult): string {
-  return failureLine(result, tEnglish)
+  return failureLine(result, tEnglish as Say)
 }
 
 /** The result as one line for the user, in their language; git's own words stay as it wrote them. */
 export function failureText(result: ExecResult): string {
-  return failureLine(result, t)
+  return failureLine(result, t as Say)
 }
 
 /** A failed command as one line for the user: the command, then why. */

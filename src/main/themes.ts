@@ -9,7 +9,7 @@ import { lstat, mkdir, open, readdir, readFile, realpath, rm, writeFile } from '
 import { basename, dirname, join, posix, sep } from 'node:path'
 import type { Readable } from 'node:stream'
 import { crc32 } from 'node:zlib'
-import JSZip from 'jszip'
+import type JSZip from 'jszip'
 import {
   HANDLE,
   LISTING_ID,
@@ -110,6 +110,7 @@ import {
   replaceFolder,
 } from '../agent-host/replace-folder'
 import { readJsonFile, writeFileAtomic } from './json-file'
+import { measureThemePackageBudget, ThemeBudgetCache } from './theme-budget'
 import { createLogger, describeError } from './log'
 import { isUnread } from './unread-files'
 import { noteUnreadThemeSources } from './theme-sources-unread'
@@ -218,6 +219,7 @@ export type ThemeTweaksFolder = Map<string, LoadedThemeTweak>
 
 /** Bundles validated theme package files into a portable `.zip` archive buffer. */
 export async function zipThemePackageFiles(files: readonly ThemePackageFile[]): Promise<Buffer> {
+  const { default: JSZip } = await import('jszip')
   const zip = new JSZip()
   for (const file of files) {
     zip.file(file.path, file.data)
@@ -464,6 +466,7 @@ export async function checkThemeZipBytes(
   }
   let zip: JSZip
   try {
+    const { default: JSZip } = await import('jszip')
     zip = await JSZip.loadAsync(data, { checkCRC32: false })
   } catch {
     return { ok: false, error: { code: 'not-package', file: 'theme.json', line: 1 } }
@@ -1848,6 +1851,7 @@ export class ThemeStore {
   private readonly tweaksDir: string
   // Base-theme fingerprint that each cached tweak bundle was validated against.
   private readonly tweakBaseFingerprints = new Map<string, string>()
+  private readonly baseBudgetCache = new ThemeBudgetCache()
   // Single-flight active refresh scan, so concurrent passive reads never overlap on disk.
   private refreshInFlight: { promise: Promise<ThemesState>; force: boolean } | null = null
   // Coalesced follow-up refresh queued when `force` or `rescan` arrives mid-scan.
@@ -2803,19 +2807,18 @@ export class ThemeStore {
     await this.deleteTheme(id)
   }
 
-  private async basePackageBudgetUsage(id: string): Promise<{ bytes: number; files: number }> {
-    if (id === BUILTIN_THEME_ID) return { bytes: 0, files: 0 }
+  private basePackageBudgetUsage(id: string): Promise<{ bytes: number; files: number }> {
+    if (id === BUILTIN_THEME_ID) return Promise.resolve({ bytes: 0, files: 0 })
     const root = this.packageRootOf(id)
     if (!root) {
       const installed = this.shown(id)
-      if (!installed) return { bytes: 0, files: 0 }
-      const manifestBytes = UTF8_ENCODER.encode(serializeThemeManifest(installed.theme)).byteLength
-      return { bytes: manifestBytes, files: 1 }
+      if (!installed) return Promise.resolve({ bytes: 0, files: 0 })
+      const bytes = UTF8_ENCODER.encode(serializeThemeManifest(installed.theme)).byteLength
+      return Promise.resolve({ bytes, files: 1 })
     }
-    const read = await readThemePackageFolder(root)
-    if (!read.ok || read.payload.kind !== 'package') return { bytes: 0, files: 0 }
-    const bytes = read.payload.files.reduce((sum, item) => sum + item.data.byteLength, 0)
-    return { bytes, files: read.payload.files.length }
+    return this.baseBudgetCache.get(id, this.baseFingerprintOf(id), async () => {
+      return (await measureThemePackageBudget(root)) ?? { bytes: 0, files: 0 }
+    })
   }
 
   /**

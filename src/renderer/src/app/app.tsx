@@ -20,11 +20,8 @@ import { Toaster, useToastArea } from '@renderer/components/ui/toast'
 import { ThemeRecoveryBanner } from '@renderer/components/theme-recovery-banner'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
-import { ArtifactConsentDialog } from '@renderer/features/artifacts/consent-dialog'
 import { useBoardStore } from '@renderer/stores/board'
 import { useFileDragStore } from '@renderer/features/files/file-drag'
-import { InboxAskPrompt } from '@renderer/features/files/inbox-ask'
-import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { ThemeReplaceHost } from '@renderer/features/settings/theme-replace-dialog'
 import { useViewerStore } from '@renderer/stores/viewer'
@@ -35,6 +32,7 @@ import { useTimeAsk } from '@renderer/features/reminders/model'
 import { useCoverGuard } from '@renderer/lib/covered'
 import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import { HostBanner } from '@renderer/features/shell/host-banner'
+import { HostNoticeCorner } from '@renderer/features/shell/host-notice-corner'
 import { useHostNoticeShift } from '@renderer/features/shell/host-notice'
 import { LaunchCover } from '@renderer/features/shell/launch-cover'
 import { useLaunchCoverShown } from '@renderer/features/shell/use-launch-cover'
@@ -56,10 +54,12 @@ import { useMobilePanelSwipe } from '@renderer/features/shell/use-mobile-swipe'
 import { useCommandQuestion } from '@renderer/features/updates/command-confirm-model'
 import { useInstallWindow } from '@renderer/features/settings/harness-install'
 import { useAccountShell } from '@renderer/features/account/account-row'
-import { HostFootBar } from '@renderer/features/account/host-foot-bar'
+import { HostScopeBar } from '@renderer/features/account/host-scope-bar'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { CompletedSelectionBar } from '@renderer/features/sidebar/completed-pick'
 import { ActivitySidebarBody } from '@renderer/features/sidebar/activity-sidebar'
+import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import { RequestBar } from '@renderer/features/inbox/request-bar'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
 import { GroupFolderDialog } from '@renderer/features/sidebar/group-folder-dialog'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
@@ -72,6 +72,7 @@ import { useCloseAllTerminalsQuestion } from '@renderer/features/terminal/close-
 import { useWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { useProjectSettings } from '@renderer/features/project-settings/project-settings-model'
 import { useMarketInboxMonitor } from '@renderer/features/marketplace/needs-inbox-data'
+import { PluginInstallHost } from '@renderer/features/marketplace/plugin-install-host'
 import { useReportNotices } from '@renderer/features/report/report-notices'
 import { isWeb } from '@renderer/lib/platform'
 import { useShortcutLabel } from '@renderer/lib/shortcut-keys'
@@ -135,6 +136,21 @@ const QuitConfirm = lazySoon(() =>
 const DiscoveryRequestDialog = lazySoon(() =>
   import('@renderer/features/settings/discovery-request').then((module) => ({
     default: module.DiscoveryRequestDialog,
+  })),
+)
+const ArtifactConsentDialog = lazySoon(() =>
+  import('@renderer/features/artifacts/consent-dialog').then((module) => ({
+    default: module.ArtifactConsentDialog,
+  })),
+)
+const InboxAskPrompt = lazySoon(() =>
+  import('@renderer/features/files/inbox-ask').then((module) => ({
+    default: module.InboxAskPrompt,
+  })),
+)
+const TransferTray = lazySoon(() =>
+  import('@renderer/features/files/transfer-tray').then((module) => ({
+    default: module.TransferTray,
   })),
 )
 const SettingsPage = lazyPart(() => import('@renderer/features/settings/settings-page'))
@@ -549,7 +565,9 @@ export function App() {
             <ArtifactDialogs />
           </PartBoundary>
         )}
-        <ArtifactConsentDialog />
+        <PartBoundary>
+          <ArtifactConsentDialog />
+        </PartBoundary>
         {folderLinkMounted && (
           <PartBoundary>
             <FolderLinkDialog />
@@ -705,6 +723,7 @@ export function App() {
         )}
         <LinkConfirmHost />
         <ThemeReplaceHost />
+        <PluginInstallHost />
         <UnsavedGuardHost />
         {boardDragMounted && (
           <PartBoundary>
@@ -717,14 +736,18 @@ export function App() {
           </PartBoundary>
         )}
         <GroupFolderDialog />
-        <TransferTray />
+        <PartBoundary>
+          <TransferTray />
+        </PartBoundary>
         {/* The web client asks nobody: offers are answered on the computer that receives them. */}
         {!isWeb && (
           <div
             inert={shellInert}
             data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
           >
-            <InboxAskPrompt />
+            <PartBoundary>
+              <InboxAskPrompt />
+            </PartBoundary>
           </div>
         )}
         {themeFailureMounted && (
@@ -738,12 +761,14 @@ export function App() {
           </div>
         )}
         <Toaster />
+        <LazyDecisionEnlargeHost />
         <QuitHint />
         <ZoomHint />
         <RecentSwitcher />
         {/* Mounted after Workbench and LaunchCover so Electron's document-order drag regions
             (TopBar, LaunchCover) never override the banner's no-drag hit area. */}
         <HostBanner />
+        <HostNoticeCorner />
       </div>
     </TooltipProvider>
   )
@@ -756,6 +781,7 @@ const SIDEBAR_WIDTH_ACTIVITY = `${SIDEBAR_WIDTH_STORAGE_KEY}-activity`
 // Made once, so the frame's renders for its own props pass over them; each follows its stores.
 const SIDEBAR_HEAD_ACTIONS = <SidebarHeadActions place="drawer" />
 const HOST_SWITCHER = <HostSwitcher />
+const HOST_SCOPE_BAR = <HostScopeBar />
 const SIDEBAR_LIST = (
   <MenuLook value="kettu">
     <SidebarList />
@@ -763,9 +789,9 @@ const SIDEBAR_LIST = (
 )
 const SIDEBAR_NOTICES = (
   <>
+    <RequestBar variant="classic" />
     <CompletedSelectionBar />
     <SidebarNotices />
-    <HostFootBar />
   </>
 )
 const ACTIVITY_SIDEBAR_BODY = (
@@ -875,6 +901,7 @@ function WorkbenchFrame({
           userMenu={account?.userMenu}
           userAction={account?.userAction}
           userTools={account?.userTools}
+          listHead={isActivity ? undefined : HOST_SCOPE_BAR}
           list={SIDEBAR_LIST}
           footCards={SIDEBAR_NOTICES}
           sidebarActions={SIDEBAR_HEAD_ACTIONS}
@@ -1081,6 +1108,7 @@ function MainFrame() {
       <div ref={content} className="isolate h-full w-full min-w-0 shrink-0">
         {MAIN_AREA}
       </div>
+      <LazyInboxToastMount />
       <span ref={wing} aria-hidden className="kettu-slide__wing" />
     </div>
   )
@@ -1089,3 +1117,28 @@ function MainFrame() {
 // Made once, so a toggle that renders the frame passes over the main area, which follows its stores.
 const MAIN_AREA = <MainArea />
 const MAIN_FRAME = <MainFrame />
+
+const LazyInboxToast = lazyPart(() => import('@renderer/features/inbox/inbox-toast'))
+const LazyDecisionEnlarge = lazyPart(
+  () => import('@renderer/features/inbox/decision-enlarge-overlay'),
+)
+
+function LazyInboxToastMount() {
+  const hasToast = useInboxUiStore((s) => s.inboxToast !== null)
+  if (!hasToast) return null
+  return (
+    <PartBoundary>
+      <LazyInboxToast />
+    </PartBoundary>
+  )
+}
+
+function LazyDecisionEnlargeHost() {
+  const hasEnlarged = useInboxUiStore((s) => s.enlargedDecision !== null)
+  if (!hasEnlarged) return null
+  return (
+    <PartBoundary>
+      <LazyDecisionEnlarge />
+    </PartBoundary>
+  )
+}

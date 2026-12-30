@@ -122,6 +122,10 @@ describe('Huli: what a guest may call', () => {
       'cards.remove',
       'projects.pinGroup',
       'bots.externalConnect',
+      'agentInbox.removeSender',
+      'migration.scan',
+      'migration.apply',
+      'migration.cancelApply',
     ]) {
       expect(guestRefusesMethod(method)).toBe(true)
     }

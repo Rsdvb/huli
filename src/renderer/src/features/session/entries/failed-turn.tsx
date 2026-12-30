@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import {
-  Alert02Icon,
   AlertCircleIcon,
   ArrowRight01Icon,
   Cancel01Icon,
@@ -9,8 +8,11 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { resolveLimitContinueDisplay } from '@shared/limit-reached-notice'
-import { failedTurnRetryContent, isLatestLimitContinueNotice } from '@shared/thread'
+import {
+  isLatestLimitContinueNotice,
+  resolveLimitContinueDisplay,
+} from '@shared/limit-reached-notice'
+import { failedTurnRetryContent } from '@shared/thread'
 import { continueWith, retryTurn } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
@@ -19,11 +21,14 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { CopyButton } from '@renderer/features/git/copy-button'
-import { useTokenUnit } from '@renderer/hooks/use-token-unit'
-import { limitPhrase, resetTime, tokens } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { limitPhrase, resetTime } from '@renderer/lib/format'
+import { errorMessage } from '@renderer/lib/host'
 import { limitPercent } from '@renderer/lib/plan-limit'
-import { useClock, useNow } from '@renderer/lib/use-now'
+import {
+  dispatchCancelContinue,
+  remoteSessionActionError,
+} from '@renderer/lib/remote-session-compat'
+import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { openProvidersSettings } from '@renderer/stores/agent-providers'
@@ -220,76 +225,18 @@ export function ProtocolConversionFailedActions({
  */
 export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; entryId: string }) {
   const { t } = useTranslation('session')
+  const origin = useSessionsStore((s) => s.byId[sessionId]?.origin)
   const lastTurn = useSessionsStore((s) => s.byId[sessionId]?.lastTurn)
-  const fallbackContextTokens = useThreadsStore((s) => {
-    const usage = s.replicas[sessionId]?.state?.session.usage
-    return usage && !usage.pending && usage.used > 0 ? usage.used : null
-  })
   const latest = useThreadsStore((s) =>
     isLatestLimitContinueNotice(s.replicas[sessionId]?.state, entryId),
   )
-  const tokenUnit = useTokenUnit()
   const [stopping, setStopping] = useState(false)
   const mayStop = useMayHere(sessionId, 'sessions.cancelContinue')
-  const coldCacheResetsAt =
-    lastTurn?.reason === 'limit' &&
-    lastTurn.continuePaused?.reason === 'cold_cache' &&
-    typeof lastTurn.limit?.resetsAt === 'number'
-      ? lastTurn.limit.resetsAt
-      : null
-  const coldCacheResetLabel = useClock((now) => {
-    if (coldCacheResetsAt === null) return ''
-    return now >= coldCacheResetsAt ? 'passed' : resetTime(coldCacheResetsAt, now)
-  })
-  const displayNow =
-    coldCacheResetsAt !== null
-      ? coldCacheResetLabel === 'passed'
-        ? coldCacheResetsAt
-        : coldCacheResetsAt - 1
-      : 0
-  const display = resolveLimitContinueDisplay(lastTurn, displayNow, fallbackContextTokens)
+  const display = resolveLimitContinueDisplay(lastTurn)
+  // User-facing sessions show the dedicated hold card at the end of the thread instead of duplicating here.
+  if (origin !== 'subagent' && origin !== 'bot_work') return null
   if (!latest || !display) return null
   const limit = lastTurn?.limit ? limitPhrase(lastTurn.limit) : ''
-  if (display.kind === 'cold_cache') {
-    const tokenText =
-      display.contextTokens !== null ? tokens(display.contextTokens, tokenUnit) : null
-    const headline =
-      display.phase === 'waiting'
-        ? limit
-          ? t('continueLimit.coldCacheTitleWithLimit', { time: coldCacheResetLabel, limit })
-          : t('continueLimit.coldCacheTitle', { time: coldCacheResetLabel })
-        : display.phase === 'reset'
-          ? limit
-            ? t('continueLimit.coldCacheTitleResetWithLimit', { limit })
-            : t('continueLimit.coldCacheTitleReset')
-          : t('continueLimit.coldCacheTitleNoTime')
-    const detail =
-      display.phase === 'reset'
-        ? tokenText
-          ? t('continueLimit.coldCacheDetailReset', { tokens: tokenText })
-          : t('continueLimit.coldCacheDetailResetNoTokens')
-        : tokenText
-          ? t('continueLimit.coldCacheDetail', { tokens: tokenText })
-          : t('continueLimit.coldCacheDetailNoTokens')
-    return (
-      <div
-        className="col-start-2 mt-2 flex min-w-0 items-start gap-1.5 text-small"
-        data-limit-continue-state="cold-cache"
-        data-limit-continue-phase={display.phase}
-      >
-        <HugeiconsIcon
-          icon={Alert02Icon}
-          strokeWidth={1.9}
-          aria-hidden
-          className="mt-0.5 size-3.5 shrink-0 text-warning"
-        />
-        <div className="min-w-0 space-y-0.5" data-selectable="">
-          <p className="min-w-0 font-medium wrap-anywhere tabular text-warning">{headline}</p>
-          <p className="min-w-0 wrap-anywhere text-secondary">{detail}</p>
-        </div>
-      </div>
-    )
-  }
   const planned = display.kind === 'planned'
   const statusText = planned
     ? limit
@@ -298,8 +245,17 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
     : t('continueLimit.off')
   const stop = (): void => {
     setStopping(true)
-    host('sessions.cancelContinue', { sessionId })
-      .catch(() => toast(t('continueLimit.cancelFailed')))
+    dispatchCancelContinue(sessionId)
+      .catch((error: unknown) =>
+        toast(
+          remoteSessionActionError(
+            'sessions.cancelContinue',
+            sessionId,
+            error,
+            t('continueLimit.cancelFailed'),
+          ),
+        ),
+      )
       .finally(() => setStopping(false))
   }
   return (

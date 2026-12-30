@@ -57,6 +57,8 @@ export interface Cell {
   s?: string | CellStyle
   /** A number's text in the CSV file it is from, such as `1.10`; void once the number differs. */
   text?: string
+  /** Whether `v` is an Excel error value (such as `#N/A`), rather than plain text. */
+  error?: true
 }
 
 /** A cell as written in `cells`: its value alone, where text starting with `=` is a formula. */
@@ -170,7 +172,7 @@ export const SHEET_LIMITS = {
   chartTitle: 120,
   chartSize: 2_000,
   filterValues: 1_000,
-  filterValue: 255,
+  filterValue: 32_767,
 } as const
 
 /** The fills the viewer's tools offer, light enough for dark text in either theme. */
@@ -296,6 +298,8 @@ export function shownSheetIndex(sheets: readonly { hidden?: unknown }[], asked: 
 function inLimits(range: CellRange): boolean {
   return range.r2 < SHEET_LIMITS.rows && range.c2 < SHEET_LIMITS.columns
 }
+
+const rangeCells = (r: CellRange): number => (r.r2 - r.r1 + 1) * (r.c2 - r.c1 + 1)
 
 function overlaps(a: CellRange, b: CellRange): boolean {
   return a.r1 <= b.r2 && b.r1 <= a.r2 && a.c1 <= b.c2 && b.c1 <= a.c2
@@ -468,7 +472,7 @@ function checkCell(check: Check, value: unknown, at: string, names: ReadonlySet<
   if (!isObject(value)) {
     return void check.add(`${at} must be text, a number, true, false, null or {v, f, s}.`)
   }
-  check.fields(value, at, ['v', 'f', 's', 'text'])
+  check.fields(value, at, ['v', 'f', 's', 'text', 'error'])
   if (value.v !== undefined) {
     if (isObject(value.v) || Array.isArray(value.v)) check.add(`${at}.v must be a plain value.`)
     else checkCell(check, value.v, `${at}.v`, names)
@@ -486,6 +490,9 @@ function checkCell(check: Check, value: unknown, at: string, names: ReadonlySet<
   if (text !== undefined && (typeof text !== 'string' || text.length > SHEET_LIMITS.text)) {
     check.add(`${at}.text must be a number's text as its CSV file has it.`)
   }
+  if (value.error !== undefined && value.error !== true) {
+    check.add(`${at}.error must be true, or left out.`)
+  }
 }
 
 function checkSheet(
@@ -493,7 +500,7 @@ function checkSheet(
   sheet: unknown,
   at: string,
   names: ReadonlySet<string>,
-  counted: { cells: number },
+  counted: { cells: number; formatted: number },
 ): void {
   if (!isObject(sheet)) return void check.add(`${at} must be an object with a name and cells.`)
   check.fields(sheet, at, [
@@ -623,7 +630,8 @@ function checkSheet(
         const where = `${at}.formats[${i}]`
         if (!isObject(format)) return void check.add(`${where} must be {range, style}.`)
         check.fields(format, where, ['range', 'style'])
-        check.range(format.range, `${where}.range`)
+        const range = check.range(format.range, `${where}.range`)
+        if (range) counted.formatted += rangeCells(range)
         check.styleRef(format.style, `${where}.style`, names)
       })
     }
@@ -801,7 +809,7 @@ export function parseWorkbook(text: string): { book: Workbook } | { problems: st
   if (!Array.isArray(sheets) || sheets.length === 0 || sheets.length > SHEET_LIMITS.sheets) {
     check.add(`sheets must be a list of 1 to ${SHEET_LIMITS.sheets} sheets.`)
   } else {
-    const counted = { cells: 0 }
+    const counted = { cells: 0, formatted: 0 }
     const seen = new Set<string>()
     sheets.forEach((sheet, i) => {
       checkSheet(check, sheet, `sheets[${i}]`, names, counted)
@@ -817,6 +825,10 @@ export function parseWorkbook(text: string): { book: Workbook } | { problems: st
     }
     if (counted.cells > SHEET_LIMITS.cells) {
       check.add(`The workbook has ${counted.cells} cells; it holds at most ${SHEET_LIMITS.cells}.`)
+    } else if (counted.cells + counted.formatted > SHEET_LIMITS.cells) {
+      check.add(
+        `Format ranges cover ${counted.formatted} cells; cells and formats together hold at most ${SHEET_LIMITS.cells}. Narrow the format ranges.`,
+      )
     }
   }
   return check.problems.length > 0
@@ -833,6 +845,8 @@ export interface ResolvedCell {
   style: CellStyle
   /** The number's text in its CSV file, while it still is that number. */
   text?: string
+  /** Whether `value` is an Excel error value (such as `#N/A`), rather than plain text. */
+  error?: true
 }
 
 function styleOf(style: string | CellStyle | undefined, book: Workbook): CellStyle {
@@ -872,9 +886,13 @@ export function resolveCells(book: Workbook, sheet: WorkbookSheet): ResolvedCell
     }
     return cell
   }
+  let formatted = 0
   for (const format of sheet.formats ?? []) {
     const range = parseRange(format.range)
-    if (!range) continue
+    if (!range || !inLimits(range)) continue
+    const area = rangeCells(range)
+    if (formatted + area > SHEET_LIMITS.cells) continue
+    formatted += area
     const style = styleOf(format.style, book)
     for (let row = range.r1; row <= range.r2; row++) {
       for (let col = range.c1; col <= range.c2; col++) {
@@ -896,6 +914,9 @@ export function resolveCells(book: Workbook, sheet: WorkbookSheet): ResolvedCell
     if (input.v !== undefined) cell.value = input.v
     const { text } = input
     if (text !== undefined && isTextOf(text, input)) cell.text = text
+    if (input.error === true && typeof cell.value === 'string' && cell.value !== '') {
+      cell.error = true
+    }
     cell.style = mergeStyle(cell.style, styleOf(input.s, book))
   }
   return [...out.values()]
@@ -907,14 +928,14 @@ export function resolveCells(book: Workbook, sheet: WorkbookSheet): ResolvedCell
 
 /** The cells a sheet's content reaches, empty ones inside it included; null when it has none. */
 export function usedRange(cells: readonly ResolvedCell[]): CellRange | null {
-  const filled = cells.filter((cell) => cell.value !== null || cell.formula !== null)
-  if (filled.length === 0) return null
-  return {
-    r1: 0,
-    c1: 0,
-    r2: Math.max(...filled.map((cell) => cell.row)),
-    c2: Math.max(...filled.map((cell) => cell.col)),
+  let range: CellRange | null = null
+  for (const cell of cells) {
+    if (cell.value === null && cell.formula === null) continue
+    range ??= { r1: 0, c1: 0, r2: 0, c2: 0 }
+    range.r2 = Math.max(range.r2, cell.row)
+    range.c2 = Math.max(range.c2, cell.col)
   }
+  return range
 }
 
 function sortedKeys(style: CellStyle): CellStyle {
@@ -961,7 +982,12 @@ export function writeCells(
       name = named.name
     }
     const address = cellName(cell)
-    if (cell.formula === null && name === undefined && cell.text === undefined) {
+    if (
+      cell.formula === null &&
+      name === undefined &&
+      cell.text === undefined &&
+      cell.error === undefined
+    ) {
       if (cell.value === null) continue
       // Text that starts with `=` but is no formula is written out, so it is not read as one.
       out[address] =
@@ -975,6 +1001,7 @@ export function writeCells(
     if (cell.formula !== null) written.f = cell.formula
     if (name !== undefined) written.s = name
     if (cell.text !== undefined) written.text = cell.text
+    if (cell.error) written.error = true
     out[address] = written
   }
   return out
@@ -1239,6 +1266,7 @@ export interface ChangedRange {
 function cellKey(cell: ResolvedCell): string {
   return JSON.stringify([
     cell.formula === null ? cell.value : null,
+    cell.formula === null ? Boolean(cell.error) : false,
     cell.formula,
     sortedKeys(cell.style),
   ])
@@ -1584,9 +1612,11 @@ export function withResults(book: Workbook, results: SheetResults): Workbook {
         if (result === undefined) cells[address] = input
         else if (typeof input === 'string' && input.startsWith('='))
           cells[address] = { f: input, v: result }
-        else if (typeof input === 'object' && input !== null && input.f !== undefined)
-          cells[address] = { ...input, v: result }
-        else cells[address] = input
+        else if (typeof input === 'object' && input !== null && input.f !== undefined) {
+          const next: Cell = { ...input, v: result }
+          if (result !== input.v) delete next.error
+          cells[address] = next
+        } else cells[address] = input
       }
       return { ...sheet, cells }
     }),

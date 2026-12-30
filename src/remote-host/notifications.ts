@@ -135,6 +135,7 @@ export function parseAttention(value: unknown): Attention | null {
     front,
     soundScenario,
     reminder,
+    inboxItemId,
     parts,
   } = value as Record<string, unknown>
   if (typeof kind !== 'string' || !KINDS.includes(kind)) return null
@@ -167,6 +168,9 @@ export function parseAttention(value: unknown): Attention | null {
     attention.sessionId = sessionId
     if (kind === 'turn-ended' && typeof reminder === 'object' && reminder !== null) {
       attention.reminder = true
+    }
+    if (kind === 'turn-ended' && isId(inboxItemId)) {
+      attention.inboxItemId = inboxItemId
     }
     if (isId(agentId)) attention.agentId = agentId
     if (

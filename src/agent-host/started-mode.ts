@@ -11,12 +11,15 @@
 import {
   ANTIGRAVITY_FULL_ACCESS,
   FULL_ACCESS_MODES,
+  harnessOf,
   isFullAccessMode,
+  type AgentId,
   type HarnessId,
 } from '@shared/agents'
 import {
   FULL_ACCESS_RANK,
   fullAccessModeId,
+  isPlanMode,
   isRankedHarness,
   normalizeModeAlias,
   permissionModeRank,
@@ -103,6 +106,22 @@ type CodebuddyMode = keyof typeof CODEBUDDY_MODE_KEYS
 const GROK_MODES = ['default', 'auto', 'plan', 'bypassPermissions'] as const
 type GrokMode = (typeof GROK_MODES)[number]
 
+// Factory Droid ACP autonomy_level modes, ordered narrow to wide.
+const DROID_MODES = ['normal', 'auto-low', 'auto-medium', 'spec', 'auto-high'] as const
+const DROID_LABELS: Readonly<Record<(typeof DROID_MODES)[number], ModeLabel>> = {
+  spec: { name: 'Spec', description: 'Plan changes without editing files or running commands.' },
+  normal: { name: 'Normal', description: 'Ask before editing files or running commands.' },
+  'auto-low': { name: 'Auto (Low)', description: 'Allow low-risk file edits without asking.' },
+  'auto-medium': {
+    name: 'Auto (Medium)',
+    description: 'Allow file edits and routine development commands without asking.',
+  },
+  'auto-high': {
+    name: 'Auto (High)',
+    description: 'Allow edits and most commands automatically without Full access.',
+  },
+}
+
 // The modes each harness's mode menu offers, narrow to wide.
 const OFFERED: Record<RankedHarness, readonly string[]> = {
   'claude-code': availableModes(true),
@@ -113,6 +132,7 @@ const OFFERED: Record<RankedHarness, readonly string[]> = {
   grok: GROK_MODES,
   pi: PI_MODES,
   omp: OMP_MODES,
+  droid: DROID_MODES,
 }
 
 // A plan mode ends its turn waiting for the user to approve the plan.
@@ -147,18 +167,32 @@ export function unrankedCeiling(
   return Math.min(starter ?? maxRank, maxRank) as ModeRank
 }
 
-export function isUnrankedFullAccessMode(mode: string): boolean {
+/** Whether a raw mode value names a Full access / never-ask mode on an unranked harness. */
+export function isUnrankedFullAccessMode(mode: string, agent?: AgentId): boolean {
   const trimmed = mode.trim()
-  return isFullAccessMode(trimmed) || UNRANKED_FULL_ACCESS_ALIASES.has(trimmed.toLowerCase())
+  const lower = trimmed.toLowerCase()
+  if (agent !== undefined && harnessOf(agent) === 'kimi') {
+    if (lower === 'auto') return true
+    if (lower === 'yolo') return false
+  }
+  return isFullAccessMode(trimmed, agent) || UNRANKED_FULL_ACCESS_ALIASES.has(lower)
 }
 
 export function isSafeUnrankedMode(mode: string): boolean {
   return SAFE_UNRANKED_MODES.includes(mode.trim().toLowerCase())
 }
 
-export function unrankedModeAllowed(mode: string, ceiling: ModeRank): boolean {
+/**
+ * Whether an unranked harness mode id is allowed under `ceiling`:
+ * - At `FULL_ACCESS_RANK` (same-scope Full access or unranked owner starter), every advertised
+ *   mode is allowed.
+ * - Below `FULL_ACCESS_RANK` (restricted rank 1..3 callers or any `cross-scope` caller), only
+ *   explicit asking/read-only modes (`default`, `ask`, `read-only`, `plan`) are allowed so
+ *   callers cannot escalate unranked harnesses into `yolo`, `act`, `build`, or write modes.
+ */
+export function unrankedModeAllowed(mode: string, ceiling: ModeRank, agent?: AgentId): boolean {
   if (ceiling >= FULL_ACCESS_RANK) return true
-  if (isUnrankedFullAccessMode(mode)) return false
+  if (isUnrankedFullAccessMode(mode, agent)) return false
   return isSafeUnrankedMode(mode)
 }
 
@@ -256,7 +290,7 @@ export function startableModes(
   const allowFull = options?.allowFullAccess ?? true
   return OFFERED[harness].filter((mode) => {
     const rank = modeRank(harness, mode)
-    if (mode === PLAN_MODE || rank === null || rank > ceiling) return false
+    if (isPlanMode(harness, mode) || rank === null || rank > ceiling) return false
     if (!allowFull && rank === FULL_ACCESS_RANK) return false
     return true
   })
@@ -312,6 +346,8 @@ export function defaultMode(harness: RankedHarness): string {
       return DEFAULT_PI_MODE
     case 'omp':
       return DEFAULT_OMP_MODE
+    case 'droid':
+      return 'normal'
     case 'claude-code':
       return 'default'
   }
@@ -385,5 +421,9 @@ export function modeLabel(harness: RankedHarness, mode: string): ModeLabel {
         description: tEnglish(`omp.mode.${key}.description`),
       }
     }
+    case 'droid':
+      return Object.hasOwn(DROID_LABELS, mode)
+        ? DROID_LABELS[mode as (typeof DROID_MODES)[number]]
+        : { name: mode, description: '' }
   }
 }

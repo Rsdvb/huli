@@ -1,5 +1,4 @@
 import {
-  ArrowUpRight01Icon,
   CheckmarkCircle02Icon,
   FigmaIcon,
   GitCommitIcon,
@@ -14,7 +13,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { ReplyCard } from '@shared/reply-cards'
+import { plainCell, type ReplyCard } from '@shared/reply-cards'
 import {
   readLinks,
   type LinkKind,
@@ -74,48 +73,56 @@ const FIRST = 6
 /** Pull requests, issues, pages and sources, each with where it is and what it is good for. */
 export function Links({ card }: { card: ReplyCard }) {
   const { t } = useTranslation('session')
-  const { memory, remember } = useCard()
+  const { memory, remember, width, measure } = useCard()
   const repo = useProjectRepository()
   const { done } = card
   const rows = readLinks(card, repo)
+  const asideCap = Math.max(72, Math.min(140, Math.floor(width * 0.28)))
   const folds = done && rows.length > FIRST + 1
   const shown = folds && !memory.all ? rows.slice(0, FIRST) : rows
   return (
     <>
       <GlideList rows=".rc-row" className="rc-links">
-        {shown.map(({ name, target, said, state, detail }, i) => (
-          <div key={i} className="rc-row rc-link">
-            <Face target={target} state={state} name={name} />
-            <span className="rc-lines">
-              <span className="rc-name">
-                {target?.url ? (
-                  <ConfirmedLink url={target.url} preserveText preview={false}>
-                    <InsideLink value>
-                      <CardText>{name}</CardText>
-                    </InsideLink>
-                  </ConfirmedLink>
-                ) : (
-                  <CardText>{name}</CardText>
-                )}
-                {target?.url && <Icon icon={ArrowUpRight01Icon} size={13} />}
-              </span>
-              {(target?.place || detail) && (
-                <span className="rc-detail">
-                  {target && <span className="rc-place">{target.place}</span>}
-                  {detail && (
-                    <span>
+        {shown.map((row, i) => {
+          const { name, target, said, state } = row
+          const longSaid = said !== '' && measure(plainCell(said), 12.5) > asideCap
+          const detail = [row.detail, ...(longSaid ? [said] : [])].filter(Boolean).join(' · ')
+          const aside = longSaid ? '' : said
+          return (
+            <div key={i} className="rc-row rc-link">
+              <Face target={target} state={state} name={name} />
+              <span className="rc-lines">
+                <span className="rc-name">
+                  {target?.url ? (
+                    <ConfirmedLink url={target.url} preserveText preview={false}>
                       <InsideLink value>
-                        <CardText>{detail}</CardText>
+                        <CardText>{name}</CardText>
                       </InsideLink>
+                    </ConfirmedLink>
+                  ) : (
+                    <span>
+                      <CardText>{name}</CardText>
                     </span>
                   )}
                 </span>
-              )}
-            </span>
-            <span className="rc-aside">{said}</span>
-          </div>
-        ))}
-        {!done && <WaitRows count={Math.max(0, 3 - rows.length)} height={52} />}
+                {(target?.place || detail) && (
+                  <span className="rc-detail">
+                    {target && <span className="rc-place">{target.place}</span>}
+                    {detail && (
+                      <span>
+                        <InsideLink value>
+                          <CardText>{detail}</CardText>
+                        </InsideLink>
+                      </span>
+                    )}
+                  </span>
+                )}
+              </span>
+              {aside && <span className="rc-aside">{aside}</span>}
+            </div>
+          )
+        })}
+        {!done && <WaitRows count={Math.max(0, 3 - rows.length)} height={30} />}
       </GlideList>
       {folds && (
         <More

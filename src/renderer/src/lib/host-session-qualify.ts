@@ -55,11 +55,11 @@ export function qualifyRemoteTerminalSessionIds(hostId: string, value: unknown):
   if (typeof value !== 'object' || value === null) return
   const record = value as {
     sessionId?: unknown
-    owner?: { kind?: unknown; sessionId?: unknown } | null
+    owner?: { sessionId?: unknown } | null
   }
   const sid = scopeRemoteSessionId(hostId, record.sessionId)
   if (sid !== undefined) record.sessionId = sid
-  if (record.owner?.kind === 'session') {
+  if (record.owner && typeof record.owner === 'object') {
     const ownerSid = scopeRemoteSessionId(hostId, record.owner.sessionId)
     if (ownerSid !== undefined) record.owner.sessionId = ownerSid
   }
@@ -396,10 +396,17 @@ export function qualifyRemoteEventSessionIds(
       return
     }
     case 'plugins.ui': {
-      const req = event.request as { kind?: unknown; sessionId?: unknown } | null | undefined
+      const req = event.request as
+        { kind?: unknown; sessionId?: unknown; projectPath?: unknown } | null | undefined
       if (req?.kind === 'session') {
         const sid = scopeRemoteSessionId(hostId, req.sessionId)
         if (sid !== undefined) req.sessionId = sid
+      } else if (
+        req?.kind === 'compose' &&
+        typeof req.projectPath === 'string' &&
+        hostOfPath(req.projectPath) === null
+      ) {
+        req.projectPath = onHost(hostId, req.projectPath)
       }
       return
     }

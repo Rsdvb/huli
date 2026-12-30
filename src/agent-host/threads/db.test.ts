@@ -5380,3 +5380,88 @@ describe('migration to per-batch comment ownership (#11456)', () => {
     check.close()
   })
 })
+
+// Huli: a file of an installed Kite, at the version before Kettu's storage columns came.
+describe('migration of a Kite database of version 20', () => {
+  const shapeOf = (file: string) => {
+    const raw = new DatabaseSync(file, { readOnly: true })
+    try {
+      const objects = raw
+        .prepare(
+          "SELECT type, name, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+        )
+        .all()
+        .map((row) => ({ ...row }))
+      const columns = objects
+        .filter((object) => object.type === 'table')
+        .map((table) => [
+          table.name,
+          raw
+            .prepare('SELECT name, type, "notnull", pk FROM pragma_table_info(?) ORDER BY name')
+            .all(String(table.name))
+            .map((row) => ({ ...row })),
+        ])
+      return { version: raw.prepare('PRAGMA user_version').get()!.user_version, objects, columns }
+    } finally {
+      raw.close()
+    }
+  }
+
+  it('keeps its media and its old bytes, and ends as a new one starts', () => {
+    const file = tempFile()
+    mkdirSync(path.dirname(file), { recursive: true })
+    const bytes = Buffer.alloc(INLINE_MEDIA_LIMIT + 10, 7)
+    const hash = createHash('sha256').update(bytes).digest('hex')
+    const old = Buffer.alloc(INLINE_MEDIA_LIMIT + 20, 8)
+    const oldHash = createHash('sha256').update(old).digest('hex')
+    const shot = (id: string, blob: string): ThreadEntry => ({
+      ...(tool(id) as Extract<ThreadEntry, { kind: 'tool' }>),
+      content: [{ type: 'ref', ref: { kind: 'image', mimeType: 'image/png', blob } }],
+    })
+    const raw = new DatabaseSync(file)
+    raw.exec(`BEGIN; ${schemaAt(20)} PRAGMA user_version = 20; COMMIT;`)
+    raw
+      .prepare(
+        "INSERT INTO threads (session_id, agent_id, acp_session_id, session_json, next_pos, updated_at) VALUES ('s1', 'claude-code', 'acp-1', ?, 2, 1)",
+      )
+      .run(JSON.stringify(EMPTY_SESSION))
+    const entries = [shot('t1', hash), shot('t2', oldHash)]
+    entries.forEach((entry, pos) =>
+      raw
+        .prepare(
+          "INSERT INTO entries (session_id, pos, turn, entry_id, kind, json) VALUES ('s1', ?, 0, ?, ?, ?)",
+        )
+        .run(pos, entry.id, entry.kind, JSON.stringify(entry)),
+    )
+    raw
+      .prepare("INSERT INTO media (hash, mime, size) VALUES (?, 'image/png', ?)")
+      .run(hash, bytes.length)
+    raw
+      .prepare(
+        "INSERT INTO session_media (session_id, hash, mime, media_hash) VALUES ('s1', ?, 'image/png', ?)",
+      )
+      .run(hash, hash)
+    raw
+      .prepare("INSERT INTO blobs (session_id, hash, mime, data) VALUES ('s1', ?, 'image/png', ?)")
+      .run(oldHash, old)
+    raw.close()
+    const kept = mediaPath(mediaDirOf(file), hash, 'image/png')
+    mkdirSync(path.dirname(kept), { recursive: true })
+    writeFileSync(kept, bytes)
+
+    const db = open(file)
+    expect(db.status).toBe('ok')
+    expect(db.page('s1', null)?.entries).toEqual(entries)
+    expect(Buffer.from(db.blob('s1', hash)!.data)).toEqual(bytes)
+    expect(Buffer.from(db.blob('s1', oldHash)!.data)).toEqual(old)
+    expect(db.pruneMedia('s1')).toBe(0)
+    expect(db.sizes(['s1']).s1).toBeGreaterThan(bytes.length)
+    expect(db.sweepMedia().files).toBe(0)
+    db.close()
+
+    const fresh = tempFile()
+    open(fresh).close()
+    expect(shapeOf(file)).toEqual(shapeOf(fresh))
+    expect(shapeOf(file).version).toBe(SCHEMA_VERSION)
+  })
+})

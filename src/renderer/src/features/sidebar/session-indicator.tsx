@@ -1,6 +1,7 @@
 import {
   Alert02Icon,
   AlertCircleIcon,
+  Chatting01Icon,
   Clock01Icon,
   HourglassIcon,
 } from '@hugeicons/core-free-icons'
@@ -10,11 +11,18 @@ import { isScheduledOnlyBackground } from '@shared/agent-host'
 import type { KnownExpiry } from '@shared/prompt-cache'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { scheduledTime } from '@renderer/lib/format'
+import { resetDay, resetTime, scheduledTime } from '@renderer/lib/format'
+import { agentName } from '@renderer/stores/agents'
 import { cn } from '@renderer/lib/utils'
 import { CacheRing } from './cache-status'
 import type { FolderStatus } from './folder-status'
-import { backgroundText, hasNamedBackground, type RowStatus } from './row-status'
+import {
+  backgroundText,
+  hasNamedBackground,
+  sideStatusLabel,
+  type RowStatus,
+  type SideStatusOrigin,
+} from './row-status'
 import { WaitingCount } from './waiting-mark'
 
 /**
@@ -45,10 +53,20 @@ export function SessionIndicator({
   const { t } = useTranslation('sidebar')
 
   let mark = null
+  let shownKind: SideStatusOrigin | null = null
+  const sideLabel =
+    status.sideOrigin !== undefined
+      ? (label ?? sideStatusLabel(t, status.sideOrigin, status.waiting))
+      : undefined
+
   if (status.waiting > 0) {
-    const text = label ?? t('indicator.waiting', { count: status.waiting })
+    shownKind = 'waiting'
+    const text =
+      (status.sideOrigin === 'waiting' ? sideLabel : undefined) ??
+      label ??
+      t('indicator.waiting', { count: status.waiting })
     mark = waitingApart ? null : (
-      <span role="img" aria-label={text} title={label}>
+      <span role="img" aria-label={text} title={status.sideOrigin === 'waiting' ? text : label}>
         <WaitingCount count={status.waiting} />
       </span>
     )
@@ -74,9 +92,16 @@ export function SessionIndicator({
       </span>
     )
   } else if (status.running) {
-    const text = label ?? t('indicator.running')
+    shownKind = 'running'
+    const text =
+      (status.sideOrigin === 'running' ? sideLabel : undefined) ?? label ?? t('indicator.running')
     mark = (
-      <span role="img" aria-label={text} title={label} className="grid">
+      <span
+        role="img"
+        aria-label={text}
+        title={status.sideOrigin === 'running' ? text : label}
+        className="grid"
+      >
         <TurnDots phase="working" />
       </span>
     )
@@ -120,15 +145,47 @@ export function SessionIndicator({
       )
     }
   } else if (status.starting) {
-    const text = label ?? t('indicator.starting')
+    shownKind = 'starting'
+    const text =
+      (status.sideOrigin === 'starting' ? sideLabel : undefined) ?? label ?? t('indicator.starting')
     mark = (
-      <span role="img" aria-label={text} title={label} className="grid">
+      <span
+        role="img"
+        aria-label={text}
+        title={status.sideOrigin === 'starting' ? text : label}
+        className="grid"
+      >
         <TurnDots phase="thinking" />
+      </span>
+    )
+  } else if (status.limitWait) {
+    const { continuesAt, continuesBy, agentId, hostId } = status.limitWait
+    const time = continuesAt !== null ? resetTime(continuesAt) : null
+    const who = continuesBy && continuesBy !== agentId ? agentName(continuesBy, hostId) : null
+    const text =
+      label ??
+      (time
+        ? who
+          ? t('indicator.limitWaitBy', { time, agent: who })
+          : t('indicator.limitWait', { time })
+        : t('indicator.limitStopped'))
+    return (
+      <span
+        data-status={time ? 'limit-wait' : 'limit-stopped'}
+        aria-label={text}
+        title={text}
+        className={cn(
+          'ml-auto shrink-0 text-[calc(11.5px*var(--type-scale-caption)*var(--ui-scale))] font-normal text-tertiary tabular transition-opacity duration-(--duration-fast)',
+          className,
+        )}
+      >
+        {continuesAt !== null ? resetDay(continuesAt) : t('indicator.limitStoppedShort')}
       </span>
     )
   } else if (expiring) {
     mark = <CacheRing cache={expiring} />
   } else if (status.unread) {
+    shownKind = 'unread'
     const childUnreadOnly = status.ownUnread === false && (status.childUnread ?? 0) > 0
     if (childUnreadOnly) {
       const text = label ?? t('indicator.childUnread', { count: status.childUnread })
@@ -143,14 +200,15 @@ export function SessionIndicator({
         />
       )
     } else {
-      const text = label ?? t('indicator.unread')
+      const text =
+        (status.sideOrigin === 'unread' ? sideLabel : undefined) ?? label ?? t('indicator.unread')
       mark = (
         <span
           role="img"
           data-kettu-slot="status-dot"
           data-status="unread"
           aria-label={text}
-          title={label}
+          title={status.sideOrigin === 'unread' ? text : label}
           className="size-(--status-dot-size) rounded-(--status-dot-radius) bg-(--status-dot-unread)"
         />
       )
@@ -158,6 +216,31 @@ export function SessionIndicator({
   }
 
   if (mark === null && collapseEmpty) return null
+
+  const showSideSource =
+    mark !== null && status.sideOrigin !== undefined && status.sideOrigin === shownKind
+
+  if (showSideSource && sideLabel) {
+    return (
+      <span
+        data-side-status-origin={status.sideOrigin}
+        title={sideLabel}
+        className={cn(
+          'ml-auto inline-flex shrink-0 items-center gap-0.5 transition-opacity duration-(--duration-fast)',
+          className,
+        )}
+      >
+        <span
+          aria-hidden
+          data-side-chat-source=""
+          className="kettu-side-status-source grid size-3.5 shrink-0 place-items-center"
+        >
+          <Glyph icon={Chatting01Icon} size={11} />
+        </span>
+        <span className="grid size-4 shrink-0 place-items-center">{mark}</span>
+      </span>
+    )
+  }
 
   return (
     <span
@@ -238,9 +321,12 @@ export function CollapsedFolderIndicator({
  * static mask; on badged rows its end slot swaps on hover so badges clear the tools
  * (styles/affect.css).
  */
-export function RowBody({ children }: { children: ReactNode }) {
+export function RowBody({ children, botLogo = false }: { children: ReactNode; botLogo?: boolean }) {
   return (
-    <span className="kettu-row-body flex min-w-0 flex-1 items-center gap-2 self-stretch">
+    <span
+      data-bot-logo={botLogo ? '' : undefined}
+      className="kettu-row-body flex min-w-0 flex-1 items-center gap-2 self-stretch"
+    >
       {children}
     </span>
   )

@@ -143,11 +143,11 @@ export async function readSettings(
     throw error
   }
   // Windows editors may start the file with a byte order mark, which JSON.parse refuses.
-  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1)
-  if (text.trim() === '') return {}
+  const normalized = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+  if (normalized.trim() === '') return {}
   let parsed: unknown
   try {
-    parsed = JSON.parse(text)
+    parsed = JSON.parse(normalized)
   } catch {
     // Rewriting a file Kettu cannot read would lose what the user wrote in it.
     const line = jsonErrorLine(text)

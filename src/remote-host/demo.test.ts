@@ -199,7 +199,9 @@ describe('Huli: pairing with the demo code', () => {
     const owners = await t.pairWith(parsePairingLink(waiting.link)!.secret, await generateKeyPair())
     await expect.poll(() => t.heard.get(1)!.at(-1)!.state).toBe('confirm')
     expect(t.devices.list()).toEqual([])
-    t.pairing.answer(1, { add: false, name: 'x' })
+    const asked = t.heard.get(1)!.at(-1)!
+    if (asked.state !== 'confirm' || !asked.attempt) throw new Error('Expected confirm attempt')
+    t.pairing.answer(1, { add: false, name: 'x', attempt: asked.attempt })
     expect(await owners.closing).toEqual({ type: 'closing', reason: 'rejected' })
   })
 

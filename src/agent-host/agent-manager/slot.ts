@@ -15,13 +15,13 @@ import type {
   ProviderBalance,
   ResetsError,
 } from '@shared/agent-host'
-import type { GrokCliIdentity } from '../vendor-usage/grok'
+import type { GrokCliIdentity, GrokSignIn } from '../vendor-usage/grok'
 import type { AddedAgent } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import type { AgentRun, ExitInfo } from '../agent-process'
 import type { Provider as DshRoute } from '../dsh/credentials'
 import type { ClaudeConfigSnapshot } from '../claude/config-fingerprint'
-import type { CodexCatalogSnapshot } from '../codex/originator'
+import type { CodexAuthSnapshot, CodexCatalogSnapshot } from '../codex/originator'
 import type { GlobalInstall, InstallPlan } from '../binary-install'
 import type { AgentDefinition, AgentProtocol, Detection, LaunchSpec } from '../catalog'
 import type { AgentInit } from '../connection'
@@ -167,6 +167,9 @@ export interface OpenCodeConfigCheck {
 
 export interface CodexConfigCheck {
   snapshot: CodexCatalogSnapshot
+  auth: CodexAuthSnapshot
+  authRuntimeChanged: boolean
+  configRuntimeChanged: boolean
   optionsChanged: boolean
   runtimeStale: boolean
   stale: boolean
@@ -174,6 +177,30 @@ export interface CodexConfigCheck {
   list: ModelListCheck
   /** The options are to be read again: the configuration changed, or the model list is stale. */
   needsRead: boolean
+}
+
+export interface CodexLocalSyncOptions {
+  /** Clear a stale `gateway` account when `config.toml` no longer configures a gateway. */
+  clearGatewayWhenRemoved?: boolean
+  /** Stop or defer-restart a running `codex app-server` when its config/auth is stale. */
+  reconcileRuntime?: boolean
+  /** Ignore hidden sessions when stopping a stale running `codex app-server`. */
+  ignoreHidden?: boolean
+  /** Suppress `setAccount`'s automatic background `refreshLimits` trigger. */
+  skipAutoLimitsRefresh?: boolean
+}
+
+export interface CodexLocalSyncResult {
+  /** Custom non-OpenAI gateway configured in `config.toml`, if any. */
+  gateway: AgentAccount | null
+  /** Local auth snapshot read from `$CODEX_HOME/auth.json`. */
+  auth: CodexAuthSnapshot | null
+  /** True when the account identity/kind or sign-in state changed during this sync. */
+  changed: boolean
+  /** True when a running Codex `app-server` had stale credentials or config (stopped or deferred). */
+  runtimeStale: boolean
+  /** True when a stale running `app-server` was stopped during this sync. */
+  runtimeRestarted: boolean
 }
 
 /** Claude Code 外部配置文件变更检查结果，覆盖用户级与可选项目级 settings*.json。 */
@@ -216,6 +243,13 @@ export class Slot {
   startedAt = 0
   /** Cancels in-flight transient spawn retry backoff when the agent or host stops. */
   launchAbort: AbortController | null = null
+  /**
+   * True while main/daemon removes this agent's managed folder, or it is being removed from its
+   * host; blocks starts and refreshes.
+   */
+  removing = false
+  /** In-flight `refreshAccount` runs for this slot, awaited before trashing its managed folder. */
+  accountRefreshRuns = new Set<Promise<void>>()
   intentionalStop = false
   failures: number[] = []
   signIn: AgentStatus['signIn'] = 'unknown'
@@ -261,6 +295,18 @@ export class Slot {
   limitsReadVoid = false
   /** Kettu handed the harness an API key for this agent, which it never reads back. */
   apiKey = false
+  /** SHA-256 hash of the last observed GLM API key, to detect external key rotations and renewal. */
+  glmCredentialHash: string | null = null
+  /** SHA-256 hash of the last observed DeepSeek Harness local credentials (`.credentials.yaml` + `.env`). */
+  dshCredentialHash: string | null = null
+  /** Non-sensitive fingerprint of the last observed ZCode sign-in state and credentials file. */
+  zcodeCredentialKey: string | null = null
+  /** SHA-256 hash of the last observed Codebuddy CLI credential file + logout marker state. */
+  codebuddyCredHash: string | null = null
+  /** SHA-256 hash of the last observed isolated Antigravity token file, for same-email renewal detection. */
+  agyOwnHomeTokenHash: string | null = null
+  /** Fresh Grok sign-in captured during cold launch so immediate `readGrokLimits` avoids a duplicate RPC. */
+  grokFreshSignIn: { run: AgentRun | null; signIn: GrokSignIn } | null = null
   /** The capabilities of the last `initialize`, from this run or an earlier one. */
   initRecord: RememberedInit | null = null
   /** The account, limits and capabilities as last remembered, so only a change is written. */
@@ -302,6 +348,10 @@ export class Slot {
   claudeAuthStatusOAuthToken = false
   /** True when `slot.account.email` was observed live from auth status or SDK, not restored from disk. */
   claudeTokenIdentityAuthoritative = false
+  /** SHA-256 hash of Claude Code's effective auth-related env/settings values. */
+  claudeConfiguredAuthHash: string | null = null
+  /** Account kind last applied directly from Claude Code's settings/env overrides. */
+  claudeConfiguredKind: AgentAccount['kind'] | null = null
   /** Why the last limits read failed; null once one succeeds. */
   limitsError: string | null = null
   /** Structured recovery details paired with `limitsError`, such as account verification. */
@@ -380,7 +430,13 @@ export class Slot {
   codexOptionsFingerprint: string | null = null
   /** 当前运行中的 Codex app-server 启动前捕获的配置与 model_catalog_json 指纹。 */
   codexRuntimeFingerprint: string | null = null
-  /** 外部目录变更时因有运行中会话而延后重启 Codex app-server 的标记。 */
+  /** 当前运行中的 Codex app-server 启动或认证时捕获的语义凭据键（忽略同账号令牌轮换）。 */
+  codexRuntimeAuthKey: string | null = null
+  /** 当前运行中的 Codex app-server 对应的原始凭据哈希，仅在凭据失效后识别同账号重新登录。 */
+  codexRuntimeAuthCredHash: string | null = null
+  /** 最近一次从本地 auth.json 观测到的凭据哈希，用于在无运行进程时识别失效凭据的外部更新。 */
+  codexLastAuthCredHash: string | null = null
+  /** 外部目录或凭据变更时因有运行中会话而延后重启 Codex app-server 的标记。 */
   codexRestartPending = false
   /** 标记 Codex 缓存模型列表已脏，需要在空闲重启后重新读取。 */
   codexOptionsDirty = false
@@ -510,8 +566,6 @@ export class Slot {
   /** Huli: a reset of its environment runs; past its sign-out, `hold` keeps the agent stopped. */
   resetting = false
   resetHold = false
-  /** Huli: it is being removed from its host, which `resetHold` keeps it stopped for. */
-  removing = false
   idleTimer: ReturnType<typeof setTimeout> | null = null
   progressTimer: ReturnType<typeof setTimeout> | null = null
   lastStatus = ''
@@ -678,6 +732,19 @@ export function rememberedCapabilities(
   return isSameVersionText(slot.initRecord.version, version)
     ? slot.initRecord.capabilities
     : undefined
+}
+
+/** The commands a status offers for signing in, which a terminal may run without asking. */
+export function signInCommandsIn(status: AgentStatus): string[] {
+  const { authMethods, providers, terminal, isolation } = status
+  return [
+    ...authMethods.flatMap(({ command }) => (command ? [command] : [])),
+    ...(providers ?? []).flatMap(({ loginCommand }) => (loginCommand ? [loginCommand] : [])),
+    // Huli: and the start of the agent's own CLI.
+    ...(terminal ? [terminal.command] : []),
+    ...(isolation?.terminalCommand ? [isolation.terminalCommand] : []),
+    ...Object.values(isolation?.loginCommands ?? {}).filter((command) => command.length > 0),
+  ]
 }
 
 export function rememberedJson(slot: Slot, officialDisabled = false): string {

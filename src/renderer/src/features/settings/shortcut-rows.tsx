@@ -90,7 +90,13 @@ function Recorder({
  * Huli: the global screenshot hotkey: off, or keys with two modifiers that work everywhere and
  * that no shortcut, rebindable or built in, holds. It is this computer's setting.
  */
-export function ScreenshotControl({ stopShortcut }: { stopShortcut?: string }) {
+export function ScreenshotControl({
+  stopShortcut,
+  stopSessionShortcut,
+}: {
+  stopShortcut?: string
+  stopSessionShortcut?: string
+}) {
   const { t } = useTranslation('settings')
   const { t: tShell } = useTranslation('shell')
   const screenshot = useSettingsStore((s) => s.settings.keyboard.screenshot)
@@ -125,6 +131,7 @@ export function ScreenshotControl({ stopShortcut }: { stopShortcut?: string }) {
     }
     const conflict = findScreenshotConflict(checked.normalized, overrides, platform, {
       stopShortcut,
+      stopSessionShortcut,
     })
     if (conflict) {
       setProblem(conflictLabel(conflict, t, tShell))

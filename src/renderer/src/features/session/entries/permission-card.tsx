@@ -1,4 +1,4 @@
-import { riskTier } from '@renderer/features/overview/inbox-model'
+import { riskTier } from '@renderer/features/inbox/requests-model'
 import { useMemo, useRef, type ReactNode, type Ref } from 'react'
 import {
   Cancel01Icon,

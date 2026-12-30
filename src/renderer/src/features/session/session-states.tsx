@@ -35,6 +35,7 @@ import { openReport } from '@renderer/stores/report'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { contentAttachments } from './composer/attachments'
 import { SentAttachments, UserContentView } from './entries/user-content'
+import { useMayHere } from './share/use-shared'
 import { StatusGlint, TurnDots } from './turn-dots'
 import { TurnClock } from './turn-status'
 
@@ -502,10 +503,70 @@ export function InstallCopyButton({ missing }: { missing: MissingCopy }) {
   )
 }
 
+/** Thin hairline strip inside the thread bottom after an agent posts an Inbox summary and auto-archives. */
+export function AutoArchivedThreadBar({ sessionId }: { sessionId: string }) {
+  const { t } = useTranslation('session')
+  const shown = useSessionsStore((s) => {
+    const summary = s.byId[sessionId]
+    return Boolean(summary && summary.archivedAt != null && summary.autoArchived != null)
+  })
+  // Huli: a guest cannot bring a shared session back from the archive.
+  const mayRestore = useMayHere(sessionId, 'sessions.unarchive')
+  const [restoring, setRestoring] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  if (!shown) return null
+  const restore = async () => {
+    if (restoring) return
+    setRestoring(true)
+    setError(null)
+    try {
+      await unarchiveSession(sessionId)
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setRestoring(false)
+    }
+  }
+  return (
+    <div
+      className="ks-auto-archived-bar mt-6 flex flex-col gap-2 border-t border-border-subtle pt-4"
+      data-kettu-region="session-auto-archived-bar"
+    >
+      <div className="flex items-center gap-2.5 text-sm text-muted-foreground">
+        <HugeiconsIcon
+          icon={Archive03Icon}
+          strokeWidth={1.8}
+          aria-hidden
+          className="size-4 shrink-0"
+        />
+        <span className="min-w-0 flex-1">{t('view.autoArchivedLine')}</span>
+        {mayRestore && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="ks-btn shrink-0"
+            disabled={restoring}
+            onClick={() => void restore()}
+          >
+            {t('view.restore')}
+          </Button>
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="min-w-0 px-1 text-xs wrap-anywhere text-danger">
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}
+
 /** In place of the composer: an archived session stays readable, and takes no further message. */
 export function ArchivedComposer({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation('session')
   const botMoved = useSessionsStore((s) => s.byId[sessionId]?.botMoved === true)
+  // Huli: a guest cannot bring a shared session back from the archive.
+  const mayRestore = useMayHere(sessionId, 'sessions.unarchive')
   const [restoring, setRestoring] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const restore = async () => {
@@ -529,7 +590,7 @@ export function ArchivedComposer({ sessionId }: { sessionId: string }) {
           className="ks-bar__icon size-4 shrink-0"
         />
         <p>{t(botMoved ? 'view.botMovedComposer' : 'view.archivedComposer')}</p>
-        {!botMoved && (
+        {!botMoved && mayRestore && (
           <Button
             variant="outline"
             className="ks-btn"

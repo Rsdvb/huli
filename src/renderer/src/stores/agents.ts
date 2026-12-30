@@ -829,6 +829,7 @@ export const AGENT_NAMES: Record<HarnessId, string> = {
   zcode: 'ZCode',
   trae: 'TRAE CLI',
   deveco: 'DevEco Code',
+  'gitlab-duo': 'GitLab Duo',
   plugin: 'Plugins',
   external: 'External account',
   'fake-agent': 'Fake agent',

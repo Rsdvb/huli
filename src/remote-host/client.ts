@@ -59,7 +59,7 @@ import {
 } from '@shared/remote/paths'
 import {
   foldedHost,
-  isHostOnDemandStandby,
+  isHostOnDemandWakeable,
   mergeHostAliases,
   normalizeHostDisplayName,
   normalizeHostRelayRoute,
@@ -80,6 +80,7 @@ import {
   type HostStatus,
   type KnownHost,
   type SshAddress,
+  type SshConnectionFailure,
   type SshManageAction,
   type SshManageResult,
   type SshRoute,
@@ -217,7 +218,14 @@ import { connectTransport } from './direct'
 import type { HostStore } from './hosts'
 import { LinkRequests, type RequestWire } from './link-requests'
 import { SshIdleMonitor } from './ssh-idle'
-import { SSH_FAILURES, SshManaging, sshManageFailure } from './ssh-manage'
+import {
+  formatSshFailureLog,
+  SSH_FAILURES,
+  sshConnectionFailure,
+  SshManaging,
+  sshManageFailure,
+  sshSetupConnectionFailure,
+} from './ssh-manage'
 import { WSL_FAILURES, WslManaging, wslManageFailure, wslRunFailure } from './wsl-manage'
 import type { UploadFile } from './upload-files'
 import {
@@ -1006,8 +1014,9 @@ class HostLink {
   private readonly stoppingWslKeepalives = new Set<WslKeepalive>()
   /** Non-null when a local WSL 2 host is intentionally idle, manually disconnected, or tripped. */
   private wslPause: WslPauseReason | null = null
-  /** True when an SSH host configured for on_demand or manual mode is standing by. */
   private sshPaused = false
+  private sshExplicitWake = false
+  sshFailure: SshConnectionFailure | null = null
   /** True while an on_demand/manual SSH host retries within its resume window after an active drop. */
   private sshActiveReconnect = false
   private sshActiveReconnectUntil = 0
@@ -1211,11 +1220,14 @@ class HostLink {
     this.pauseSshIdle()
   }
 
-  private pauseSshIdle(): void {
+  private pauseSshIdle(sshFailure?: SshConnectionFailure): void {
     this.sshPaused = true
+    this.sshExplicitWake = false
     this.sshActiveReconnect = false
     this.sshIdle.onDisconnected(false)
-    this.set({ state: 'offline', sshPaused: 'idle' })
+    this.set(
+      sshFailure ? { state: 'offline', sshFailure } : { state: 'offline', sshPaused: 'idle' },
+    )
   }
 
   touchSshActivity(): void {
@@ -1425,12 +1437,17 @@ class HostLink {
       ...(this.connection.relay ? { relay: this.connection.relay } : {}),
       ...(this.connection.wslPaused ? { wslPaused: this.connection.wslPaused } : {}),
       ...(this.connection.sshPaused ? { sshPaused: this.connection.sshPaused } : {}),
+      ...(this.connection.sshFailure ? { sshFailure: this.connection.sshFailure } : {}),
       ...(this.connection.disconnected ? { disconnected: true } : {}),
     })
   }
 
   /** The user asked for the host again, which also ends their own disconnect or standby pause. */
   async reconnectByUser(): Promise<void> {
+    if (this.host?.ssh) {
+      this.sshExplicitWake = true
+      this.sshFailure = null
+    }
     if (this.paused || this.sshPaused) {
       this.paused = false
       this.sshPaused = false
@@ -1457,6 +1474,8 @@ class HostLink {
     }
     this.paused = true
     this.sshPaused = false
+    this.sshExplicitWake = false
+    this.sshFailure = null
     this.sshActiveReconnect = false
     this.sshIdle.onDisconnected(false)
     this.cancel()
@@ -1471,6 +1490,8 @@ class HostLink {
     if (this.closed || !this.host?.ssh) return
     if (startup === 'on_launch' && this.sshPaused) {
       this.sshPaused = false
+      this.sshExplicitWake = false
+      this.sshFailure = null
       this.sshActiveReconnect = false
       this.failures = 0
       this.set({ state: 'connecting' })
@@ -2015,15 +2036,26 @@ class HostLink {
       if (result.kind === 'open') result.channel.close()
       return
     }
-    this.trying = null
-    if (result.kind === 'aborted') return
+    if (result.kind === 'aborted') {
+      this.trying = null
+      return
+    }
     if (result.kind !== 'open') {
       this.failedTries++
-      if (route && this.mayAskPort(forward!.problem())) return this.askPort(route)
+      if (route && forward) {
+        await forward.settle(500, trying.signal)
+        if (this.closed || this.trying !== trying) return
+      }
+      this.trying = null
+      const sshFailure = route
+        ? sshConnectionFailure(forward!.problem(), forward!.detail())
+        : undefined
+      if (route && this.mayAskPort(forward!.problem())) return this.askPort(route, sshFailure)
       if (wslRoute && this.mayAskWslPort(wslForward!.problem())) return this.askWslPort(wslRoute)
       const problem = result.kind === 'unreachable' ? result.relay : undefined
-      return this.failed(problem ?? (typeof relay === 'string' ? relay : undefined))
+      return this.failed(problem ?? (typeof relay === 'string' ? relay : undefined), sshFailure)
     }
+    this.trying = null
     if ('relay' in result.via) this.lastRelay = result.via.relay
     this.times.sample(pathKey(result.via), result.channel.handshakeMs)
     const session = this.newSession(
@@ -2690,7 +2722,7 @@ class HostLink {
   }
 
   /** Runs the setup script for the port alone, and tries it at once when it changed. */
-  private async askPort(route: SshRoute): Promise<void> {
+  private async askPort(route: SshRoute, initialFailure?: SshConnectionFailure): Promise<void> {
     this.askedPort = true
     const trying = (this.trying = new AbortController())
     const setup = await this.client.sshSetup(route, null, trying.signal)
@@ -2702,7 +2734,7 @@ class HostLink {
       this.client.options.hosts.update(this.id, { ssh: { ...host.ssh, port: info.port } })
       return this.connect()
     }
-    this.failed()
+    this.failed(undefined, sshSetupConnectionFailure(setup) ?? initialFailure)
   }
 
   private mayAskWslPort(problem: WslProblem | null): boolean {
@@ -2822,6 +2854,8 @@ class HostLink {
 
   private welcomed(session: HostSession, welcome: Welcome, askedResume: boolean): void {
     this.manualAttempt = null
+    this.sshExplicitWake = false
+    this.sshFailure = null
     const { hosts, now } = this.client.options
     const resumed = askedResume && this.resumeToken !== null && welcome.resumed !== undefined
     if (this.keptTimer) clearTimeout(this.keptTimer)
@@ -3313,6 +3347,9 @@ class HostLink {
         this.schedule(this.client.retryDelay(1))
         return
       }
+      if (!welcomed && !taking && this.sshExplicitWake) {
+        return this.failed(undefined, { problem: 'failed' })
+      }
       return this.pauseSshIdle()
     }
     if (!welcomed && !taking) return this.failed()
@@ -3509,9 +3546,17 @@ class HostLink {
     }
   }
 
-  private failed(relay?: RelayProblem): void {
+  private failed(relay?: RelayProblem, sshFailure?: SshConnectionFailure): void {
     this.failures++
     this.expireKept()
+    const failure = this.host?.ssh ? (sshFailure ?? { problem: 'failed' }) : undefined
+    if (failure) {
+      this.sshFailure = failure
+      this.client.options.log(
+        'warn',
+        formatSshFailureLog(this.host!.name, this.host!.ssh!.target, failure),
+      )
+    }
     // A host that needs an update keeps saying so, and waits the longest, between its tries.
     if (this.stoppedFor('update_host')) {
       if (!this.sshManualOnly) this.schedule(MAX_RETRY_MS)
@@ -3532,9 +3577,16 @@ class HostLink {
         this.schedule(this.client.retryDelay(this.failures))
         return
       }
+      if (this.sshExplicitWake && failure) return this.pauseSshIdle(failure)
       return this.pauseSshIdle()
     }
-    this.set(relay ? { state: 'offline', relay } : { state: 'offline' })
+    const explicitFailure = this.sshExplicitWake ? failure : undefined
+    this.sshExplicitWake = false
+    this.set({
+      state: 'offline',
+      ...(relay ? { relay } : {}),
+      ...(explicitFailure ? { sshFailure: explicitFailure } : {}),
+    })
     if (
       !this.host?.ssh &&
       !this.host?.wsl &&
@@ -4233,7 +4285,14 @@ class DiscoveryPairing {
     this.session = session
     session.start(
       {
-        welcomed: (welcome) => void this.added(session, found, welcome),
+        welcomed: (welcome) => {
+          if (this.done || !this.matched) {
+            this.fail('void')
+            session.close()
+            return
+          }
+          void this.added(session, found, welcome)
+        },
         addresses: () => {},
         renamed: () => {},
         hostRenamed: () => {},
@@ -4241,7 +4300,9 @@ class DiscoveryPairing {
       },
       null,
     )
+    if (this.done) return
     session.send(this.client.hello(model))
+    if (this.done) return
     this.say({
       state: 'compare',
       code: exchange.code,
@@ -4269,11 +4330,16 @@ class DiscoveryPairing {
     if (this.done) return
     this.done = true
     this.aborting.abort()
-    if (!this.session?.welcome) this.session?.close()
+    if (!this.matched || !this.session?.welcome) this.session?.close()
     this.client.ended(this)
   }
 
   private async added(session: HostSession, found: AccountHost, welcome: Welcome): Promise<void> {
+    if (!this.matched || this.done) {
+      this.fail('void')
+      session.close()
+      return
+    }
     const main = this.client.options.relay?.main
     const ownEntry = found.relays.find((entry) => entry.own === true)
     const officialRelays = found.relays.filter((entry) => !entry.own)
@@ -7218,7 +7284,7 @@ export class HostClient {
     if (!host || !link) return false
     if (link.connection.state === 'online') return true
     if (link.connection.state === 'connecting') return link.waitUntilOnline()
-    if (!isHostOnDemandStandby({ ssh: host.ssh, wsl: host.wsl, connection: link.connection })) {
+    if (!isHostOnDemandWakeable({ ssh: host.ssh, wsl: host.wsl, connection: link.connection })) {
       return false
     }
     const waiting = link.waitUntilOnline()
@@ -7231,6 +7297,11 @@ export class HostClient {
   reconnect(id: string): Promise<void> {
     if (this.sleeping) this.resume()
     return this.links.get(id)?.reconnectByUser() ?? Promise.resolve()
+  }
+
+  /** Underlying failure from the most recent SSH dial/probe for `id`, or null when healthy. */
+  sshFailureOf(id: string): SshConnectionFailure | null {
+    return this.links.get(id)?.sshFailure ?? null
   }
 
   /** Retries an offline non-paused host right away without waking disconnected or standby hosts. */

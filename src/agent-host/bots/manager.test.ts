@@ -3125,10 +3125,19 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
       agentId: 'claude-code',
       scope: { level: 'read', web: false },
     })
+    // Its session tells of itself as it starts, which must not count as taken from the Bot (#13697).
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-default-ok',
+      status: 'running',
+      permissionCount: 0,
+      origin: 'routine',
+    })
+    expect((await manager.workOf(bot.id))[0]?.archivedAt).toBeNull()
     await manager.onLocalSessionUpdate({
       sessionId: 'sess-default-ok',
       status: 'ready',
       permissionCount: 0,
+      origin: 'routine',
       lastTurnEndedAt: (clock += 1000),
       lastTurnReason: 'end_turn',
     })
@@ -3157,6 +3166,7 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
       sessionId: 'sess-onerror-ok',
       status: 'ready',
       permissionCount: 0,
+      origin: 'routine',
       lastTurnEndedAt: (clock += 1000),
       lastTurnReason: 'end_turn',
     })
@@ -3182,6 +3192,7 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
       sessionId: 'sess-onerror-fail',
       status: 'failed',
       permissionCount: 0,
+      origin: 'routine',
       error: 'Database unreachable',
       lastTurnEndedAt: (clock += 1000),
       lastTurnReason: null,
@@ -3211,6 +3222,7 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
       sessionId: 'sess-never-ok',
       status: 'ready',
       permissionCount: 0,
+      origin: 'routine',
       lastTurnEndedAt: (clock += 1000),
       lastTurnReason: 'end_turn',
     })
@@ -3227,6 +3239,7 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
       sessionId: 'sess-never-fail',
       status: 'failed',
       permissionCount: 0,
+      origin: 'routine',
       error: 'Silent job timeout',
       lastTurnEndedAt: (clock += 1000),
       lastTurnReason: null,
@@ -3323,6 +3336,7 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
         sessionId: 'sess-b1',
         status: 'ready',
         permissionCount: 0,
+        origin: 'routine',
         lastTurnEndedAt: (clock += 1000),
         lastTurnReason: 'end_turn',
       })
@@ -3330,6 +3344,7 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
         sessionId: 'sess-b2',
         status: 'ready',
         permissionCount: 0,
+        origin: 'routine',
         lastTurnEndedAt: (clock += 1000),
         lastTurnReason: 'end_turn',
       })
@@ -3337,6 +3352,7 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
         sessionId: 'sess-b3',
         status: 'failed',
         permissionCount: 0,
+        origin: 'routine',
         error: 'API 503',
         lastTurnEndedAt: (clock += 1000),
         lastTurnReason: null,
@@ -3345,6 +3361,7 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
         sessionId: 'sess-b4',
         status: 'ready',
         permissionCount: 0,
+        origin: 'routine',
         lastTurnEndedAt: (clock += 1000),
         lastTurnReason: 'end_turn',
       })
@@ -3352,6 +3369,7 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
         sessionId: regularWork.sessionId!,
         status: 'ready',
         permissionCount: 0,
+        origin: 'routine',
         lastTurnEndedAt: (clock += 1000),
         lastTurnReason: 'end_turn',
       })
@@ -3384,6 +3402,7 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
         sessionId: 'sess-dyn',
         status: 'ready',
         permissionCount: 0,
+        origin: 'routine',
         lastTurnEndedAt: (clock += 1000),
         lastTurnReason: 'end_turn',
       })
@@ -3499,6 +3518,7 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
       sessionId: 'sess-perm-1',
       status: 'ready',
       permissionCount: 0,
+      origin: 'routine',
       lastTurnEndedAt: (clock += 1000),
       lastTurnReason: 'end_turn',
     })

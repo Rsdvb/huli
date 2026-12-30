@@ -81,6 +81,7 @@ import {
   gatewayHasHidden,
   gatewayInput,
   gatewayList,
+  markAgyAlwaysLoad,
   tieredList,
   type ToolListing,
   topicTools,
@@ -162,6 +163,7 @@ import {
 import type { MemoryToolAccess } from '../memory/index-text'
 import {
   isSkillToolName,
+  LIST_SKILLS,
   SKILL_TOOLS,
   SkillTools,
   type SkillToolsDeps,
@@ -1265,11 +1267,12 @@ export class ArtifactService {
 
   /**
    * `tools/list` 的回答：会话开始时记忆为空，则只作用于已有条目的记忆工具不再预先加载，
-   * 仍可按需搜到；其余同 `listedTools`。
+   * 仍可按需搜到；对原生支持懒加载但不加载内置 Skill 目录的 Antigravity（`agy >= 1.5.26`），
+   * 将指南与技能入口工具标为 `antigravity/alwaysLoad` 以便首轮直调，其余工具交由 agy 原生懒加载。
    */
   private async answeredTools(grant: Grant): Promise<Tool[]> {
     const listed = this.listedTools(grant)
-    const tools =
+    let tools =
       'sessionId' in grant && (await (grant.memoryEmpty ??= this.memoryListsNothing(grant)))
         ? listed.map((tool) => {
             if (!ENTRY_MEMORY_TOOLS.has(tool.name)) return tool
@@ -1279,6 +1282,11 @@ export class ArtifactService {
             return deferred
           })
         : listed
+    if (!grant.gateway && !grant.tiered && grant.geminiSchema && !grant.skills) {
+      tools = tools.map((tool) =>
+        tool.name === GUIDE_TOOL || tool.name === LIST_SKILLS ? markAgyAlwaysLoad(tool) : tool,
+      )
+    }
     return grant.geminiSchema ? tools.map(toGeminiCompatibleTool) : tools
   }
 

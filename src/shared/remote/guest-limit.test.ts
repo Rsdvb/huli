@@ -211,7 +211,13 @@ describe('Huli: what a guest held to a folder may ask', () => {
   it('works in its own sessions without leaving the VM', () => {
     const may = (method: string, params: object = {}) =>
       limitAllowsSession(folder, 'own', method, { sessionId: 's', ...params })
-    expect(may('sessions.prompt', { content: text })).toBe(true)
+    for (const method of ['sessions.prompt', 'sessions.send', 'sessions.queue']) {
+      expect(may(method, { content: text }), method).toBe(true)
+      expect(may(method, { content: text, unarchive: true }), method).toBe(true)
+      expect(may(method, { content: text, agentId: 'claude-code' }), method).toBe(false)
+      const session = [{ type: 'ref', ref: { kind: 'session', sessionId: 'other' } }]
+      expect(may(method, { content: session }), method).toBe(false)
+    }
     expect(may('sessions.rename', { title: 'x' })).toBe(true)
     expect(may('permissions.respond', { requestId: 'r', optionId: 'allow' })).toBe(true)
     expect(may('sessions.setConfigOption', { optionId: 'model', value: 'opus' })).toBe(true)
@@ -223,6 +229,9 @@ describe('Huli: what a guest held to a folder may ask', () => {
       limitAllowsSession(folder, 'send', method, { sessionId: 's', ...params })
     expect(shared('sessions.retry')).toBe(true)
     expect(shared('sessions.retry', { startOver: true })).toBe(false)
+    expect(shared('sessions.send', { content: text })).toBe(true)
+    expect(shared('sessions.send', { content: text, unarchive: true })).toBe(false)
+    expect(shared('sessions.goalAction', { action: 'pause' })).toBe(false)
     expect(limitAllowsSession(folder, 'view', 'sessions.retry', { sessionId: 's' })).toBe(false)
     for (const [method, params] of [
       ['sessions.setConfigOption', { optionId: 'cage-environment', value: OTHER_VM }],

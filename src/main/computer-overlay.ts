@@ -66,6 +66,11 @@ interface Page {
   window: BrowserWindow
   part: ComputerOverlayPart
   loaded: boolean
+  lastBounds: Rectangle | null
+}
+
+function boundsEqual(a: Rectangle | null, b: Rectangle): boolean {
+  return a !== null && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 }
 
 /** An accelerator that is empty means the platform's own. */
@@ -250,12 +255,14 @@ export class ComputerOverlay {
     const isRemoteHold = Boolean(hold?.sourceHostName)
     const showHold = hold !== null && (!appFocused() || isRemoteHold)
     if (!showRemoteDesktop && !showHold) {
+      this.endLabelPass()
       this.syncContentProtection(this.label, false)
       this.hide(this.label)
       this.hide(this.light)
       this.stopFollowing()
       return
     }
+    if (!showRemoteDesktop) this.endLabelPass()
     this.label ??= this.create('label')
     this.syncContentProtection(this.label, showRemoteDesktop || isRemoteHold)
     this.placeLabel()
@@ -358,7 +365,7 @@ export class ComputerOverlay {
     this.followMisses = frame ? 0 : this.followMisses + 1
     if (this.hold && (!appFocused() || Boolean(this.hold.sourceHostName))) {
       this.placeLight()
-      this.send()
+      this.send('light')
       this.startFollowing()
     }
   }
@@ -385,12 +392,16 @@ export class ComputerOverlay {
     // Huli: a test copy keeps the light off every display, where it still paints for CDP.
     const away = testInBackground() ? backgroundPlace().x + LIGHT_PAD - bounds.x : 0
     try {
-      page.window.setBounds({
+      const nextBounds: Rectangle = {
         x: Math.round(bounds.x - pad + away),
         y: Math.round(bounds.y - pad),
         width: Math.round(bounds.width + 2 * pad),
         height: Math.round(bounds.height + 2 * pad),
-      })
+      }
+      if (!boundsEqual(page.lastBounds, nextBounds)) {
+        page.window.setBounds(nextBounds)
+        page.lastBounds = nextBounds
+      }
       this.reveal(page)
     } catch (error) {
       log.debug(`Could not position the light overlay: ${String(error)}`)
@@ -429,12 +440,16 @@ export class ComputerOverlay {
       const offsetX = isRemoteDesktop ? this.labelOffsetX : 0
       const x = Math.round(Math.min(Math.max(baseX + offsetX, minX), maxX))
       const y = isRemoteDesktop && this.labelTucked ? area.y : area.y + LABEL_TOP
-      page.window.setBounds({
+      const nextBounds: Rectangle = {
         x: away ?? x,
         y: away === null ? y : 0,
         width: size.width,
         height: size.height,
-      })
+      }
+      if (!boundsEqual(page.lastBounds, nextBounds)) {
+        page.window.setBounds(nextBounds)
+        page.lastBounds = nextBounds
+      }
       this.reveal(page)
     } catch (error) {
       log.debug(`Could not position the floating label: ${String(error)}`)
@@ -484,8 +499,10 @@ export class ComputerOverlay {
     }
   }
 
-  private send(): void {
-    for (const page of [this.label, this.light]) {
+  private send(only?: ComputerOverlayPart): void {
+    const pages =
+      only === 'label' ? [this.label] : only === 'light' ? [this.light] : [this.label, this.light]
+    for (const page of pages) {
       if (!page || !page.loaded) continue
       const state = this.state(page.part)
       if (state) liveContents(page.window)?.send(CHANNELS.state, state)
@@ -524,10 +541,11 @@ export class ComputerOverlay {
         ],
       },
     })
-    const page: Page = { window, part, loaded: false }
+    const page: Page = { window, part, loaded: false, lastBounds: null }
     if (part === 'light') window.setIgnoreMouseEvents(true)
     else {
-      window.setAlwaysOnTop(true, 'floating')
+      // On Windows, 'screen-saver' keeps the non-activating label reliably above modal File Open dialogs.
+      window.setAlwaysOnTop(true, process.platform === 'win32' ? 'screen-saver' : 'floating')
       this.syncContentProtection(page, this.remoteDesktop !== null)
     }
     window.setVisibleOnAllWorkspaces(true, {

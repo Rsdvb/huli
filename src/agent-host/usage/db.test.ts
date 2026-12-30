@@ -2296,6 +2296,85 @@ describe('usage pricing, incremental import, and aggregation accuracy', () => {
     expect(offset).toBe(19)
   })
 
+  it('eachLine caps single-line retention, skips oversized lines to newline, and advances offset for unterminated giants (#12462)', async () => {
+    const maxLineBytes = 128
+
+    // 1. Oversized multi-chunk line (even matching contains) is dropped and skipped, then normal
+    // subsequent lines are delivered with exact byte offsets.
+    const okLine1 = '{"usage":1}\n'
+    const giantChunkA = Buffer.alloc(100, 0x61)
+    const giantChunkB = Buffer.from('"usage"' + 'b'.repeat(100))
+    const giantEndAndOk2 = Buffer.from('ccc\n{"usage":2}\n')
+    const chunks1 = [Buffer.from(okLine1), giantChunkA, giantChunkB, giantEndAndOk2]
+    const total1 = chunks1.reduce((n, b) => n + b.length, 0)
+    const source1: ByteSource = {
+      length: total1,
+      read: async () => Buffer.alloc(0),
+      async *chunks() {
+        for (const c of chunks1) yield c
+      },
+    }
+    const seen1: { text: string; end: number }[] = []
+    const end1 = await eachLine(source1, 0, (text, end) => seen1.push({ text, end }), {
+      contains: '"usage"',
+      maxLineBytes,
+    })
+    expect(seen1).toEqual([
+      { text: '{"usage":1}', end: okLine1.length },
+      { text: '{"usage":2}', end: total1 },
+    ])
+    expect(end1).toBe(total1)
+
+    // 2. Oversized line without newline advances offset to EOF so the next poll does not re-read.
+    const unterminatedChunks = Array.from({ length: 16 }, () => Buffer.alloc(64, 0x78))
+    const total2 = unterminatedChunks.reduce((n, b) => n + b.length, 0)
+    let readCount = 0
+    const source2: ByteSource = {
+      length: total2,
+      read: async () => Buffer.alloc(0),
+      async *chunks(start) {
+        if (start >= total2) return
+        readCount += 1
+        for (const c of unterminatedChunks) yield c
+      },
+    }
+    const seen2: string[] = []
+    const end2 = await eachLine(source2, 0, (text) => seen2.push(text), {
+      contains: '"usage"',
+      maxLineBytes,
+    })
+    expect(seen2).toEqual([])
+    expect(end2).toBe(total2)
+    expect(readCount).toBe(1)
+
+    // Next poll starting at returned offset reads nothing.
+    const end2Again = await eachLine(source2, end2, (text) => seen2.push(text), {
+      contains: '"usage"',
+      maxLineBytes,
+    })
+    expect(end2Again).toBe(total2)
+    expect(readCount).toBe(1)
+
+    // 3. Single-chunk oversized line followed by a normal line skips the giant and keeps the rest.
+    const singleChunk = Buffer.from(`${'z'.repeat(200)}\n{"usage":3}\n{"partial":true`)
+    const source3: ByteSource = {
+      length: singleChunk.length,
+      read: async () => Buffer.alloc(0),
+      async *chunks() {
+        yield singleChunk
+      },
+    }
+    const seen3: { text: string; end: number }[] = []
+    const end3 = await eachLine(source3, 0, (text, end) => seen3.push({ text, end }), {
+      contains: '"usage"',
+      maxLineBytes,
+    })
+    const expectedEnd3 = 201 + '{"usage":3}\n'.length
+    expect(seen3).toEqual([{ text: '{"usage":3}', end: expectedEnd3 }])
+    // Short incomplete trailing line (under maxLineBytes) still preserves pre-tail offset.
+    expect(end3).toBe(expectedEnd3)
+  })
+
   it('merges worktree cacheSaved in UsageManager.summary and counts reasoning apart for opencode~* (#7415)', async () => {
     const file = tempFile()
     const at = Date.UTC(2026, 11, 18, 9, 0, 0)
@@ -2468,6 +2547,58 @@ describe('UsageDb.buckets', () => {
       expect(quarters({ projects: [] })).toEqual([])
     } finally {
       db.close()
+    }
+  })
+})
+
+// Huli: a file of an installed Kite, at the version before unknown usage was counted apart.
+describe('upgrade of a Kite usage database of version 10', () => {
+  const columnsOf = (raw: DatabaseSync, table: string) =>
+    raw
+      .prepare('SELECT name, type, "notnull", pk FROM pragma_table_info(?) ORDER BY name')
+      .all(table)
+      .map((column) => ({ ...column }))
+
+  it('keeps the image counts of the buckets it rebuilds, and ends as a new one starts', () => {
+    const file = tempFile()
+    const at = Date.UTC(2026, 11, 20, 12)
+    const log = (over: Partial<UsageRow>): UsageRow =>
+      row({ source: 'log', agentId: 'claude-code', sessionId: 's1', project: '/p', at, ...over })
+    const seed = UsageDb.open(file, () => {})
+    seed.write([
+      log({ key: 'claude:m1', input: 10, output: 5, images: 3, imageBytes: 900 }),
+      // A gateway's guess: a large input and no output.
+      log({ key: 'claude:m2', at: at + 1, input: 500_000, output: 0, images: 3, imageBytes: 900 }),
+    ])
+    seed.close()
+    const raw = new DatabaseSync(file)
+    raw.exec(`
+      ALTER TABLE usage DROP COLUMN usage_unknown;
+      ALTER TABLE buckets DROP COLUMN unknown_requests;
+      PRAGMA user_version = 10;`)
+    raw.close()
+
+    const db = UsageDb.open(file, () => {})
+    expect(db.status).toBe('ok')
+    const range = [at - 86_400_000, at + 86_400_000, { 'claude-code': 'log' }] as const
+    const known = { requests: 1, unknownRequests: 1, input: 10, images: 3, imageBytes: 900 }
+    expect(db.totals(...range)).toMatchObject([known])
+    // The same sums where a guest's sessions are read from their rows.
+    expect(db.totals(...range, [usageSessionKey('claude-code', 's1')])).toMatchObject([known])
+    db.close()
+
+    const freshFile = tempFile()
+    UsageDb.open(freshFile, () => {}).close()
+    const upgraded = new DatabaseSync(file, { readOnly: true })
+    const fresh = new DatabaseSync(freshFile, { readOnly: true })
+    try {
+      expect(upgraded.prepare('PRAGMA user_version').get()!.user_version).toBe(SCHEMA_VERSION)
+      for (const table of ['usage', 'buckets', 'cursors']) {
+        expect(columnsOf(upgraded, table), table).toEqual(columnsOf(fresh, table))
+      }
+    } finally {
+      upgraded.close()
+      fresh.close()
     }
   })
 })

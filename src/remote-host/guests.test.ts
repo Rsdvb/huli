@@ -151,8 +151,10 @@ async function setup() {
     })
     if (hello !== PHONE && !guest) return device
     await expect.poll(() => heard.get(codeId)!.at(-1)!.state).toBe('confirm')
+    const confirm = heard.get(codeId)!.at(-1)!
+    if (confirm.state !== 'confirm' || !confirm.attempt) throw new Error('Expected confirm attempt')
     await asked?.()
-    pairing.answer(codeId, { add: true, name: 'Lab phone' })
+    pairing.answer(codeId, { add: true, name: 'Lab phone', attempt: confirm.attempt })
     return device
   }
 

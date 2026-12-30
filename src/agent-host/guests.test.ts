@@ -529,7 +529,9 @@ describe('Huli: a session the owner shares with a guest', () => {
     }
     for (const [method, params] of [
       ['sessions.prompt', { content }],
+      ['sessions.send', { content }],
       ['sessions.queue', { content }],
+      ['sessions.interruptSteer', { entryId: 'e' }],
       ['sessions.cancel', {}],
       ['sessions.retry', {}],
       ['sessions.retryEmpty', {}],
@@ -557,10 +559,15 @@ describe('Huli: a session the owner shares with a guest', () => {
       ['terminals.revokeAccess', {}],
       ['sessions.create', { parentId: 'owners' }],
       ['sessions.queue', { content, commentBatch: {} }],
+      ['sessions.prompt', { content, unarchive: true }],
+      ['sessions.send', { content, unarchive: true }],
+      ['sessions.goalAction', { action: 'pause' }],
+      ['sessions.planContinue', {}],
       ...(['terminal', 'page', 'device', 'session', 'plugin'] as const).map(
         (kind) =>
           ['sessions.prompt', { content: [...content, { type: 'ref', ref: { kind } }] }] as const,
       ),
+      ['sessions.send', { content: [...content, { type: 'ref', ref: { kind: 'terminal' } }] }],
     ] as const) {
       expect(allowed(otherPhone, method, params), method).toBe(false)
     }

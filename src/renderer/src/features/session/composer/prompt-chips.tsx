@@ -58,6 +58,7 @@ import { ChipView } from './chip-view'
 import { isSurfaceMention, mentionResolver, type BotMentionRef, type Chip } from './chips'
 import { draftQuotes, switchSideQuote, useDraftQuotes } from './draft-quotes'
 import { useMentionSurfaces } from './mention-surfaces'
+import { draftHostMentions, useDraftHostMentions } from './host-mentions'
 import { draftModelMentions, useDraftModelMentions } from './model-mentions'
 import { useDraftMentions } from './plugin-mentions'
 import { sessionMentionHost } from './session-mentions'
@@ -66,7 +67,7 @@ import type { ComposerEditorHandle } from './editor'
 import type { ChipHooks } from './editor-chips'
 import { useLinkOpener } from './link-opener'
 import { commandSourceName } from './command-source'
-import { activeSlashItems } from './slash'
+import { commandNames, leadingCommands } from './slash'
 import { useBoxText, type BoxText } from './use-prompt-box'
 
 // The hover preview opens once the pointer rests on a chip, and stays while it moves between two.
@@ -211,6 +212,7 @@ export function usePromptChips({
   const quotes = useDraftQuotes(draft)
   const sessionMentions = useDraftSessionMentions(draft)
   const modelMentions = useDraftModelMentions(draft)
+  const hostMentions = useDraftHostMentions(draft)
   // Narrow bot subscription to mention metadata so bot status/activity updates keep `chipContext` stable.
   const botsMetaKey = useBotsStore((s) => {
     let key = ''
@@ -254,8 +256,15 @@ export function usePromptChips({
       null,
     [draft, modelMentions],
   )
+  const resolveHost = useMemo(
+    () => (id: string) =>
+      hostMentions.find((item) => item.id === id) ??
+      draftHostMentions(draft).find((item) => item.id === id) ??
+      null,
+    [draft, hostMentions],
+  )
   const exclusiveNames = useMemo(
-    () => commands.filter((c) => !isSkillCommand(c)).map((c) => c.name),
+    () => commands.filter((c) => !isSkillCommand(c)).flatMap(commandNames),
     [commands],
   )
   const stackableNames = useMemo(
@@ -323,7 +332,7 @@ export function usePromptChips({
   const links = useLinkOpener(panelBrowserSession(panel))
   const open = (chip: Chip, meta?: { element: HTMLElement; part?: string }) => {
     setHover(null)
-    if (chip.kind === 'command' || chip.kind === 'skill') return
+    if (chip.kind === 'command' || chip.kind === 'skill' || chip.kind === 'host') return
     if (chip.kind === 'model') {
       if (meta?.element) onOpenModelChip?.(chip.model, meta.element, meta.part)
       return
@@ -423,6 +432,7 @@ export function usePromptChips({
       resolveQuote,
       resolveSession,
       resolveModel,
+      resolveHost,
       githubRepo,
       githubRepos,
       onHover: (chip, element) => handlers.current.onHover(chip, element),
@@ -442,6 +452,7 @@ export function usePromptChips({
       resolveQuote,
       resolveSession,
       resolveModel,
+      resolveHost,
       githubRepo,
       githubRepos,
       pasted,
@@ -460,17 +471,19 @@ export function usePromptChips({
   // Track the leading commands, one row each, for the passive command strip. Stackable skills render
   // directly as inline chips with hover previews (like file mentions), so selecting a skill does
   // not keep a persistent floating box open above the composer.
-  const leadingKey = useBoxText({ source }, (text) =>
-    activeSlashItems(text, commands)
-      .commands.map((command) => command.name)
-      .join(' '),
-  )
+  const leadingKey = useBoxText({ source }, (text) => {
+    const names = leadingCommands(text, exclusiveNames, stackableNames).map((token) => token.name)
+    return [...new Set(names)].join('\0')
+  })
   const activeCommands = useMemo(
     () =>
       leadingKey
-        ? leadingKey
-            .split(' ')
-            .flatMap((name) => commands.find((c) => !isSkillCommand(c) && c.name === name) ?? [])
+        ? leadingKey.split('\0').flatMap((typedName) => {
+            const command = commands.find(
+              (c) => !isSkillCommand(c) && commandNames(c).includes(typedName),
+            )
+            return command ? [{ typedName, command }] : []
+          })
         : [],
     [leadingKey, commands],
   )
@@ -623,17 +636,24 @@ export function usePromptChips({
                   'pointer-events-none flex flex-col gap-1.5 rounded-code px-2.5 py-1.75 text-hint text-secondary',
                 )}
               >
-                {activeCommands.map((command) => (
-                  <div key={command.name} className="flex items-center gap-2">
+                {activeCommands.map(({ typedName, command }) => (
+                  <div key={typedName} className="flex items-center gap-2">
                     <ChipView
                       chip={{
                         kind: 'command',
                         from: 0,
-                        to: command.name.length + 1,
-                        name: command.name,
+                        to: typedName.length + 1,
+                        name: typedName,
                       }}
                     />
-                    <span className="min-w-0 flex-1 truncate">{command.description}</span>
+                    <span className="min-w-0 flex-1 truncate">
+                      {typedName === command.name && command.aliases?.length
+                        ? t('slash.withAliases', {
+                            description: command.description,
+                            aliases: command.aliases.map((alias) => `/${alias}`).join(', '),
+                          })
+                        : command.description}
+                    </span>
                     <span className="shrink-0 text-tertiary">
                       {[commandSourceName(command.source, t) ?? agentName, command.inputHint]
                         .filter(Boolean)

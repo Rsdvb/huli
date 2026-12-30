@@ -7,7 +7,6 @@ import { ATTACHMENT_LIMIT } from './attachments'
 import {
   findSessionMentionTokens,
   isSessionMentionRef,
-  referencedSessionMentions,
   SESSION_MENTION_LIMIT,
   type SessionMentionRef,
 } from './bot-session-mentions'
@@ -17,6 +16,12 @@ import {
   MAX_BROWSER_ANNOTATIONS,
   type BrowserElementAnnotation,
 } from './browser'
+import {
+  findHostMentionTokens,
+  isHostMentionRef,
+  referencedHostMentions,
+  type HostMentionRef,
+} from './host-mentions'
 import {
   findModelMentionTokens,
   formatModelMentionLabel,
@@ -32,7 +37,7 @@ import { isAgentId, isAttachment, type AgentId, type Attachment } from './thread
 /** LocalStorage key shared across desktop and web (kept v1 for 100% backward compatibility). */
 export const PROMPT_STASH_STORAGE_KEY = 'kettu.prompt-stash.v1'
 
-/** Dual-purpose shortcut: stash active draft when non-empty, or toggle this composer's stash tray when empty. */
+/** Dual-purpose shortcut: stash active draft when non-empty, or toggle this composer's stash menu when empty. */
 export const PROMPT_STASH_SHORTCUT = 'Alt+Shift+S'
 
 /** Maximum number of stashed prompt entries retained before oldest entries are evicted. */
@@ -40,12 +45,6 @@ export const MAX_STASHED_PROMPTS = 50
 
 /** Maximum UTF-16 byte budget for localStorage persistence of stashed prompts. */
 export const MAX_STASH_BYTES = 2 * 1024 * 1024
-
-/** Character length above which a stashed prompt item offers an expand/collapse preview toggle. */
-export const STASH_PREVIEW_EXPAND_CHAR_THRESHOLD = 140
-
-/** Line count at or above which a stashed prompt item offers an expand/collapse preview toggle. */
-export const STASH_PREVIEW_EXPAND_LINE_THRESHOLD = 3
 
 /** Minimal shape required by pure scope-isolation and list-transition helpers. */
 export interface ScopedStashedPrompt {
@@ -154,6 +153,7 @@ export interface StashedPrompt {
   quotes: DraftQuote[]
   sessionMentions: SessionMentionRef[]
   modelMentions?: ModelMentionRef[]
+  hostMentions?: HostMentionRef[]
   artifacts: AttachedArtifact[]
   browserAnnotations: BrowserElementAnnotation[]
   comments?: DraftComment[]
@@ -170,6 +170,7 @@ export interface StashedPromptInput {
   quotes: readonly DraftQuote[]
   sessionMentions?: readonly SessionMentionRef[]
   modelMentions?: readonly ModelMentionRef[]
+  hostMentions?: readonly HostMentionRef[]
   artifacts: readonly AttachedArtifact[]
   browserAnnotations: readonly BrowserElementAnnotation[]
   comments?: readonly DraftComment[]
@@ -184,9 +185,6 @@ interface PersistedPromptStash {
 const TOKEN_ID_RE = /^[A-Za-z0-9_-]+$/
 const QUOTE_TOKEN_RE = /\[\[quote:([A-Za-z0-9_-]+)\]\]/g
 const SESSION_TOKEN_RE = /\[\[session:([A-Za-z0-9_-]+)\]\]/g
-// Match standalone `@` mentions (excluding email addresses preceded by alphanumeric characters).
-const INLINE_MENTION_RE =
-  /(?:^|[\s([{"'\u201C\u2018\uFF0C\u3002\u3001\uFF1A\uFF1B\uFF01\uFF1F])[@\uFF20]([^\s@]+)/g
 
 const ARTIFACT_KINDS: ReadonlySet<string> = new Set([
   'document',
@@ -507,6 +505,7 @@ export function normalizeStashedPromptInput(
   const quotes = referencedDraftQuotes(text, input.quotes)
   const sessionMentions = referencedDraftSessionMentions(text, input.sessionMentions ?? [])
   const modelMentions = referencedModelMentions(text, input.modelMentions ?? [])
+  const hostMentions = referencedHostMentions(text, input.hostMentions ?? [])
   const artifacts = dedupeArtifacts(input.artifacts)
   const browserAnnotations = dedupeBrowserAnnotations(input.browserAnnotations)
   const comments = dedupeComments(input.comments ?? [])
@@ -519,6 +518,7 @@ export function normalizeStashedPromptInput(
     quotes,
     sessionMentions,
     ...(modelMentions.length > 0 ? { modelMentions } : {}),
+    ...(hostMentions.length > 0 ? { hostMentions } : {}),
     artifacts,
     browserAnnotations,
     ...(comments.length > 0 ? { comments } : {}),
@@ -562,6 +562,10 @@ function parseEntry(value: unknown): StashedPrompt | null {
     ? value.modelMentions.filter(isModelMentionRef)
     : []
   const modelMentions = referencedModelMentions(text, rawModelMentions)
+  const rawHostMentions = Array.isArray(value.hostMentions)
+    ? value.hostMentions.filter(isHostMentionRef)
+    : []
+  const hostMentions = referencedHostMentions(text, rawHostMentions)
   const artifacts = Array.isArray(value.artifacts)
     ? dedupeArtifacts(value.artifacts.filter(isAttachedArtifact))
     : []
@@ -587,6 +591,7 @@ function parseEntry(value: unknown): StashedPrompt | null {
     quotes,
     sessionMentions,
     ...(modelMentions.length > 0 ? { modelMentions } : {}),
+    ...(hostMentions.length > 0 ? { hostMentions } : {}),
     artifacts,
     browserAnnotations,
     ...(comments.length > 0 ? { comments } : {}),
@@ -676,21 +681,23 @@ export function resolveRestoredComments(
   return dedupeComments(entry.comments)
 }
 
-/** Produces a single-line compact preview with inline quote and session tokens expanded. */
+/** Produces a single-line compact preview with inline quote, session, model, and computer tokens expanded. */
 export function formatStashedPromptPreview(
   entry: Pick<StashedPrompt, 'text' | 'quotes'> & {
     sessionMentions?: readonly SessionMentionRef[]
     modelMentions?: readonly ModelMentionRef[]
+    hostMentions?: readonly HostMentionRef[]
   },
 ): string {
   return formatStashedPromptFullText(entry).replace(/\s+/g, ' ').trim()
 }
 
-/** Produces multi-line readable preview text with inline quote, session, and model tokens expanded. */
+/** Produces multi-line readable preview text with inline quote, session, model, and computer tokens expanded. */
 export function formatStashedPromptFullText(
   entry: Pick<StashedPrompt, 'text' | 'quotes'> & {
     sessionMentions?: readonly SessionMentionRef[]
     modelMentions?: readonly ModelMentionRef[]
+    hostMentions?: readonly HostMentionRef[]
   },
 ): string {
   const raw = entry.text
@@ -737,6 +744,18 @@ export function formatStashedPromptFullText(
     }
   }
 
+  const hostRefs = entry.hostMentions ?? []
+  if (hostRefs.length > 0 && raw.includes('[[host:')) {
+    const hostsById = new Map(hostRefs.map((ref) => [ref.id, ref]))
+    for (const token of findHostMentionTokens(raw, (id) => hostsById.get(id) ?? null)) {
+      replacements.push({
+        from: token.from,
+        to: token.to,
+        replacement: `@${token.label}`,
+      })
+    }
+  }
+
   if (replacements.length === 0) return raw
   replacements.sort((a, b) => a.from - b.from)
 
@@ -750,27 +769,6 @@ export function formatStashedPromptFullText(
   }
   parts.push(raw.slice(cursor))
   return parts.join('')
-}
-
-/** Counts deduplicated `@` mentions (inline file/context/bot mentions, plugin mentions, and referenced session mentions). */
-export function countStashedMentions(
-  entry: Pick<StashedPrompt, 'text' | 'mentions'> & {
-    sessionMentions?: readonly SessionMentionRef[]
-    modelMentions?: readonly ModelMentionRef[]
-  },
-): number {
-  const words = new Set<string>()
-  INLINE_MENTION_RE.lastIndex = 0
-  for (const match of entry.text.matchAll(INLINE_MENTION_RE)) {
-    const word = match[1]?.trim()
-    if (word) words.add(word)
-  }
-  for (const mention of entry.mentions) {
-    if (mention.word) words.add(mention.word)
-  }
-  const sessions = referencedSessionMentions(entry.text, entry.sessionMentions ?? [])
-  const models = referencedModelMentions(entry.text, entry.modelMentions ?? [])
-  return words.size + sessions.length + models.length
 }
 
 /**
@@ -1099,15 +1097,6 @@ export function applyRestoreRemovedStashedPrompts<T extends ScopedStashedPrompt>
   }
 }
 
-/** Whether a stashed prompt's text is long enough to warrant an expand/collapse preview toggle. */
-export function isLongStashedPrompt(text: string): boolean {
-  const trimmed = text.trim()
-  if (!trimmed) return false
-  if (trimmed.length > STASH_PREVIEW_EXPAND_CHAR_THRESHOLD) return true
-  const lineCount = trimmed.split(/\r?\n/).length
-  return lineCount >= STASH_PREVIEW_EXPAND_LINE_THRESHOLD
-}
-
 /** Checks whether a keyboard event matches the Prompt Stash shortcut (`Alt+Shift+S`). */
 export function isPromptStashShortcutEvent(
   event: ShortcutKeyEventLike & { repeat?: boolean },
@@ -1139,16 +1128,4 @@ export function canTriggerPromptStashShortcut(context: PromptStashShortcutContex
     !context.layerOpen &&
     context.composerVisible
   )
-}
-
-export type PromptStashEscapeAction = 'none' | 'clear-confirm' | 'close'
-
-/** Resolves layered Escape key behavior inside the open Prompt Stash tray. */
-export function resolvePromptStashEscapeAction(state: {
-  readonly open: boolean
-  readonly confirmClear: boolean
-}): PromptStashEscapeAction {
-  if (!state.open) return 'none'
-  if (state.confirmClear) return 'clear-confirm'
-  return 'close'
 }

@@ -21,7 +21,7 @@ import {
   type LayoutChangedMeta,
 } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
-import { lazyPart } from '@renderer/components/lazy-part'
+import { lazyPart, lazySoon } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { useEntry } from '@renderer/lib/features'
 import { onAppEvent } from '@renderer/app/events'
@@ -45,6 +45,7 @@ import {
   usePreviewChatStore,
 } from '@renderer/stores/preview-chat'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSideWindow } from '@renderer/stores/sides'
 import {
   createTerminal,
   finishTerminalLoad,
@@ -62,6 +63,7 @@ import {
   panelBrowserSession,
   panelSession,
   shownDoc,
+  SIDE_NOTICE_KEY,
   type SidePane,
   type TerminalPlacement,
   toggleTerminal,
@@ -73,7 +75,7 @@ import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { OverlayBoundaryContext } from './overlay-boundary'
 import { RowEndContext } from './corner'
-import { SHEET, SHEET_PANEL } from './sheet'
+import { SHEET, SHEET_HEAD, SHEET_PANEL } from './sheet'
 import { beginShellResize, createShellResizeDeferrer } from './shell-resize'
 import {
   buildSidePanelLayout,
@@ -94,8 +96,14 @@ import {
   type PaneGlidePosition,
 } from './side-panel-glide'
 import { PaneBody, PaneEmpty, PaneIcon } from './panel-button'
-import { SURFACE_ICON } from './surface-rows'
-import { SurfacesPane, SurfaceTabs } from './surface-tabs'
+import { SURFACE_ICON } from './surface-icons'
+
+const SurfaceTabs = lazySoon(() =>
+  import('./surface-tabs').then((module) => ({ default: module.SurfaceTabs })),
+)
+const SurfacesPane = lazySoon(() =>
+  import('./surfaces-pane').then((module) => ({ default: module.SurfacesPane })),
+)
 
 const TerminalBottomDock = lazyPart(() =>
   import('@renderer/features/terminal/terminal-bottom-dock').then((module) => ({
@@ -124,6 +132,7 @@ const SwarmPane = lazyPart(() => import('@renderer/features/swarm/swarm-pane'))
 const GitPane = lazyPart(() => import('@renderer/features/git/pane/git-pane'))
 const ArtifactsListPane = lazyPart(() => import('@renderer/features/artifacts/side-list'))
 const PluginPane = lazyPart(() => import('@renderer/features/plugin-views/plugin-pane'))
+const SideChatPane = lazyPart(() => import('@renderer/features/side-window/side-chat-pane'))
 const BrowserPane = lazyPart(() =>
   import('@renderer/features/browser/browser-pane').then((module) => ({
     default: module.BrowserPane,
@@ -147,6 +156,7 @@ const SIDE_PANE_ATTR: Record<SidePane, string> = {
   plugin: 'plugin',
   board: 'board',
   swarm: 'swarm',
+  side: 'side-chat',
 }
 
 // The content and the panel share one minimum width.
@@ -180,9 +190,15 @@ function persistSavedWidth(width: number): void {
 const KEPT_PANES = 6
 const NO_SLOTS: string[] = []
 
-/** The slot a pane renders in: one per kind, and one per artifact. */
-function paneSlot(pane: SidePane | undefined, artifactId: string | undefined): string | null {
+/** The slot a pane renders in: one per kind, and one per artifact and per side chat. */
+function paneSlot(
+  pane: SidePane | undefined,
+  artifactId: string | undefined,
+  /** The shown side chat's tab, or the notice in its place. */
+  sideKey: string | null,
+): string | null {
   if (!pane || pane === 'surfaces') return null
+  if (pane === 'side') return sideKey
   if (pane === 'file') return 'files'
   if (pane === 'artifact') return artifactId ? `artifact:${artifactId}` : null
   return pane
@@ -198,7 +214,11 @@ function openSlots(s: ReturnType<typeof useViewStore.getState>, panel: string): 
   }
   for (const doc of s.sideDocs[panel] ?? []) {
     slots.add(
-      doc.kind === 'artifact' ? `artifact:${doc.id}` : doc.kind === 'file' ? 'files' : doc.kind,
+      doc.kind === 'artifact' || doc.kind === 'side'
+        ? `${doc.kind}:${doc.id}`
+        : doc.kind === 'file'
+          ? 'files'
+          : doc.kind,
     )
   }
   return [...slots].sort()
@@ -436,8 +456,21 @@ export function SidePanelArea({
     if (renderPanel) keepSidePanelOpen(renderPanel)
   }
   const doc = useViewStore((s) => shownDoc(s, renderPanel))
+  const renderSessionId = renderPanel ? panelSession(renderPanel) : null
+  const cannotAskInPanel = useSideWindow(
+    renderSessionId ?? '',
+    (window) => window.cannotAskHome === 'panel',
+  )
   const artifactId = doc?.kind === 'artifact' ? doc.id : undefined
-  const shownSlot = paneSlot(held, artifactId)
+  const sideKey =
+    renderSessionId === null
+      ? null
+      : doc?.kind === 'side'
+        ? `side:${doc.id}`
+        : cannotAskInPanel
+          ? SIDE_NOTICE_KEY
+          : null
+  const shownSlot = paneSlot(held, artifactId, sideKey)
   const kept = useKeptSlots(renderPanel, shownSlot)
   const artifactWidth = useArtifactsStore((s) => {
     const shown = artifactId ? s.list?.find((a) => a.id === artifactId) : undefined
@@ -856,11 +889,11 @@ export function SidePanelArea({
   }, [terminalProjectPath, terminalPanel, terminalOpen])
 
   // Whatever the side panel shows, its row lists the terminals the session still has while docked
-  // on the side.
+  // on the side without spawning the local terminal host when no terminals are running yet.
   const listed = placement === 'side' && !!pane && pane !== 'terminal' && terminal && !!projectPath
   useEffect(() => {
     if (!listed || !panel || !projectPath) return
-    void loadTerminals(projectPath)
+    void loadTerminals(projectPath, undefined, { onlyIfRunning: true })
     if (panelSession(panel)) {
       const extraRoots = [
         ...new Set(
@@ -873,7 +906,7 @@ export function SidePanelArea({
             .filter((target) => target !== projectPath),
         ),
       ]
-      for (const root of extraRoots) void loadTerminals(root)
+      for (const root of extraRoots) void loadTerminals(root, undefined, { onlyIfRunning: true })
     }
   }, [projectPath, panel, listed])
 
@@ -1034,11 +1067,17 @@ export function SidePanelArea({
                     onWheelCapture={touched}
                     onDropCapture={touched}
                   >
-                    <SurfaceTabs
-                      panel={renderPanel}
-                      projectPath={renderProjectPath}
-                      maximized={maximized}
-                    />
+                    <PartBoundary
+                      fallback={
+                        <div className={cn('kp-head kp-head--tabs app-region-drag', SHEET_HEAD)} />
+                      }
+                    >
+                      <SurfaceTabs
+                        panel={renderPanel}
+                        projectPath={renderProjectPath}
+                        maximized={maximized}
+                      />
+                    </PartBoundary>
                     {kept.map((slot) => (
                       <Activity key={slot} mode={slot === shownSlot ? 'visible' : 'hidden'}>
                         <SidePaneContent
@@ -1050,8 +1089,13 @@ export function SidePanelArea({
                         />
                       </Activity>
                     ))}
+                    {held === 'side' && shownSlot === null && (
+                      <UnavailablePane kind="side" reason="firstMessage" />
+                    )}
                     {held === 'surfaces' && (
-                      <SurfacesPane panel={renderPanel} projectPath={renderProjectPath} />
+                      <PartBoundary fallback={<div className="min-h-0 flex-1" />}>
+                        <SurfacesPane panel={renderPanel} projectPath={renderProjectPath} />
+                      </PartBoundary>
                     )}
                     {floatingChatActive && floatingChatSessionId && (
                       <PartBoundary>
@@ -1161,6 +1205,13 @@ const SidePaneContent = memo(function SidePaneContent({
           panel={panel}
           id={slot.slice('artifact:'.length)}
           maximized={maximized}
+        />
+      ) : slot.startsWith('side:') && session ? (
+        <SideChatPane
+          key={slot}
+          panel={panel}
+          sessionId={session}
+          sideId={slot.slice('side:'.length) || null}
         />
       ) : null}
     </PartBoundary>

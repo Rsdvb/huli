@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { pickSide } from '@renderer/features/side-window/side-actions'
 import { host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
@@ -31,6 +32,16 @@ export function WaitingCount({ count, className }: { count: number; className?: 
   )
 }
 
+/** Opens what waits: a session's page, or a side chat beside the session it is of. */
+function openSource({ summary, place }: WaitingSource): void {
+  const main =
+    place === 'side' && summary.parentId
+      ? useSessionsStore.getState().byId[summary.parentId]
+      : undefined
+  openSession((main ?? summary).id, (main ?? summary).projectPath)
+  if (main) pickSide(main.id, summary.id)
+}
+
 /**
  * A row's requests waiting for the user, as a button in its tools: its tooltip says what waits and
  * where, and a click opens the session the first one waits in, a sub-agent's own page included.
@@ -45,8 +56,8 @@ export function WaitingMark({
 }) {
   const { t } = useTranslation('sidebar')
   // A key rather than the sources, so the mark renders again only when what it says changes.
-  useSessionsStore((s) => waitingKey(rowWaitingSources(s.byId, rootId, count)))
-  const sources = rowWaitingSources(useSessionsStore.getState().byId, rootId, count)
+  useSessionsStore((s) => waitingKey(rowWaitingSources(s.byId, rootId, count, true)))
+  const sources = rowWaitingSources(useSessionsStore.getState().byId, rootId, count, true)
   const [kinds, setKinds] = useState<Record<string, WaitingKind[]>>({})
 
   const load = (): void => {
@@ -66,9 +77,7 @@ export function WaitingMark({
 
   const where = (source: WaitingSource): string => {
     const title = sessionTitle(source.summary)
-    return source.place === 'here'
-      ? t('waiting.here')
-      : t(source.place === 'subagent' ? 'waiting.subagent' : 'waiting.subSession', { title })
+    return source.place === 'here' ? t('waiting.here') : t(`waiting.${source.place}`, { title })
   }
   const what = (source: WaitingSource): string => {
     const known = kinds[source.summary.id]
@@ -94,7 +103,7 @@ export function WaitingMark({
             type="button"
             aria-label={label}
             disabled={!first}
-            onClick={() => first && openSession(first.summary.id, first.summary.projectPath)}
+            onClick={() => first && openSource(first)}
             className="ui-as-chat-row__tool kettu-waiting-mark focus-ring"
           />
         }

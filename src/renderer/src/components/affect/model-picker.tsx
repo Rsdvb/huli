@@ -42,7 +42,7 @@ import { useLiveHighlight } from "@renderer/lib/use-live-highlight";
 import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
 import { activateTopLayer, deactivateTopLayer, nextTopLayerId } from "@renderer/lib/top-layer";
-import { listedInMore, RowFix } from "./model-picker-more";
+import { listedInMore, RowFix, useModelPickerSettingsGlide } from "./model-picker-more";
 import { activeElementInRoot, eventOriginTarget, eventTargetsContainer } from "../../lib/affect-popover";
 import { isRated, StrengthBars, StrengthColumns, strengthsText, useFlyWidths } from "./model-picker-strengths";
 
@@ -1363,6 +1363,15 @@ export function ModelPicker({
       (selects?.length ?? 0) > 0 ||
       (toggles?.length ?? 0) > 0 ||
       (actions?.length ?? 0) > 0,
+  );
+
+  const hasSettings = Boolean(
+    toggles || selects || effortSlot || efforts || effortUnavailable || extraSettings,
+  );
+  useModelPickerSettingsGlide(
+    settingsRef,
+    isOpen && hasSettings && !cardBody,
+    `${cardKey ?? ""}:${hasCustomSettings ? "1" : "0"}`,
   );
 
   // Re-measure fill capacity if rail, viewport clamp, or bottom settings height changes after settling.
@@ -2767,7 +2776,7 @@ ${MODEL_PICKER_SWAP_REDUCED_MOTION_CSS}
 /* Trigger width morph */
 .ui-mdpc__trigger[data-morph] { transition: width 260ms var(--ui-mdpc-glide), background-color 160ms ease, color 160ms ease; overflow: hidden; }
 /* Card directional entrance when switching agents on the rail */
-.ui-mdpc__card[data-enter] { animation: ui-mdpc-card-in 240ms var(--ui-mdpc-glide) both; }
+.ui-mdpc__card[data-enter] { animation: ui-mdpc-card-in 240ms var(--ui-mdpc-glide) backwards; }
 .ui-mdpc__card[data-enter="up"] { --ui-mdpc-from: -6px; }
 .ui-mdpc__card[data-enter="down"] { --ui-mdpc-from: 6px; }
 @keyframes ui-mdpc-card-in { from { opacity: 0; transform: translateY(var(--ui-mdpc-from, 6px)); filter: blur(2px); } to { opacity: 1; transform: none; filter: none; } }

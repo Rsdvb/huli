@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ANTIGRAVITY_FULL_ACCESS } from './agents'
 import {
   clampModelMentionMode,
   countModelMentionTokens,
@@ -7,6 +8,7 @@ import {
   matchModelMentionCandidates,
   MODEL_MENTION_LIMIT,
   modelMentionToken,
+  rebaseModelMentions,
   referencedModelMentions,
   resolveTargetAgentModes,
   serializeModelMentionsPrompt,
@@ -281,5 +283,231 @@ describe('model-mentions', () => {
     })
     expect(authoritative.allowedModes.map((m) => m.id)).toEqual(['read-only'])
     expect(authoritative.inheritedMode?.id).toBe('read-only')
+
+    // Kimi Code (#13529): filter out Kimi's Full access `auto` below rank 4 while keeping `yolo`.
+    const kimiConfig: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+          { value: 'yolo', name: 'YOLO' },
+          { value: 'auto', name: 'Auto' },
+        ],
+      },
+    ]
+    const kimiUnderAcceptEdits = resolveTargetAgentModes({
+      targetAgentId: 'kimi',
+      targetConfig: kimiConfig,
+      parentAgentId: 'claude-code',
+      parentConfig,
+    })
+    expect(kimiUnderAcceptEdits.allowedModes.map((m) => m.id)).toEqual(['default', 'plan', 'yolo'])
+
+    const fullParentConfig: ConfigOption[] = [{ ...parentConfig[0]!, value: 'bypassPermissions' }]
+    const kimiUnderFull = resolveTargetAgentModes({
+      targetAgentId: 'kimi',
+      targetConfig: kimiConfig,
+      parentAgentId: 'claude-code',
+      parentConfig: fullParentConfig,
+    })
+    expect(kimiUnderFull.allowedModes.map((m) => m.id)).toEqual(['default', 'plan', 'yolo', 'auto'])
+  })
+
+  it('excludes unstartable plan modes on ranked harnesses while preserving full-access ceilings', () => {
+    const agyConfig: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Permission mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'plan', name: 'Plan' },
+          { value: ANTIGRAVITY_FULL_ACCESS, name: 'Full access' },
+        ],
+      },
+    ]
+
+    const fullParentConfig: ConfigOption[] = [{ ...agyConfig[0]!, value: ANTIGRAVITY_FULL_ACCESS }]
+    const underFull = resolveTargetAgentModes({
+      targetAgentId: 'antigravity',
+      targetConfig: agyConfig,
+      parentAgentId: 'antigravity',
+      parentConfig: fullParentConfig,
+    })
+    expect(underFull.allModes.map((m) => m.id)).toEqual([
+      'default',
+      'accept-edits',
+      'auto',
+      ANTIGRAVITY_FULL_ACCESS,
+    ])
+    expect(underFull.allowedModes.map((m) => m.id)).toEqual([
+      'default',
+      'accept-edits',
+      'auto',
+      ANTIGRAVITY_FULL_ACCESS,
+    ])
+    expect(underFull.inheritedMode?.id).toBe(ANTIGRAVITY_FULL_ACCESS)
+
+    // Authoritative delegate rows exclude `plan` too, so `allModes` and `allowedModes` match at rank 4.
+    const underFullAuthoritative = resolveTargetAgentModes({
+      targetAgentId: 'antigravity',
+      targetConfig: agyConfig,
+      delegateRow: {
+        modes: [
+          { id: 'default', name: 'Default' },
+          { id: 'accept-edits', name: 'Accept edits' },
+          { id: 'auto', name: 'Auto' },
+          { id: ANTIGRAVITY_FULL_ACCESS, name: 'Full access' },
+        ],
+        inheritedMode: { id: ANTIGRAVITY_FULL_ACCESS, name: 'Full access' },
+      },
+      parentAgentId: 'antigravity',
+      parentConfig: fullParentConfig,
+    })
+    expect(underFullAuthoritative.allModes.map((m) => m.id)).toEqual([
+      'default',
+      'accept-edits',
+      'auto',
+      ANTIGRAVITY_FULL_ACCESS,
+    ])
+    expect(underFullAuthoritative.allowedModes).toHaveLength(4)
+
+    // When parent is in Plan mode, ceiling narrows to rank 1 and inherited falls back to `default`.
+    const planParentConfig: ConfigOption[] = [{ ...agyConfig[0]!, value: 'plan' }]
+    const underPlan = resolveTargetAgentModes({
+      targetAgentId: 'antigravity',
+      targetConfig: agyConfig,
+      parentAgentId: 'antigravity',
+      parentConfig: planParentConfig,
+    })
+    expect(underPlan.allowedModes.map((m) => m.id)).toEqual(['default'])
+    expect(underPlan.inheritedMode?.id).toBe('default')
+
+    // Droid's plan equivalent (`spec`) is also excluded from startable ranked target modes.
+    const droidConfig: ConfigOption[] = [
+      {
+        id: 'autonomy_level',
+        name: 'Autonomy',
+        category: 'mode',
+        type: 'select',
+        value: 'normal',
+        choices: [
+          { value: 'normal', name: 'Normal' },
+          { value: 'auto-low', name: 'Auto low' },
+          { value: 'auto-medium', name: 'Auto medium' },
+          { value: 'spec', name: 'Spec' },
+          { value: 'auto-high', name: 'Auto high' },
+        ],
+      },
+    ]
+    const droidUnderFull = resolveTargetAgentModes({
+      targetAgentId: 'droid',
+      targetConfig: droidConfig,
+      parentAgentId: 'antigravity',
+      parentConfig: fullParentConfig,
+    })
+    expect(droidUnderFull.allModes.map((m) => m.id)).toEqual([
+      'normal',
+      'auto-low',
+      'auto-medium',
+      'auto-high',
+    ])
+    expect(droidUnderFull.allowedModes.map((m) => m.id)).toEqual([
+      'normal',
+      'auto-low',
+      'auto-medium',
+      'auto-high',
+    ])
+  })
+
+  it('serializes and round-trips remote target host coordinates on model assignment chips', () => {
+    const remoteRef: ModelMentionRef = {
+      ...CLAUDE_REF,
+      id: 'm9',
+      hostId: 'host_friend',
+      clientHostId: 'host_friend',
+      hostName: 'friendMac',
+      hostPlatform: 'darwin',
+    }
+    const serialized = serializeModelMentionsPrompt(
+      `Run tests on ${modelMentionToken('m9')} please.`,
+      [remoteRef],
+    )
+    expect(serialized).toContain('[@friendMac · Claude Code · Claude Opus 5.5 High · Auto edits]')
+    expect(serialized).toContain('`host`: `host_friend`')
+    expect(serialized).toContain('`hostName`: `friendMac`')
+    expect(serialized).toContain('`hostPlatform`: `darwin`')
+
+    const parsed = splitModelMentionsPrompt(serialized, 'm', {
+      composerHostId: null,
+      selfHostId: 'host_self',
+    })
+    expect(parsed).not.toBeNull()
+    expect(parsed!.models).toHaveLength(1)
+    expect(parsed!.models[0]).toMatchObject({
+      hostId: 'host_friend',
+      clientHostId: 'host_friend',
+      hostName: 'friendMac',
+      hostPlatform: 'darwin',
+      agentId: 'claude-code',
+      modelId: 'claude-opus-5-5',
+    })
+    expect(parsed!.text).toBe(`Run tests on ${modelMentionToken('m1')} please.`)
+  })
+
+  it('rebases explicit remote host targets on model chips when moving drafts across computers', () => {
+    const localImplicit: ModelMentionRef = { ...CLAUDE_REF, id: 'm1' }
+    const remoteFriend: ModelMentionRef = {
+      ...CLAUDE_REF,
+      id: 'm2',
+      hostId: 'host_friend',
+      clientHostId: 'host_friend',
+      hostName: 'friendMac',
+      hostPlatform: 'darwin',
+    }
+    const text = `Compare ${modelMentionToken('m1')} and ${modelMentionToken('m2')}`
+    const fromLocal = { composerHostId: null, selfHostId: 'host_self' }
+    const toFriend = { composerHostId: 'host_friend', selfHostId: 'host_self' }
+    const movedToFriend = rebaseModelMentions(
+      text,
+      [localImplicit, remoteFriend],
+      fromLocal,
+      toFriend,
+    )
+    expect(movedToFriend.text).toBe(text)
+    expect(movedToFriend.refs).toHaveLength(2)
+    expect(movedToFriend.refs[0]).toEqual(localImplicit)
+    expect(movedToFriend.refs[1]?.hostId).toBeUndefined()
+    expect(movedToFriend.refs[1]?.hostName).toBeUndefined()
+
+    const localExplicitFromFriend: ModelMentionRef = {
+      ...CLAUDE_REF,
+      id: 'm3',
+      hostId: 'host_self',
+      clientHostId: null,
+      hostName: 'Amigoer',
+      hostPlatform: 'darwin',
+    }
+    const toOther = { composerHostId: 'host_other', selfHostId: 'host_self' }
+    const movedToOther = rebaseModelMentions(
+      `Use ${modelMentionToken('m3')}`,
+      [localExplicitFromFriend],
+      toFriend,
+      toOther,
+    )
+    expect(movedToOther.refs[0]).toMatchObject({
+      hostId: 'host_self',
+      clientHostId: null,
+      hostName: 'Amigoer',
+    })
   })
 })

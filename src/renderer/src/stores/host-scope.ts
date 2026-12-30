@@ -66,6 +66,7 @@ import {
   createMarketplaceStore,
   marketConnectionChanged,
   marketKeysChanged,
+  pluginProgressed,
   skillProgressed,
   marketPluginsChanged,
   useMarketplaceStore,
@@ -74,6 +75,7 @@ import {
 import { marketPublishedChanged } from './market-published'
 import { createMcpStore, useMcpStore, type McpStoreHook } from './mcp'
 import { useRemoteStore, type RemoteStore } from './remote'
+import { useReportStore } from './report'
 import { startingAgent } from '@shared/agent-availability'
 import { useSettingsStore, type SettingsStore } from './settings'
 import { createSharing, localSharing, type Sharing } from './sharing'
@@ -122,6 +124,8 @@ export interface ScopeApi {
   diagnostics: {
     startRecording(): Promise<DiagnosticsStatus>
     stopRecording(): Promise<DiagnosticsStopRecordingResult>
+    startPerfRecording(): Promise<DiagnosticsStatus>
+    stopPerfRecording(): Promise<DiagnosticsStopRecordingResult>
     clearVerbose(): Promise<void>
     restartNormally(): Promise<void>
   }
@@ -215,8 +219,41 @@ export const LOCAL_SCOPE: HostScope = {
         return {
           status: current ?? {
             recording: null,
+            perfRecording: useReportStore.getState().perfRecording,
             debug: useDebugStore.getState().status,
             canRecord: true,
+            canPerfRecord: true,
+            canClearVerbose: true,
+            canRestartNormally: true,
+          },
+          span: null,
+        }
+      },
+      startPerfRecording: async () => {
+        const perfRecording = await window.kettu.diagnostics.recordPerfSession(true)
+        const current = useLocalDiagnosticsStore.getState().status
+        return (
+          current ?? {
+            recording: useReportStore.getState().recording,
+            perfRecording,
+            debug: useDebugStore.getState().status,
+            canRecord: true,
+            canPerfRecord: true,
+            canClearVerbose: true,
+            canRestartNormally: true,
+          }
+        )
+      },
+      stopPerfRecording: async () => {
+        await window.kettu.diagnostics.recordPerfSession(false)
+        const current = useLocalDiagnosticsStore.getState().status
+        return {
+          status: current ?? {
+            recording: useReportStore.getState().recording,
+            perfRecording: null,
+            debug: useDebugStore.getState().status,
+            canRecord: true,
+            canPerfRecord: true,
             canClearVerbose: true,
             canRestartNormally: true,
           },
@@ -593,6 +630,9 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
     case 'market.skillProgress':
       skillProgressed(event, other.scope.useMarketplaceStore)
       break
+    case 'market.pluginProgress':
+      pluginProgressed(event, other.scope.useMarketplaceStore)
+      break
     case 'market.skillTerminalChanged':
       if (other.scope.useMarketplaceStore.getState().skillTerminal)
         void other.scope.useMarketplaceStore.getState().loadSkillTerminal()
@@ -790,6 +830,14 @@ function overlay(value: unknown, patch: unknown, key = ''): unknown {
       patch as NonNullable<SettingsPatch['marketplace']>,
     )
   }
+  if (key === 'atLimit' && isRecord(value) && isRecord(patch)) {
+    const next: Record<string, unknown> = { ...value }
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === null) delete next[k]
+      else if (v !== undefined) next[k] = structuredClone(v)
+    }
+    return next
+  }
   if (key === 'proxy' || !isRecord(value) || !isRecord(patch)) return structuredClone(patch)
   const next: Record<string, unknown> = { ...value }
   for (const [k, v] of Object.entries(patch)) {
@@ -919,8 +967,15 @@ function createScope(hostId: string): OtherScope {
     releaseGuestFolder: () =>
       Promise.reject(new Error('Guests are managed on the computer itself')),
     closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
-    answerPairing: (codeId, add, name) =>
-      done(admin('remote.answerPairing', { codeId, add, name })),
+    answerPairing: (codeId, add, name, attempt) =>
+      done(
+        admin('remote.answerPairing', {
+          codeId,
+          add,
+          name,
+          ...(attempt !== undefined ? { attempt } : {}),
+        }),
+      ),
     createShortCode: (link, expiresAt) => window.kettu.remote.createShortCode(link, expiresAt),
     redeemShortCode: (code) => window.kettu.remote.redeemShortCode(code),
     revokeShortCode: (code) => window.kettu.remote.revokeShortCode(code),
@@ -1088,7 +1143,14 @@ function createScope(hostId: string): OtherScope {
           done(admin('settings.setAgentColor', { agentId, color })),
         setAgentSharedConfig: (agentId, sharedConfig) =>
           done(admin('settings.setAgentSharedConfig', { agentId, sharedConfig })),
-        removeAgent: (agentId, trash) => done(admin('settings.removeAgent', { agentId, trash })),
+        removeAgent: (agentId, trash, options) =>
+          done(
+            admin('settings.removeAgent', {
+              agentId,
+              trash,
+              ...(options?.permanent ? { permanent: true } : {}),
+            }),
+          ),
       },
       remote: remoteApi,
       dialogs: {
@@ -1131,6 +1193,16 @@ function createScope(hostId: string): OtherScope {
         },
         stopRecording: async () => {
           const result = await admin('diagnostics.stopRecording')
+          diagnostics.setState({ status: result.status })
+          return result
+        },
+        startPerfRecording: async () => {
+          const status = await admin('diagnostics.startPerfRecording')
+          diagnostics.setState({ status })
+          return status
+        },
+        stopPerfRecording: async () => {
+          const result = await admin('diagnostics.stopPerfRecording')
           diagnostics.setState({ status: result.status })
           return result
         },

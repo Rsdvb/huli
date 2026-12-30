@@ -11,8 +11,10 @@
     "artifact": "An artifact could not be opened.",
     "usage": "The Usage page could not load.",
     "host": "The agent host stopped and could not be restarted.",
+    "silent": "Kettu's background does not respond.",
     "crash": "Kettu quit unexpectedly the last time it ran.",
     "recording": "I recorded the steps that lead to the problem.",
+    "perf": "I recorded local performance diagnostics while Kettu felt slow.",
     "shown": "The error shown:\n{{error}}"
   },
   "draft": {
@@ -72,6 +74,10 @@
   "reportProblem": "Report a problem",
   "recording": {
     "label": "Recording steps",
+    "stop": "Stop and report"
+  },
+  "perfRecording": {
+    "label": "Recording performance",
     "stop": "Stop and report"
   },
   "crashNotice": "Kettu quit unexpectedly last time",

@@ -12,54 +12,58 @@ export function Compare({ card }: { card: ReplyCard }) {
   const { t } = useTranslation('session')
   const images = listOf(card.set.images)
   if (images.length >= 2) return <BeforeAfter before={images[0]!} after={images[1]!} />
-  if (!card.head) return <WaitRows count={4} height={40} />
+  if (!card.head) return <WaitRows count={4} height={32} />
   const options = card.head.slice(1)
   const best = options.indexOf(card.set.best ?? '')
   return (
     <>
-      <div
-        className="rc-compare"
-        role="table"
-        style={{ '--rc-options': options.length } as CSSProperties}
-      >
-        {best >= 0 && (
-          <i
-            aria-hidden
-            className="rc-best"
-            style={{ gridColumn: best + 2, gridRow: `1 / span ${card.rows.length + 1}` }}
-          />
-        )}
-        <div role="row">
-          <span role="columnheader" data-head="" style={{ gridRow: 1 }} />
-          {options.map((name, i) => (
-            <span
-              role="columnheader"
-              key={i}
-              data-head=""
-              style={{ gridRow: 1, gridColumn: i + 2 }}
-            >
-              <CardText>{name}</CardText>
-              {i === best && <Pill>{t('cards.suggested')}</Pill>}
-            </span>
-          ))}
-        </div>
-        {card.rows.map((row, r) => {
-          const wins = winner(row)
-          return (
-            <div role="row" key={r} data-last={r === card.rows.length - 1 || undefined}>
-              <span role="rowheader" style={{ gridRow: r + 2 }}>
-                {row[0]}
-              </span>
-              {options.map((_, i) => (
-                <span role="cell" key={i} style={{ gridRow: r + 2, gridColumn: i + 2 }}>
-                  <CompareCell text={row[i + 1] ?? ''} wins={wins === i} />
+      <div className="rc-compare-box">
+        <div
+          className="rc-compare"
+          role="table"
+          style={{ '--rc-options': options.length } as CSSProperties}
+        >
+          {best >= 0 && (
+            <i
+              aria-hidden
+              className="rc-best"
+              style={{ gridColumn: best + 2, gridRow: `1 / span ${card.rows.length + 1}` }}
+            />
+          )}
+          <div role="row">
+            <span role="columnheader" data-head="" style={{ gridRow: 1 }} />
+            {options.map((name, i) => (
+              <span
+                role="columnheader"
+                key={i}
+                data-head=""
+                style={{ gridRow: 1, gridColumn: i + 2 }}
+              >
+                <span className="rc-compare-text">
+                  <CardText>{name}</CardText>
                 </span>
-              ))}
-            </div>
-          )
-        })}
+                {i === best && <Pill>{t('cards.suggested')}</Pill>}
+              </span>
+            ))}
+          </div>
+          {card.rows.map((row, r) => {
+            const wins = winner(row)
+            return (
+              <div role="row" key={r} data-last={r === card.rows.length - 1 || undefined}>
+                <span role="rowheader" style={{ gridRow: r + 2 }}>
+                  <span className="rc-compare-text">{row[0]}</span>
+                </span>
+                {options.map((_, i) => (
+                  <span role="cell" key={i} style={{ gridRow: r + 2, gridColumn: i + 2 }}>
+                    <CompareCell text={row[i + 1] ?? ''} wins={wins === i} />
+                  </span>
+                ))}
+              </div>
+            )
+          })}
+        </div>
       </div>
-      {!card.done && <WaitRows count={Math.max(0, 3 - card.rows.length)} height={40} />}
+      {!card.done && <WaitRows count={Math.max(0, 3 - card.rows.length)} height={32} />}
     </>
   )
 }
@@ -74,11 +78,13 @@ function CompareCell({ text, wins }: { text: string; wins: boolean }) {
   }
   if (NO.test(text)) return <span className="rc-no">{NO_MARK.test(text) ? '—' : text}</span>
   return wins ? (
-    <b>
+    <b className="rc-compare-text">
       <CardText>{text}</CardText>
     </b>
   ) : (
-    <CardText>{text}</CardText>
+    <span className="rc-compare-text">
+      <CardText>{text}</CardText>
+    </span>
   )
 }
 

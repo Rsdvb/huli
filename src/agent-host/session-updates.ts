@@ -3,6 +3,7 @@
 
 import type { PlanLimit } from '@shared/agent-host'
 import { laterReading, windowParts } from '@shared/plan-limits'
+import type { SessionGoal } from '@shared/session-goal'
 import type { Platform } from '@shared/platform'
 import { startsWithPromptHeader, stripPromptHeaders } from '@shared/prompt-headers'
 import type { SwarmMemberInfo } from '@shared/swarm'
@@ -254,6 +255,12 @@ export type MapperEffect =
       attachmentId: string
       mimeType: string
       data: string // base64
+    }
+  // Native harness goal state observed via tool calls, ACP events, or durable wire logs.
+  | {
+      kind: 'goal'
+      goal: SessionGoal | null
+      source?: 'tool' | 'event' | 'wire'
     }
 
 export interface MapperOutput {

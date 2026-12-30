@@ -119,6 +119,7 @@ interface BeforeRecall {
 }
 
 const NOTHING_TO_UNDO: unknown = EditorState.create({ extensions: history() }).field(historyField)
+
 function editability(disabled: boolean): Extension {
   return [EditorView.editable.of(!disabled), EditorState.readOnly.of(disabled)]
 }
@@ -126,8 +127,21 @@ function editability(disabled: boolean): Extension {
 /** A predicted prompt on one line: a line break in it would push the key out of the box. */
 const ghostLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
 
-/** The placeholder, or a predicted prompt drawn as one, faint, with the key that takes it. */
-function placeholderOf(placeholder: string, ghost: GhostPrompt | null): Extension {
+/**
+ * What an empty box shows: the placeholder, a predicted prompt drawn as one, faint, with the key
+ * that takes it, or a stashed draft being pointed at.
+ */
+function placeholderOf(
+  placeholder: string,
+  ghost: GhostPrompt | null,
+  preview: string | null,
+): Extension {
+  if (preview) {
+    const text = document.createElement('span')
+    text.className = 'cm-stash-preview'
+    text.textContent = preview
+    return placeholderText(text)
+  }
   if (!ghost) return placeholderText(placeholder)
   const element = document.createElement('span')
   element.className = 'cm-ghost'
@@ -259,9 +273,11 @@ const theme = EditorView.theme({
 export function ComposerEditor({
   ref,
   initialText,
+  readInitialText,
   label,
   placeholder,
   ghost = null,
+  preview = null,
   disabled,
   chipContext,
   size,
@@ -278,10 +294,14 @@ export function ComposerEditor({
 }: {
   ref: Ref<ComposerEditorHandle>
   initialText: string
+  /** Live draft reader used when an Activity-kept editor re-mounts its CodeMirror view. */
+  readInitialText?: () => string
   label: string
   placeholder: string
   /** A predicted prompt shown in the placeholder's place while the box is empty. */
   ghost?: GhostPrompt | null
+  /** A stashed draft shown in place of both while it is pointed at. */
+  preview?: string | null
   disabled: boolean
   /** What the chips resolve against, and what they report. */
   chipContext: ChipHooks
@@ -313,12 +333,22 @@ export function ComposerEditor({
     undoHistory: new Compartment(),
   }))
   const beforeRecall = useRef<BeforeRecall | null>(null)
-  // What the first render had, which the editor starts with.
-  const initial = useRef({ initialText, placeholder, ghost, disabled, label, popover, chipContext })
+  // Always reflects the latest live draft and props when Activity re-mounts the editor view.
+  const readInitial = useEffectEvent(() => ({
+    initialText: readInitialText ? readInitialText() : initialText,
+    placeholder,
+    ghost,
+    preview,
+    disabled,
+    label,
+    popover,
+    chipContext,
+  }))
   // Tracks the last values applied to each compartment so mount-time effects skip redundant transactions.
   const applied = useRef<{
     placeholder: string
     ghost: GhostPrompt | null
+    preview: string | null
     disabled: boolean
     chipContext: ChipHooks
     label: string
@@ -340,7 +370,7 @@ export function ComposerEditor({
   const left = useRef<EditorState | null>(null)
 
   useLayoutEffect(() => {
-    const first = initial.current
+    const first = readInitial()
     const { doc, selection } = composerInitialStateConfig(first.initialText)
     const editor = new EditorView({
       parent: host.current!,
@@ -417,7 +447,7 @@ export function ComposerEditor({
           EditorView.lineWrapping,
           EditorView.cursorScrollMargin.of({ x: 5, y: 16 }),
           theme,
-          parts.placeholder.of(placeholderOf(first.placeholder, first.ghost)),
+          parts.placeholder.of(placeholderOf(first.placeholder, first.ghost, first.preview)),
           parts.editable.of(editability(first.disabled)),
           parts.attributes.of(attributes(first.label, first.popover)),
           chips(),
@@ -438,11 +468,30 @@ export function ComposerEditor({
         ],
       }),
     })
-    if (left.current) editor.setState(left.current)
+    const kept = left.current
+    if (kept && kept.doc.eq(editor.state.doc)) {
+      editor.setState(kept)
+      // What changed around the text while it was hidden.
+      editor.dispatch({
+        effects: [
+          parts.placeholder.reconfigure(
+            placeholderOf(first.placeholder, first.ghost, first.preview),
+          ),
+          parts.editable.reconfigure(editability(first.disabled)),
+          parts.attributes.reconfigure(attributes(first.label, first.popover)),
+          parts.chips.reconfigure(chipHooks.of(first.chipContext)),
+        ],
+        annotations: fromBox.of(true),
+      })
+    } else {
+      // The draft went on elsewhere meanwhile, so what the box had is of no use.
+      beforeRecall.current = null
+    }
     view.current = editor
     applied.current = {
       placeholder: first.placeholder,
       ghost: first.ghost,
+      preview: first.preview,
       disabled: first.disabled,
       chipContext: first.chipContext,
       label: first.label,
@@ -472,18 +521,20 @@ export function ComposerEditor({
       prev.placeholder === placeholder &&
       prev.ghost?.text === shown?.text &&
       prev.ghost?.key === shown?.key &&
-      prev.ghost?.label === shown?.label
+      prev.ghost?.label === shown?.label &&
+      prev.preview === preview
     ) {
       return
     }
     if (prev) {
       prev.placeholder = placeholder
       prev.ghost = shown
+      prev.preview = preview
     }
     view.current?.dispatch({
-      effects: parts.placeholder.reconfigure(placeholderOf(placeholder, shown)),
+      effects: parts.placeholder.reconfigure(placeholderOf(placeholder, shown, preview)),
     })
-  }, [parts, placeholder, ghostText, ghostKey, ghostLabel])
+  }, [parts, placeholder, ghostText, ghostKey, ghostLabel, preview])
   useEffect(() => {
     const prev = applied.current
     if (prev && prev.disabled === disabled) return

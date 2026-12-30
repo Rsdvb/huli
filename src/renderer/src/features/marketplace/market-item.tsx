@@ -6,6 +6,7 @@ import { Fragment, type ComponentProps, type ReactNode } from 'react'
 import { MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { DropdownMenuSeparator } from '@renderer/components/ui/dropdown-menu'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { cn } from '@renderer/lib/utils'
@@ -62,7 +63,7 @@ export function MoreMenu({
       {(close) =>
         shown.map((action, index) => (
           <Fragment key={action.label}>
-            {action.divider && index > 0 && <div className="mx-menu__sep" role="separator" />}
+            {action.divider && index > 0 && <DropdownMenuSeparator />}
             <MarketChoice
               icon={action.icon}
               label={action.label}
@@ -86,12 +87,14 @@ export function ItemButton({
   deed,
   busy = false,
   disabled = false,
+  ariaLabel,
   children,
   onClick,
 }: {
   deed?: MarketDeed
   busy?: boolean
   disabled?: boolean
+  ariaLabel?: string
   children: ReactNode
   onClick: () => void
 }) {
@@ -102,10 +105,46 @@ export function ItemButton({
       className="mkt-go"
       busy={busy}
       disabled={disabled}
+      aria-label={ariaLabel}
       onClick={onClick}
     >
       {children}
     </MarketButton>
+  )
+}
+
+/**
+ * The top of the side: the main button with the menu beside it, then how the thing is doing with
+ * its switch. With no main button the menu stands in the line of the state, before the switch, so
+ * the switch keeps its place; with no state either it has a line of its own.
+ */
+export function SideTop({
+  action,
+  menu,
+  state,
+  toggle,
+}: {
+  action?: ReactNode
+  menu?: ReactNode
+  state?: ReactNode
+  toggle?: ReactNode
+}) {
+  return (
+    <>
+      {(action || !state) && (
+        <div className={cn('mkt-side__go', !action && 'mkt-side__go--menu')}>
+          {action}
+          {menu}
+        </div>
+      )}
+      {state && (
+        <div className="mkt-state-row">
+          {state}
+          {!action && menu}
+          {toggle}
+        </div>
+      )}
+    </>
   )
 }
 
@@ -120,6 +159,7 @@ export function ItemPage({
   action,
   menu,
   state,
+  toggle,
   facts,
   notice,
   wide = false,
@@ -138,8 +178,10 @@ export function ItemPage({
   /** The main button; null for something with nothing to do. */
   action?: ReactNode
   menu?: ReactNode
-  /** How the copy here is doing, with its switch. */
+  /** How the copy here is doing. */
   state?: ReactNode
+  /** The switch at the end of that line. */
+  toggle?: ReactNode
   facts: readonly (MarketFact | null | false | undefined)[]
   /** What needs the user, over everything else. */
   notice?: ReactNode
@@ -195,11 +237,7 @@ export function ItemPage({
           </div>
           <aside className="mkt-side">
             <div className="mkt-side__a">
-              <div className="mkt-side__go">
-                {action || <span className="mkt-side__none flex-1" />}
-                {menu}
-              </div>
-              {state && <div className="mkt-state-row">{state}</div>}
+              <SideTop action={action} menu={menu} state={state} toggle={toggle} />
               <Facts items={facts} />
             </div>
             <TipBox about={about} />

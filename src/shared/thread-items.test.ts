@@ -418,24 +418,69 @@ describe('SSH commands (#9295)', () => {
 })
 
 describe('rounds that background work sets off (#10219)', () => {
-  it('keeps the reply before the line out of the folded steps, with or without a turn end', () => {
-    for (const signature of ['utabtae', 'utaebtae']) {
+  it('keeps the reply before the round break out of folded steps and hides legacy background-ended dividers', () => {
+    for (const signature of ['utabtae', 'utaebtae', 'utaetae']) {
       const order = [...signature].map((char, i) => `${char}${i}`)
-      const second = signature.indexOf('b')
+      const lastAgent = order[signature.lastIndexOf('a')]!
       const items = buildItems(order, signature, false, true)
       expect(items.map((item) => (item.type === 'entry' ? item.id : item.type))).toEqual([
         'u0',
         'turn_steps',
         'a2',
         'reply',
-        `b${second}`,
         'turn_steps',
-        `a${second + 2}`,
+        lastAgent,
         'reply',
       ])
       const replies = items.flatMap((item) => (item.type === 'reply' ? [item.agentIds] : []))
-      expect(replies).toEqual([['a2'], [`a${second + 2}`]])
+      expect(replies).toEqual([['a2'], [lastAgent]])
     }
+  })
+
+  it('carries tools from earlier rounds in the same user turn onto the final reply footer', () => {
+    // Round 1 edits files and reports waiting on background work; round 2 verifies and finishes.
+    const items = buildItems(
+      ['u0', 't1', 'a2', 'e3', 'b4', 't5', 'a6', 'e7'],
+      'utaebtae',
+      false,
+      true,
+    )
+    const replies = items.filter(
+      (item): item is Extract<typeof item, { type: 'reply' }> => item.type === 'reply',
+    )
+    expect(replies).toMatchObject([
+      { agentIds: ['a2'], toolIds: [] },
+      { agentIds: ['a6'], toolIds: ['t1', 't5'] },
+    ])
+
+    // While the post-background round is still running, the earlier reply keeps its tools.
+    const whileRunning = buildItems(['u0', 't1', 'a2', 'e3', 'b4', 't5'], 'utaebt', true, true)
+    const runningReplies = whileRunning.filter(
+      (item): item is Extract<typeof item, { type: 'reply' }> => item.type === 'reply',
+    )
+    expect(runningReplies).toMatchObject([{ agentIds: ['a2'], toolIds: ['t1'] }])
+
+    // Round 1 had edits with no prose before background work ended; round 2 inherits those edits.
+    const noInterimReply = buildItems(['u0', 't1', 'e2', 'b3', 't4', 'a5', 'e6'], 'utebtae', false)
+    const finalReplies = noInterimReply.filter(
+      (item): item is Extract<typeof item, { type: 'reply' }> => item.type === 'reply',
+    )
+    expect(finalReplies).toMatchObject([{ agentIds: ['a5'], toolIds: ['t1', 't4'] }])
+
+    // A new real user message resets accumulated tools for the next turn.
+    const twoTurns = buildItems(
+      ['u0', 't1', 'a2', 'e3', 'b4', 't5', 'a6', 'e7', 'u8', 't9', 'a10', 'e11'],
+      'utaebtaeutae',
+      false,
+    )
+    const twoTurnReplies = twoTurns.filter(
+      (item): item is Extract<typeof item, { type: 'reply' }> => item.type === 'reply',
+    )
+    expect(twoTurnReplies).toMatchObject([
+      { agentIds: ['a2'], toolIds: [] },
+      { agentIds: ['a6'], toolIds: ['t1', 't5'] },
+      { agentIds: ['a10'], toolIds: ['t9'] },
+    ])
   })
 })
 
@@ -552,5 +597,60 @@ describe('finished replies before steered messages', () => {
       'turn_steps',
       'reply',
     ])
+  })
+
+  it('keeps pre-steer partial reply text out of turn_steps even when a trailing thought precedes the steer (#13477)', () => {
+    const partialThenSteer = names('uastae')
+    expect(partialThenSteer.kinds).toEqual(['u0', 'a1', 's2', 'turn_steps', 'a4', 'reply'])
+    expect(partialThenSteer.items[3]).toMatchObject({ type: 'turn_steps', ids: ['t3'] })
+
+    const trailingThought = names('uahstae')
+    expect(trailingThought.kinds).toEqual([
+      'u0',
+      'a1',
+      'turn_steps',
+      's3',
+      'turn_steps',
+      'a5',
+      'reply',
+    ])
+    expect(trailingThought.items[2]).toMatchObject({ type: 'turn_steps', ids: ['h2'] })
+    expect(trailingThought.items[4]).toMatchObject({ type: 'turn_steps', ids: ['t4'] })
+
+    const thoughtTextThought = names('uhahstae')
+    expect(thoughtTextThought.kinds).toEqual([
+      'u0',
+      'turn_steps',
+      'a2',
+      'turn_steps',
+      's4',
+      'turn_steps',
+      'a6',
+      'reply',
+    ])
+    expect(thoughtTextThought.items[1]).toMatchObject({ type: 'turn_steps', ids: ['h1'] })
+    expect(thoughtTextThought.items[3]).toMatchObject({ type: 'turn_steps', ids: ['h3'] })
+
+    // Commentary before an earlier tool still folds, while the later partial reply before a
+    // trailing thought and steer stays visible in the main stream.
+    const commentaryThenPartialAndThought = names('uhatahstae')
+    expect(commentaryThenPartialAndThought.kinds).toEqual([
+      'u0',
+      'turn_steps',
+      'a4',
+      'turn_steps',
+      's6',
+      'turn_steps',
+      'a8',
+      'reply',
+    ])
+    expect(commentaryThenPartialAndThought.items[1]).toMatchObject({
+      type: 'turn_steps',
+      ids: ['h1', 'a2', 't3'],
+    })
+    expect(commentaryThenPartialAndThought.items[3]).toMatchObject({
+      type: 'turn_steps',
+      ids: ['h5'],
+    })
   })
 })

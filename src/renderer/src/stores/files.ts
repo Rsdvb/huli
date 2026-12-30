@@ -775,12 +775,17 @@ export function ensureFreshFiles(projectPath: string): void {
  * Keeps the project's cached file index up to date with `files.changed`, git updates, and window
  * focus while a session view is mounted, without starting a host filesystem watcher.
  */
-export function keepFilesFresh(projectPath: string): () => void {
+export function keepFilesFresh(
+  projectPath: string,
+  options?: { deferInitial?: boolean },
+): () => void {
   const count = activeSessions.get(projectPath) ?? 0
   activeSessions.set(projectPath, count + 1)
-  const current = useFilesStore.getState().byProject[projectPath]
-  if (!current || current.error !== null) void loadFiles(projectPath)
-  else if (staleLists.has(projectPath)) refreshFiles(projectPath)
+  if (!options?.deferInitial) {
+    const current = useFilesStore.getState().byProject[projectPath]
+    if (!current || current.error !== null) void loadFiles(projectPath)
+    else if (staleLists.has(projectPath)) refreshFiles(projectPath)
+  }
   return () => {
     const next = (activeSessions.get(projectPath) ?? 1) - 1
     if (next > 0) activeSessions.set(projectPath, next)
@@ -1432,7 +1437,7 @@ function release(
   tab: DocTab,
   options: { allowDirty?: boolean } = {},
 ): void {
-  if (tab.kind === 'artifact' || tab.kind === 'plugin') return
+  if (tab.kind === 'artifact' || tab.kind === 'plugin' || tab.kind === 'side') return
   if (heldElsewhere(projectPath, docKey(tab), panel)) {
     if (tab.kind === 'file' && hasUnsavedEdits(findFile(projectPath, tab.id))) {
       pinFileAcrossPanels(projectPath, tab.id)

@@ -15,7 +15,8 @@ import { openBotChat, openSessionHome } from '@renderer/features/bots/open-bot-c
 import { runGitMenuAction } from '@renderer/features/git/git-menu'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
 import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
-import { openOverviewDecision } from '@renderer/features/overview/use-overview'
+import { openInboxItem, openInboxRequest } from '@renderer/features/inbox/inbox-store'
+import { pickSide } from '@renderer/features/side-window/side-actions'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
 import { recordAction, watchNavigation } from '@renderer/lib/action-log'
@@ -42,7 +43,7 @@ import { showQuitHint } from '@renderer/stores/quit-hint'
 import { openReport } from '@renderer/stores/report'
 import { takeScreenBack } from '@renderer/stores/screen-windows'
 import { revealMessage } from '@renderer/stores/reveal'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { checkForUpdates } from '@renderer/stores/updates'
 import { showZoomHint } from '@renderer/stores/zoom-hint'
@@ -68,6 +69,7 @@ import {
 import { newSession, newSessionNoProject, openProjectDialog } from './actions'
 import { takeAreaCaptures } from './area-capture'
 import { setWindowHidden } from './bootstrap'
+import { disableTerminalWebgl } from '@renderer/features/terminal/xterm-registry'
 import { closeCurrent } from './close'
 import { navigateHistory, toggleHistory } from './history'
 import { hostListed, hostListsFailed, subscribeHostLists } from './host-sessions'
@@ -227,12 +229,20 @@ export function useAppCommands(): void {
       onResolve(resolution) {
         switch (resolution.kind) {
           case 'open-session': {
-            const { summary, entryId } = resolution
+            const { summary, entryId, sideSessionId } = resolution
             if (summary.origin === 'bot_main' && !summary.archivedAt && summary.bot?.botId) {
               openBotChat(summary.bot.botId, summary.id, entryId)
               return
             }
             openSession(summary.id, summary.projectPath)
+            if (sideSessionId) {
+              const hostId = hostOfSession(summary)
+              const scopedSide = hostId ? sessionKey(hostId, sideSessionId) : sideSessionId
+              const resolvedSide = useSessionsStore.getState().byId[scopedSide]
+                ? scopedSide
+                : sideSessionId
+              pickSide(summary.id, resolvedSide)
+            }
             if (entryId) {
               revealMessage({ sessionId: summary.id, entryId, pos: null })
               requestAnimationFrame(() =>
@@ -365,11 +375,15 @@ export function useAppCommands(): void {
           break
         case 'open-overview-request':
           coordinator.cancel()
-          openOverviewDecision(
+          openInboxRequest(
             commandSessionId(command.sessionId, command.hostId),
             command.entryId,
             Boolean(command.enlarge),
           )
+          break
+        case 'open-inbox-item':
+          coordinator.cancel()
+          openInboxItem(command.itemId, command.hostId ?? null, command.sessionId)
           break
         case 'open-routines':
           coordinator.cancel()
@@ -436,10 +450,13 @@ export function useAppCommands(): void {
           confirmDebugRestart()
           break
         case 'window-hidden':
-          setWindowHidden(true)
+          setWindowHidden(true, command.blurredOnly ? { blurredOnly: true } : undefined)
           break
         case 'window-shown':
           setWindowHidden(false)
+          break
+        case 'gpu-crashed':
+          disableTerminalWebgl('gpu-process-crashed')
           break
         case 'import-provider':
           coordinator.cancel()
@@ -465,9 +482,9 @@ export function useAppCommands(): void {
           void openReport(
             command.span
               ? {
-                  origin: 'recording',
+                  origin: command.perf ? 'perf' : 'recording',
                   range: { kind: 'span', ...command.span },
-                  extras: ['verbose'],
+                  extras: command.perf ? [] : ['verbose'],
                 }
               : {},
           )

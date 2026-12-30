@@ -152,6 +152,7 @@ describe('Huli: what a device of the review demo computer may ask', () => {
     const message = { sessionId: 's', content: [{ type: 'text', text: 'Hello' }] }
     const create = { agentId: 'fake-agent', projectPath: PROJECT }
     expect(demoAllows('sessions.queue', { ...message, ...ids }, PROJECT)).toBe(true)
+    expect(demoAllows('sessions.send', { ...message, ...ids }, PROJECT)).toBe(true)
     expect(demoAllows('sessions.prompt', { ...message, ...ids }, PROJECT)).toBe(true)
     expect(demoAllows('sessions.create', { ...create, ...ids }, PROJECT)).toBe(true)
     for (const extra of [{ requestId: {} }, { clientId: 'x'.repeat(200) }, { worktree: true }]) {

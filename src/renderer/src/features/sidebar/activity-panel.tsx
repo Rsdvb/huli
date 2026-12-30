@@ -41,8 +41,8 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { HostScopeBar } from '@renderer/features/account/host-scope-bar'
 import { HostSwitchBar } from '@renderer/features/account/host-switch'
-import { HostFootBar } from '@renderer/features/account/host-foot-bar'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -104,9 +104,10 @@ import { useHasPinnedRows, useHeadingSortScope } from './heading-sort-scope'
 import { ArchiveProjectDialog } from './archive-project'
 import { archiveProjectWithCheck, type ProjectArchiveWorkState } from './archive-project-actions'
 import { BotList, GlobalBotList } from './bot-group'
-import { useBotsSectionSummary } from './bot-group-hooks'
+import { useBotsSectionSummary, useNewBotTarget } from './bot-group-hooks'
 import { useBotViewHead } from './bot-view-head'
-import { HostEmpty, HostStateText } from './host-groups'
+import { NewBotSlot } from './new-bot-button'
+import { HostEmpty } from './host-groups'
 import { HostHover } from './host-hover'
 import { openSessionImportDialog } from '@renderer/stores/session-import'
 import { CreateProjectGroupDialog } from './project-group-dialog'
@@ -124,6 +125,7 @@ import { SortableList } from './sortable-list'
 import { useSidebarStatusMatches } from './use-sidebar-status-matches'
 import { useViewFold } from './view-fold'
 import { UnreadHosts } from './unread-hosts'
+import { RequestBar } from '@renderer/features/inbox/request-bar'
 
 // Not among the code that every start reads.
 
@@ -259,6 +261,7 @@ function ExplorerViewSection({
     <div
       data-kettu-slot="sidebar-group"
       className="kettu-ab-view__head"
+      data-has-filter-chip={chip ? '' : undefined}
       data-menu={isHot ? '' : undefined}
     >
       <button
@@ -430,7 +433,7 @@ function useProjectsFoldedSignals({
 /**
  * Explorer panel displayed beside the Activity bar: collapsible Bot and Projects views (one
  * Projects view holding every computer's heading in the By computer arrangement) separated by
- * draggable sashes with independent scroll regions, and notices plus the computer bar at the foot.
+ * draggable sashes with independent scroll regions, and notices at the foot.
  */
 export function ActivityPanel() {
   const { t } = useTranslation(['sidebar', 'bots', 'common'])
@@ -501,7 +504,8 @@ export function ActivityPanel() {
   })
   const awaySet = useMemo(() => new Set(away), [away])
   const botsSummary = useBotsSectionSummary(shownHostList, away, byHost)
-  const showBots = botsSummary.loaded && botsSummary.hasAnyBots && !byHost
+  const canCreateBot = useNewBotTarget(shownHostList).kind !== 'none'
+  const showBots = botsSummary.loaded && (botsSummary.hasAnyBots || canCreateBot) && !byHost
   const botsOpen = flat ? globalBotsOpen : singleBotsOpen
   const projectsOpen = byHost || !activityCollapsed.projects
   const pinnedOpen = !activityCollapsed.pinned
@@ -530,6 +534,7 @@ export function ActivityPanel() {
     merged: flat,
     pickHost: flat,
     hostAway: singleHostAway,
+    slotShown: !botsSummary.hasAnyBots && botsOpen,
     onUnfold: toggleBots,
   })
 
@@ -871,6 +876,7 @@ export function ActivityPanel() {
       )}
       <HostSwitchBar />
       {loaded && <UnreadHosts hosts={shownHostList} />}
+      <HostScopeBar />
 
       {!loaded && (loadError || sessionsError) ? (
         <div className="ui-as-side__empty mt-4 flex flex-col items-start gap-2">
@@ -1018,7 +1024,9 @@ export function ActivityPanel() {
                     onSashKeyDown={(e) => handleSashKeyDown(viewIndex, e)}
                   >
                     <div className="ui-as-side__group">
-                      {flatHosts ? (
+                      {!botsSummary.hasAnyBots ? (
+                        <NewBotSlot hosts={shownHostList} />
+                      ) : flatHosts ? (
                         <GlobalBotList hosts={flatHosts} away={away} />
                       ) : (
                         <BotList hostId={singleHostId} away={singleHostAway} />
@@ -1052,13 +1060,6 @@ export function ActivityPanel() {
                     />
                   }
                   headerContextMenu={byHost ? undefined : projectsHeadingMenu()}
-                  headerEnd={
-                    showSingleHostState && singleRemoteHost ? (
-                      <span className="kettu-projects-state ml-auto">
-                        <HostStateText host={singleRemoteHost} />
-                      </span>
-                    ) : undefined
-                  }
                   tools={
                     showSingleHostState ? undefined : (
                       <ProjectsHeadingTools
@@ -1170,9 +1171,9 @@ export function ActivityPanel() {
       )}
 
       <div className="kettu-ab-panel__foot">
+        <RequestBar variant="activity" />
         <CompletedSelectionBar />
         <SidebarNotices />
-        <HostFootBar />
       </div>
 
       {archiving && (

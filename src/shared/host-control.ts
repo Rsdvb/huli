@@ -172,6 +172,9 @@ export interface BusyTerminal {
 /** What the floating label and the stop shortcut ask of the session holding the computer. */
 export type ComputerControlAction = 'take-over' | 'hand-back' | 'stop'
 
+/** After this many failed starts in a row, the agent host starts without its workflow tasks. */
+export const HOLD_TASKS_AFTER = 2
+
 export type MainToHost =
   | {
       type: 'host:init'
@@ -224,6 +227,10 @@ export type MainToHost =
       hasMainBrowser?: boolean
       /** True when hosted by the Electron desktop app; false/absent under the headless daemon. */
       isDesktopApp?: boolean
+      /** Leaves running workflow tasks paused, after starts in a row that failed with them. */
+      holdTasks?: boolean
+      /** The user restarted the host before this one, which did not answer any more. */
+      replacesSilent?: boolean
     }
   // The port travels in the transfer list. `events` names the only events the port takes, as the
   // menu bar panel's takes its agents and routines alone; without it the port takes every event.
@@ -233,6 +240,8 @@ export type MainToHost =
   | { type: 'host:connect'; device: PortDevice }
   | { type: 'host:settings'; settings: HostSettings }
   | { type: 'host:isolation'; runtime: import('./isolation').IsolationRuntime | null }
+  /** Asks for a sign of life, which the host gives at once with `host:alive`. */
+  | { type: 'host:alive' }
   // The values of the Marketplace servers' inputs, by server id and input name, all of them each
   // time: right after host:init at every start, and whenever they change.
   // The key store, whole: input values by server id, then input name; and each OAuth server's
@@ -336,8 +345,8 @@ export type MainToHost =
   | { type: 'host:color-mode'; mode: 'light' | 'dark' }
   // On Windows, whether the computer runs on battery, for its load; sent at start and on change.
   | { type: 'host:battery'; onBattery: boolean }
-  /** `verbose`: detailed records, which the debug level alone does not write. */
-  | { type: 'host:log-level'; level: 'debug' | 'info'; verbose: boolean }
+  /** `verbose`: detailed records; `perf`: L1 local performance sampling. */
+  | { type: 'host:log-level'; level: 'debug' | 'info'; verbose: boolean; perf?: boolean }
   // Allow once, from a request's notification: answered as one of the host's own windows would.
   | { type: 'host:permission-answer'; sessionId: string; requestId: string; optionId: string }
   // The answer to a host:browser-call, its result or the error that refused it.
@@ -481,6 +490,13 @@ export type MainToHost =
   | { type: 'file-access-reopen-result'; callId: number; ok: boolean; error?: string }
   // Ask agent-host to safely rebuild and compact the derived search index online (threads.db stays read-only).
   | { type: 'host:storage-rebuild-search-request'; requestId: number }
+  // Stop active agent processes and cancel/settle in-flight refreshes before removing an agent folder.
+  | {
+      type: 'host:prepare-agent-remove-request'
+      requestId: number
+      agentId: AgentId
+      release?: boolean
+    }
   | { type: 'host:shutdown' }
   /** Huli: main's own request of a host method, answered by host:main-answer. */
   | { type: 'host:main-call'; callId: number; method: string; params: unknown }
@@ -849,6 +865,8 @@ export type HostToMain =
   // Makes the key store's backup key if it has none; main pushes host:market-keys with it, then answers.
   | { type: 'host:mcp-backup-key'; callId: number }
   | { type: 'host:ready' }
+  /** The answer to main's own `host:alive`. */
+  | { type: 'host:alive' }
   // The harnesses whose user program the host's first start found, in the order to add them: the
   // settings' owner adds their default agents and records the first start as done.
   | { type: 'host:first-start'; harnesses: HarnessId[] }
@@ -866,6 +884,8 @@ export type HostToMain =
   | {
       type: 'host:attention'
       sessionId: string
+      /** Originating side-chat session ID when this attention came from a side chat of `sessionId`. */
+      sideSessionId?: string
       // Huli: `limit-resumed`, a turn its plan limit stopped goes on; `stalled`, a turn looks stuck.
       // Huli: `note`, the agent's own notification (the notify tool).
       kind:
@@ -886,6 +906,8 @@ export type HostToMain =
       soundScenario?: NotificationSoundScenario
       /** A reminder came due, sent as a turn that ended since older clients know that kind. */
       reminder?: AttentionReminder
+      /** Inbox summary item opened when clicking an auto-archive completion notification. */
+      inboxItemId?: string
       title: string
       body: string
       /** What the title and body are made of, for a device that writes them in its own language. */
@@ -1143,6 +1165,8 @@ export type HostToMain =
   | { type: 'host:sync-backend-result'; requestId: number; answer: PluginSyncBackendAnswer }
   // Answer to host:storage-rebuild-search-request after the thread workers finish rebuilding search.db.
   | { type: 'host:storage-rebuild-search'; requestId: number; ok: boolean; error?: string }
+  // Answer to host:prepare-agent-remove-request once the agent process and refreshes have settled.
+  | { type: 'host:prepare-agent-remove'; requestId: number; ok: boolean; error?: string }
   // agent-host 向主进程发起插件远程数据原语调用（`remote.*`），由 plugin-remote-result 应答。
   | { type: 'host:plugin-remote-call'; callId: number; pluginId: string; call: PluginRemoteCall }
   // 插件被禁用或卸载时，通知主进程关闭该插件在 remote-host 中残留的全部端口隧道。
@@ -1206,10 +1230,15 @@ export type MainToTerminalHost =
   | { type: 'terminal-host:call'; callId: number; call: TerminalCall }
   // The turn of a session whose agent used a terminal ended; null: every turn of the host.
   | { type: 'terminal-host:turn-ended'; sessionId: string | null }
+  | { type: 'terminal-host:alive' }
+  | { type: 'terminal-host:idle-check'; requestId: number }
   | { type: 'terminal-host:shutdown' }
 
 export type TerminalHostToMain =
   | { type: 'terminal-host:ready' }
+  | { type: 'terminal-host:alive' }
+  | { type: 'terminal-host:idle-status'; requestId: number; idle: boolean }
+  | { type: 'terminal-host:activity'; activeCount: number }
   | { type: 'terminal-host:busy'; requestId: number; terminals: BusyTerminal[] }
   | { type: 'terminal-host:answer'; callId: number; answer: TerminalCallAnswer }
   | { type: 'terminal-host:handed-back'; sessionId: string; durationMs: number }
@@ -1630,7 +1659,13 @@ export type MainToRemoteHost =
   // The asker closed Add device, which voids its code.
   | { type: 'remote-host:pair-close'; codeId: number }
   // The asker's answer to a device whose secret checked out, with the name to add it under.
-  | { type: 'remote-host:pair-answer'; codeId: number; add: boolean; name: string }
+  | {
+      type: 'remote-host:pair-answer'
+      codeId: number
+      add: boolean
+      name: string
+      attempt?: string
+    }
   // A device's activity; answered by remote-host:activity.
   | { type: 'remote-host:activity'; requestId: number; id: string }
   | { type: 'remote-host:host-name'; name: string }

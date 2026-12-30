@@ -4,7 +4,6 @@ import {
   useImperativeHandle,
   useLayoutEffect,
   useRef,
-  useState,
   type ClipboardEvent,
   type KeyboardEvent,
   type Ref,
@@ -12,7 +11,7 @@ import {
 import { SparklesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ChangedFile, GitStatus } from '@shared/git'
-import { planCommitActions, type CommitAction } from '@shared/git-commit'
+import { keptCommitBox, planCommitActions, type CommitAction } from '@shared/git-commit'
 import { matchesShortcutEvent, resolveShortcut } from '@shared/shortcuts'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -41,6 +40,7 @@ import {
   clearAllPartialForProject,
   clearPartialForFiles,
   collectPartialFileCommits,
+  reconcilePartialSelections,
   usePartialSelections,
 } from '@renderer/stores/git-partial-selection'
 import { GitBar } from '../parts/bar'
@@ -113,10 +113,7 @@ export function CommitBox({
   const pr = useGitStore((s) => s.currentPr[projectPath] ?? null)
   const running = useGitStore((s) => s.running[projectPath] ?? null)
   const remembered = useCommitAction(projectPath)
-  const [busyState, setBusyState] = useState<{ projectPath: string; action: CommitAction } | null>(
-    null,
-  )
-  const busy = busyState?.projectPath === projectPath ? busyState.action : null
+  const busy = box.busy ?? null
   const { writing, problem } = box
   const alive = useRef(true)
   const subjectRef = useRef<HTMLInputElement>(null)
@@ -154,6 +151,7 @@ export function CommitBox({
   // Keep HEAD's commit message synced when active action is `amend`, and clear an unedited
   // auto-filled amend message if the active action moves away (e.g. after pushing HEAD).
   useEffect(() => {
+    if (busy) return
     if (actionPlan.active === 'amend') {
       if (
         status.head.oid &&
@@ -178,6 +176,7 @@ export function CommitBox({
     box.edited,
     box.message,
     box.writing,
+    busy,
     projectPath,
     status.head.oid,
   ])
@@ -192,11 +191,9 @@ export function CommitBox({
 
   const write = async (): Promise<void> => {
     if (busy || changesUnavailable || commitPlan.paths.length === 0) return
-    const partialFiles = collectPartialFileCommits(projectPath, commitPlan.paths)
     await generateCommitMessage(projectPath, commitPlan.paths, {
       isVisible: () => alive.current,
       onConflict: () => refreshFiles(projectPath),
-      ...(partialFiles.length > 0 ? { partialFiles } : {}),
     })
   }
 
@@ -213,21 +210,24 @@ export function CommitBox({
               ? t('sync.waiting')
               : null
 
-  const execute = useCallback(
-    async (action: CommitAction): Promise<void> => {
+  const commit = useCallback(
+    async (action: CommitAction, hold: (settle: () => void) => void): Promise<void> => {
       if (!commitPlan.canCommit || busy || writing || !files || changesError !== null) return
       if (!actionPlan.items[action].enabled) return
       if (action === 'amend' && !status.head.oid) return
-      setBusyState({ projectPath, action })
-      updateCommitBox(projectPath, { problem: null })
-      const settle = (): void => {
-        if (alive.current) {
-          setBusyState((prev) => (prev?.projectPath === projectPath ? null : prev))
-        }
+      updateCommitBox(projectPath, { busy: action, problem: null })
+      const kept = () =>
+        keptCommitBox(box.message, useGitStore.getState().box[projectPath]?.message)
+      // Clears once, so that the call on the way out cannot end the mark of a later commit.
+      let held = true
+      const settle = () => {
+        if (held) updateCommitBox(projectPath, { ...kept(), busy: null })
+        held = false
       }
+      hold(settle)
       const refuse = (why: string): void => {
         settle()
-        updateCommitBox(projectPath, { problem: why })
+        updateCommitBox(projectPath, { ...kept(), problem: why })
       }
       const leftOutNow = (): readonly string[] =>
         useGitStore.getState().leftOut[projectPath] ?? NO_PATHS
@@ -240,6 +240,9 @@ export function CommitBox({
         refuse(errorMessage(failure))
         return
       }
+      await reconcilePartialSelections(projectPath, now, [
+        ...new Set(ticked.map((file) => file.path)),
+      ])
       const check = checkCommit(ticked, now, leftOutNow())
       if (check.kind !== 'ok') {
         refuse(
@@ -270,23 +273,26 @@ export function CommitBox({
             },
         { quietFailure: true, noNext: action === 'push' || action === 'pr' },
       )
-      settle()
       if (!done) {
         if (partialFiles.length > 0) {
           refreshFiles(projectPath)
           refreshGitProject(projectPath)
+          await reconcilePartialSelections(projectPath, undefined, paths)
         }
+        settle()
         updateCommitBox(projectPath, {
+          ...kept(),
           problem: useGitStore.getState().failed[projectPath]?.log ?? '',
         })
         return
       }
+      settle()
       // If Amend fell back to Commit (e.g. after pushing HEAD), keep Commit as the remembered
       // action so the button does not unexpectedly jump back to Amend on the fresh local commit.
       if (remembered === 'amend' && action === 'commit') {
         setCommitAction(projectPath, 'commit')
       }
-      updateCommitBox(projectPath, { ...EMPTY_BOX })
+      updateCommitBox(projectPath, kept() ?? { ...EMPTY_BOX })
       clearPartialForFiles(projectPath, paths)
       setLeftOut(projectPath, afterCommit(now, leftOutNow(), paths))
       refreshFiles(projectPath)
@@ -304,10 +310,20 @@ export function CommitBox({
       projectPath,
       ticked,
       message,
+      box.message,
       remembered,
       panel,
       t,
     ],
+  )
+
+  // A commit that throws must not leave the box busy.
+  const execute = useCallback(
+    async (action: CommitAction): Promise<void> => {
+      let settle = () => {}
+      await commit(action, (own) => (settle = own)).finally(() => settle())
+    },
+    [commit],
   )
 
   const handleSelectAction = (action: CommitAction): void => {

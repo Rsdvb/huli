@@ -14,13 +14,7 @@ import {
   supportedRememberedEffort,
 } from '@shared/effort'
 import { shouldFillModelPickerList } from '@shared/model-picker-fill'
-import {
-  configValueFor,
-  levelsFor,
-  type AgentId,
-  type ConfigOption,
-  type HarnessId,
-} from '@shared/thread'
+import type { ModelOrigin } from '@shared/provider-model-display'
 import type { ModelProvider } from '@shared/providers'
 import {
   isSpeedOption,
@@ -28,8 +22,19 @@ import {
   speedValueForOption,
   translateSpeedValue,
 } from '@shared/speed-option'
+import {
+  configValueFor,
+  levelsFor,
+  type AgentId,
+  type ConfigOption,
+  type HarnessId,
+} from '@shared/thread'
 import { harnessReason, programHere, sharedReason } from '@renderer/features/agents/harness-problem'
-import { providerModelOrigin, type ListedOrigin } from '@renderer/features/agents/model-origins'
+import {
+  namedModelText,
+  providerModelOrigin,
+  type ListedOrigin,
+} from '@renderer/features/agents/model-origins'
 import { cliOutdated, listedInstalled, readiness } from '@renderer/features/agents/readiness'
 import {
   modelLists,
@@ -683,8 +688,8 @@ export function resolveProviderChoiceLabel(
   providerName: string | null
   modelId: string
   modelName: string
-  /** Its source and upstream, as every one-line name puts them before the model. */
-  origin: string
+  /** Its source and upstream, as every one-line name puts them after the model. */
+  origin: ModelOrigin | null
   fullName: string
 } | null {
   if (!value) return null
@@ -700,7 +705,7 @@ export function resolveProviderChoiceLabel(
     modelId: decoded.modelId,
     modelName,
     origin,
-    fullName: [origin, modelName].filter(Boolean).join(' · '),
+    fullName: namedModelText({ origin, name: modelName }),
   }
 }
 

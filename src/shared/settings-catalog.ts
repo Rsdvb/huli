@@ -4,11 +4,13 @@
 
 import { defaultAgentChoice, defaultAgentPatch } from './agent-availability'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
+import { atLimitEntries } from './settings-catalog-at-limit'
+import { compactEntries } from './settings-catalog-compact'
+import { guardrailEntries } from './settings-catalog-guardrail'
 import { IN_APP_TOAST_DURATIONS } from './attention-toast'
 import { ELEVATED_MODES } from './computer-use'
 import { FEATURE_IDS, featureOn, type FeatureId } from './features'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
-import { takesAutoCompact, takesKettuAutoCompact } from './auto-compact'
 import {
   CLOSE_BEHAVIORS,
   chooseCloseBehavior,
@@ -30,6 +32,7 @@ import type { Platform } from './platform'
 import { BETA_CHANNEL } from './updates'
 import { takesProfiles } from './provider-profiles'
 import type { PluginSetting } from './plugin-settings'
+import { modelLineEntries } from './settings-catalog-model-line'
 import { pluginSettingEntries } from './settings-catalog-plugins'
 import { agentNetworkEntries } from './settings-catalog-network'
 import { remoteDesktopEntries } from './settings-catalog-remote-desktop'
@@ -98,6 +101,7 @@ import { onSystem, type SettingSystem } from './settings-systems'
 import { NO_WIDER_THAN_AUTO, type PluginAccess } from './settings-plugins'
 import {
   CUSTOMIZABLE_SHORTCUT_MAP,
+  DEFAULT_STOP_SESSION_SHORTCUT,
   resolveShortcut,
   type CustomizableShortcutId,
 } from './shortcuts'
@@ -657,17 +661,6 @@ const ENTRIES = {
     access: 'change',
     ...flag('general', 'sessionTitles', (file) => file.general.sessionTitles),
   },
-  'general.continue-after-limit': {
-    section: 'agents',
-    row: 'continue-after-limit',
-    group: 'agents.groups.limits',
-    name: 'general.continueAfterLimit.name',
-    description: 'general.continueAfterLimit.description',
-    keywords: 'general.continueAfterLimit.keywords',
-    part: 'host',
-    access: 'change',
-    ...flag('general', 'continueAfterLimit', (file) => file.general.continueAfterLimit),
-  },
   'general.prompt-suggestions': {
     section: 'conversation',
     row: 'prompt-suggestions',
@@ -714,6 +707,7 @@ const ENTRIES = {
     part: 'host',
     kind: 'info',
   },
+  ...guardrailEntries,
   'general.localize-upstream-titles': {
     section: 'conversation',
     row: 'localize-upstream-titles',
@@ -919,6 +913,7 @@ const ENTRIES = {
     ...flag('thread', 'webLinkPreviews', (file) => file.thread.webLinkPreviews),
   },
   ...replyCardEntries,
+  ...modelLineEntries,
   'general.open-at-login': {
     section: 'general',
     row: 'open-at-login',
@@ -1070,21 +1065,10 @@ const ENTRIES = {
     access: 'change',
     ...flag('thread', 'promptCacheExpiryNotice', (file) => file.thread.promptCacheExpiryNotice),
   },
-  'conversation.auto-switch-account-on-limit': {
-    section: 'agents',
-    row: 'auto-switch-account-on-limit',
-    group: 'agents.groups.limits',
-    name: 'conversation.autoSwitchAccountOnLimit.name',
-    description: 'conversation.autoSwitchAccountOnLimit.description',
-    keywords: 'conversation.autoSwitchAccountOnLimit.keywords',
-    part: 'host',
-    access: 'change',
-    ...flag('general', 'autoSwitchAccountOnLimit', (file) => file.general.autoSwitchAccountOnLimit),
-  },
   'conversation.auto-archive-finished-bot-work': {
-    section: 'workflows',
+    section: 'bots',
     row: 'auto-archive-finished-bot-work',
-    group: 'agents.bots.group',
+    group: 'bots.groups.work',
     name: 'conversation.autoArchiveFinishedBotWork.name',
     description: 'conversation.autoArchiveFinishedBotWork.description',
     keywords: 'conversation.autoArchiveFinishedBotWork.keywords',
@@ -1545,7 +1529,7 @@ const ENTRIES = {
       'appearance',
       'sidebarArrangement',
       (file) => file.appearance.sidebarArrangement,
-      choices(SIDEBAR_ARRANGEMENTS, (mode) => `appearance.sidebarArrangement.${mode}`),
+      choices(SIDEBAR_ARRANGEMENTS, (mode) => `appearance.sidebarArrangement.${mode}.name`),
     ),
   },
   'appearance.sidebar-overview': sidebarPage('overview'),
@@ -1605,6 +1589,17 @@ const ENTRIES = {
     part: 'desktop',
     access: 'change',
     ...flag('appearance', 'backgroundMotion', (file) => file.appearance.backgroundMotion),
+  },
+  'appearance.new-session-glow': {
+    section: 'appearance',
+    row: 'new-session-glow',
+    group: 'appearance.groups.motion',
+    name: 'appearance.newSessionGlow.name',
+    description: 'appearance.newSessionGlow.description',
+    keywords: 'appearance.newSessionGlow.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'newSessionGlow', (file) => file.appearance.newSessionGlow),
   },
   'appearance.trust-in-kettu-look': {
     section: 'appearance',
@@ -2410,6 +2405,17 @@ const ENTRIES = {
     warning: 'browser.externalSafety.isolateTabs.warning',
     ...flag('browser', 'isolateTabs', (file) => file.browser.isolateTabs),
   },
+  'browser.auto-close-tabs': {
+    section: 'browser',
+    row: 'auto-close-tabs',
+    group: 'browser.groups.externalSafety',
+    name: 'browser.externalSafety.autoCloseTabs.name',
+    description: 'browser.externalSafety.autoCloseTabs.description',
+    keywords: 'browser.externalSafety.autoCloseTabs.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('browser', 'autoCloseTabs', (file) => file.browser.autoCloseTabs),
+  },
   'browser.idle-detach': {
     section: 'browser',
     row: 'idle-detach',
@@ -2924,6 +2930,7 @@ const ENTRIES = {
     get: (file, item) => file.startModes[item as AgentId] ?? null,
     patch: (value, _, item) => ({ startModes: { [item as AgentId]: value as string | null } }),
   },
+  ...atLimitEntries,
   'agents.proxy': {
     section: 'agents',
     row: 'proxy',
@@ -3023,26 +3030,7 @@ const ENTRIES = {
     item: 'agent',
     on: isAgent,
   },
-  'agents.auto-compact': {
-    section: 'agents',
-    row: 'auto-compact',
-    name: 'agents.autoCompact.name',
-    description: 'agents.autoCompact.catalog',
-    part: 'host',
-    kind: 'info',
-    item: 'agent',
-    on: (ctx, item) => ctx.agents.some((a) => a.id === item && takesAutoCompact(a.id)),
-  },
-  'agents.antigravity-auto-compact': {
-    section: 'agents',
-    row: 'auto-compact',
-    name: 'agents.autoCompact.name',
-    description: 'agents.autoCompact.description.kettuIdle',
-    part: 'host',
-    kind: 'info',
-    item: 'agent',
-    on: (ctx, item) => ctx.agents.some((a) => a.id === item && takesKettuAutoCompact(a.id)),
-  },
+  ...compactEntries,
   'agents.prompt-cache': {
     section: 'agents',
     row: 'prompt-cache',
@@ -3091,22 +3079,6 @@ const ENTRIES = {
       (file) => file.idleSessions.release,
       choices(IDLE_RELEASE_MODES, (mode) => `agents.idle.release.${mode}`),
     ),
-  },
-  'agents.idle-compact': {
-    section: 'agents',
-    row: 'idle-compact',
-    group: 'agents.idle.group',
-    name: 'agents.idle.compact.name',
-    description: 'agents.idle.compact.description',
-    keywords: 'agents.idle.compact.keywords',
-    part: 'host',
-    access: 'ask',
-    plugins: 'open',
-    warning: 'agentSettings.warning.idleCompact',
-    kind: 'switch',
-    options: ON_OFF,
-    get: (file) => file.idleSessions.compact === true,
-    patch: (value) => ({ idleSessions: { compact: value === true } }),
   },
   'agents.idle-fallback': {
     section: 'agents',
@@ -3326,9 +3298,8 @@ const ENTRIES = {
     on: isAgent,
   },
   'agents.bots-manage': {
-    section: 'workflows',
+    section: 'bots',
     row: 'bots-manage',
-    group: 'agents.bots.group',
     name: 'agents.bots.manage.name',
     description: 'agents.bots.manage.description',
     keywords: 'agents.bots.keywords',
@@ -3336,9 +3307,9 @@ const ENTRIES = {
     kind: 'list',
   },
   'agents.bots-max-concurrent': {
-    section: 'workflows',
+    section: 'bots',
     row: 'bots-max-concurrent',
-    group: 'agents.bots.group',
+    group: 'bots.groups.work',
     name: 'agents.bots.maxConcurrent.name',
     description: 'agents.bots.maxConcurrent.description',
     keywords: 'agents.bots.keywords',
@@ -3352,9 +3323,9 @@ const ENTRIES = {
     patch: (value) => ({ bots: { maxConcurrent: value === null ? null : Number(value) } }),
   },
   'agents.bots-allow-handoff': {
-    section: 'workflows',
+    section: 'bots',
     row: 'bots-allow-handoff',
-    group: 'agents.bots.group',
+    group: 'bots.groups.work',
     name: 'agents.bots.allowHandoff.name',
     description: 'agents.bots.allowHandoff.description',
     keywords: 'agents.bots.keywords',
@@ -3713,6 +3684,16 @@ const ENTRIES = {
     max: PORT_BASE_MAX,
     get: (file) => file.git.portBase,
     patch: (value) => ({ git: { portBase: Number(value) } }),
+  },
+  'git.bots-on-current-branch': {
+    section: 'git',
+    row: 'bots-on-current-branch',
+    group: 'git.groups.worktrees',
+    name: 'git.botsOnCurrentBranch.name',
+    description: 'git.botsOnCurrentBranch.description',
+    keywords: 'git.botsOnCurrentBranch.keywords',
+    part: 'host',
+    kind: 'info',
   },
   'git.autofix-max-failures': {
     section: 'git',
@@ -4393,6 +4374,16 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'action',
   },
+  'advanced.record-perf': {
+    section: 'advanced',
+    row: 'record-perf',
+    group: 'advanced.groups.data',
+    name: 'advanced.perfRecord.name',
+    description: 'advanced.perfRecord.description',
+    keywords: 'advanced.perfRecord.keywords',
+    part: 'host',
+    kind: 'action',
+  },
   'advanced.detailed-records': {
     section: 'advanced',
     row: 'detailed-records',
@@ -4947,6 +4938,17 @@ const ENTRIES = {
     systems: ['darwin'],
     get: (file) => file.shortcuts?.captureAreaGlobal ?? false,
   },
+  'shortcuts.stopSession': {
+    section: 'shortcuts',
+    row: 'shortcut-stopSession',
+    group: 'shortcuts.groups.sessions',
+    name: 'shortcuts.items.stopSession.name',
+    description: 'shortcuts.items.stopSession.description',
+    keywords: 'shortcuts.items.stopSession.keywords',
+    part: 'desktop',
+    kind: 'info',
+    get: (file) => file.shortcuts?.stopSession ?? DEFAULT_STOP_SESSION_SHORTCUT,
+  },
   'shortcuts.newSession': customShortcut('newSession'),
   'shortcuts.newSessionNoProject': customShortcut('newSessionNoProject'),
   'shortcuts.searchSessions': customShortcut('searchSessions'),
@@ -4961,6 +4963,7 @@ const ENTRIES = {
   'shortcuts.toggleSwarm': customShortcut('toggleSwarm'),
   'shortcuts.focusComposer': customShortcut('focusComposer'),
   'shortcuts.sideChat': customShortcut('sideChat'),
+  'shortcuts.newSideChat': customShortcut('newSideChat'),
   'shortcuts.toggleTerminal': customShortcut('toggleTerminal'),
   'shortcuts.toggleSidePanel': customShortcut('toggleSidePanel'),
   'shortcuts.findInSession': customShortcut('findInSession'),

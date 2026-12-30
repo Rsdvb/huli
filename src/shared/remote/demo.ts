@@ -73,6 +73,9 @@ function sends(params: Record<string, unknown>, keys: readonly string[]): boolea
   )
 }
 
+const messages: Check = (params) =>
+  sends(params, ['sessionId', 'content', 'unarchive']) && plainContent(params.content)
+
 const DEMO_METHODS: Partial<Record<HostMethod, Check>> = {
   'agents.list': ANY,
   'agents.options': ANY,
@@ -109,14 +112,14 @@ const DEMO_METHODS: Partial<Record<HostMethod, Check>> = {
   'sessions.contextEstimates': ANY,
   'sessions.runningWork': ANY,
   'sessions.blob': ANY,
-  'sessions.prompt': (params) =>
-    sends(params, ['sessionId', 'content']) && plainContent(params.content),
-  'sessions.queue': (params) =>
-    sends(params, ['sessionId', 'content']) && plainContent(params.content),
+  'sessions.prompt': messages,
+  'sessions.send': messages,
+  'sessions.queue': messages,
   // Whether one of its own sends arrived.
   'sessions.checkSend': ANY,
   'sessions.unqueue': ANY,
   'sessions.steer': ANY,
+  'sessions.interruptSteer': ANY,
   'sessions.sendNow': ANY,
   'sessions.resumeQueue': ANY,
   'sessions.cancel': ANY,

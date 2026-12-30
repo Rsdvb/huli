@@ -27,7 +27,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { MessageSlot } from '@renderer/features/slots/message-slot'
 import { bringBack } from '@renderer/features/side-window/side-actions'
 import { useSideChat } from '@renderer/features/side-window/side-context'
-import { BringBack, HeldBack } from '@renderer/features/side-window/side-thread'
+import { BringBack, HeldBack, SideReplyMeta } from '@renderer/features/side-window/side-lazy'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession } from '@renderer/stores/sessions'
@@ -339,7 +339,8 @@ export const ReplyFooter = memo(
         setForking(false)
       }
     }
-    const inSide = useSideChat() !== null
+    const sideChat = useSideChat()
+    const inSide = sideChat !== null
     // Huli: a guest cannot fork a session shared with it, as the copy would be the owner's.
     const mayFork = useMayHere(sessionId, 'sessions.fork')
     const showFork = forkAt !== null && session?.origin === 'user' && !inSide && mayFork
@@ -353,23 +354,32 @@ export const ReplyFooter = memo(
           : t('replyFooter.fork')
 
     const completedDuration = completedTurnDuration(end, at)
-    // A side chat's row is short of room, and its head says when it was asked.
-    const shownAt = inSide && completedDuration ? undefined : at
-    const hasMeta = shownAt !== undefined || completedDuration !== null
     const turnUsage = end?.usage && end.usage.models.length > 0 && !inSide ? end.usage : null
     const hostId = session ? hostOfSession(session) : null
-    const metaNode = hasMeta ? (
+    const metaNode = inSide ? (
+      end !== undefined || at !== undefined ? (
+        <SideReplyMeta
+          sessionId={sessionId}
+          end={end}
+          at={at}
+          completedDuration={completedDuration}
+          onTimeOpenChange={setTimeOpen}
+        />
+      ) : null
+    ) : at !== undefined || completedDuration !== null ? (
       <span className="ks-reply-foot__meta tabular">
-        {shownAt !== undefined && (
-          <MessageTime at={shownAt} format="medium" capitalize onOpenChange={setTimeOpen} />
+        {at !== undefined && (
+          <MessageTime at={at} format="medium" capitalize onOpenChange={setTimeOpen} />
         )}
-        {shownAt !== undefined && completedDuration && (
+        {at !== undefined && completedDuration && (
           <span className="ks-reply-foot__sep" aria-hidden>
             {' · '}
           </span>
         )}
         {completedDuration && (
-          <span title={completedDuration.title}>{completedDuration.label}</span>
+          <span className="ks-reply-foot__duration" title={completedDuration.title}>
+            {completedDuration.label}
+          </span>
         )}
       </span>
     ) : null
@@ -423,7 +433,11 @@ export const ReplyFooter = memo(
           ))}
         <div className={cn('ks-reply-foot', animation)} data-shown={shown ? '' : undefined}>
           <div className="ks-reply-foot__actions">
-            {inSide && <BringBack onClick={() => bringBack(sessionId, replyText(), 'answer')} />}
+            {sideChat && (
+              <BringBack
+                onClick={() => bringBack(sessionId, replyText(), 'answer', sideChat.place)}
+              />
+            )}
             <MessageActions
               quiet={false}
               onCopy={() => copyOrTell(replyText())}

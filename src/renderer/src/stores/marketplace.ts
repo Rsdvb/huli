@@ -231,6 +231,8 @@ export interface MarketplaceStore {
   busy: string[]
   /** How many files of a skill being installed are read, by its `busyKey`, once the host says. */
   skillProgress: Record<string, { done: number; total: number }>
+  /** Files read so far for a Kettu plugin listing being inspected, by busy key. */
+  pluginProgress: Record<string, { done: number; total: number }>
   /** What the directory's search field holds, kept while a listing shows. */
   query: string
   /** Active publisher filter for Discover > Skills (defaults to `all`), preserved across navigation. */
@@ -646,6 +648,7 @@ export function createMarketplaceStore(
     pluginCatalogLoading: false,
     busy: [],
     skillProgress: {},
+    pluginProgress: {},
     query: '',
     skillPublisher: 'all',
     pluginRuntime: 'all',
@@ -1367,6 +1370,11 @@ export function setBusy(store: MarketplaceStoreHook, key: string, busy: boolean)
         Object.entries(s.skillProgress).filter(([item]) => item !== key),
       ),
     }),
+    ...(key in s.pluginProgress && {
+      pluginProgress: Object.fromEntries(
+        Object.entries(s.pluginProgress).filter(([item]) => item !== key),
+      ),
+    }),
   }))
 }
 
@@ -1378,6 +1386,16 @@ export function skillProgressed(
   const key = busyKey('skill', id)
   if (!store.getState().busy.includes(key)) return
   store.setState((s) => ({ skillProgress: { ...s.skillProgress, [key]: { done, total } } }))
+}
+
+/** The host read more files of a Marketplace plugin, shown while this window inspects it. */
+export function pluginProgressed(
+  { id, done, total }: { id: string; done: number; total: number },
+  store: MarketplaceStoreHook = useMarketplaceStore,
+): void {
+  const key = busyKey('plugin', `kettu:${id}`)
+  if (!store.getState().busy.includes(key)) return
+  store.setState((s) => ({ pluginProgress: { ...s.pluginProgress, [key]: { done, total } } }))
 }
 
 /** The host says the keys changed: a page that read them reads them again. */

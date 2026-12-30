@@ -41,10 +41,14 @@ export function TimelineTotal({ card }: { card: ReplyCard }) {
 
 /** What happened when, or, for rows from one time to another, a day with its gaps and clashes. */
 export function Timeline({ card }: { card: ReplyCard }) {
-  const { measure } = useCard()
+  const { width, measure } = useCard()
   if (isAgenda(card)) return <Agenda card={card} />
   const moments = readMoments(card)
-  const times = Math.ceil(Math.max(34, ...moments.map(({ time }) => measure(time, 12.5)))) + 2
+  const timeCap = Math.max(60, Math.min(140, Math.floor(width * 0.34)))
+  const times = Math.min(
+    timeCap,
+    Math.ceil(Math.max(34, ...moments.map(({ time }) => measure(time, 12.5)))) + 2,
+  )
   return (
     <ol className="rc-timeline" style={{ '--rc-name': px(times) } as CSSProperties}>
       {moments.map((moment, i) => {
@@ -139,14 +143,18 @@ function Agenda({ card }: { card: ReplyCard }) {
                 </p>
               )}
               {line.when === 'now' ? (
-                <em>{t('cards.time.left', { span: span(line.left) })}</em>
+                <em>
+                  <span>{t('cards.time.left', { span: span(line.left) })}</span>
+                </em>
               ) : line.clash ? (
                 <em data-tone="warn">
                   <Icon icon={Alert02Icon} size={13} />
-                  {t('cards.time.clash')}
+                  <span>{t('cards.time.clash')}</span>
                 </em>
               ) : line.state ? (
-                <em>{line.state}</em>
+                <em>
+                  <span>{line.state}</span>
+                </em>
               ) : null}
             </div>
           </li>

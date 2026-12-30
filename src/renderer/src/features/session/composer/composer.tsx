@@ -12,12 +12,13 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { Alert02Icon, ApiIcon, Cancel01Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { AnimatePresence } from 'motion/react'
+import { VisitPresence } from '@renderer/features/split/each-visit'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { harnessOf, isFullAccessMode } from '@shared/agents'
+import { isQuotaLimitLastTurn } from '@shared/at-limit'
 import {
   isProviderUnreachable,
   providerEffortOptionId,
@@ -38,6 +39,11 @@ import {
   parseLeadingBotMention,
 } from '@shared/bots'
 import { stripLeadingBotMention } from '@shared/mention-menu'
+import {
+  resetStopSessionArm,
+  resolveComposerStopAction,
+  useRunningComposerPlaceholder,
+} from '../stop-session-shortcut'
 import { botModeAllowedByCeiling, CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
 import { isGeminiUntrustedFolderError } from '@shared/project-config-consent'
 import { continueResends } from '@shared/continue-turn'
@@ -46,6 +52,7 @@ import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/pro
 import { isUsableExistingWorktree, runningSessionsInWorktree } from '@shared/existing-worktree'
 import { visibleRewoundTurns } from '@shared/rewound-header'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import { parseSideChatCommand, runRunningQueueAction, type RunningQueueAction } from '@shared/slash'
 import type { SwarmMemberInfo } from '@shared/swarm'
 import type { AgentAccount, KettuRole, PlanLimit } from '@shared/agent-host'
 import type { BotView } from '@shared/bots'
@@ -64,7 +71,6 @@ import {
   type SessionView,
   type UserContent,
 } from '@shared/thread'
-import { useEntry } from '@renderer/lib/features'
 import { timedOut } from '@shared/pending-send'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { NotesTray } from '@renderer/features/diff-notes/notes-tray'
@@ -106,6 +112,7 @@ import {
   sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
+import { beginArchivedSend } from '../send-with-switch'
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import {
@@ -127,7 +134,6 @@ import { loadKettuRoles, useKettuRoles } from '@renderer/stores/kettu-roles'
 import { runningWorkOf, workItems, type WorkItem } from '@renderer/features/sidebar/running-work'
 import { setPaneSelection, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { SANDBOX_OFF, type SandboxChoice } from '@shared/sandbox'
 import { showSending, suppressSuggestion, useThreadsStore } from '@renderer/stores/threads'
 import { refreshLimits } from '@renderer/stores/usage'
 import { artifactShown, isBotBoardPanel, openBotManage, useViewStore } from '@renderer/stores/view'
@@ -136,10 +142,9 @@ import { useSwarmModel, type SwarmModelLabel } from '@renderer/features/swarm/us
 import { SwarmWorkerModelControl } from '@renderer/features/swarm/swarm-worker-bar'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { openSide } from '@renderer/features/side-window/side-actions'
-import { SideError, SideModelSlot } from '@renderer/features/side-window/side-composer'
-import { useSideComposer } from '@renderer/features/side-window/use-side-composer'
-import { ComposerTray, type ComposerTrayStashProps } from '../composer-tray'
+import { canOpenNewSide, openNewSide } from '@renderer/features/side-window/side-actions'
+import { withSideComposer, type SideComposer } from '@renderer/features/side-window/side-lazy'
+import { ComposerTray } from '../composer-tray'
 import { QueueStack } from '../queue-stack'
 import { settleQueuedRequest } from '../queue-request'
 import {
@@ -176,7 +181,12 @@ import {
   useSessionStopping,
 } from './cancel-restore'
 import { mentionResolver, NO_SURFACES, pluginRefs, surfaceRefs } from './chips'
-import { composerRunState } from './composer-state'
+import {
+  composerPlaceholderDescriptor,
+  composerRunState,
+  pendingSwitchBlockDescriptor,
+  type ComposerSessionSlice,
+} from './composer-state'
 import {
   buildOriginContextPreview,
   crossHostMenuState,
@@ -191,7 +201,6 @@ import {
   expandComposerPrompt,
   expandCrossHostTask,
   expandSideChatQuestion,
-  sideQuestionOf,
 } from './expand-prompt'
 import { mentionSurfacesOf } from './mention-surfaces'
 import { FoldedOptions, OptionMenus } from './control-row'
@@ -242,7 +251,7 @@ import { useAddMenu } from './add-menu'
 import { COMPOSER_EDITOR_SIZE } from './box-height'
 import { builtinCommands } from './builtin-commands'
 import { PromptBox } from './prompt-box'
-import { PromptStashTrigger } from './prompt-stash-trigger'
+import { PromptStashControl } from './prompt-stash-menu'
 import { usePromptStash } from './use-prompt-stash'
 import {
   CACHE_NOTICE_MIN_TOKENS,
@@ -250,10 +259,11 @@ import {
   CacheNotice,
   ComposerNotices,
 } from './cache-notice'
-import { ContinueButton, QueueButton, SendButton, StopButton } from './send-button'
+import { ContinueButton, QueueButton, SendButton } from './send-button'
+import { runGoalStopAction } from './goal-actions'
+import { ComposerStopControl, GoalComposerBar } from './goal-bar'
 import { ThemedTools } from './themed-tools'
-import { ProfileChip } from './profile-chip'
-import { SandboxChip } from './sandbox-chip'
+import { useSessionChips } from './session-chips'
 import { SwitchConfirm } from './switch-confirm'
 import { SwitchStrip } from './switch-strip'
 import { useTrafficHint } from './traffic-actions'
@@ -265,7 +275,7 @@ import { useOutOfCredit } from './use-out-of-credit'
 import { useSharedAccount } from './use-shared-account'
 import { pickScopeKey, type Select } from './use-pick'
 import { useBlockedEnter } from './use-blocked-enter'
-import { useSlashCommands } from './use-slash-commands'
+import { useSideChatCommands, useSlashCommands } from './use-slash-commands'
 import { BoxReads, useBoxText, usePromptBox, type BoxText, type Taken } from './use-prompt-box'
 import { useProviderDown } from './use-provider-down'
 import { useSessionFolder } from '@renderer/lib/session-folder'
@@ -317,6 +327,8 @@ export interface ComposerProps {
   sessionId: string
   agentName: string
   mustSwitch?: boolean
+  /** True while the session is archived: sending restores and delivers atomically. */
+  archivedRestore?: boolean
   /** Active Swarm worker metadata when composing direct messages to a Swarm sub-session. */
   swarmWorker?: SwarmMemberInfo
   /** State row passed into the composer's top tray. */
@@ -329,35 +341,6 @@ export interface ComposerProps {
   trayShowComputer?: boolean
   /** Whether the top tray's live dock may show active background work. */
   trayShowBackground?: boolean
-}
-
-/** Slow-changing session fields read by the composer body; fast meters live in leaf subscribers. */
-interface ComposerSessionSlice {
-  id: string
-  origin: SessionView['origin']
-  agentId: AgentId
-  projectPath: string
-  status: SessionView['status']
-  heldOutside: SessionView['heldOutside']
-  waitingBackground: SessionView['waitingBackground']
-  parentId: SessionView['parentId']
-  title: SessionView['title']
-  commands: SessionView['commands']
-  config: SessionView['config']
-  bot: SessionView['bot']
-  pendingProvider: SessionView['pendingProvider']
-  provider: SessionView['provider']
-  role: SessionView['role']
-  suggestion: SessionView['suggestion']
-  rewound: SessionView['rewound']
-  hasOptimisticSending: boolean
-  turnStartedAt: SessionView['turnStartedAt']
-  subagentModel: string | undefined
-  subagentCanCancel: boolean | undefined
-  openOutside: SessionView['openOutside']
-  images: SessionView['images']
-  /** Huli: whether messages wait in the queue. */
-  queued: boolean
 }
 
 export const ComposerQueueSlot = memo(function ComposerQueueSlot({
@@ -419,7 +402,6 @@ const ComposerTopTray = memo(function ComposerTopTray({
   showComputer,
   showBackground,
   swarmWorker,
-  stash,
   onBeforeOpen,
   closeRef,
 }: {
@@ -431,7 +413,6 @@ const ComposerTopTray = memo(function ComposerTopTray({
   showComputer: boolean
   showBackground: boolean
   swarmWorker?: SwarmMemberInfo
-  stash?: ComposerTrayStashProps
   onBeforeOpen?: () => void
   closeRef?: RefObject<(() => void) | null>
 }) {
@@ -466,7 +447,6 @@ const ComposerTopTray = memo(function ComposerTopTray({
       computerView={trayData.computer}
       showBackground={showBackground}
       swarmWorker={swarmWorker}
-      stash={stash}
       onBeforeOpen={onBeforeOpen}
       closeRef={closeRef}
     />
@@ -740,10 +720,10 @@ const PromptBoxTop = memo(function PromptBoxTop({
       <CommentList sessionId={sessionId} />
       {/* Huli: the comments on diff lines and page elements, which also go with Send. */}
       <NotesTray sessionId={sessionId} place="composer" />
-      <AnimatePresence initial={false}>
+      <VisitPresence initial={false}>
         {shellTyped && <ShellStrip key="shell" asks={mode?.value !== 'agent-full-access'} />}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>
+      </VisitPresence>
+      <VisitPresence initial={false}>
         {handoffOffered && (
           <HandoffOffer
             key="handoff-offer"
@@ -752,8 +732,8 @@ const PromptBoxTop = memo(function PromptBoxTop({
             onDismiss={onDismissTraffic}
           />
         )}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>
+      </VisitPresence>
+      <VisitPresence initial={false}>
         {cacheRestartModel !== null && (
           <CacheRestartStrip
             key="cache-restart"
@@ -761,8 +741,8 @@ const PromptBoxTop = memo(function PromptBoxTop({
             onDismiss={onDismissCacheRestart}
           />
         )}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>
+      </VisitPresence>
+      <VisitPresence initial={false}>
         {editingSuggestion && workflowName !== null && (
           <WorkflowEditStrip
             key={editingSuggestion.card.id}
@@ -772,8 +752,8 @@ const PromptBoxTop = memo(function PromptBoxTop({
             onCancel={() => onCancelEditingSuggestion(editingSuggestion.card.id)}
           />
         )}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>
+      </VisitPresence>
+      <VisitPresence initial={false}>
         {outOfCredit && !starting && (
           <OutOfCreditStrip
             key={outOfCredit.id}
@@ -783,14 +763,14 @@ const PromptBoxTop = memo(function PromptBoxTop({
             onSwitchModel={onSwitchModelFromCredit}
           />
         )}
-      </AnimatePresence>
+      </VisitPresence>
       <PauseStrips sessionId={sessionId} />
-      <AnimatePresence initial={false}>
+      <VisitPresence initial={false}>
         {(heldOutside || openOutside) && (
           <HeldStrip key="held" by={openOutside ?? 'terminal'} busy={heldOutside} />
         )}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>
+      </VisitPresence>
+      <VisitPresence initial={false}>
         {quotaOut && !outOfCredit && (
           <QuotaNote
             key="quota"
@@ -802,8 +782,8 @@ const PromptBoxTop = memo(function PromptBoxTop({
             onDismiss={onDismissQuota}
           />
         )}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>
+      </VisitPresence>
+      <VisitPresence initial={false}>
         {pending && (
           <SwitchStrip
             key="switch"
@@ -821,12 +801,13 @@ const PromptBoxTop = memo(function PromptBoxTop({
             {...(mustSwitch ? {} : { onUndo: () => setPendingSwitch(sessionId, null) })}
           />
         )}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>
+      </VisitPresence>
+      <VisitPresence initial={false}>
         {!pending && mode?.pending && (
           <ModeSwitchStrip
             key="mode-switch"
             pending={mode.pending}
+            agentId={currentAgentId}
             modeName={
               mode.choices.find((choice) => choice.value === mode.pending?.value)?.name ??
               mode.pending.value
@@ -834,7 +815,7 @@ const PromptBoxTop = memo(function PromptBoxTop({
             onCancel={() => onCancelModeSwitch(mode.id, String(mode.value))}
           />
         )}
-      </AnimatePresence>
+      </VisitPresence>
       {selection && <SelectionChip selection={selection} onRemove={() => setPaneSelection(null)} />}
       {mentionedBot && (
         <Notice
@@ -1010,29 +991,31 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     }),
   )
   if (!session) return null
-  return <ComposerInner {...props} session={session} />
+  return <SideAwareComposerInner {...props} session={session} />
 })
+
+const SideAwareComposerInner = withSideComposer(ComposerInner)
 
 function ComposerInner({
   session,
+  side,
   agentName: ownName,
   mustSwitch = false,
+  archivedRestore = false,
   swarmWorker,
   trayState,
   trayAgentId,
   trayHostId,
   trayShowComputer = false,
   trayShowBackground = false,
-}: ComposerProps & { session: ComposerSessionSlice }) {
+}: ComposerProps & { session: ComposerSessionSlice; side: SideComposer | null }) {
   const { t, i18n } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
   const { t: tBots } = useTranslation('bots')
-  const { t: ta } = useTranslation('agents')
   const toolsTheme = useThemeComponent('composer.tools')
   const sessionId = session.id
   const isBotMain = session.origin === 'bot_main'
   const isSwarmWorker = Boolean(swarmWorker)
-  const side = useSideComposer()
   const workerModel = useSwarmModel(
     swarmWorker?.coordinatorSessionId,
     swarmWorker && (swarmWorker.model ?? session.subagentModel),
@@ -1145,6 +1128,7 @@ function ComposerInner({
       const found = agentsOn(s, hostId).byId[session.agentId]
       return {
         steering: !!found?.capabilities.steering,
+        quickReply: !!found?.capabilities.quickReply,
         context: found?.capabilities.context ?? false,
         liveContext: found?.capabilities.liveContext ?? false,
         contextEstimates: found?.capabilities.contextEstimates,
@@ -1165,7 +1149,9 @@ function ComposerInner({
   const steering = isSwarmWorker
     ? agentInfo.steering && session.turnStartedAt !== null
     : agentInfo.steering
-  const steerDefault = steering && runningSend === 'steer'
+  const quickReplyCapable = steering && agentInfo.quickReply && !isSwarmWorker
+  const steerDefault = steering && (runningSend === 'steer' || runningSend === 'quickReply')
+  const quickReplyDefault = quickReplyCapable && runningSend === 'quickReply'
   // A phone has no keys to name.
   const phone = usePhoneWindow()
   const rolesEnabled = !isBotMain && !isSwarmWorker && session.origin !== 'task'
@@ -1242,12 +1228,16 @@ function ComposerInner({
   const providerModelNameOf = (providerId: string, modelId: string): string =>
     hostProviders.find((p) => p.id === providerId)?.models.find((m) => m.id === modelId)?.name ??
     modelId
-  const effectiveProvider: SessionProviderView | null = resolveEffectiveProvider({
-    optimistic: optimisticProvider,
-    pendingProvider: session.pendingProvider,
-    localSwitch: providerSwitch,
-    sessionProvider: session.provider,
-  })
+  const effectiveProvider: SessionProviderView | null = useMemo(
+    () =>
+      resolveEffectiveProvider({
+        optimistic: optimisticProvider,
+        pendingProvider: session.pendingProvider,
+        localSwitch: providerSwitch,
+        sessionProvider: session.provider,
+      }),
+    [optimisticProvider, session.pendingProvider, providerSwitch, session.provider],
+  )
   const outOfCredit = useOutOfCredit(sessionId)
   const rejected = useThreadsStore((s) => endedOnRejection(s.replicas[sessionId]?.state))
   const asked = useThreadsStore((s) => awaitsAnswer(s.replicas[sessionId]?.state))
@@ -1313,6 +1303,9 @@ function ComposerInner({
   const stopping = useSessionStopping(sessionId, activeRunning, session.turnStartedAt)
   const folder = useSessionFolder(sessionId) ?? session.projectPath
   const isScratch = useSessionsStore((s) => !!s.byId[sessionId]?.scratch)
+  // The goal is the owner's to pause, so a guest's Stop and Esc end the turn as they always do.
+  const activeGoal =
+    useSessionsStore((s) => s.byId[sessionId]?.goal?.status === 'active') && !shared
   const box = usePromptBox({
     draft: sessionId,
     sessionId,
@@ -1427,6 +1420,7 @@ function ComposerInner({
   const ghost =
     predicted &&
     predicted.id !== ghostDismissed &&
+    !archivedRestore &&
     idle &&
     empty &&
     attachments.length === 0 &&
@@ -1440,6 +1434,7 @@ function ComposerInner({
       ? predicted
       : null
   const attaches =
+    !archivedRestore &&
     status === 'closed' &&
     !isSwarmWorker &&
     // A side chat forks its session with the first question, as that stands by then.
@@ -1457,15 +1452,6 @@ function ComposerInner({
       readDraftNotes(sessionId).length + readDraftPageNotes(sessionId).length > 0
     return { holds, ...can(holds, attachmentsBlock(attachments, text)) }
   }
-  // Why the send key does nothing now, for the line under the box.
-  const unsendable =
-    mustSwitch && !pending
-      ? tSession('newSession.chooseAgentFirst')
-      : starting
-        ? t('prompt.waitForStart', { agent: agentName })
-        : missingEnvironment && !activeDelegate
-          ? tSession('newSession.chooseEnvironment')
-          : (blocked?.message ?? null)
   const primaryKey = sendKey === 'enter' ? 'Enter' : 'Mod+Enter'
   const secondaryKey = sendKey === 'enter' ? 'Mod+Enter' : 'Mod+Shift+Enter'
   const queueKey = steerDefault ? secondaryKey : primaryKey
@@ -1484,7 +1470,10 @@ function ComposerInner({
     () => builtinCommands(sideOn, t, { hasSwarm: swarmPaneAvailable && swarm.hasSwarm }),
     [sideOn, t, swarmPaneAvailable, swarm.hasSwarm],
   )
-  const commands = useSlashCommands(hostId, builtin, session.commands)
+  const commands = useSlashCommands(hostId, builtin, session.commands, {
+    omitSideChat: Boolean(side),
+  })
+  const activeSideNames = useSideChatCommands(hostId, session.commands)
   // Intercept `/swarm board` locally to open the Swarm pane without sending it to the model.
   const openSwarmBoardLocally = (): boolean => {
     if (!swarmPaneAvailable) return false
@@ -1500,19 +1489,26 @@ function ComposerInner({
     return true
   }
   const askBeside = (): boolean => {
-    if (!sideOn) return false
+    if (!sideOn && !side) return false
     const raw = box.editor.current?.text() ?? box.source.text
-    if (sideQuestionOf(raw) === null) return false
-    if (attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0) {
-      setError(t('attachments.sideNoAttachments'))
+    const parsed = parseSideChatCommand(raw, activeSideNames)
+    if (!parsed) return false
+    if (side) {
+      setError(t('attachments.alreadyInSideChat'))
       return true
     }
+    if (attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0) {
+      setError(t('attachments.sideNoAttachments', { command: `/${parsed.command}` }))
+      return true
+    }
+    if (!canOpenNewSide(sessionId)) return true
     const taken = box.take()
-    openSide(sessionId, {
-      question:
-        expandSideChatQuestion(taken.prompt, { ...taken, includeModelMode: !isBotMain }) ??
-        undefined,
-    })
+    const expanded = expandSideChatQuestion(
+      taken.prompt,
+      { ...taken, includeModelMode: !isBotMain },
+      activeSideNames,
+    )
+    openNewSide(sessionId, { question: expanded ?? undefined })
     return true
   }
   const stash = usePromptStash({
@@ -1644,13 +1640,13 @@ function ComposerInner({
   const continuesAt = useSessionsStore((s) => {
     if (pending || mustSwitch) return undefined
     const turn = s.byId[sessionId]?.lastTurn
-    return turn?.reason === 'limit' ? turn.continuesAt : undefined
+    return isQuotaLimitLastTurn(turn) ? turn.continuesAt : undefined
   })
   // A used-up window that let the last turn finish does not hold the next message back.
   const finishedUnderLimit = useSessionsStore((s) => {
     if (pending || mustSwitch) return false
     const turn = s.byId[sessionId]?.lastTurn
-    return turn != null && turn.reason !== 'limit'
+    return turn != null && !isQuotaLimitLastTurn(turn)
   })
   // Select only the reached limit index and formatted reset time from the 30 s clock so idle
   // composers without a reached limit never re-render on clock ticks.
@@ -1813,67 +1809,22 @@ function ComposerInner({
   const ownModeControl = useModeControl(shared ? undefined : mode, set, {
     ...(botModeOptions ?? {}),
     scopeKey: optionScopeKey,
+    agentId: pending?.agentId ?? session.agentId,
   })
   const modeControl = side?.mode ?? ownModeControl
 
-  // Huli: the API profile the session runs with; a change between turns starts its agent again.
-  const profileId = useSessionsStore((s) => s.byId[sessionId]?.profileId ?? null)
-  const profiles = agentInfo.profiles
-  const profileTrigger = useRef<HTMLButtonElement>(null)
-  const [switchingProfile, setSwitchingProfile] = useState(false)
-  const chooseProfile = (next: string | null): void => {
-    setConfigError(null)
-    setSwitchingProfile(true)
-    host('sessions.setProfile', { sessionId, profileId: next })
-      .catch((e: unknown) => setConfigError(errorMessage(e)))
-      .finally(() => setSwitchingProfile(false))
-  }
-  // One that failed or waits for a sign-in may change too: another profile is its way on.
-  const profileIdle = idle || status === 'failed' || status === 'auth_required'
-  const profileHint = switchingProfile
-    ? ta('profiles.switching')
-    : profileIdle
-      ? null
-      : ta('profiles.betweenTurns')
-  // Huli: the sandbox the session runs in, its badge; a change between turns starts its agent again
-  // in the new one. Shown while it runs in one, or while sandboxes are in use at all.
-  const sandboxChoice = useSessionsStore((s) => s.byId[sessionId]?.sandbox)
-  const sandboxInUse = useSettingsStore((s) => (s.settings.sandbox?.tier ?? 'off') !== 'off')
-  const [switchingSandbox, setSwitchingSandbox] = useState(false)
-  const chooseSandbox = (next: SandboxChoice): void => {
-    setConfigError(null)
-    setSwitchingSandbox(true)
-    host('sessions.setSandbox', { sessionId, sandbox: next })
-      .catch((e: unknown) => setConfigError(errorMessage(e)))
-      .finally(() => setSwitchingSandbox(false))
-  }
-  // Huli: with sandboxes turned off in Settings > Features, only a session that runs in one.
-  const sandboxOn = useEntry('composer.sandbox')
-  const sandboxShown =
-    hostId === null &&
-    sandboxChoice !== undefined &&
-    ((sandboxChoice !== null && (sandboxOn || sandboxChoice.tier !== 'off')) || sandboxInUse)
-  const sandboxHint = switchingSandbox
-    ? ta('sandbox.switching')
-    : profileIdle
-      ? null
-      : ta('sandbox.betweenTurns')
-  const profileAction =
-    profiles && profiles.items.length > 0 && !pending && !mustSwitch
-      ? [
-          {
-            id: 'api-profile',
-            label: `${ta('profiles.menu')} · ${
-              profiles.items.find((p) => p.id === profileId)?.name ?? ta('profiles.ownShort')
-            }`,
-            icon: <Glyph icon={ApiIcon} />,
-            disabled: profileHint !== null,
-            ...(profileHint ? { hint: profileHint } : {}),
-            // The menu closes first; the tray's chip then opens its own.
-            onSelect: () => setTimeout(() => profileTrigger.current?.click(), 0),
-          },
-        ]
-      : []
+  // Huli: the API profile and the sandbox the session runs in.
+  const { chips, profileAction } = useSessionChips({
+    sessionId,
+    agentId: session.agentId,
+    hostId,
+    folder,
+    profiles: agentInfo.profiles,
+    // One that failed or waits for a sign-in may change too: another profile is its way on.
+    changeable: idle || status === 'failed' || status === 'auth_required',
+    shown: !pending && !mustSwitch,
+    onError: setConfigError,
+  })
 
   // A session shown, started or done with its turn focuses its composer, in the pane in focus
   // only, when the focus is nowhere in use, as after New session's composer gave way to it.
@@ -2021,6 +1972,7 @@ function ComposerInner({
     model?.pending || session.pendingProvider || optimisticProvider !== undefined,
   )
   const effectiveSteerDefault = steerDefault && !hasPendingModelSwitch
+  const effectiveQuickReplyDefault = quickReplyDefault && !hasPendingModelSwitch
 
   const showBlockedHandoffToast = (reason: ProviderHandoffReason, targetLabel: string): void => {
     const keys = runningHandoffToastKeys(reason)
@@ -2130,6 +2082,7 @@ function ComposerInner({
       quotes: [],
       sessionMentions: [],
       modelMentions: [],
+      hostMentions: [],
       artifacts: [],
       browserAnnotations: [],
       delegateTarget: null,
@@ -2249,6 +2202,8 @@ function ComposerInner({
       if (carriesOn) endContinue(sessionId)
       return
     }
+    const sendCtl = beginArchivedSend(sessionId, archivedRestore)
+    if (!sendCtl) return
     const message = takeContent(carriesOn)
     const { taken, sent, content, commentIds, noteIds } = message
     const { run, giveBack } = sendTaken(message, ['switch', now], carriesOn, () => {
@@ -2262,7 +2217,7 @@ function ComposerInner({
     const language = i18n.language || undefined
     const finishSend = trackSendStart()
     run((requestId) =>
-      host('sessions.switchAgent', {
+      sendCtl.send('sessions.switchAgent', {
         sessionId,
         agentId: now.agentId,
         content,
@@ -2288,7 +2243,7 @@ function ComposerInner({
         captureProviderDownError(reason)
         giveBack(reason)
       })
-      .finally(finishSend)
+      .finally(sendCtl.wrapFinish(finishSend))
   }
 
   const providerDown = useProviderDown({
@@ -2333,6 +2288,8 @@ function ComposerInner({
   const providerHandoffNow = (carriesOn = false) => {
     const target = handoffTarget()
     if (!target) return
+    const sendCtl = beginArchivedSend(sessionId, archivedRestore)
+    if (!sendCtl) return
     const message = takeContent(carriesOn)
     const { taken, sent, content, commentIds, noteIds } = message
     const { run, giveBack } = sendTaken(message, ['handoff', target], carriesOn, () =>
@@ -2344,7 +2301,7 @@ function ComposerInner({
     const language = i18n.language || undefined
     const finishSend = trackSendStart()
     run((requestId) =>
-      host('sessions.switchAgent', {
+      sendCtl.send('sessions.switchAgent', {
         sessionId,
         content,
         ...target,
@@ -2366,7 +2323,7 @@ function ComposerInner({
         captureProviderDownError(reason)
         giveBack(reason)
       })
-      .finally(finishSend)
+      .finally(sendCtl.wrapFinish(finishSend))
   }
 
   const handleSelectProvider = (selection: ProviderModelSelection): void => {
@@ -2397,7 +2354,7 @@ function ComposerInner({
       mode: selection.mode,
     })
 
-    if (decision.action === 'block-handoff') {
+    if (decision.action === 'block-handoff' && !side) {
       showBlockedHandoffToast(
         decision.reason,
         switchTargetLabel(hostProviders, { target, targetProviderName, targetModel }),
@@ -2603,7 +2560,7 @@ function ComposerInner({
   }
 
   const handleClearRole = () => {
-    if (!rolesEnabled || (!canSwitchAgent && !mustSwitch)) return
+    if (!rolesEnabled || (!side && !canSwitchAgent && !mustSwitch)) return
     setDraftDelegateTarget(sessionId, null)
     if (!currentRole) {
       if (!pending) return
@@ -2642,7 +2599,7 @@ function ComposerInner({
       : (carriedProvider(agentId, chosenProvider, hostProviders, hostProviderConfigs) ?? undefined)
 
   const handleChooseRole = (picked: KettuRole, suggested: AgentId | null) => {
-    if (!rolesEnabled || (!canSwitchAgent && !mustSwitch)) return
+    if (!rolesEnabled || (!side && !canSwitchAgent && !mustSwitch)) return
     if (picked.ref === effectiveRoleRef) {
       handleClearRole()
       return
@@ -2816,8 +2773,9 @@ function ComposerInner({
     })
   }
 
-  /** With `shown`, the session is free, so the message shows in the thread as it goes. */
-  const queue = (steer: boolean, shown = false, carriesOn = false) => {
+  const queue = (steer: boolean | 'quickReply', shown = false, carriesOn = false) => {
+    const sendCtl = beginArchivedSend(sessionId, archivedRestore)
+    if (!sendCtl) return
     const message = takeContent(carriesOn)
     const { taken, sent, content, commentIds, noteIds, summary } = message
     const { again, run, giveBack } = sendTaken(message, ['queue', runsWith(session)], carriesOn)
@@ -2828,13 +2786,12 @@ function ComposerInner({
       queuedItemId: shown ? null : 'pending',
     })
     useSuggestionsStore.getState().stopEditing(sessionId)
-    // One sent again may be in the thread already.
     const unshow = shown && !again ? showSending(sessionId, content) : null
     const releaseSuggestion = shown ? null : suppressSuggestion(sessionId)
     const language = i18n.language || undefined
     const finishSend = trackSendStart()
     run((requestId) =>
-      host('sessions.queue', {
+      sendCtl.send('sessions.queue', {
         sessionId,
         content,
         ...(summary ? { comments: summary } : {}),
@@ -2855,7 +2812,11 @@ function ComposerInner({
         if (itemId && carriesOn) endContinue(sessionId)
         // Once queued, a failed steer leaves the message in the queue, not lost.
         if (steer && itemId) {
-          host('sessions.steer', { sessionId, itemId })
+          host('sessions.steer', {
+            sessionId,
+            itemId,
+            ...(steer === 'quickReply' ? { quickReply: true as const } : {}),
+          })
             .then(() => {
               const stillQueued =
                 useThreadsStore
@@ -2878,7 +2839,7 @@ function ComposerInner({
         captureProviderDownError(reason)
         giveBack(reason)
       })
-      .finally(finishSend)
+      .finally(sendCtl.wrapFinish(finishSend))
   }
 
   /** Carries the stopped turn on with the agent, account and model picked now. */
@@ -2959,7 +2920,11 @@ function ComposerInner({
       }
     } else if (now.canSend || now.canQueue) {
       queue(
-        now.canQueue && !waitingBackground && effectiveSteerDefault,
+        now.canQueue && !waitingBackground
+          ? effectiveQuickReplyDefault
+            ? 'quickReply'
+            : effectiveSteerDefault
+          : false,
         now.canSend || waitingBackground,
       )
     }
@@ -2983,6 +2948,23 @@ function ComposerInner({
         : (pending?.agentId ?? session.agentId),
     onContinue: sendHeld,
   })
+  const pendingSwitchBlock = pendingSwitchBlockDescriptor(
+    pending,
+    session.agentId,
+    agentName,
+    !canSwitchAgent && !starting && !heldOutside,
+  )
+  const pendingSwitchBlockedReason = pendingSwitchBlock
+    ? t(pendingSwitchBlock.key, pendingSwitchBlock.params)
+    : null
+  const unsendable =
+    mustSwitch && !pending
+      ? tSession('newSession.chooseAgentFirst')
+      : starting
+        ? t('prompt.waitForStart', { agent: agentName })
+        : missingEnvironment && !activeDelegate
+          ? tSession('newSession.chooseEnvironment')
+          : (pendingSwitchBlockedReason ?? blocked?.message ?? null)
   const blockedEnter = useBlockedEnter({
     reason: unsendable,
     waiting: unsendable !== null && unsendable === blocked?.message && blocked.adding,
@@ -3009,6 +2991,7 @@ function ComposerInner({
   }, [sessionId, stoppedKey])
 
   const cancel = () => {
+    resetStopSessionArm()
     cancelTurnWithRestore({
       sessionId,
       hostId,
@@ -3109,14 +3092,22 @@ function ComposerInner({
       useSuggestionsStore.getState().stopEditing(sessionId, editingSuggestion.card.id)
       return
     }
-    if (event.key === 'Escape' && effectiveEscapeCancels) {
-      event.preventDefault()
-      // A card waiting for the user takes Esc as its Deny, as its button shows, and the turn goes on;
-      // with a message being written, Esc answers nothing, as Enter and the number keys do.
-      if (firstWaiting(sessionId)) {
-        if (!live().holds) pressWaitingCard(sessionId, 'escape', event.repeat)
-      } else cancel()
-      return
+    if (effectiveEscapeCancels || (activeGoal && !live().holds)) {
+      const stopAction = resolveComposerStopAction(
+        event,
+        sessionId,
+        Boolean(firstWaiting(sessionId)),
+        live().holds,
+      )
+      if (stopAction !== 'none') {
+        event.preventDefault()
+        if (stopAction === 'deny') pressWaitingCard(sessionId, 'escape', event.repeat)
+        else if (stopAction === 'stop') {
+          if (activeGoal) runGoalStopAction(sessionId, 'pause', setError)
+          else cancel()
+        }
+        return
+      }
     }
     if (event.key !== 'Enter') return
     if (event.isComposing || event.keyCode === 229) return
@@ -3196,6 +3187,7 @@ function ComposerInner({
         return
       }
       if (now.canQueue) queue(!effectiveSteerDefault && !hasPendingModelSwitch)
+      else if (now.holds) blockedEnter.enter()
       return
     }
     if (!primary && !secondary) return
@@ -3204,63 +3196,65 @@ function ComposerInner({
     else if (now.holds) blockedEnter.enter()
   }
 
+  const runningPlaceholder = useRunningComposerPlaceholder(
+    sessionId,
+    effectiveQuickReplyDefault ? 'quickReply' : steerDefault ? 'steer' : 'queue',
+    phone,
+    effectiveEscapeCancels,
+  )
   // The idle line, which the agent's guess at the next message takes the place of.
-  const idleLine = side
-    ? side.idleLine
-    : swarmWorker
-      ? tSession('swarm.workerBar.placeholder', { name: swarmWorker.name })
-      : !isBotMain
-        ? t('prompt.placeholder.ask')
-        : ownBot && botChat && !isBotDefaultChat(ownBot, botChat)
-          ? tBots(botChat.kind === 'channel' ? 'chats.placeholderChannel' : 'chats.placeholderIn', {
-              title: botChat.title || sessionTitle(session),
-            })
-          : tBots('page.placeholder', { name: botName })
-  const placeholder = starting
-    ? t('prompt.placeholder.starting', { agent: agentName })
-    : activeDelegate && delegateName
-      ? t('delegation.placeholder', { agent: delegateName })
-      : mustSwitch && !pending
-        ? t('prompt.placeholder.pickAgent')
-        : awaiting
-          ? t(
-              onOwner
-                ? 'prompt.placeholder.awaitingOwner'
-                : asked
-                  ? 'prompt.placeholder.awaitingAnswer'
-                  : 'prompt.placeholder.awaiting',
-            )
-          : !activeRunning && reached && (reached.resetsAt || reached.extraUsage)
-            ? t(
-                reached.extraUsage
-                  ? 'prompt.placeholder.limitExtraUsage'
-                  : typeof continuesAt === 'number'
-                    ? 'prompt.placeholder.limitReachedContinue'
-                    : 'prompt.placeholder.limitReached',
+  const idleLine = archivedRestore
+    ? tSession('view.archivedReplyPlaceholder')
+    : side
+      ? side.idleLine
+      : swarmWorker
+        ? tSession('swarm.workerBar.placeholder', { name: swarmWorker.name })
+        : !isBotMain
+          ? t('prompt.placeholder.ask')
+          : ownBot && botChat && !isBotDefaultChat(ownBot, botChat)
+            ? tBots(
+                botChat.kind === 'channel' ? 'chats.placeholderChannel' : 'chats.placeholderIn',
                 {
-                  limit: limitPhrase(reached),
-                  time: reachedResetTime,
+                  title: botChat.title || sessionTitle(session),
                 },
               )
-            : !activeRunning && editingSuggestion
-              ? t('prompt.placeholder.editWorkflow', { agent: agentName })
-              : !activeRunning && rejected && !side
-                ? t('prompt.placeholder.denied')
-                : activeRunning
-                  ? side
-                    ? side.runningLine
-                    : t(
-                        steerDefault
-                          ? phone || !effectiveEscapeCancels
-                            ? 'prompt.placeholder.runningSteerTouch'
-                            : 'prompt.placeholder.runningSteer'
-                          : phone || !effectiveEscapeCancels
-                            ? 'prompt.placeholder.runningTouch'
-                            : 'prompt.placeholder.runningQueue',
-                      )
-                  : taskRunning
-                    ? t('prompt.placeholder.taskRunning')
-                    : idleLine
+            : tBots('page.placeholder', { name: botName })
+  const placeholderSpec = composerPlaceholderDescriptor({
+    starting,
+    agentName,
+    delegateName: activeDelegate && delegateName ? delegateName : null,
+    mustSwitch,
+    hasPendingSwitch: pending !== null,
+    awaiting,
+    asked,
+    onOwner,
+    pendingSwitchBlockedReason,
+    activeRunning,
+    phone,
+    effectiveEscapeCancels,
+    limitReached:
+      reached && (reached.resetsAt || reached.extraUsage)
+        ? {
+            extraUsage: Boolean(reached.extraUsage),
+            limit: limitPhrase(reached),
+            time: reachedResetTime,
+            continues: typeof continuesAt === 'number',
+          }
+        : null,
+    editingSuggestion: Boolean(editingSuggestion),
+    rejected,
+    hasSide: Boolean(side),
+    sideRunningLine: side ? side.runningLine : null,
+    runningPlaceholder,
+    taskRunning,
+    idleLine,
+  })
+  const placeholder =
+    'literal' in placeholderSpec
+      ? placeholderSpec.literal
+      : 'params' in placeholderSpec
+        ? t(placeholderSpec.key, placeholderSpec.params)
+        : t(placeholderSpec.key)
 
   const modelName = activeEffortProvider
     ? providerModelNameOf(activeEffortProvider.providerId, activeEffortProvider.model)
@@ -3270,6 +3264,20 @@ function ComposerInner({
   // message is; while idle-waiting on background work, the composer matches the idle Send button.
   const sendControlFor = (holds: boolean) => {
     const { canDelegateSend, canSend, canQueue } = can(holds, blocked)
+    const sendDisabledReason =
+      blocked && holds ? blocked.message : !isSwarmBoardDraft ? pendingSwitchBlockedReason : null
+    const blockedByHandoff = () => {
+      if (providerSwitch?.mode !== 'handoff') return false
+      showStagedHandoffBlocked(providerSwitch)
+      return true
+    }
+    const triggerQueueAction = (action: RunningQueueAction) =>
+      runRunningQueueAction(action, {
+        interceptLocal: () => openSwarmBoardLocally() || askBeside(),
+        blockedByHandoff,
+        queue,
+        hasPendingModelSwitch,
+      })
     return activeDelegate ? (
       blocked && holds ? (
         <Tooltip>
@@ -3290,35 +3298,34 @@ function ComposerInner({
         />
       )
     ) : effectiveShowStopWhenEmpty && !holds ? (
-      <StopButton stopping={stopping} onStop={cancel} />
+      <ComposerStopControl
+        sessionId={sessionId}
+        activeGoal={activeGoal}
+        stopping={stopping}
+        onStop={cancel}
+        onError={setError}
+      />
     ) : activeRunning && canQueue ? (
       <QueueButton
         steering={steering && !hasPendingModelSwitch}
         steerDefault={effectiveSteerDefault}
+        quickReply={quickReplyCapable && !hasPendingModelSwitch}
+        defaultMode={
+          effectiveQuickReplyDefault ? 'quickReply' : effectiveSteerDefault ? 'steer' : 'queue'
+        }
         queueKey={queueKey}
         steerKey={steerKey}
-        onQueue={() => {
-          if (providerSwitch?.mode === 'handoff') {
-            showStagedHandoffBlocked(providerSwitch)
-            return
-          }
-          if (!openSwarmBoardLocally()) queue(false)
-        }}
-        onSteer={() => {
-          if (providerSwitch?.mode === 'handoff') {
-            showStagedHandoffBlocked(providerSwitch)
-            return
-          }
-          if (!openSwarmBoardLocally()) queue(!hasPendingModelSwitch)
-        }}
+        onQueue={() => triggerQueueAction('queue')}
+        onSteer={() => triggerQueueAction('steer')}
+        onQuickReply={() => triggerQueueAction('quickReply')}
       />
-    ) : blocked && holds ? (
+    ) : sendDisabledReason && (holds || waitingBackground) ? (
       // A disabled button takes no pointer, so the tooltip says why from around it.
       <Tooltip>
         <TooltipTrigger render={<span key="send" className="kettu-send-wrap" />}>
           <SendButton disabled label={t('prompt.send')} />
         </TooltipTrigger>
-        <TooltipContent>{blocked.message}</TooltipContent>
+        <TooltipContent>{sendDisabledReason}</TooltipContent>
       </Tooltip>
     ) : stopped && !holds && !editingSuggestion ? (
       <ContinueButton
@@ -3457,12 +3464,10 @@ function ComposerInner({
 
   const cacheRestartModel = cacheRestartShown && cacheRestart ? cacheRestart.model : null
   const dismissCacheRestart = useCallback(() => setCacheRestart(null), [setCacheRestart])
-  const dismissQuota = useCallback(() => setKeptQuota(true), [])
+  const dismissQuota = useCallback(() => setKeptQuota(true), [setKeptQuota])
   const stableSwitchAgent = useStableCallback((agentId: AgentId) =>
     handlePickModel({ agentId, modelValue: null, modelOptionId: null, pendingOptions: {} }),
   )
-  const stableChooseProfile = useStableCallback(chooseProfile)
-  const stableChooseSandbox = useStableCallback(chooseSandbox)
 
   const geminiTrustModeName = geminiTrustPrompt
     ? (mode?.choices.find((choice) => choice.value === String(geminiTrustPrompt.value))?.name ??
@@ -3488,6 +3493,7 @@ function ComposerInner({
     leftName !== null &&
     pending !== null &&
     carriedProvider(pending.agentId, effectiveProvider, hostProviders, hostProviderConfigs) !== null
+  const inSide = side !== null
   const promptBoxTop = useMemo(
     () => (
       <PromptBoxTop
@@ -3503,7 +3509,7 @@ function ComposerInner({
         config={config}
         onSwitchModelFromCredit={stableSwitchModelFromCredit}
         heldOutside={heldOutside}
-        pending={pending}
+        pending={inSide ? null : pending}
         pendingProvider={pendingActiveProvider}
         pendingProviders={pending ? hostProviders : NO_PROVIDERS}
         leftProvider={leftName}
@@ -3545,6 +3551,7 @@ function ComposerInner({
       config,
       stableSwitchModelFromCredit,
       heldOutside,
+      inSide,
       pending,
       pendingActiveProvider,
       hostProviders,
@@ -3573,24 +3580,6 @@ function ComposerInner({
       modelLimits,
       stableSwitchAgent,
       dismissQuota,
-    ],
-  )
-  const trayStash = useMemo<ComposerTrayStashProps>(
-    () => ({
-      items: stash.items,
-      draft: stash.draft,
-      disabled: stash.disabled,
-      onRestore: stash.restoreEntry,
-      onRemove: stash.removeEntry,
-      onClearAll: stash.clearAll,
-    }),
-    [
-      stash.items,
-      stash.draft,
-      stash.disabled,
-      stash.restoreEntry,
-      stash.removeEntry,
-      stash.clearAll,
     ],
   )
   const otherWorktreeRunningCount = useSessionsStore((s) => {
@@ -3641,7 +3630,6 @@ function ComposerInner({
       otherNoticeShown,
     ],
   )
-  const inSide = side !== null
   const topTray = useMemo(
     () => (
       <>
@@ -3674,7 +3662,6 @@ function ComposerInner({
           showComputer={trayShowComputer}
           showBackground={trayShowBackground}
           swarmWorker={swarmWorker}
-          stash={inSide ? undefined : trayStash}
           onBeforeOpen={closeQueueFan}
           closeRef={closeTrayRef}
         />
@@ -3691,7 +3678,6 @@ function ComposerInner({
       trayShowComputer,
       trayShowBackground,
       swarmWorker,
-      trayStash,
       closeQueueFan,
       inSide,
     ],
@@ -3700,45 +3686,6 @@ function ComposerInner({
   const traffic = useMemo(
     () => (trafficShown ? { images: contextImages, canHandoff, onDismiss: dismissTraffic } : null),
     [trafficShown, contextImages, canHandoff, dismissTraffic],
-  )
-  const chips = useMemo(
-    () =>
-      pending || mustSwitch ? null : (
-        <>
-          <ProfileChip
-            agentId={session.agentId}
-            hostId={hostId}
-            value={profileId}
-            onChange={stableChooseProfile}
-            disabledHint={profileHint}
-            triggerRef={profileTrigger}
-          />
-          {sandboxShown && (
-            <SandboxChip
-              agentId={session.agentId}
-              hostId={hostId}
-              value={sandboxChoice ?? SANDBOX_OFF}
-              folder={folder}
-              onChange={stableChooseSandbox}
-              disabledHint={sandboxHint}
-            />
-          )}
-        </>
-      ),
-    [
-      pending,
-      mustSwitch,
-      session.agentId,
-      hostId,
-      profileId,
-      stableChooseProfile,
-      profileHint,
-      sandboxShown,
-      sandboxChoice,
-      folder,
-      stableChooseSandbox,
-      sandboxHint,
-    ],
   )
   const footTray = useMemo(
     () => (
@@ -3847,7 +3794,7 @@ function ComposerInner({
         onRetryProviderDown={stableRetryProviderDown}
         onSwitchModelFromProviderDown={stableSwitchModelFromProviderDown}
         onDismissProviderDown={stableDismissProviderDown}
-        shownProviderSwitch={shownProviderSwitch}
+        shownProviderSwitch={inSide ? null : shownProviderSwitch}
         providerSwitchLabel={
           shownProviderSwitch ? switchTargetLabel(hostProviders, shownProviderSwitch) : ''
         }
@@ -3860,6 +3807,8 @@ function ComposerInner({
         onDismissSendUnsure={stableDismissSendUnsure}
       />
       <ComposerQueueSlot sessionId={sessionId} onBeforeOpen={closeTray} closeRef={closeQueueRef} />
+      <GoalComposerBar sessionId={sessionId} running={activeRunning} onError={setError} />
+      {side?.banner}
       <ChatComposer
         field={
           <PromptBox
@@ -3929,11 +3878,18 @@ function ComposerInner({
           !side && (
             <>
               <ComposerSlot box={box} />
-              <PromptStashTrigger
-                draft={stash.draft}
-                disabled={stash.disabled}
-                onStash={stash.stashCurrent}
-              />
+              {!starting && (
+                <PromptStashControl
+                  scopeKey={stash.scopeKey}
+                  items={stash.items}
+                  draft={stash.draft}
+                  disabled={stash.disabled}
+                  onStash={stash.stashCurrent}
+                  onRestore={stash.restoreEntry}
+                  onRemove={stash.removeEntry}
+                  onClearAll={stash.clearAll}
+                />
+              )}
               {!starting && !shared && (
                 <OptionMenus
                   options={rightOthers}
@@ -3946,59 +3902,56 @@ function ComposerInner({
           )
         }
         modelSlot={
-          side ? (
-            <SideModelSlot model={model} effort={effort} scopeKey={optionScopeKey} onSelect={set} />
+          !starting &&
+          (shared ? (
+            <OwnerSettings mode={mode} model={model} />
+          ) : swarmWorker ? (
+            <SwarmWorkerModelSlot
+              sessionId={sessionId}
+              swarmWorker={swarmWorker}
+              hostId={hostId}
+              model={workerModel}
+            />
           ) : (
-            !starting &&
-            (shared ? (
-              <OwnerSettings mode={mode} model={model} />
-            ) : swarmWorker ? (
-              <SwarmWorkerModelSlot
-                sessionId={sessionId}
-                swarmWorker={swarmWorker}
-                hostId={hostId}
-                model={workerModel}
-              />
-            ) : (
-              <AgentModelPicker
-                surface="session"
-                sessionId={sessionId}
-                hostId={hostId}
-                agentId={pending?.agentId ?? (mustSwitch ? null : session.agentId)}
-                agents={railAgents}
-                config={config}
-                originalAgentId={
-                  pending && pending.agentId !== session.agentId && !mustSwitch
-                    ? session.agentId
-                    : null
-                }
-                originalConfig={
-                  pending && pending.agentId !== session.agentId && !mustSwitch
-                    ? session.config
-                    : null
-                }
-                running={activeRunning}
-                switchLocked={!canSwitchAgent && !mustSwitch}
-                lockedAgentId={pending?.agentId ?? session.agentId}
-                pendingSwitch={pending !== null}
-                open={modelMenuOpen}
-                onOpenChange={setModelMenuOpen}
-                outOfCredit={!!outOfCredit}
-                actions={profileAction}
-                roles={rolesEnabled ? roles : undefined}
-                activeRoleRef={effectiveRoleRef}
-                activeRoleFallback={effectiveRoleFallback}
-                onChooseRole={rolesEnabled ? stableChooseRole : undefined}
-                onClearRole={rolesEnabled ? stableClearRole : undefined}
-                activeProvider={pending ? pendingActiveProvider : effectiveProvider}
-                sessionProvider={pending ? pendingActiveProvider : (session.provider ?? null)}
-                hasTurns={hasTurns}
-                onPickModel={stablePickModel}
-                onChangeOption={stableChangeOption}
-                onPickProvider={stablePickProvider}
-              />
-            ))
-          )
+            <AgentModelPicker
+              surface="session"
+              sessionId={sessionId}
+              hostId={hostId}
+              agentId={pending?.agentId ?? (mustSwitch ? null : session.agentId)}
+              agents={railAgents}
+              config={config}
+              originalAgentId={
+                pending && pending.agentId !== session.agentId && !mustSwitch
+                  ? session.agentId
+                  : null
+              }
+              originalConfig={
+                pending && pending.agentId !== session.agentId && !mustSwitch
+                  ? session.config
+                  : null
+              }
+              running={activeRunning}
+              switchLocked={!side && !canSwitchAgent && !mustSwitch}
+              lockedAgentId={pending?.agentId ?? session.agentId}
+              pendingSwitch={pending !== null}
+              open={modelMenuOpen}
+              onOpenChange={setModelMenuOpen}
+              outOfCredit={!!outOfCredit}
+              actions={side ? undefined : profileAction}
+              roles={rolesEnabled ? roles : undefined}
+              activeRoleRef={effectiveRoleRef}
+              activeRoleFallback={effectiveRoleFallback}
+              onChooseRole={rolesEnabled ? stableChooseRole : undefined}
+              onClearRole={rolesEnabled ? stableClearRole : undefined}
+              activeProvider={pending ? pendingActiveProvider : effectiveProvider}
+              sessionProvider={pending ? pendingActiveProvider : (session.provider ?? null)}
+              hasTurns={hasTurns}
+              {...side?.pickerProps}
+              onPickModel={stablePickModel}
+              onChangeOption={stableChangeOption}
+              onPickProvider={stablePickProvider}
+            />
+          ))
         }
         models={[]}
         voice={false}
@@ -4022,7 +3975,7 @@ function ComposerInner({
           useRecording: t('controls.useRecording'),
         }}
         top={topTray}
-        foot={!side ? footTray : shownError ? <SideError text={shownError} /> : null}
+        foot={side ? side.renderError(shownError) : footTray}
       />
       <SwitchConfirm
         work={switchWork}
@@ -4053,7 +4006,9 @@ function ComposerInner({
           isScratch={isScratch}
           sessionTitleText={session.title}
           agentId={session.agentId}
-          originFullAccess={typeof mode?.value === 'string' && isFullAccessMode(mode.value)}
+          originFullAccess={
+            typeof mode?.value === 'string' && isFullAccessMode(mode.value, session.agentId)
+          }
           initialTask={crossHostDraft.task}
           onDelegated={() => {
             // Clear the origin draft only if it was prefilled and has not been modified since.

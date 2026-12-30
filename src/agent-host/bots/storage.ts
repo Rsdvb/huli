@@ -117,6 +117,7 @@ import type { Platform } from '@shared/platform'
 import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
 import { cutText } from '@shared/whole-text'
 import { avatarFileName } from './avatar-files'
+import { parseBotHandoffRemoteSource, type BotHandoffRemoteSource } from './remote-handoffs'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type LogFn } from '../storage'
@@ -130,6 +131,7 @@ import { parseResume } from './remote-resume'
 import { parseHeldReplyFiles, type HeldReplyFile } from './reply-files'
 import { parseChannelWaiting, type ChannelWaitingMessage } from './channel-waiting'
 import { parseWebhookSessionsState, type WebhookSessionsState } from './webhook-sessions'
+import { parseSignedWebhookSeen } from './webhook-dedup'
 
 /** Bot ID validation pattern preventing path traversal. */
 export const BOT_ID_RE = /^bot-[a-z0-9]{6,24}$/
@@ -247,6 +249,8 @@ export interface BotHandoffRecord {
   id: string
   botId: string
   sourceSessionId: string
+  /** Origin host metadata when this handoff arrived from a paired remote host. */
+  remoteSource?: BotHandoffRemoteSource
   /** Bot work request whose session handed this job off, when handed from a work session. */
   sourceRequestId?: string
   /** Parent main-chat hand-off whose turn handed this job off, when handed from main chat. */
@@ -343,6 +347,8 @@ export interface BotRuntimeState {
   webhookDeliveries: Record<string, BotWebhookDelivery[]>
   /** The sessions each Bot's webhook calls go on in by their key, and the calls waiting for them. */
   webhookSessions: Record<string, WebhookSessionsState>
+  /** Unexpired signed-webhook replay markers keyed by signature digest. */
+  webhookSignedSeen: Record<string, number>
   /** Messages of shared apps whose work is busy with an earlier one, by Bot, in order. */
   channelWaiting: Record<string, ChannelWaitingMessage[]>
   /** What came from a channel or a webhook while each Bot was paused, the newest first. */
@@ -371,6 +377,7 @@ export function emptyBotRuntimeState(): BotRuntimeState {
     memoryProposals: {},
     webhookDeliveries: {},
     webhookSessions: {},
+    webhookSignedSeen: {},
     channelWaiting: {},
     pausedCalls: {},
     temporarySshGrants: {},
@@ -507,6 +514,7 @@ function parseRuntime(raw: unknown): BotRuntimeState {
     return kept.length > 0 ? kept : null
   })
   state.webhookSessions = botKeyed(raw.webhookSessions, parseWebhookSessionsState)
+  state.webhookSignedSeen = parseSignedWebhookSeen(raw.webhookSignedSeen)
   state.channelWaiting = botKeyed(raw.channelWaiting, list(parseChannelWaiting))
   state.pausedCalls = botKeyed(raw.pausedCalls, (v) => {
     const kept = list(parsePausedCall)(v)?.slice(0, BOT_PAUSED_CALLS_KEPT) ?? []
@@ -1711,10 +1719,12 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
   const prompt = typeof o.prompt === 'string' ? o.prompt : ''
   const fromBotId =
     typeof o.fromBotId === 'string' && BOT_ID_RE.test(o.fromBotId) ? o.fromBotId : null
+  const remoteSource = parseBotHandoffRemoteSource(o.remoteSource)
   return {
     id: o.id,
     botId: o.botId,
     sourceSessionId: o.sourceSessionId,
+    ...(remoteSource ? { remoteSource } : {}),
     ...(typeof o.sourceRequestId === 'string' && o.sourceRequestId.length > 0
       ? { sourceRequestId: o.sourceRequestId }
       : {}),
@@ -2484,7 +2494,13 @@ export class BotStorage {
   /** Removes a Bot's directory on disk (session retention is handled by BotManager). */
   async deleteBotDir(botId: string): Promise<void> {
     this.invalidateWorkspaceBytesCache(botId)
-    await rm(this.botDir(botId), { recursive: true, force: true })
+    await rm(this.botDir(botId), {
+      recursive: true,
+      force: true,
+      // Huli: Windows keeps a folder a program just worked in busy for a moment after it ended.
+      maxRetries: 5,
+      retryDelay: 100,
+    })
     await this.records.removeBot(botId)
   }
 

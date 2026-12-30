@@ -90,6 +90,7 @@ const FORWARDED_WHEN_CUSTOMIZED: ReadonlySet<CustomizableShortcutId> = new Set([
   'toggleSwarm',
   'jumpToMessage',
   'sideChat',
+  'newSideChat',
   'searchSessions',
   'findInSession',
   'addFiles',

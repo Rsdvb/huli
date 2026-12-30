@@ -77,12 +77,13 @@ class FakeUtilityHost {
   postSilent(message: MainToTerminalHost, transfer: FakeMessagePortMain[] = []): boolean {
     if (this.state !== 'starting' && this.state !== 'ready') return false
     this.silentPosted.push({ message, transfer })
-    const port1 = transfer[0]
-    if (port1) {
-      port1.on('message', ({ data }: { data: { type?: string; id?: number; method?: string } }) => {
-        if (data?.type === 'request' && data.method === 'terminals.list') {
-          port1.postMessage({ type: 'response', id: data.id, result: this.probeResult })
-        }
+    if (message.type === 'terminal-host:idle-check') {
+      queueMicrotask(() => {
+        this.emit({
+          type: 'terminal-host:idle-status',
+          requestId: message.requestId,
+          idle: this.probeResult.length === 0,
+        })
       })
     }
     return true
@@ -204,6 +205,38 @@ describe('TerminalHost remote device port idle-shutdown tracking (#8317)', () =>
     host.emit({ type: 'terminal-host:device-port-closed', devicePortId: queuedId })
     host.probeResult = []
     await expect(host.config.isIdle?.()).resolves.toBe(true)
+  })
+
+  it('tracks live terminal count via terminal-host:activity and enables allowIdleWithClients', async () => {
+    new TerminalHost({
+      settings: () => ({ shellPath: null, fontSize: 13, allowDevices: true }),
+    })
+    const host = instances[0]!
+    expect(host.config.allowIdleWithClients).toBe(true)
+
+    host.state = 'ready'
+    const touchesBefore = host.touchCount
+    host.emit({ type: 'terminal-host:activity', activeCount: 1 })
+    expect(host.touchCount).toBe(touchesBefore + 1)
+
+    // With an active terminal, idle check short-circuits without spawning a probe port.
+    await expect(host.config.isIdle?.()).resolves.toBe(false)
+    expect(host.silentPosted).toHaveLength(0)
+
+    // Once activeCount returns to 0, idle timer resets and probe confirms zero terminals
+    // over the control channel without allocating a MessageChannelMain pair (#13187).
+    host.emit({ type: 'terminal-host:activity', activeCount: 0 })
+    expect(host.touchCount).toBe(touchesBefore + 2)
+    host.probeResult = []
+    await expect(host.config.isIdle?.()).resolves.toBe(true)
+    expect(host.silentPosted).toHaveLength(1)
+    expect(host.silentPosted[0]?.message).toMatchObject({ type: 'terminal-host:idle-check' })
+    expect(host.silentPosted[0]?.transfer).toEqual([])
+    expect(host.config.execArgv).toContain('--expose-gc')
+    expect(host.config.alive).toEqual({
+      ask: { type: 'terminal-host:alive' },
+      answer: 'terminal-host:alive',
+    })
   })
 })
 

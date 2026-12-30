@@ -401,9 +401,10 @@ export const RunGroup = memo(function RunGroup({
     const { glyph, ...rest } = facts
     const own = fold?.own.get(item.id)
     if (own !== undefined) {
+      if (folded) return <StepStub key={item.id} {...rest} icon={<Icon icon={glyph} size={14} />} />
       return (
         <OwnStep key={item.id} status={rest.status}>
-          {folded ? null : own}
+          {own}
         </OwnStep>
       )
     }
@@ -533,7 +534,12 @@ export const RunGroup = memo(function RunGroup({
   return (
     <>
       <ToolCallGroup
-        className={cn('min-w-0', animation, opening && 'ks-run-opening')}
+        className={cn(
+          'min-w-0',
+          animation,
+          opening && 'ks-run-opening',
+          drawing !== null && 'ks-drawn-run',
+        )}
         label={label}
         runningLabel={runningLabel}
         runningNote={runningNote || undefined}

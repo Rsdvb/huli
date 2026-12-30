@@ -519,8 +519,8 @@ async function readBundle(check: FolderCheck, file: CheckedFile): Promise<void> 
   let manifest: Fields | null = null
   let manifestTooLarge = false
   try {
-    const { default: Zip } = await import('jszip')
-    const zip = await Zip.loadAsync(file.data, { checkCRC32: false })
+    const { default: JSZip } = await import('jszip')
+    const zip = await JSZip.loadAsync(file.data, { checkCRC32: false })
     const entry = zip.file('manifest.json')
     if (entry && !entry.dir) {
       const declared = (entry as unknown as { _data?: { uncompressedSize?: number } })._data

@@ -22,6 +22,7 @@ export function startThreadService(
     file,
     contentDir,
     reader,
+    storage,
     deferSearchIndex,
     excludedSearchSessions,
     coordinateSearchReader,
@@ -38,7 +39,9 @@ export function startThreadService(
     reply({ type: 'log', level, message })
   let db: ThreadDb | null = null
   try {
-    db = reader ? ThreadDb.openReader(file, log) : ThreadDb.open(file, log, now, contentDir)
+    db = reader
+      ? ThreadDb.openReader(file, log, storage)
+      : ThreadDb.open(file, log, now, contentDir, storage)
     reply({ type: 'ready', status: db.status })
   } catch (error) {
     log('error', `Could not open the thread database: ${(error as Error).message}`)
@@ -114,6 +117,16 @@ export function startThreadService(
       const resolve = readerAcks.get(request.token)
       readerAcks.delete(request.token)
       resolve?.()
+      return
+    }
+    if (request.op === 'shrinkMemory') {
+      if (!closed) {
+        db?.shrinkMemory()
+        if (reads) reads.shrinkMemory()
+        else indexer?.current()?.shrinkMemory()
+        bots?.shrinkMemory()
+      }
+      reply({ type: 'result', id: request.id, value: null })
       return
     }
     upkeep?.requested()
@@ -217,7 +230,10 @@ function run(
   db: ThreadDb,
   request: Exclude<
     ThreadRequest,
-    { op: 'rebuildSearchIndex' } | { op: 'bots' } | { op: 'searchReaderAck' }
+    | { op: 'rebuildSearchIndex' }
+    | { op: 'bots' }
+    | { op: 'searchReaderAck' }
+    | { op: 'shrinkMemory' }
   >,
   indexer: Indexer | null,
   reads: IndexReads | null,
@@ -274,6 +290,7 @@ function runPlain(
     | { op: 'rebuildSearchIndex' }
     | { op: 'bots' }
     | { op: 'searchReaderAck' }
+    | { op: 'shrinkMemory' }
   >,
   indexer: Indexer | null,
   reads: IndexReads | null,

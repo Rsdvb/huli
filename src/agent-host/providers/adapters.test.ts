@@ -1972,7 +1972,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
         name: 'Reasoning Default',
         contextWindow: 128_000,
         input: ['text', 'image'],
-        reasoningEfforts: ['low', 'medium', 'high', 'max'],
+        reasoningEfforts: ['off', 'low', 'high', 'max'],
       },
       {
         id: 'reasoning-off-only',
@@ -1997,7 +1997,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       baseUrl: 'https://relay.example.com/v1',
       apiKey: 'sk-ds-relay',
     })
-    expect(defaultSpec.effortLevels).toEqual(['low', 'medium', 'high', 'max'])
+    expect(defaultSpec.effortLevels).toEqual(['off', 'low', 'high', 'max'])
 
     const disabledSpec = buildSessionProviderLaunch({
       harnessId: 'deepseek',
@@ -2359,6 +2359,38 @@ describe('buildSessionProviderLaunch on OMP', () => {
     const { payload } = omp('gemini', provider)
     expect(payload.api).toBe('google-generative-ai')
     expect(payload.baseUrl).toBe('https://generativelanguage.example.com/v1beta')
+  })
+
+  it('strips a redundant kettu_<slug>/ prefix from the model so --model is never double-prefixed (#13482)', () => {
+    const provider = makeProvider({
+      id: 'magpie-1234',
+      name: 'Magpie',
+      models: [
+        {
+          id: 'auto/deepseek-flash',
+          name: 'DeepSeek Flash',
+          contextWindow: null,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'omp',
+      provider,
+      binding: { providerId: provider.id, mainModel: 'auto/deepseek-flash' },
+      protocol: 'chat',
+      model: 'kettu_magpie-1234/auto/deepseek-flash',
+      baseUrl: 'https://magpie.example.com/v1',
+      apiKey: secret,
+    })
+    expect(spec.argsBefore?.slice(0, 2)).toEqual([
+      '--model',
+      'kettu_magpie-1234/auto/deepseek-flash',
+    ])
+    const [payload] = JSON.parse(spec.env.KETTU_MODEL_PROVIDERS!) as { model: string }[]
+    expect(payload!.model).toBe('auto/deepseek-flash')
   })
 })
 

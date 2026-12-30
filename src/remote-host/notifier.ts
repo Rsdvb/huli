@@ -60,6 +60,8 @@ export interface Attention {
   changedFiles?: number
   /** A session's reminder came due: told as a request that waits is, until it is handled. */
   reminder?: boolean
+  /** Inbox summary item opened when tapping an auto-archive completion notification. */
+  inboxItemId?: string
   title: string
   body: string
   /** What the title and body are made of. */
@@ -349,6 +351,7 @@ function pushEvent(attention: Attention): PushEvent {
         ...(attention.agentId ? { agentId: attention.agentId } : {}),
         ...(attention.changedFiles ? { changedFiles: attention.changedFiles } : {}),
         ...(attention.parts ? { parts: attention.parts } : {}),
+        ...(attention.inboxItemId ? { inboxItemId: attention.inboxItemId } : {}),
       }
     case 'error':
       return {

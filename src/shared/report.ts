@@ -25,8 +25,10 @@ export const REPORT_ORIGINS = [
   'artifact',
   'usage',
   'host',
+  'silent',
   'crash',
   'recording',
+  'perf',
 ] as const
 export type ReportOrigin = (typeof REPORT_ORIGINS)[number]
 

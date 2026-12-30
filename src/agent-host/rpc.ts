@@ -28,6 +28,7 @@ import { findPlaces, isBinary } from '@shared/remote/places'
 import type { DigestedThreadEntry, ThreadEntry } from '@shared/thread'
 import { HostError, isHostError } from './errors'
 import { t } from './i18n'
+import { recordHostPacerFlush, recordHostRpcTiming, rpcOpRing } from './perf'
 import { eventWithoutPluginAgents, resultWithoutPluginAgents } from './plugin-runtime/older-clients'
 
 export interface RequestContext {
@@ -53,6 +54,8 @@ export interface PortHubDeps {
   closed(portId: string): void
   /** Sees every event broadcast, whether or not a port is open. */
   broadcasted?(event: HostEvent): void
+  /** Notifies when in-flight RPC request count changes. */
+  onRequestActivity?(activeRequests: number): void
   log(level: 'info' | 'warn' | 'error', message: string): void
   /**
    * Huli: whether a paired device is refused this request beyond what every host refuses, as the
@@ -107,7 +110,9 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'host.load.watch',
   'host.load.unwatch',
   'sessions.cancel',
+  'sessions.goalAction',
   'sessions.cancelContinue',
+  'sessions.planContinue',
   'sessions.cancelRestart',
   'permissions.respond',
   'permissions.respondAll',
@@ -152,6 +157,9 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'agentInbox.reopen',
   'agentInbox.archive',
   'agentInbox.archiveReports',
+  'agentInbox.mute',
+  'agentInbox.removeSender',
+  'agentInbox.restoreSender',
   'reminders.set',
   'reminders.cancel',
   'reminders.complete',
@@ -348,8 +356,13 @@ export class PortHub {
   /** The ports that take only some events, by port: the menu bar panel's takes its few. */
   private readonly takes = new Map<string, ReadonlySet<string>>()
   private counter = 0
+  private activeRequests = 0
 
   constructor(private readonly deps: PortHubDeps) {}
+
+  get activeRequestCount(): number {
+    return this.activeRequests
+  }
 
   /**
    * Serves a window's port, or a paired device's when `device` names it; with `events`, the port
@@ -374,9 +387,15 @@ export class PortHub {
       })
     } else if (typeof windowId === 'number' && Number.isSafeInteger(windowId) && windowId > 0) {
       this.windowIds.set(portId, windowId)
-      const pacer = new PatchPacer((event) => {
-        this.ports.get(portId)?.send({ type: 'event', event })
-      })
+      const pacer = new PatchPacer(
+        (event) => {
+          this.ports.get(portId)?.send({ type: 'event', event })
+        },
+        {
+          onEmit: ({ rawPatches, coalescedPatches, bytes }) =>
+            recordHostPacerFlush(rawPatches, coalescedPatches, bytes),
+        },
+      )
       const pace = this.windowPaces.get(windowId) ?? 0
       if (pace > 0) pacer.setPace(pace)
       this.pacers.set(portId, pacer)
@@ -694,75 +713,106 @@ export class PortHub {
     }
     const op = `${portId}.${id}`
     const ctx = { portId, device: device ?? null }
-    let ran = arrived
-    const run = (): Promise<Outcome> => {
-      ran = performance.now()
-      // Huli: what a guest names by an artifact's or a card's id is checked by that one's session.
-      const held = device
-        ? this.deps.guests?.refusesHeld(device, method, message.params)
-        : undefined
-      const dispatch = () => this.dispatch(method as HostMethod, message.params, ctx)
-      const answered = held
-        ? async () => {
-            if (await held) throw new HostError('forbidden', t('hostError.sharedSession'))
-            return dispatch()
+    const clientLabel = device ? device.id : 'window'
+    const ringToken = rpcOpRing.start(method, clientLabel, op, arrived)
+    let finishedRing = false
+    const finishRing = (errorCode?: string): void => {
+      if (finishedRing) return
+      finishedRing = true
+      rpcOpRing.finish(ringToken, performance.now(), errorCode)
+    }
+    this.activeRequests++
+    this.deps.onRequestActivity?.(this.activeRequests)
+    try {
+      let ran = arrived
+      const run = (): Promise<Outcome> => {
+        ran = performance.now()
+        // Huli: what a guest names by an artifact's or a card's id is checked by that one's session.
+        const held = device
+          ? this.deps.guests?.refusesHeld(device, method, message.params)
+          : undefined
+        const dispatch = () => this.dispatch(method as HostMethod, message.params, ctx)
+        const answered = held
+          ? async () => {
+              if (await held) throw new HostError('forbidden', t('hostError.sharedSession'))
+              return dispatch()
+            }
+          : dispatch
+        return withOperation(op, answered).then(
+          (result): Outcome => ({ ok: true, result }),
+          (error: unknown): Outcome => ({ ok: false, error }),
+        )
+      }
+      const load = this.loads.get(portId)
+      const { outcome, shared } =
+        load && device
+          ? this.throttled(load, device.id, method, message.params, run)
+          : { outcome: run(), shared: false }
+      const answer = (response: FromPort<HostEvent>): void => {
+        const sent = reply(response)
+        const done = performance.now()
+        const errorCode = sent && sent.type === 'error' ? sent.error.code : undefined
+        finishRing(errorCode)
+        if (!sent) return
+        const totalMs = done - arrived
+        const queueMs = Math.max(0, ran - arrived)
+        const bytes = device ? responseBytes(sent) : 0
+        withOperation(op, () => {
+          recordHostRpcTiming({
+            method,
+            client: clientLabel,
+            totalMs,
+            queueMs,
+            bytes,
+            ...(errorCode ? { error: errorCode } : {}),
+          })
+          if (device) {
+            logDeviceAnswer(method, {
+              device: device.id,
+              ms: Math.round(totalMs),
+              waitedMs: Math.round(queueMs),
+              bytes,
+              shared,
+              ...(errorCode ? { error: errorCode } : {}),
+            })
           }
-        : dispatch
-      return withOperation(op, answered).then(
-        (result): Outcome => ({ ok: true, result }),
-        (error: unknown): Outcome => ({ ok: false, error }),
-      )
-    }
-    const load = this.loads.get(portId)
-    const { outcome, shared } =
-      load && device
-        ? this.throttled(load, device.id, method, message.params, run)
-        : { outcome: run(), shared: false }
-    const answer = (response: FromPort<HostEvent>): void => {
-      const sent = reply(response)
-      if (!sent || !device) return
-      const done = performance.now()
-      withOperation(op, () =>
-        logDeviceAnswer(method, {
-          device: device.id,
-          ms: Math.round(done - arrived),
-          waitedMs: Math.round(ran - arrived),
-          bytes: responseBytes(sent),
-          shared,
-          ...(sent.type === 'error' ? { error: sent.error.code } : {}),
-        }),
-      )
-    }
-    const settled = await outcome
-    if (settled === 'busy') {
-      answer({
-        type: 'error',
-        id,
-        error: { code: 'busy', message: t('hostError.tooManyRequests') },
-      })
-      return
-    }
-    if (settled.ok) {
-      const guests = this.deps.guests
-      const result = guests
-        ? guests.viewResult(method, settled.result, device ?? null)
-        : settled.result
-      answer({ type: 'response', id, result })
-      return
-    }
-    const { error } = settled
-    const portError = toPortError(error)
-    // The request whose answer it shared logged the failure.
-    if (shared) {
+        })
+      }
+      const settled = await outcome
+      if (settled === 'busy') {
+        answer({
+          type: 'error',
+          id,
+          error: { code: 'busy', message: t('hostError.tooManyRequests') },
+        })
+        return
+      }
+      if (settled.ok) {
+        const guests = this.deps.guests
+        const result = guests
+          ? guests.viewResult(method, settled.result, device ?? null)
+          : settled.result
+        answer({ type: 'response', id, result })
+        return
+      }
+      const { error } = settled
+      const portError = toPortError(error)
+      // The request whose answer it shared logged the failure.
+      if (shared) {
+        answer({ type: 'error', id, error: portError })
+        return
+      }
+      if (portError.code === 'internal') {
+        this.deps.log('error', `${method} failed: ${(error as Error)?.stack ?? String(error)}`)
+      } else if (!isReadMethod(method)) {
+        withOperation(op, () => writeLog('info', 'request', `${method} failed: ${portError.code}`))
+      }
       answer({ type: 'error', id, error: portError })
-      return
+    } finally {
+      finishRing()
+      this.activeRequests--
+      this.deps.onRequestActivity?.(this.activeRequests)
     }
-    if (portError.code === 'internal') {
-      this.deps.log('error', `${method} failed: ${(error as Error)?.stack ?? String(error)}`)
-    } else if (!isReadMethod(method)) {
-      withOperation(op, () => writeLog('info', 'request', `${method} failed: ${portError.code}`))
-    }
-    answer({ type: 'error', id, error: portError })
   }
 
   /**

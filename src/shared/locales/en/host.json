@@ -68,6 +68,7 @@
     "heldOutside": "This session is still open in a terminal. Exit it there with /exit and try again, or fork a copy to carry on in Kettu.",
     "cannotList": "{{agent}} cannot list its sessions",
     "notInAgent": "{{agent}} has no such session for this folder. It may have been deleted.",
+    "internalNotResumable": "This {{agent}} internal session (subagent or review) cannot be natively resumed.",
     "configBetweenTurns": "{{option}} changes between turns",
     "providerHandoffWhileRunning": "Switching across protocols or between official login and a model provider requires handing off to a new native session. Wait for the current turn to finish or start a new session.",
     "ultracodeDescription": "Workflows for big tasks",
@@ -309,6 +310,10 @@
   "notice": {
     "pluginRouted": "{{plugin}} sent this turn to {{to}}",
     "pluginHeld": "{{plugin}} held your message",
+    "toolLoopAborted": {
+      "title": "Stopped repeating tool loop",
+      "description": "Stopped this turn after {{count}} consecutive identical `{{tool}}` calls with identical results (limit: {{cap}})."
+    },
     "commitsSaved": {
       "title_one": "Kept 1 commit of the deleted worktree",
       "title_other": "Kept {{count}} commits of the deleted worktree",
@@ -402,6 +407,7 @@
     },
     "effortLowered": {
       "title": "Effort lowered from {{from}} to {{to}}",
+      "titleChanged": "Effort changed from {{from}} to {{to}}",
       "titleCleared": "Effort {{from}} is no longer available",
       "description": "This model currently does not list {{from}}. Kettu will restore {{from}} automatically if the model offers it again."
     },
@@ -496,6 +502,10 @@
       "key": "A value it needs is not filled in. Fill it in on the server’s page in the Marketplace, then restart the session.",
       "signIn": "It needs you to sign in. Sign in on the server’s page in the Marketplace, then restart the session.",
       "failed": "{{server}} did not connect",
+      "workflowFallback": {
+        "title": "{{agent}} did not connect to Kettu MCP",
+        "description": "Kettu MCP did not connect over HTTP in this session, so report_step was unavailable. Future sessions on {{agent}} will use the stdio bridge; retry this step to open a fresh session."
+      },
       "held": {
         "title_one": "{{server}}: 1 tool is held back",
         "title_other": "{{server}}: {{count}} tools are held back",
@@ -527,15 +537,23 @@
       "heldOutside": "This session is open in an external terminal. Close it there, then continue manually.",
       "failed": "Automatic resume failed: {{reason}}"
     },
-    "continueColdCachePaused": {
-      "title": "Automatic continue paused (prompt cache expired)",
-      "description": "This session's prompt cache expired while waiting for the limit reset and its context is large ({{tokens}} tokens). Automatic continue was paused to avoid a costly cold-cache rewrite. You can continue manually, compact the session, or start a fresh session."
+    "atLimit": {
+      "tookOverTitle": "{{to}} took over",
+      "tookOverBody": "{{session}} · {{from}} reached its limit",
+      "tookOverDisabledBody": "{{session}} · {{from}} is disabled",
+      "tookOverRevokedBody": "{{session}} · {{from}} needs sign-in",
+      "waitTitle": "Continues at {{time}}",
+      "waitOwnBody": "{{session}} · {{from}} reached its limit",
+      "waitOtherBody": "{{session}} · {{who}} resets first",
+      "stopTitle": "Stopped for you",
+      "stopBody": "{{session}} · {{from}} reached its limit",
+      "resumedTitle": "{{agent}} resumed",
+      "resumedBody": "{{session}} · Quota reset"
     },
     "workflowApproved": {
       "title": "Approved workflow “{{name}}” {{version}}",
       "description": "This session is in Full access, so the version this agent brought in was approved without asking."
     },
-    "backgroundEnded": "Background task ended",
     "restarted": {
       "title": "Session restarted",
       "fewer_one": "{{count}} tool fewer",
@@ -649,7 +667,10 @@
     "botSshAccess": "{{bot}} wants access to the server {{server}}",
     "computerElevated": "Wants to use {{app}} as administrator",
     "secretRequest": "Needs {{title}} from you",
-    "themeChange": "Wants to change Kettu’s theme colors"
+    "themeChange": "Wants to change Kettu’s theme colors",
+    "notDone": "Not done: {{text}}",
+    "changedFiles_one": "Changed {{count}} file",
+    "changedFiles_other": "Changed {{count}} files"
   },
   "routines": {
     "busy": "This routine already has a run working",
@@ -954,7 +975,6 @@
       "uv": "Install uv from docs.astral.sh/uv, then reload the environment in Settings.",
       "opencode": "Install OpenCode, or choose its binary in Settings › Harnesses.",
       "pi": "Install pi with `npm install -g --ignore-scripts @earendil-works/pi-coding-agent` or the installer at pi.dev.",
-      "minimax": "Install MiniMax Code in Settings › Harnesses, or choose its program there.",
       "cursor": "Install Cursor, or choose its binary in Settings › Harnesses.",
       "kimi": "Install Kimi Code with Install.",
       "amp": "Install Amp, or choose its binary in Settings › Harnesses.",
@@ -1440,6 +1460,299 @@
   "devin": {
     "auth": {
       "loginDescription": "Signs in to Devin on this computer"
+    }
+  },
+  "doubao": {
+    "name": "Doubao",
+    "unsupported": "Doubao CLI runs on Windows x64, macOS on Apple silicon and Linux x64 only.",
+    "failed": "Doubao CLI could not finish the turn.",
+    "exited": "Doubao CLI exited with code {{code}}.",
+    "emptyPrompt": "The message is empty.",
+    "promptTooLong": "The message is longer than the 1 MB Doubao CLI takes.",
+    "signInNeeded": "Doubao needs you to sign in.",
+    "auth": {
+      "qr": "Scan with the Doubao app",
+      "qrDescription": "Shows a QR code: scan it with the Doubao app on your phone and confirm there.",
+      "cancelled": "The sign-in was cancelled.",
+      "login": "Sign in with a Doubao account",
+      "loginDescription": "Runs `doubao login` in a terminal to scan the QR code"
+    },
+    "account": {
+      "plan": "Free"
+    },
+    "mode": {
+      "name": "Mode",
+      "askAlways": "Sandbox",
+      "askAlwaysDescription": "Runs in a sandbox that can change only the project’s files. Anything that would leave it is refused, since Kettu cannot answer Doubao’s confirmations.",
+      "askRisky": "Refuse risky actions",
+      "askRiskyDescription": "Runs without a sandbox and can change any file. What Doubao counts as risky, such as deleting files, is refused, since Kettu cannot answer its confirmations.",
+      "alwaysAllow": "Full access",
+      "alwaysAllowDescription": "Runs without a sandbox, and everything runs without confirmation."
+    },
+    "model": "Model",
+    "effort": {
+      "name": "Reasoning",
+      "none": "Off",
+      "minimal": "Minimal",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "xhigh": "Extra high",
+      "max": "Max"
+    },
+    "tool": {
+      "outputTooLong": "The output was too long for Doubao CLI to pass on."
+    },
+    "notice": {
+      "denied_one": "Doubao refused an action that needed your confirmation",
+      "denied_other": "Doubao refused {{count}} actions that needed your confirmation",
+      "deniedHint": "Kettu cannot answer Doubao CLI’s confirmations, so it refuses them itself. To allow such actions, choose a wider mode for this session.",
+      "deniedReason": "Doubao CLI asked for a confirmation, which Kettu cannot answer."
+    },
+    "queue": {
+      "title_one": "Waiting for another Doubao session",
+      "title_other": "Waiting for {{count}} other Doubao sessions",
+      "description": "Doubao runs one session at a time, so this message goes once the sessions before it are done."
+    }
+  },
+  "terminal": {
+    "noResume": "{{agent}}’s own CLI cannot resume this session in a terminal.",
+    "notStarted": "This session has no conversation in its agent yet, so there is nothing to resume.",
+    "running": "This session is running here. Stop it first, then continue it in the terminal.",
+    "subagent": "A sub-agent’s session goes on in its parent’s."
+  },
+  "effortLevel": {
+    "none": "Off",
+    "off": "Off",
+    "minimal": "Minimal",
+    "low": "Low",
+    "medium": "Medium",
+    "high": "High",
+    "xhigh": "Extra high",
+    "max": "Max"
+  },
+  "githubFlow": {
+    "notOnGithub": "This project's remote is not on GitHub.",
+    "notThisSession": "That pull request is not one of this session's.",
+    "noRepoAccess": "gh could not read this repository: {{error}}",
+    "issuePrompt": "Please work on this GitHub issue, {{repo}}#{{number}}: {{title}}\n{{url}}",
+    "issueNoBody": "(The issue has no description.)",
+    "event": {
+      "header": "This run was started by a GitHub event:",
+      "issue": "New issue {{title}}",
+      "pr": "New pull request {{title}}",
+      "checks": "Checks failed on pull request {{title}}",
+      "pushed": "New commits were pushed to {{branch}}; its tip is now {{oid}}.",
+      "behindTitle_one": "{{branch}} is {{count}} commit behind {{base}}",
+      "behindTitle_other": "{{branch}} is {{count}} commits behind {{base}}",
+      "behind_one": "The branch {{branch}} is {{count}} commit behind {{base}}.",
+      "behind_other": "The branch {{branch}} is {{count}} commits behind {{base}}."
+    }
+  },
+  "risk": {
+    "level": {
+      "low": "Low risk",
+      "medium": "Medium risk",
+      "high": "High risk"
+    },
+    "withLevel": "{{text}} · {{level}}",
+    "detail": "{{reason}}: {{detail}}",
+    "reason": {
+      "readProject": "Only reads inside the project",
+      "readCommand": "A read-only command",
+      "projectCheck": "Runs the project's tests, checks or build",
+      "editProject": "Changes files inside the project",
+      "editConfig": "Changes the settings of a tool or agent",
+      "readOutside": "Reads outside the project",
+      "install": "Installs or removes packages",
+      "download": "Downloads and runs a package",
+      "network": "Uses the network",
+      "projectScript": "Runs a script or program of the project",
+      "outsideProject": "Runs outside the project folder",
+      "gitWrite": "Changes the Git repository",
+      "mcp": "Calls an MCP tool, whose effect its server decides",
+      "globRead": "A wildcard may read hidden files",
+      "unclearScope": "What it reaches is not clear",
+      "grant": "Widens the sandbox's access",
+      "unsafe": "Could delete, change rights, stop processes or run a command it does not show",
+      "delete": "Deletes files",
+      "gitDanger": "Rewrites, discards or pushes Git history",
+      "writeOutside": "Writes outside the project",
+      "gitDir": "Changes the .git folder",
+      "sensitive": "Touches credentials or keys",
+      "system": "Touches the system's files",
+      "unparsed": "What this command does cannot be read for certain",
+      "unknownCommand": "A program not known",
+      "unknown": "An action whose effect is not known",
+      "globalInstall": "Installs outside the project, for the whole computer",
+      "publish": "Publishes, deploys or changes something on a service",
+      "upload": "Sends data or files over the network",
+      "mcpDanger": "An MCP tool that may delete, send or run something",
+      "input": "Types into a command that runs already"
+    }
+  },
+  "sandbox": {
+    "tier": {
+      "native": "the agent's own sandbox",
+      "container": "a container"
+    },
+    "network": {
+      "none": "its commands offline",
+      "model": "only its model's addresses",
+      "agent": "only its Agent network exit",
+      "open": "the network open"
+    },
+    "unsupported": "{{agent}} cannot run in {{tier}} with {{network}} here, so the session did not start. Pick another sandbox for it, or change the project's.",
+    "unknown": "A newer version of Kite set this session's sandbox, which this one cannot read. Pick its sandbox again to start it.",
+    "noExit": "Agent network gives {{agent}} no exit of its own, so “only its Agent network exit” would leave it none. Pick a node or an interface for it in Agent network, or another network choice for the sandbox.",
+    "prepared": "Pick the sandbox before the first message.",
+    "betweenTurns": "The sandbox changes between turns only.",
+    "codexFullAccess": "Full access runs outside the sandbox, so a sandboxed session cannot take it. Turn the session's sandbox off first.",
+    "codexNetwork": "Codex's sandbox turns the network on or off as a whole and cannot hold it to one exit. Pick “no network” or “network open”.",
+    "codexWindowsSetup": "Codex's Windows sandbox is not set up on this computer, so the session did not start. Set it up in Codex (`windows.sandbox` in its config.toml, or its own setup), or pick another sandbox.",
+    "codexWindowsUpdate": "Codex's Windows sandbox needs its setup run again after an update, so the session did not start. Run Codex's sandbox setup, or pick another sandbox.",
+    "container": {
+      "unsupported": "{{agent}} cannot run in a container yet.",
+      "noPrepare": "A session in a container starts with its first message.",
+      "engineNotFound": "No container engine was found, so the session did not start. Install Docker (on Windows, Docker Desktop or Docker inside WSL) or Podman, or pick another sandbox.",
+      "engineNotRunning": "The container engine does not answer, so the session did not start. Start Docker or Podman, or pick another sandbox.",
+      "imageMissing": "Kite's container image is not downloaded yet ({{mb}} MB), so the session did not start. Download it in Settings › Agents › Sandbox, or pick another sandbox.",
+      "install": "{{agent}} could not be installed into the container's volume: {{detail}}",
+      "failed": "{{agent}} did not start in its container: {{detail}}",
+      "mount": "This folder cannot be mounted into a container ({{reason}}), so the session did not start.",
+      "mountReason": {
+        "notAbsolute": "it is not a full path",
+        "dotSegments": "its path has . or .. parts",
+        "badCharacters": "its path has characters a mount cannot carry",
+        "devicePath": "it is a device path",
+        "root": "it is a drive or the file system's root",
+        "home": "it is your home folder",
+        "aboveHome": "it holds your home folder or other users'",
+        "system": "it is a system folder",
+        "credentials": "it holds sign-ins, keys or settings",
+        "kiteData": "it is Kite's own data folder",
+        "missing": "it does not exist"
+      },
+      "noModelHosts": "Kite does not know the addresses of {{agent}}'s model service, so “only its model's addresses” would leave it none. Pick “only its Agent network exit” or “the network open”."
+    }
+  },
+  "projectFolders": {
+    "refused": {
+      "notAbsolute": "{{folder}} is not a full path",
+      "devicePath": "{{folder}} is a device path, which cannot be a project folder",
+      "root": "A drive or the root of the file system cannot be a project folder",
+      "home": "Your home folder cannot be a project folder; add a folder inside it instead",
+      "aboveHome": "{{folder}} holds your home folder, so it cannot be a project folder",
+      "kiteData": "{{folder}} holds Kite’s own data, so it cannot be a project folder"
+    },
+    "own": "This is the project’s own folder",
+    "tooMany": "A project holds at most {{count}} folders",
+    "note": "This project also has these folders beside the one you work in. You may read and change files in them as part of the task, by their full paths:",
+    "mount": "The sandbox cannot mount the project folder {{folder}}: {{reason}}"
+  },
+  "featureOff": "{{name}} is turned off in Settings › More options.",
+  "newProject": {
+    "parentMissing": "{{path}} is not a folder on this computer",
+    "parentNotOffered": "Choose one of the folders this computer lists for new projects",
+    "targetTaken": "{{name}} is already there and is not a folder Kite can use",
+    "targetNotEmpty": "A folder named {{name}} is already there and is not empty",
+    "cloneRunning": "That clone is already running",
+    "tooManyClones": "4 clones are running already; try again when one finishes",
+    "noGit": "Git is not installed on this computer",
+    "initFailed": "git init failed: {{detail}}",
+    "cloneFailed": "The clone failed: {{detail}}",
+    "cloneTimedOut": "The clone took more than 30 minutes and was stopped",
+    "cancelled": "The clone was cancelled",
+    "url": {
+      "empty": "Enter the repository's address",
+      "tooLong": "The address is too long",
+      "malformed": "That does not look like a repository's address",
+      "option": "An address cannot start with -",
+      "local": "Only remote repositories can be cloned here, not a folder or file:// address",
+      "scheme": "Use an https://, ssh:// or git@host:path address",
+      "password": "Leave the password out of the address; Git's own sign-in on this computer is used"
+    },
+    "name": {
+      "empty": "Enter a folder name",
+      "tooLong": "The folder name is too long",
+      "chars": "A folder name cannot hold / \\ : * ? \" < > | or control characters",
+      "dots": "A folder name cannot be . or ..",
+      "edge": "A folder name cannot start or end with a space, or end with a dot",
+      "reserved": "Windows keeps that name for a device; choose another"
+    }
+  },
+  "webReader": {
+    "busy": "Moli is being downloaded or removed. Wait for it to finish.",
+    "unsupported": "Moli has no build for this computer’s system and processor.",
+    "stopped": "The download of Moli was stopped.",
+    "stalled": "the download stalled",
+    "downloadFailed": "Moli could not be downloaded: {{reason}}. Check the network or the proxy in Settings › Advanced.",
+    "hashMismatch": "{{file}} does not match the SHA-256 Kite pins for it, so it was deleted and not installed.",
+    "extractFailed": "The Moli archive could not be extracted: {{reason}}",
+    "doesNotRun": "Moli was extracted, but it does not run on this computer.",
+    "inUse": "An agent is reading a page with Moli. Try again once it is done."
+  },
+  "sessionMcp": {
+    "cannotReconnect": "{{agent}} can't reconnect this MCP server",
+    "cannotToggle": "{{agent}} can't turn this MCP server off or on",
+    "cannotReload": "{{agent}} can't reload its skills and plugins without starting again",
+    "unsupported": "{{agent}} can't do this from Kite",
+    "loginPage": "{{agent}} gave no web page to sign in at",
+    "noticeGone": "This notice is no longer in the session"
+  },
+  "review": {
+    "subagent": "A subagent's changes are reviewed from the session it works for",
+    "running": "A review of this session is still running",
+    "unsupported": "This agent has no review mode of its own",
+    "notSent": "The review request left the queue before it was sent",
+    "turnFailed": "The turn that reviewed the changes failed",
+    "noBlock": "The reply held no findings in the form Kite asked for",
+    "gone": "This review is no longer the session's latest",
+    "findingGone": "The review no longer has these findings",
+    "titleNothing": "Nothing has been said in this session yet",
+    "titleFailed": "{{agent}} could not write a title: {{reason}}",
+    "notice": {
+      "failed": "The review of the changes did not finish",
+      "clean": "Review finished: no problems found",
+      "found_one": "Review finished: {{count}} finding",
+      "found_other": "Review finished: {{count}} findings"
+    },
+    "severity": {
+      "critical": "Critical",
+      "high": "High",
+      "medium": "Medium",
+      "low": "Low"
+    },
+    "fix": {
+      "one": "Please fix this problem the review of the changes found:",
+      "many": "Please fix these {{count}} problems the review of the changes found:",
+      "item": "{{n}}. [{{severity}}] {{place}} — {{title}}",
+      "after": "Change only what they need, then say briefly what you changed."
+    }
+  },
+  "pluginCatalog": {
+    "tooLarge": "{{file}} is larger than Kite reads.",
+    "notJson": "{{file}} isn’t JSON Kite can read.",
+    "noList": "{{file}} lists no plugins.",
+    "noFile": "The repository has no {{file}}.",
+    "noSuchPlugin": "The plugin list no longer has {{name}}. Refresh the list and try again."
+  },
+  "handoff": {
+    "prompt": "Write a handoff summary, so that a new session can carry on with this work without the conversation so far. Cover the goal; the current state, what is done and what is not; the decisions made and why; the files that matter, with their paths; open questions; and the next steps, in order. Be specific and complete, but brief. Reply with the summary alone, in Markdown, and change no files and run no commands for it.",
+    "intro": "This session carries on from the session “{{title}}”, with a fresh context. Its agent left this handoff summary:",
+    "outro": "Read the files it names as you need them. First reply briefly with the goal and the next step you would take, then wait for the user to go ahead.",
+    "title": "{{title}} (continued)",
+    "topLevel": "Only a top-level session can be handed off to a new session",
+    "already": "This session is writing its handoff summary already",
+    "notice": "Not handed off to a new session",
+    "stopped": "The turn that was to write the handoff summary did not finish.",
+    "noSummary": "The agent wrote no handoff summary.",
+    "failed": "The new session could not start: {{error}}"
+  },
+  "gitlabDuo": {
+    "auth": {
+      "config": "Sign in with GitLab",
+      "configDescription": "Runs `duo config edit` in a terminal to set your GitLab instance URL and personal access token (or use `glab auth login` / `GITLAB_TOKEN`)"
     }
   },
   "trae": {
@@ -2054,6 +2367,27 @@
       "fullAccess": "Full access",
       "fullAccessDescription": "Runs anything without asking"
     },
+    "agentPreset": {
+      "name": "Agent preset",
+      "description": "Choose the agent's tools and how it works for new sessions",
+      "locked": "Fixed after the session starts; start a new session to use another preset.",
+      "group": {
+        "builtIn": "Built-in",
+        "custom": "Custom"
+      },
+      "builtIn": {
+        "standard": "Standard mode",
+        "standardDescription": "Work with code, files, and information. Suitable for most tasks, with search, editing, terminal commands, and other tools available as needed.",
+        "chat": "Chat mode",
+        "chatDescription": "A conversation close to DeepSeek Chat on the web. Searches the web and reads links as needed, without reading or changing files or running commands.",
+        "ptc": "PTC mode",
+        "ptcDescription": "Includes all Standard mode capabilities. Better suited to tasks that call tools in batches and then filter, organize, deduplicate, count, or summarize the results.",
+        "minimal": "Minimal mode",
+        "minimalDescription": "Uses a terminal and image reading, with context compaction. Useful for testing and comparing basic performance.",
+        "cordis": "Creator mode",
+        "cordisDescription": "Customize DeepSeek Harness through conversation by writing plugins or combining tools and prompts into custom presets."
+      }
+    },
     "model": "Model",
     "effort": {
       "name": "Reasoning",
@@ -2485,6 +2819,7 @@
   "tasks": {
     "notFound": "No such task",
     "noStep": "No such step on this task",
+    "heldAtStart": "Paused, because Kettu failed to start twice in a row with this task running. Retry to carry on.",
     "cannotStep": "{{agent}} cannot do workflow steps",
     "missingRole": "{{role}} ({{steps}})",
     "missingRoleStepOn": "{{step}} on {{host}}",
@@ -3451,7 +3786,9 @@
     "fileTooLarge": "The file is larger than {{mb}} MB.",
     "scheduleUnsupported": "Kettu does not support its schedule: {{schedule}}",
     "scriptProjectMissing": "Its project is not in Kettu: {{path}}",
-    "scriptInvalid": "Kettu cannot save this script: {{reason}}"
+    "scriptInvalid": "Kettu cannot save this script: {{reason}}",
+    "memoryFull_one": "This Bot's memory is full, so “{{title}}” was not imported.",
+    "memoryFull_other": "This Bot's memory is full, so {{count}} entries were not imported, from “{{title}}” on."
   },
   "bot": {
     "external": {
@@ -3686,290 +4023,5 @@
     "extractFailed": "The Node.js archive could not be extracted: {{reason}}",
     "doesNotRun": "Node.js {{version}} was extracted, but it does not run on this computer.",
     "inUse": "An agent still runs on Kite’s Node.js. Stop its sessions, then try again."
-  },
-  "doubao": {
-    "name": "Doubao",
-    "unsupported": "Doubao CLI runs on Windows x64, macOS on Apple silicon and Linux x64 only.",
-    "failed": "Doubao CLI could not finish the turn.",
-    "exited": "Doubao CLI exited with code {{code}}.",
-    "emptyPrompt": "The message is empty.",
-    "promptTooLong": "The message is longer than the 1 MB Doubao CLI takes.",
-    "signInNeeded": "Doubao needs you to sign in.",
-    "auth": {
-      "qr": "Scan with the Doubao app",
-      "qrDescription": "Shows a QR code: scan it with the Doubao app on your phone and confirm there.",
-      "cancelled": "The sign-in was cancelled."
-    },
-    "account": {
-      "plan": "Free"
-    },
-    "mode": {
-      "name": "Mode",
-      "askAlways": "Sandbox",
-      "askAlwaysDescription": "Runs in a sandbox that can change only the project’s files. Anything that would leave it is refused, since Kettu cannot answer Doubao’s confirmations.",
-      "askRisky": "Refuse risky actions",
-      "askRiskyDescription": "Runs without a sandbox and can change any file. What Doubao counts as risky, such as deleting files, is refused, since Kettu cannot answer its confirmations.",
-      "alwaysAllow": "Full access",
-      "alwaysAllowDescription": "Runs without a sandbox, and everything runs without confirmation."
-    },
-    "model": "Model",
-    "effort": {
-      "name": "Reasoning",
-      "none": "Off",
-      "minimal": "Minimal",
-      "low": "Low",
-      "medium": "Medium",
-      "high": "High",
-      "xhigh": "Extra high",
-      "max": "Max"
-    },
-    "tool": {
-      "outputTooLong": "The output was too long for Doubao CLI to pass on."
-    },
-    "notice": {
-      "denied_one": "Doubao refused an action that needed your confirmation",
-      "denied_other": "Doubao refused {{count}} actions that needed your confirmation",
-      "deniedHint": "Kettu cannot answer Doubao CLI’s confirmations, so it refuses them itself. To allow such actions, choose a wider mode for this session.",
-      "deniedReason": "Doubao CLI asked for a confirmation, which Kettu cannot answer."
-    },
-    "queue": {
-      "title_one": "Waiting for another Doubao session",
-      "title_other": "Waiting for {{count}} other Doubao sessions",
-      "description": "Doubao runs one session at a time, so this message goes once the sessions before it are done."
-    }
-  },
-  "terminal": {
-    "noResume": "{{agent}}’s own CLI cannot resume this session in a terminal.",
-    "notStarted": "This session has no conversation in its agent yet, so there is nothing to resume.",
-    "running": "This session is running here. Stop it first, then continue it in the terminal.",
-    "subagent": "A sub-agent’s session goes on in its parent’s."
-  },
-  "effortLevel": {
-    "none": "Off",
-    "off": "Off",
-    "minimal": "Minimal",
-    "low": "Low",
-    "medium": "Medium",
-    "high": "High",
-    "xhigh": "Extra high",
-    "max": "Max"
-  },
-  "githubFlow": {
-    "notOnGithub": "This project's remote is not on GitHub.",
-    "notThisSession": "That pull request is not one of this session's.",
-    "noRepoAccess": "gh could not read this repository: {{error}}",
-    "issuePrompt": "Please work on this GitHub issue, {{repo}}#{{number}}: {{title}}\n{{url}}",
-    "issueNoBody": "(The issue has no description.)",
-    "event": {
-      "header": "This run was started by a GitHub event:",
-      "issue": "New issue {{title}}",
-      "pr": "New pull request {{title}}",
-      "checks": "Checks failed on pull request {{title}}",
-      "pushed": "New commits were pushed to {{branch}}; its tip is now {{oid}}.",
-      "behindTitle_one": "{{branch}} is {{count}} commit behind {{base}}",
-      "behindTitle_other": "{{branch}} is {{count}} commits behind {{base}}",
-      "behind_one": "The branch {{branch}} is {{count}} commit behind {{base}}.",
-      "behind_other": "The branch {{branch}} is {{count}} commits behind {{base}}."
-    }
-  },
-  "risk": {
-    "level": {
-      "low": "Low risk",
-      "medium": "Medium risk",
-      "high": "High risk"
-    },
-    "withLevel": "{{text}} · {{level}}",
-    "detail": "{{reason}}: {{detail}}",
-    "reason": {
-      "readProject": "Only reads inside the project",
-      "readCommand": "A read-only command",
-      "projectCheck": "Runs the project's tests, checks or build",
-      "editProject": "Changes files inside the project",
-      "editConfig": "Changes the settings of a tool or agent",
-      "readOutside": "Reads outside the project",
-      "install": "Installs or removes packages",
-      "download": "Downloads and runs a package",
-      "network": "Uses the network",
-      "projectScript": "Runs a script or program of the project",
-      "outsideProject": "Runs outside the project folder",
-      "gitWrite": "Changes the Git repository",
-      "mcp": "Calls an MCP tool, whose effect its server decides",
-      "globRead": "A wildcard may read hidden files",
-      "unclearScope": "What it reaches is not clear",
-      "grant": "Widens the sandbox's access",
-      "unsafe": "Could delete, change rights, stop processes or run a command it does not show",
-      "delete": "Deletes files",
-      "gitDanger": "Rewrites, discards or pushes Git history",
-      "writeOutside": "Writes outside the project",
-      "gitDir": "Changes the .git folder",
-      "sensitive": "Touches credentials or keys",
-      "system": "Touches the system's files",
-      "unparsed": "What this command does cannot be read for certain",
-      "unknownCommand": "A program not known",
-      "unknown": "An action whose effect is not known",
-      "globalInstall": "Installs outside the project, for the whole computer",
-      "publish": "Publishes, deploys or changes something on a service",
-      "upload": "Sends data or files over the network",
-      "mcpDanger": "An MCP tool that may delete, send or run something",
-      "input": "Types into a command that runs already"
-    }
-  },
-  "sandbox": {
-    "tier": {
-      "native": "the agent's own sandbox",
-      "container": "a container"
-    },
-    "network": {
-      "none": "its commands offline",
-      "model": "only its model's addresses",
-      "agent": "only its Agent network exit",
-      "open": "the network open"
-    },
-    "unsupported": "{{agent}} cannot run in {{tier}} with {{network}} here, so the session did not start. Pick another sandbox for it, or change the project's.",
-    "unknown": "A newer version of Kite set this session's sandbox, which this one cannot read. Pick its sandbox again to start it.",
-    "noExit": "Agent network gives {{agent}} no exit of its own, so “only its Agent network exit” would leave it none. Pick a node or an interface for it in Agent network, or another network choice for the sandbox.",
-    "prepared": "Pick the sandbox before the first message.",
-    "betweenTurns": "The sandbox changes between turns only.",
-    "codexFullAccess": "Full access runs outside the sandbox, so a sandboxed session cannot take it. Turn the session's sandbox off first.",
-    "codexNetwork": "Codex's sandbox turns the network on or off as a whole and cannot hold it to one exit. Pick “no network” or “network open”.",
-    "codexWindowsSetup": "Codex's Windows sandbox is not set up on this computer, so the session did not start. Set it up in Codex (`windows.sandbox` in its config.toml, or its own setup), or pick another sandbox.",
-    "codexWindowsUpdate": "Codex's Windows sandbox needs its setup run again after an update, so the session did not start. Run Codex's sandbox setup, or pick another sandbox.",
-    "container": {
-      "unsupported": "{{agent}} cannot run in a container yet.",
-      "noPrepare": "A session in a container starts with its first message.",
-      "engineNotFound": "No container engine was found, so the session did not start. Install Docker (on Windows, Docker Desktop or Docker inside WSL) or Podman, or pick another sandbox.",
-      "engineNotRunning": "The container engine does not answer, so the session did not start. Start Docker or Podman, or pick another sandbox.",
-      "imageMissing": "Kite's container image is not downloaded yet ({{mb}} MB), so the session did not start. Download it in Settings › Agents › Sandbox, or pick another sandbox.",
-      "install": "{{agent}} could not be installed into the container's volume: {{detail}}",
-      "failed": "{{agent}} did not start in its container: {{detail}}",
-      "mount": "This folder cannot be mounted into a container ({{reason}}), so the session did not start.",
-      "mountReason": {
-        "notAbsolute": "it is not a full path",
-        "dotSegments": "its path has . or .. parts",
-        "badCharacters": "its path has characters a mount cannot carry",
-        "devicePath": "it is a device path",
-        "root": "it is a drive or the file system's root",
-        "home": "it is your home folder",
-        "aboveHome": "it holds your home folder or other users'",
-        "system": "it is a system folder",
-        "credentials": "it holds sign-ins, keys or settings",
-        "kiteData": "it is Kite's own data folder",
-        "missing": "it does not exist"
-      },
-      "noModelHosts": "Kite does not know the addresses of {{agent}}'s model service, so “only its model's addresses” would leave it none. Pick “only its Agent network exit” or “the network open”."
-    }
-  },
-  "projectFolders": {
-    "refused": {
-      "notAbsolute": "{{folder}} is not a full path",
-      "devicePath": "{{folder}} is a device path, which cannot be a project folder",
-      "root": "A drive or the root of the file system cannot be a project folder",
-      "home": "Your home folder cannot be a project folder; add a folder inside it instead",
-      "aboveHome": "{{folder}} holds your home folder, so it cannot be a project folder",
-      "kiteData": "{{folder}} holds Kite’s own data, so it cannot be a project folder"
-    },
-    "own": "This is the project’s own folder",
-    "tooMany": "A project holds at most {{count}} folders",
-    "note": "This project also has these folders beside the one you work in. You may read and change files in them as part of the task, by their full paths:",
-    "mount": "The sandbox cannot mount the project folder {{folder}}: {{reason}}"
-  },
-  "featureOff": "{{name}} is turned off in Settings › More options.",
-  "newProject": {
-    "parentMissing": "{{path}} is not a folder on this computer",
-    "parentNotOffered": "Choose one of the folders this computer lists for new projects",
-    "targetTaken": "{{name}} is already there and is not a folder Kite can use",
-    "targetNotEmpty": "A folder named {{name}} is already there and is not empty",
-    "cloneRunning": "That clone is already running",
-    "tooManyClones": "4 clones are running already; try again when one finishes",
-    "noGit": "Git is not installed on this computer",
-    "initFailed": "git init failed: {{detail}}",
-    "cloneFailed": "The clone failed: {{detail}}",
-    "cloneTimedOut": "The clone took more than 30 minutes and was stopped",
-    "cancelled": "The clone was cancelled",
-    "url": {
-      "empty": "Enter the repository's address",
-      "tooLong": "The address is too long",
-      "malformed": "That does not look like a repository's address",
-      "option": "An address cannot start with -",
-      "local": "Only remote repositories can be cloned here, not a folder or file:// address",
-      "scheme": "Use an https://, ssh:// or git@host:path address",
-      "password": "Leave the password out of the address; Git's own sign-in on this computer is used"
-    },
-    "name": {
-      "empty": "Enter a folder name",
-      "tooLong": "The folder name is too long",
-      "chars": "A folder name cannot hold / \\ : * ? \" < > | or control characters",
-      "dots": "A folder name cannot be . or ..",
-      "edge": "A folder name cannot start or end with a space, or end with a dot",
-      "reserved": "Windows keeps that name for a device; choose another"
-    }
-  },
-  "webReader": {
-    "busy": "Moli is being downloaded or removed. Wait for it to finish.",
-    "unsupported": "Moli has no build for this computer’s system and processor.",
-    "stopped": "The download of Moli was stopped.",
-    "stalled": "the download stalled",
-    "downloadFailed": "Moli could not be downloaded: {{reason}}. Check the network or the proxy in Settings › Advanced.",
-    "hashMismatch": "{{file}} does not match the SHA-256 Kite pins for it, so it was deleted and not installed.",
-    "extractFailed": "The Moli archive could not be extracted: {{reason}}",
-    "doesNotRun": "Moli was extracted, but it does not run on this computer.",
-    "inUse": "An agent is reading a page with Moli. Try again once it is done."
-  },
-  "sessionMcp": {
-    "cannotReconnect": "{{agent}} can't reconnect this MCP server",
-    "cannotToggle": "{{agent}} can't turn this MCP server off or on",
-    "cannotReload": "{{agent}} can't reload its skills and plugins without starting again",
-    "unsupported": "{{agent}} can't do this from Kite",
-    "loginPage": "{{agent}} gave no web page to sign in at",
-    "noticeGone": "This notice is no longer in the session"
-  },
-  "review": {
-    "subagent": "A subagent's changes are reviewed from the session it works for",
-    "running": "A review of this session is still running",
-    "unsupported": "This agent has no review mode of its own",
-    "notSent": "The review request left the queue before it was sent",
-    "turnFailed": "The turn that reviewed the changes failed",
-    "noBlock": "The reply held no findings in the form Kite asked for",
-    "gone": "This review is no longer the session's latest",
-    "findingGone": "The review no longer has these findings",
-    "titleNothing": "Nothing has been said in this session yet",
-    "titleFailed": "{{agent}} could not write a title: {{reason}}",
-    "notice": {
-      "failed": "The review of the changes did not finish",
-      "clean": "Review finished: no problems found",
-      "found_one": "Review finished: {{count}} finding",
-      "found_other": "Review finished: {{count}} findings"
-    },
-    "severity": {
-      "critical": "Critical",
-      "high": "High",
-      "medium": "Medium",
-      "low": "Low"
-    },
-    "fix": {
-      "one": "Please fix this problem the review of the changes found:",
-      "many": "Please fix these {{count}} problems the review of the changes found:",
-      "item": "{{n}}. [{{severity}}] {{place}} — {{title}}",
-      "after": "Change only what they need, then say briefly what you changed."
-    }
-  },
-  "pluginCatalog": {
-    "tooLarge": "{{file}} is larger than Kite reads.",
-    "notJson": "{{file}} isn’t JSON Kite can read.",
-    "noList": "{{file}} lists no plugins.",
-    "noFile": "The repository has no {{file}}.",
-    "noSuchPlugin": "The plugin list no longer has {{name}}. Refresh the list and try again."
-  },
-  "handoff": {
-    "prompt": "Write a handoff summary, so that a new session can carry on with this work without the conversation so far. Cover the goal; the current state, what is done and what is not; the decisions made and why; the files that matter, with their paths; open questions; and the next steps, in order. Be specific and complete, but brief. Reply with the summary alone, in Markdown, and change no files and run no commands for it.",
-    "intro": "This session carries on from the session “{{title}}”, with a fresh context. Its agent left this handoff summary:",
-    "outro": "Read the files it names as you need them. First reply briefly with the goal and the next step you would take, then wait for the user to go ahead.",
-    "title": "{{title}} (continued)",
-    "topLevel": "Only a top-level session can be handed off to a new session",
-    "already": "This session is writing its handoff summary already",
-    "notice": "Not handed off to a new session",
-    "stopped": "The turn that was to write the handoff summary did not finish.",
-    "noSummary": "The agent wrote no handoff summary.",
-    "failed": "The new session could not start: {{error}}"
   }
 }

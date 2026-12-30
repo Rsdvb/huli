@@ -49,6 +49,8 @@ export interface Chunks {
   retryAt: number
   /** KaTeX validator used for bare-TeX paragraph detection, if loaded. */
   validateBareTex?: (tex: string) => boolean
+  /** Whether the text is parsed as written, without the rewrites of `prepare`. */
+  plain: boolean
   /** Whether any settled chunk had a bare-TeX candidate awaiting a validator. */
   settledNeedsValidator?: boolean
   /** Whether any chunk in this split has a bare-TeX candidate awaiting a validator. */
@@ -72,8 +74,10 @@ function prepare(
   live: boolean,
   from: Rewrites,
   withState: boolean,
-  validateBareTex?: (tex: string) => boolean,
+  validateBareTex: ((tex: string) => boolean) | undefined,
+  plain: boolean,
 ): { text: string; rewrites: Rewrites; open: boolean; needsValidator: boolean } {
+  if (plain) return { text, rewrites: from, open: false, needsValidator: false }
   // The notes of a code card come as a table after its block, and belong into it.
   const joined = mayHoldReplyCards(text) ? joinCodeNotes(text) : text
   const svg = fenceInlineSvgFrom(joined, live, from.svg, withState)
@@ -99,6 +103,8 @@ function prepare(
  * `appended`, when given, is what was added to `previous.markdown` to make `text` (thread.ts,
  * textStep). Then nothing reads the whole text: an append leaves it in pieces, and reading it, even
  * to compare or slice it, joins them into one string the size of all of it, at every update.
+ *
+ * `plain` keeps the text as written, for Markdown whose raw HTML is not to be read at all.
  */
 export function splitIntoChunks(
   text: string,
@@ -106,17 +112,18 @@ export function splitIntoChunks(
   previous?: Chunks,
   appended?: string,
   validateBareTex?: (tex: string) => boolean,
+  plain = false,
 ): Chunks {
-  const sameValidator = previous?.validateBareTex === validateBareTex
+  const sameRewrites = previous?.validateBareTex === validateBareTex && previous?.plain === plain
   if (
     appended === undefined &&
     previous?.markdown === text &&
     previous.live === live &&
-    sameValidator
+    sameRewrites
   )
     return previous
-  const grown = previous !== undefined && sameValidator && appended !== undefined
-  const kept = grown || (previous !== undefined && sameValidator && keepsSettled(text, previous))
+  const grown = previous !== undefined && sameRewrites && appended !== undefined
+  const kept = grown || (previous !== undefined && sameRewrites && keepsSettled(text, previous))
   const settled = kept ? previous!.settled : NONE
   let extended: string[] | undefined
   let offset = kept ? previous!.settledLength : 0
@@ -127,7 +134,7 @@ export function splitIntoChunks(
   while (!retry) {
     const from = rewrites
     const cut = nextCut(rest, (length) => {
-      const chunk = prepare(rest.slice(0, length), live, from, true, validateBareTex)
+      const chunk = prepare(rest.slice(0, length), live, from, true, validateBareTex, plain)
       return chunk.open ? null : chunk
     })
     if (!cut) break
@@ -139,7 +146,7 @@ export function splitIntoChunks(
     rewrites = cut.chunk.rewrites
     rest = rest.slice(cut.length)
   }
-  const tailPrepared = prepare(rest, live, rewrites, false, validateBareTex)
+  const tailPrepared = prepare(rest, live, rewrites, false, validateBareTex, plain)
   const tail = tailPrepared.text
   const chunks = extended ?? settled
   return {
@@ -152,6 +159,7 @@ export function splitIntoChunks(
     rest,
     tail,
     validateBareTex,
+    plain,
     settledNeedsValidator,
     needsBareTexValidator: settledNeedsValidator || tailPrepared.needsValidator,
     // A tail too long to settle is one large block still arriving; it is looked at again after

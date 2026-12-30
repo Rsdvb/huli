@@ -4357,6 +4357,20 @@ describe('errorMessage empty Error and structured port errors (#11642)', () => {
     )
     expect(errorMessage({})).toBe('Unknown error')
   })
+
+  it('translates raw unknown_method wire errors to a localized upgrade message while keeping custom messages (#13486)', () => {
+    const rawUnknown = new PortRequestError({
+      code: 'unknown_method',
+      message: 'Unknown method "sessions.planContinue"',
+    })
+    expect(errorMessage(rawUnknown)).toMatch(/older version of Kettu/i)
+    expect(errorMessage(rawUnknown)).not.toContain('Unknown method')
+
+    const custom = Object.assign(new Error('Update Win-PC to 0.1.112'), {
+      code: 'unknown_method',
+    })
+    expect(errorMessage(custom)).toBe('Update Win-PC to 0.1.112')
+  })
 })
 
 describe('strict session host resolution and no silent local fallback (#11158)', () => {
@@ -5214,6 +5228,18 @@ describe('strict session host resolution and no silent local fallback (#11158)',
           pluginUiEvt.request.kind === 'session' &&
           pluginUiEvt.request.sessionId,
       ).toBe(`kettu-host:${HOST_A}:sess-1`)
+
+      const pluginComposeEvt = fromHostEvent(HOST_A, {
+        type: 'plugins.ui',
+        pluginId: 'p1',
+        title: 'P1',
+        request: { kind: 'compose', projectPath: '/srv/app', text: 'Hi', focus: true },
+      } as unknown as HostEvent)
+      expect(
+        pluginComposeEvt.type === 'plugins.ui' &&
+          pluginComposeEvt.request.kind === 'compose' &&
+          pluginComposeEvt.request.projectPath,
+      ).toBe(`kettu-host:${HOST_A}:/srv/app`)
 
       // Remote sessions.open qualifies computer_app/computer_setup workSessionId, Swarm members, and pendingInterSession.
       const opened = fromHost(HOST_A, 'sessions.open', {

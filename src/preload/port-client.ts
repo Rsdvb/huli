@@ -299,6 +299,19 @@ export class PortClient<Event> {
       }
       return
     }
+    if (idle) {
+      if (this.inFlight.size > 0 || this.queued.length > 0) {
+        this.dropPort(`The ${this.options.label} paused while idle`)
+        this.setState('reconnecting')
+        this.options.transport.requestPort()
+        return
+      }
+      this.dropPort(`The ${this.options.label} paused while idle`, 'unavailable')
+      this.attached = false
+      this.requested = false
+      this.state = null
+      return
+    }
     this.dropPort(`The ${this.options.label} restarted`)
     if (failed) {
       this.setState('failed')

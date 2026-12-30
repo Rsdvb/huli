@@ -43,6 +43,8 @@ function addParts(a: TokenParts, b: TokenParts): TokenParts {
   // Huli: absent from an older host's rows.
   sum.images = (a.images ?? 0) + (b.images ?? 0)
   sum.imageBytes = (a.imageBytes ?? 0) + (b.imageBytes ?? 0)
+  const unknown = (a.unknownRequests ?? 0) + (b.unknownRequests ?? 0)
+  if (unknown > 0) sum.unknownRequests = unknown
   return sum
 }
 

@@ -5,7 +5,8 @@ import { toNumber } from './values'
 const MARK =
   /\s*(?:\/\/|#|--|\/\*|<!--|;)\s*[(（]?(\d{1,2})[)）]?\s*(?:\*\/|-->)?\s*$|\s*[(（](\d{1,2})[)）]\s*$/
 /** The start of such a mark at the end of what has arrived. */
-const HALF_MARK = /\s+(?:\/\/?|#|--?)?\s*[(（]?\d{0,2}$/
+const HALF_MARK =
+  /\s+(?:(?:\/\/|#|--|\/\*|<!--|;)\s*[(（]?|[(（])\d{0,2}$|\s+(?:\/\*|<!--)\s*[(（]?\d{1,2}[)）]?\s*(?:\*|--?)$/
 
 interface CodeLine {
   text: string

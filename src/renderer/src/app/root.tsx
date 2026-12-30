@@ -1,6 +1,7 @@
 import { MotionConfig } from 'motion/react'
 import { shownReduceMotion } from '@shared/settings'
 import { themeNoMotion } from '@renderer/lib/theme-no-motion'
+import { ThemeUiIconsProvider } from '@renderer/lib/themed-hugeicons'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThemesStore } from '@renderer/stores/themes'
 import { App } from './app'
@@ -17,9 +18,11 @@ export function Root() {
   const noMotion = shownTheme !== null && themeNoMotion()
   return (
     <MotionConfig reducedMotion={reduceMotion === 'always' || noMotion ? 'always' : 'user'}>
-      <CatchRender fallback={(details) => <CrashScreen details={details} />}>
-        <App />
-      </CatchRender>
+      <ThemeUiIconsProvider>
+        <CatchRender fallback={(details) => <CrashScreen details={details} />}>
+          <App />
+        </CatchRender>
+      </ThemeUiIconsProvider>
     </MotionConfig>
   )
 }

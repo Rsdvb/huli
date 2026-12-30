@@ -138,7 +138,7 @@ export interface BrowserCdpDeps {
   /** A tab's CDP target (Electron WebContents or external CdpTarget), or null when unavailable. */
   tabContents(tabId: string): CdpTargetLike | null
   /** Loads a URL in the agent's tab, making a tab when the browser has none. */
-  load(sessionId: string, url: string): Promise<LoadOutcome>
+  load(sessionId: string, url: string, options?: { keepOpen?: boolean }): Promise<LoadOutcome>
   back(sessionId: string): Promise<LoadOutcome>
   reload(sessionId: string): Promise<LoadOutcome>
   /** `browser_tabs`: lists, opens, selects or closes the session's tabs. */
@@ -216,6 +216,8 @@ export interface SavedStateTools {
 export interface BrowserCdpUploadContext {
   files: BrowserUploadFileInfo[]
   approvedOrigin: string
+  /** Re-verifies approved file fingerprints right before injecting files into the page. */
+  verifyFiles?: () => Promise<void>
 }
 
 /** Optional coordination hooks for a single `BrowserCdp.call` execution. */
@@ -1931,9 +1933,10 @@ export class BrowserCdp {
     args: Record<string, unknown>,
   ): Promise<BrowserCallResult> {
     const url = checkAgentNavigation(String(args.url ?? ''))
+    const keepOpen = args.keep_open === true
     let outcome: LoadOutcome
     try {
-      outcome = await this.deps.load(sessionId, url)
+      outcome = await this.deps.load(sessionId, url, keepOpen ? { keepOpen: true } : undefined)
     } catch (error) {
       const failed = failure(error)
       if (failed.code === 'not_allowed') this.clearTabBuffers(sessionId)
@@ -2681,6 +2684,9 @@ export class BrowserCdp {
       false,
     )
     const filePaths = files.map((file) => file.path)
+    if (uploadCtx?.verifyFiles) {
+      await uploadCtx.verifyFiles()
+    }
     await this.send(
       sessionId,
       'DOM.setFileInputFiles',

@@ -445,6 +445,7 @@ export function StepCard({
       <>
         <ToolStep
           {...facts}
+          className={cn(facts.className, draws && !rail && status === 'running' && 'ks-drawn-step')}
           labels={cardLabels}
           kind={entry.toolKind}
           target={(label.verb && label.target) || undefined}

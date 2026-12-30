@@ -12,6 +12,7 @@ import {
   type ThemeRegistrationAny,
 } from 'shiki'
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
+import { recordWorkerTask } from '@renderer/lib/perf-spans'
 import { tooLargeForHighlight } from '@shared/code-highlight-limit'
 import { normalizeCodeLanguage } from '@shared/code-language'
 import type {
@@ -302,6 +303,8 @@ interface Job {
   light: string
   dark: string
   done: ((result: HighlightResult) => void)[]
+  enqueuedAt: number
+  sentAt: number
 }
 const jobs = new Map<number, Job>()
 const jobByKey = new Map<string, number>()
@@ -366,13 +369,17 @@ async function send(id: number): Promise<void> {
   const message: CodeJob = { id, code: job.code, lang: job.lang, light: job.light, dark: job.dark }
   if (langs) message.langs = langs
   if (themes.length > 0) message.themes = themes
+  job.sentAt = performance.now()
   worker.postMessage(message)
   sentLangs.add(job.lang)
   sentThemes.add(job.light)
   sentThemes.add(job.dark)
 }
 
-function offload(job: Omit<Job, 'done'>, done?: (result: HighlightResult) => void): void {
+function offload(
+  job: Omit<Job, 'done' | 'enqueuedAt' | 'sentAt'>,
+  done?: (result: HighlightResult) => void,
+): void {
   const waiting = jobByKey.get(job.key)
   if (waiting !== undefined) {
     if (done) jobs.get(waiting)?.done.push(done)
@@ -381,7 +388,8 @@ function offload(job: Omit<Job, 'done'>, done?: (result: HighlightResult) => voi
   if (idleTimer) clearTimeout(idleTimer)
   idleTimer = null
   const id = nextJob++
-  jobs.set(id, { ...job, done: done ? [done] : [] })
+  const enqueuedAt = performance.now()
+  jobs.set(id, { ...job, done: done ? [done] : [], enqueuedAt, sentAt: enqueuedAt })
   jobByKey.set(job.key, id)
   // In order, so a grammar goes with the first job that needs it.
   sending = sending.then(() =>
@@ -410,6 +418,11 @@ function settle(message: CodeJobResult): void {
   const job = finish(message.id)
   stopWorkerWhenIdle()
   if (!job) return
+  recordWorkerTask(
+    'highlight',
+    Math.max(0, job.sentAt - job.enqueuedAt),
+    Math.max(0, performance.now() - job.sentAt),
+  )
   setCached(job.key, job.code, message.result)
   for (const done of job.done) done(message.result)
 }
@@ -477,7 +490,10 @@ export function createCodePlugin(options: CodePluginOptions = {}): CodeHighlight
       const dark = themeName(themes[1])
       const key = cacheKey(code, lang, light, dark)
       const cached = getCached(key)
-      if (cached) return cached
+      if (cached) {
+        recordWorkerTask('highlight', 0, 0, true)
+        return cached
+      }
 
       if (!isIncomplete && !workerFailed && typeof Worker !== 'undefined') {
         offload({ key, code, lang, themes: [themes[0], themes[1]], light, dark }, callback)

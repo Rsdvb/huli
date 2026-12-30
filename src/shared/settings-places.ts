@@ -21,6 +21,7 @@ export const SETTINGS_SECTIONS = [
   'providers',
   'memory',
   'workflows',
+  'bots',
   'devtools',
   'artifacts',
   'remote',
@@ -40,7 +41,6 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
  */
 export const SETTINGS_PARTS = {
   hosts: 'remote',
-  bots: 'workflows',
   usage: 'storage',
   migration: 'storage',
   devices: 'permissions',
@@ -61,7 +61,6 @@ const PART_PAGES: ReadonlySet<SettingsPart> = new Set(['sync', 'archived'])
 
 /** First row to focus when opening a former top-level section by its legacy alias. */
 const PART_DEFAULT_ROWS: Partial<Record<SettingsPart, string>> = {
-  bots: 'bots-manage',
   usage: 'from-computer',
   migration: 'migration-orca',
 }

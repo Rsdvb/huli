@@ -16,6 +16,25 @@
     "restart": "Restart",
     "reportProblem": "Report a problem"
   },
+  "hostNotice": {
+    "silent": "Background not responding",
+    "silentNote": "Sessions don't update for now",
+    "silentNoteFor": "For {{time}}. Sessions don't update for now",
+    "silentIdleNote": "No session is running",
+    "silentIdleNoteFor": "For {{time}}. No session is running",
+    "interrupts_one": "Restarting interrupts {{count}} session",
+    "interrupts_other": "Restarting interrupts {{count}} sessions",
+    "interruptsNote": "What is written stays. Afterwards, press Continue to go on.",
+    "more_one": "{{count}} more",
+    "more_other": "{{count}} more",
+    "restartNow": "Restart now",
+    "wait": "Wait",
+    "restarting": "Restarting the background…",
+    "stopped": "Background stopped",
+    "stoppedNote": "It couldn't be restarted by itself",
+    "revoked": "Window disconnected",
+    "revokedNote": "Background tasks are not affected. Reload to reconnect."
+  },
   "unreadable": {
     "sessions": {
       "entries_one": "{{count}} session could not be read",
@@ -83,6 +102,9 @@
     "wheelZoom": "Zoom over a conversation",
     "wheel": "Scroll",
     "showShortcuts": "Show keyboard shortcuts",
+    "filesSearch": "Find file in workspace",
+    "newBrowserTab": "New browser tab",
+    "devTools": "Toggle browser DevTools",
     "close": "Close tab or leave session",
     "quit": "Quit Kettu",
     "previousSession": "Previous session",
@@ -102,7 +124,7 @@
     "addFiles": "Add files or photos",
     "addMenu": "Open the + menu",
     "captureArea": "Capture an area to the composer",
-    "stashPrompt": "Stash draft or toggle stashed list",
+    "stashPrompt": "Stash draft or open stashed drafts",
     "toggleTerminal": "Show or hide the terminal",
     "newTerminal": "New terminal",
     "askSelection": "Ask about the selection",
@@ -117,7 +139,8 @@
       "terminal": "Terminal",
       "git": "Git"
     },
-    "sideChat": "Open or hide the side chat"
+    "sideChat": "Hide or restore side chat windows",
+    "newSideChat": "New side chat"
   },
   "topBar": {
     "showSidebar": "Show sidebar",
@@ -190,17 +213,29 @@
   },
   "surfaces": {
     "tabs": "Side panel tabs",
-    "add": "Open in the side panel",
+    "add": "New tab",
+    "newTab": "New tab",
     "recording": "Recording",
     "kinds": {
       "terminal": "Terminals",
       "browser": "Pages",
       "devices": "Devices",
+      "side": "Side chats",
       "panes": "Panels"
     },
     "empty": {
       "title": "Open in the side panel",
       "text": "Everything open beside the session sits in one row of tabs. What the agent opens shows here too."
+    },
+    "cards": {
+      "noChanges": "No changes",
+      "resumeSide": "Resume a side chat",
+      "off": {
+        "noProject": "No project",
+        "firstMessage": "Send a message",
+        "noDevices": "Needs an SDK",
+        "otherHost": "This computer only"
+      }
     },
     "unavailable": {
       "noProjectTitle": "No project selected",
@@ -211,6 +246,7 @@
     "list": {
       "terminal": "Terminal",
       "browser": "Page",
+      "side": "Side chat",
       "devices": "Mobile device",
       "files": "Files",
       "git": "Git",

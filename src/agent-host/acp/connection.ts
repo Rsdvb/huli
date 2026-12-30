@@ -156,12 +156,24 @@ import {
   mapTokenTotals,
 } from './mapper'
 import {
+  AgyRestartState,
+  isAgyServerRestartNotice,
+  matchesAgyServerRestartUpdate,
+} from './agy-server-restart'
+export { isAgyServerRestartNotice }
+import {
   agyDirectCli,
   createAgySessionCleaner,
   WAIT_EXIT_META,
   type AgySessionCleaner,
 } from './agy-clean'
-import { compactsAgy, sentCompact } from './agy-compact'
+import {
+  AgyReplayCompactionState,
+  compactsAgy,
+  createAgyCompactionOutput,
+  pendingCompactionUsagePatches,
+  sentCompact,
+} from './agy-compact'
 import {
   AgySystemMessageStripper,
   reportAgyStrippedTurn,
@@ -283,6 +295,7 @@ import {
   readPermissionAutoReview,
 } from './agy-auto-review'
 import { AgyBackgroundWait, agyTailReader, type AgyTailReader } from './agy-background-wait'
+import { agySupportsLazyMcp } from '../tool-gateway'
 import { AgyCommands } from './agy-commands'
 import {
   AgyContextEstimator,
@@ -386,6 +399,7 @@ import {
   sessionModelStateConfigOption,
   withModelChoiceValue,
 } from './hermes-config'
+import { applySessionModelsMeta, initModelConfig } from './init-models'
 import { forkPointMeta, forksAtMessage } from './fork-point'
 import {
   describeHiddenDeniedTool,
@@ -412,6 +426,7 @@ import {
   streamedWrite,
   type McpNaming,
 } from './kettu-calls'
+import { createKimiGoalTracker, tryDeliverKimiGoalUpdate, type KimiGoalTracker } from './kimi-goal'
 import { OmpBackgroundWait } from './omp-background-wait'
 import { ownTitles } from './own-titles'
 import { applyOpenedProviderModel } from './provider-model'
@@ -928,41 +943,6 @@ const AGY_PROGRESS_UPDATES: ReadonlySet<SessionUpdate['sessionUpdate']> = new Se
   'plan_update',
 ])
 
-const AGY_SERVER_RESTART_NOTICE =
-  /All your subagents and background tasks have been stopped due to server restart\./i
-
-/** Matches Antigravity's server-restart notice emitted when a fresh process resumes a session. */
-export function isAgyServerRestartNotice(text: string): boolean {
-  return AGY_SERVER_RESTART_NOTICE.test(text)
-}
-
-function matchesAgyServerRestartUpdate(update: SessionUpdate): boolean {
-  switch (update.sessionUpdate) {
-    case 'notice':
-      return (
-        isAgyServerRestartNotice(update.title) ||
-        (typeof update.description === 'string' && isAgyServerRestartNotice(update.description))
-      )
-    case 'session_message': {
-      const text = (update.content ?? [])
-        .map((block) => (block.type === 'text' ? block.text : ''))
-        .join('')
-      return isAgyServerRestartNotice(text)
-    }
-    case 'session_message_chunk':
-      return update.content.type === 'text' && isAgyServerRestartNotice(update.content.text)
-    case 'user_message_chunk':
-      return update.content.type === 'text' && isAgyServerRestartNotice(update.content.text)
-    case 'agent_message_chunk': {
-      if (update.content.type !== 'text') return false
-      const inlineWarning = parseAgyInlineWarning(update.content.text)
-      return inlineWarning !== null && isAgyServerRestartNotice(inlineWarning)
-    }
-    default:
-      return false
-  }
-}
-
 /** Kettu's prompt blocks as ACP content blocks. */
 function contentBlocks(prompt: readonly PromptBlock[], agy = false): ContentBlock[] {
   return prompt.map((block): ContentBlock => {
@@ -1245,18 +1225,19 @@ export class AcpConnection implements AgentConnection {
   private agyStreamRetry: AgyStreamRetryWatcher | null = null
   /** Detects when OMP finished replying and is held open waiting on async background jobs. */
   private ompWait: OmpBackgroundWait | null = null
+  private kimiGoal: KimiGoalTracker | null = null
   /** Per-session streaming strippers for agy's hidden `<!--kettu-next: ...-->` marker. */
   private readonly agySuggestions = new Map<string, AgySuggestionState>()
   /** Trailing inline warning notice observed during the current agy prompt (`id` is null while suppressed for auto-retry). */
   private readonly agyTurnNotice = new Map<string, { id: string | null; message: string }>()
   /** agy sessions whose current prompt or steered segment is a `/compact` awaiting completion. */
   private readonly agyPendingCompact = new Set<string>()
+  /** Replayed `/compact` tracking during `session/load` for Antigravity. */
+  private readonly agyReplayCompaction = new AgyReplayCompactionState()
   /** Active per-turn transient 404 retry budget and backoff timer for each agy session. */
   private readonly agyNotFoundRetry = new Map<string, AgyNotFoundRetryState>()
-  /** agy sessions resumed right after Kettu's own clean idle release, cleared after the first prompt. */
-  private readonly agyCleanResumes = new Set<string>()
-  /** Suppressed restart session_message ids per session for the active clean-resume window. */
-  private readonly agySuppressedMessages = new Map<string, Set<string>>()
+  /** Tracks clean-resume restart notice suppression and pending MCP re-attach after server restarts. */
+  private readonly agyRestart = new AgyRestartState()
   /** Whether a crow-cli session-open RPC has already been attempted on this connection. */
   private hasAttemptedCrowSession = false
   /** Per-session stabilized window state for agy (avoids ACP 1M vs disk 512K ping-pong). */
@@ -1305,6 +1286,8 @@ export class AcpConnection implements AgentConnection {
   /** Only for Antigravity and isolated chats: rewinds via native per-turn `session/fork`. */
   readonly rewindSession?: AgentConnection['rewindSession']
   private canCloseSession = false
+  private canResumeSession = false
+  private canLoadSession = false
 
   private constructor(
     private readonly transport: AcpTransport,
@@ -1674,10 +1657,10 @@ export class AcpConnection implements AgentConnection {
           this.collectors.has(sessionId) &&
           ctx.params.mode === 'form'
         ) {
-          const detail =
-            'Interactive question cards are unavailable in hidden sessions; ask in plain text instead.'
-          hooks.log('info', `agy hidden session ${sessionId} form elicitation rejected`)
-          throw RequestError.invalidParams(undefined, detail)
+          // Decline so agy finishes the ask_question call cleanly inside the collector run instead
+          // of falling back to chat prompt text and ending the turn with a pending question.
+          hooks.log('info', `agy hidden session ${sessionId} form elicitation declined`)
+          return { action: 'decline' }
         }
         if (this.omp && asked && typeof sessionId === 'string') {
           let ompResponse: CreateElicitationResponse | null
@@ -1873,6 +1856,7 @@ export class AcpConnection implements AgentConnection {
           ...(hooks.agyGeminiDir ? { geminiDir: hooks.agyGeminiDir } : {}),
           ...(hooks.isBusy ? { canSpawnCli: () => !hooks.isBusy!() } : {}),
           ...(hooks.fetch ? { fetch: hooks.fetch } : {}),
+          lazyMcp: () => agySupportsLazyMcp('antigravity', this.version),
           log: (level, message) => hooks.log(level, message),
         })
       this.offersFullAccess = () => this.fullAccess
@@ -2159,6 +2143,7 @@ export class AcpConnection implements AgentConnection {
               this.deliverModelRetry(sessionId, retry)
               return
             }
+            if (tryDeliverKimiGoalUpdate(this.kimiGoal, sessionId, params.update)) return
             hooks.ignored(sessionId, `session update ${variant}`)
             return
           }
@@ -2721,55 +2706,7 @@ export class AcpConnection implements AgentConnection {
   }
 
   private clearAgyCleanResume(sessionId: string): void {
-    this.agyCleanResumes.delete(sessionId)
-    this.agySuppressedMessages.delete(sessionId)
-  }
-
-  /**
-   * Suppresses Antigravity's spurious server-restart notice only when the session was resumed
-   * directly after Kettu's own clean idle release (where no local tasks or subagents were active).
-   */
-  private shouldSuppressAgyRestartUpdate(sessionId: string, update: SessionUpdate): boolean {
-    if (!this.agy || !this.agyCleanResumes.has(sessionId)) return false
-    switch (update.sessionUpdate) {
-      case 'notice':
-        return (
-          isAgyServerRestartNotice(update.title) ||
-          (typeof update.description === 'string' && isAgyServerRestartNotice(update.description))
-        )
-      case 'session_message': {
-        const text = (update.content ?? [])
-          .map((block) => (block.type === 'text' ? block.text : ''))
-          .join('')
-        if (!isAgyServerRestartNotice(text)) return false
-        let ids = this.agySuppressedMessages.get(sessionId)
-        if (!ids) {
-          ids = new Set()
-          this.agySuppressedMessages.set(sessionId, ids)
-        }
-        ids.add(update.messageId)
-        return true
-      }
-      case 'session_message_chunk': {
-        const ids = this.agySuppressedMessages.get(sessionId)
-        if (ids?.has(update.messageId)) return true
-        if (update.content.type === 'text' && isAgyServerRestartNotice(update.content.text)) {
-          if (ids) ids.add(update.messageId)
-          else this.agySuppressedMessages.set(sessionId, new Set([update.messageId]))
-          return true
-        }
-        return false
-      }
-      case 'user_message_chunk':
-        return update.content.type === 'text' && isAgyServerRestartNotice(update.content.text)
-      case 'agent_message_chunk': {
-        if (update.content.type !== 'text') return false
-        const inlineWarning = parseAgyInlineWarning(update.content.text)
-        return inlineWarning !== null && isAgyServerRestartNotice(inlineWarning)
-      }
-      default:
-        return false
-    }
+    this.agyRestart.clearCleanResume(sessionId)
   }
 
   /** Maps and applies one session update, streaming agy text through the marker stripper first. */
@@ -2780,16 +2717,25 @@ export class AcpConnection implements AgentConnection {
       )
       return
     }
-    if (this.shouldSuppressAgyRestartUpdate(sessionId, update)) return
-    if (!target.context().replaying && matchesAgyServerRestartUpdate(update)) {
-      // agy stopped all subagents and background tasks when its server restarted; converge both.
+    if (this.agyRestart.shouldSuppressV1(sessionId, update)) return
+    const replaying = target.context().replaying
+    const replayAction = replaying
+      ? this.agyReplayCompaction.onV1Update(sessionId, update, target, () =>
+          this.flushAgySuggestionBoundary(sessionId, target, false),
+        )
+      : 'passthrough'
+    if (replayAction === 'handled') return
+    const emitCompactionAfter = replayAction === 'emit_after'
+    if (!replaying && matchesAgyServerRestartUpdate(update)) {
+      // agy stopped all subagents and background tasks when its server restarted; converge both
+      // and force a clean re-attach before the next turn so dynamically injected MCPs remount.
       const rootId = this.agyRootOf(sessionId)
       void this.subagents?.reconcileRestarted(rootId)
       this.stopSessionCommandsForRestart(sessionId)
       if (rootId !== sessionId) this.stopSessionCommandsForRestart(rootId)
+      this.agyRestart.markNeedsReattach(rootId)
     }
     if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
-      const replaying = target.context().replaying
       const inlineWarning = parseAgyInlineWarning(update.content.text)
       if (inlineWarning !== null) {
         this.flushAgySuggestionBoundary(sessionId, target, false)
@@ -2860,10 +2806,9 @@ export class AcpConnection implements AgentConnection {
     if (AGENT_MESSAGE_BOUNDARIES.has(update.sessionUpdate)) {
       this.flushAgySuggestionBoundary(sessionId, target, !target.context().replaying)
     }
-    if (update.sessionUpdate === 'agent_message_chunk' && !target.context().replaying) {
+    if (update.sessionUpdate === 'agent_message_chunk' && !replaying) {
       this.agySuggestionOf(sessionId).systemMessageStripper.noteVisibleOutput()
     }
-    const replaying = target.context().replaying
     let effectiveUpdate: SessionUpdate = update
     let mediaBudgetNotice: string | null = null
     if (update.sessionUpdate === 'notice' && update.severity === 'error') {
@@ -2897,7 +2842,17 @@ export class AcpConnection implements AgentConnection {
       sessionId,
       this.map(sessionId, effectiveUpdate, target.context()),
     )
+    if (
+      replaying &&
+      update.sessionUpdate === 'usage_update' &&
+      this.agyReplayCompaction.isPendingUsage(sessionId)
+    ) {
+      mapped.patches = pendingCompactionUsagePatches(mapped.patches)
+    }
     target.apply(mapped)
+    if (emitCompactionAfter) {
+      this.agyReplayCompaction.markEmittedAfter(sessionId, () => this.showCompaction(sessionId))
+    }
     if (
       !replaying &&
       this.prompting.has(sessionId) &&
@@ -2953,6 +2908,7 @@ export class AcpConnection implements AgentConnection {
         this.agyWait?.onUpdate(sessionId, update, replaying)
       }
       this.ompWait?.onUpdate(sessionId, update, replaying)
+      this.kimiGoal?.onUpdate(sessionId, update, target, replaying, this.prompting.has(sessionId))
       this.applyUpdate(sessionId, update, target)
       if (
         !replaying &&
@@ -3172,6 +3128,7 @@ export class AcpConnection implements AgentConnection {
     this.agyWait?.forget(sessionId)
     this.agyStreamRetry?.forget(sessionId)
     this.ompWait?.forget(sessionId)
+    this.kimiGoal?.forget(sessionId)
     this.agySwarm?.forget(sessionId)
     this.clearLoadedSubagentsOf(sessionId)
     this.agyWindows.delete(sessionId)
@@ -3180,7 +3137,8 @@ export class AcpConnection implements AgentConnection {
     this.codebuddySyncedModels.delete(sessionId)
     this.agySuggestions.delete(sessionId)
     this.agyPendingCompact.delete(sessionId)
-    this.clearAgyCleanResume(sessionId)
+    this.agyReplayCompaction.reset(sessionId)
+    this.agyRestart.forget(sessionId)
     this.unregistered.add(sessionId)
     if (this.unregistered.size > CLOSED_SESSIONS) {
       this.unregistered.delete(this.unregistered.values().next().value!)
@@ -3233,6 +3191,7 @@ export class AcpConnection implements AgentConnection {
     this.agyWait?.stop()
     this.agyStreamRetry?.stop()
     this.ompWait?.stop()
+    this.kimiGoal?.stop()
     this.agySwarm?.stop()
     this.loadedSubagents.clear()
     this.healingSubagents.clear()
@@ -3240,10 +3199,10 @@ export class AcpConnection implements AgentConnection {
     this.agyWindows.clear()
     this.agySuggestions.clear()
     this.agyPendingCompact.clear()
+    this.agyReplayCompaction.clear()
     for (const retry of this.agyNotFoundRetry.values()) retry.close()
     this.agyNotFoundRetry.clear()
-    this.agyCleanResumes.clear()
-    this.agySuppressedMessages.clear()
+    this.agyRestart.clear()
     this.agySessionConfigs.clear()
     this.agyPoisonedSessions.clear()
     this.grokAccess.clear()
@@ -3264,23 +3223,7 @@ export class AcpConnection implements AgentConnection {
     meta?: Record<string, unknown> | null,
   ): ConfigOption[] {
     const mapped = mapConfig(options, modes)
-    if (meta) {
-      const modelIndex = mapped.findIndex((option) => option.category === 'model')
-      const existingModel = modelIndex >= 0 ? mapped[modelIndex] : undefined
-      const missingModelChoices =
-        !existingModel ||
-        existingModel.type !== 'select' ||
-        (existingModel.choices?.length ?? 0) === 0
-      if (missingModelChoices) {
-        const modelOption = sessionModelStateConfigOption(
-          readHermesSessionModelState(meta[SESSION_MODELS_META]),
-        )
-        if (modelOption) {
-          if (modelIndex >= 0) mapped[modelIndex] = modelOption
-          else mapped.push(modelOption)
-        }
-      }
-    }
+    applySessionModelsMeta(mapped, meta)
     if (this.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.agy) return sanitizeAgyModelChoices(mapped)
     if (this.devin) return nameDevinModels(mapped, this.devinEfforts)
@@ -3499,6 +3442,7 @@ export class AcpConnection implements AgentConnection {
     const canForkAtMessage =
       session.fork != null &&
       (forksAtMessage(init.agentInfo) || acpDeclaresForkAtMessage(session.fork, caps._meta))
+    const initialConfig = initModelConfig(init._meta, this.hooks.agentId)
     const result: AgentInit = {
       protocolVersion: init.protocolVersion,
       name: init.agentInfo?.title ?? init.agentInfo?.name ?? null,
@@ -3539,12 +3483,15 @@ export class AcpConnection implements AgentConnection {
         },
       },
       authMethods: (init.authMethods ?? []).map(authMethod),
+      ...(initialConfig ? { initialConfig } : {}),
       raw: init.agentCapabilities ?? null,
     }
     this.version = result.version
     this.agyAcpUsageSupported =
       this.agy && versionAtLeast(result.version, ANTIGRAVITY_ACP_USAGE_VERSION)
     this.canCloseSession = result.capabilities.closeSession
+    this.canResumeSession = result.capabilities.resumeSession
+    this.canLoadSession = result.capabilities.loadSession
     this.initCapabilities = {
       closeSession: result.capabilities.closeSession,
       deleteSession: result.capabilities.deleteSession,
@@ -3798,6 +3745,12 @@ export class AcpConnection implements AgentConnection {
       const wait = this.ompWait
       void this.connection.closed.then(() => wait.stop())
     }
+    this.kimiGoal?.stop()
+    this.kimiGoal = createKimiGoalTracker(
+      this.hooks,
+      (id) => this.targets.get(id),
+      this.connection.closed,
+    )
     return result
   }
 
@@ -4112,9 +4065,9 @@ export class AcpConnection implements AgentConnection {
     this.subagents?.forget(sessionId)
     this.agySwarm?.forget(sessionId)
     this.clearLoadedSubagentsOf(sessionId)
+    if (this.agy) this.agyReplayCompaction.reset(sessionId)
     if (this.agy && options.afterCleanIdleRelease === true) {
-      this.agyCleanResumes.add(sessionId)
-      this.agySuppressedMessages.delete(sessionId)
+      this.agyRestart.armCleanResume(sessionId)
     }
     const sendLoad = (flagged: boolean) => {
       const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
@@ -4176,6 +4129,7 @@ export class AcpConnection implements AgentConnection {
       modelFallback = recovered.modelFallback
     } finally {
       this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'replay')
+      if (this.agy) this.agyReplayCompaction.finish(sessionId, () => this.showCompaction(sessionId))
     }
     this.readPlan(response._meta)
     this.recordSessionProcess(sessionId, response._meta)
@@ -4226,6 +4180,7 @@ export class AcpConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const meta = this.mergeMeta(this.meta(options), await this.agySessionArgsMeta(sessionId))
+    if (this.agy) this.agyReplayCompaction.reset(sessionId)
     let response
     try {
       response = await this.call(() =>
@@ -4239,6 +4194,7 @@ export class AcpConnection implements AgentConnection {
       )
     } finally {
       this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'replay')
+      if (this.agy) this.agyReplayCompaction.finish(sessionId, () => this.showCompaction(sessionId))
     }
     const hasNativeModelOption = this.hasNativeModelOption(response.configOptions)
     return {
@@ -4283,9 +4239,9 @@ export class AcpConnection implements AgentConnection {
       )
     }
     let full = this.fullAccess && options.fullAccess === true && !options.hidden
+    if (this.agy) this.agyReplayCompaction.reset(sessionId)
     if (this.agy && options.afterCleanIdleRelease === true) {
-      this.agyCleanResumes.add(sessionId)
-      this.agySuppressedMessages.delete(sessionId)
+      this.agyRestart.armCleanResume(sessionId)
     }
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
     if (this.agy) this.agySkillCwds.set(sessionId, cwd)
@@ -4405,6 +4361,7 @@ export class AcpConnection implements AgentConnection {
     skillScan: Promise<ReadonlySet<string> | undefined> | null = null,
   ): Promise<void> {
     if (!this.agy) return
+    this.agyRestart.clearReattach(sessionId)
     this.agyOpened.set(sessionId, { cwd, options })
     this.agySkillCwds.set(sessionId, cwd)
     await this.finishAgySkillScan(sessionId, cwd, skillScan)
@@ -4851,7 +4808,6 @@ export class AcpConnection implements AgentConnection {
     this.agyOpened.delete(sessionId)
     this.agyMcpServers.delete(sessionId)
     this.agyRawCommands.delete(sessionId)
-    this.agySuppressedMessages.delete(sessionId)
     this.clearLoadedSubagentsOf(sessionId)
     this.subagentParents.delete(sessionId)
     this.subagents?.forget(sessionId)
@@ -4862,12 +4818,13 @@ export class AcpConnection implements AgentConnection {
     this.agyWait?.forget(sessionId)
     this.agyStreamRetry?.forget(sessionId)
     this.ompWait?.forget(sessionId)
+    this.kimiGoal?.forget(sessionId)
     this.agySuggestions.delete(sessionId)
     this.agyTurnNotice.delete(sessionId)
     this.agyPendingCompact.delete(sessionId)
     this.agyNotFoundRetry.get(sessionId)?.close()
     this.agyNotFoundRetry.delete(sessionId)
-    this.clearAgyCleanResume(sessionId)
+    this.agyRestart.forget(sessionId)
     this.chunkUsage.delete(sessionId)
     this.calls.delete(sessionId)
   }
@@ -5051,6 +5008,9 @@ export class AcpConnection implements AgentConnection {
       const configReady = await this.waitForPendingConfig(sessionId, pending, settled)
       if (!configReady || pending.cancelled) return 'cancelled'
       pending.waitingConfig = false
+      if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+      await this.reattachAgyAfterServerRestart(sessionId, () => pending.settled)
+      if (pending.cancelled) return 'cancelled'
       if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
       await this.ensureAgyModelBeforePrompt(sessionId, () => pending.settled)
       if (pending.cancelled) return 'cancelled'
@@ -5346,6 +5306,7 @@ export class AcpConnection implements AgentConnection {
         this.agyStreamRetry?.onPromptEnd(sessionId)
         const aborted = failed || answer?.response.stopReason === 'cancelled'
         this.ompWait?.onPromptEnd(sessionId, aborted)
+        this.kimiGoal?.onPromptEnd(sessionId)
         chunked = this.chunkUsage.get(sessionId) ?? null
         this.chunkUsage.delete(sessionId)
         called = this.calls.take(sessionId)
@@ -5937,35 +5898,7 @@ export class AcpConnection implements AgentConnection {
   /** The divider for a compaction agy ran without saying so, as the entry every agent gets. */
   private showCompaction(sessionId: string): void {
     const target = this.targets.get(sessionId)
-    if (!target) return
-    const ctx = target.context()
-    const out: MapperOutput = { patches: [], effects: [] }
-    addEntry(ctx, out, {
-      kind: 'compaction',
-      id: `c:${ctx.nextId()}`,
-      status: 'completed',
-      summary: '',
-    })
-    const previous = ctx.thread.session.usage
-    out.patches.push({
-      op: 'session.update',
-      changes: {
-        context: { key: '', breakdown: null, loading: false, error: null },
-        lastRequest: null,
-        ...(previous
-          ? {
-              usage: {
-                used: 0,
-                size: previous.size,
-                cost: previous.cost,
-                tokens: previous.tokens,
-                pending: true,
-              },
-            }
-          : {}),
-      },
-    })
-    target.apply(out)
+    if (target) target.apply(createAgyCompactionOutput(target.context()))
   }
 
   /** Notes a call that writes a session's plan file (agy artifacts or OMP `local://*.md`). */
@@ -6407,6 +6340,7 @@ export class AcpConnection implements AgentConnection {
       this.flushAgySuggestionBoundary(sessionId, this.targets.get(sessionId), false)
       const before = this.agyWait?.generationOf(sessionId)
       const outcome = await chain.steer(() => this.sendPrompt(sessionId, prompt))
+      this.flushAgySuggestionBoundary(sessionId, this.targets.get(sessionId), false)
       if (outcome === 'injected') {
         this.agyTurnNotice.delete(sessionId)
         this.agyNotFoundRetry.get(sessionId)?.noteProgress()
@@ -7103,7 +7037,9 @@ export class AcpConnection implements AgentConnection {
       config,
       options,
       gemini: this.gemini,
-      setModel: (optionId, model) => this.setConfigOption(sessionId, optionId, model, config),
+      agy: this.agy,
+      setModel: (optionId, model, current) =>
+        this.setConfigOption(sessionId, optionId, model, current ?? config),
       log: (level, message) => this.hooks.log(level, message),
     })
   }
@@ -7317,6 +7253,7 @@ export class AcpConnection implements AgentConnection {
     config: ConfigOption[],
     full = false,
   ): ConfigOption[] {
+    if (!options.hidden) this.kimiGoal?.onSessionOpened(sessionId, cwd)
     if (!this.agy) return config
     const rawMode = currentMode(config)
     const state = { full, managedAuto: false }
@@ -8106,11 +8043,54 @@ export class AcpConnection implements AgentConnection {
     }
   }
 
+  /**
+   * Re-attaches an Antigravity session cleanly (`session/resume` or muted `session/load` with
+   * fresh `mcpServers`) after an unexpected internal server restart so dynamically injected MCP
+   * servers (such as `kettu`) are remounted before the next prompt runs.
+   */
+  private async reattachAgyAfterServerRestart(
+    sessionId: string,
+    isAborted?: () => boolean,
+  ): Promise<void> {
+    if (!this.agy || !this.agyRestart.needsReattach(sessionId) || this.isClosed) return
+    await this.serializeConfig(sessionId, async () => {
+      if (
+        !this.agyRestart.needsReattach(sessionId) ||
+        this.isClosed ||
+        this.unregistered.has(sessionId) ||
+        isAborted?.()
+      ) {
+        return
+      }
+      const access = this.agyAccess.get(sessionId)
+      if (!access || (!this.canResumeSession && !this.canLoadSession)) {
+        this.agyRestart.clearReattach(sessionId)
+        return
+      }
+      const beforeConfig = this.formatAgyConfig(this.knownAgyConfig(sessionId, access), access)
+      const mode = access.full ? FULL_ACCESS : access.managedAuto ? AUTO_MODE : access.rawMode
+      this.hooks.log(
+        'warn',
+        `agy session ${sessionId}: server restarted; re-attaching session before next turn to remount MCP servers`,
+      )
+      const startedAt = Date.now()
+      try {
+        const config = await this.resumeAgy(sessionId, access, access.full, mode, beforeConfig)
+        this.targets.get(sessionId)?.apply({
+          patches: [{ op: 'session.update', changes: { config } }],
+          effects: [],
+        })
+      } catch (error) {
+        throw await this.toAsyncError(error, startedAt)
+      }
+    })
+  }
+
   private async resumeAgy(
     sessionId: string,
     access: AgyAccess,
     full: boolean,
-    mode: string,
+    mode: string | null,
     values: readonly ConfigOption[],
   ): Promise<ConfigOption[]> {
     const meta = this.mergeMeta(
@@ -8119,8 +8099,7 @@ export class AcpConnection implements AgentConnection {
       full ? { [SESSION_FLAG_META]: true } : undefined,
     )
     const beforeRawMode = access.rawMode
-    this.agyCleanResumes.add(sessionId)
-    this.agySuppressedMessages.delete(sessionId)
+    this.agyRestart.armCleanResume(sessionId)
     const sendResume = () =>
       this.connection.agent.request(methods.agent.session.resume, {
         sessionId,
@@ -8138,25 +8117,39 @@ export class AcpConnection implements AgentConnection {
         mcpServers: mcpServers(access.options.mcpServers),
         ...(meta ? { _meta: meta } : {}),
       })
+    const runMutedLoad = async () => {
+      const wasMuted = this.muted.has(sessionId)
+      if (!wasMuted) this.muted.add(sessionId)
+      try {
+        return await sendLoad()
+      } finally {
+        if (!wasMuted) this.muted.delete(sessionId)
+        this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'replay')
+      }
+    }
     let response: Awaited<ReturnType<typeof sendResume>> | Awaited<ReturnType<typeof sendLoad>>
     try {
-      response = await runAgyResumeOrMutedLoad({
-        sessionId,
-        muted: this.muted,
-        resume: sendResume,
-        load: sendLoad,
-        onFallback: () =>
-          this.hooks.log(
-            'warn',
-            `agy session ${sessionId}: session/resume requested session/load fallback during mode restart`,
-          ),
-        onLoadFinally: () =>
-          this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'replay'),
-      })
+      response =
+        !this.canResumeSession && this.canLoadSession
+          ? await runMutedLoad()
+          : await runAgyResumeOrMutedLoad({
+              sessionId,
+              muted: this.muted,
+              resume: sendResume,
+              load: sendLoad,
+              onFallback: () =>
+                this.hooks.log(
+                  'warn',
+                  `agy session ${sessionId}: session/resume requested session/load fallback during re-attach`,
+                ),
+              onLoadFinally: () =>
+                this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'replay'),
+            })
     } catch (error) {
       this.clearAgyCleanResume(sessionId)
       throw error
     }
+    this.agyRestart.clearReattach(sessionId)
     // If Kettu detached or closed this session while session/resume was in flight, tear down the
     // newly spawned child instead of leaving an orphaned process behind.
     if (this.unregistered.has(sessionId) || this.agyAccess.get(sessionId) !== access) {
@@ -8203,7 +8196,7 @@ export class AcpConnection implements AgentConnection {
       preferredModel: agyModelOptionOf(values)?.value,
     })
     const wanted = full || managedAuto ? HELD_MODE : mode
-    if (currentMode(config) !== wanted) {
+    if (wanted !== null && currentMode(config) !== wanted) {
       const modeMissing = currentMode(config) === null
       try {
         const updated = await this.requestConfig(sessionId, MODE_OPTION, wanted)
@@ -8220,7 +8213,7 @@ export class AcpConnection implements AgentConnection {
     }
     const hadMode = currentMode(config) !== null
     config = mergePreservedConfig(values, config)
-    if (!hadMode) {
+    if (!hadMode && wanted !== null) {
       config = withModeValue(config, wanted)
     }
     access.rawMode = currentMode(config) ?? wanted

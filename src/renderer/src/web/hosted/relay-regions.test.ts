@@ -605,4 +605,180 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     expect(await racedRelay.token()).toBeNull()
     expect(racedUpdate).not.toHaveBeenCalled()
   })
+
+  it('loads signed regions on demand via ensureRegions() and scopes initial pairing endpoints to v5 groups respecting entitlement (#11361)', async () => {
+    const OFFICIAL_DOMAIN = 'https://sg-official.relay.kettu.sh'
+    const REMOTE_OFFICIAL = 'https://hz-2.cn.relay.kettu.sh:24443'
+    const OFFICIAL_IP = 'https://203.0.113.8:7443'
+    const key = await importRelayKey(decodeRelayBytes(vectors.regions.key.seed)!)
+    const payload = encodeRelayBytes(
+      new TextEncoder().encode(
+        JSON.stringify({
+          v: 1,
+          serial: vectors.regions.list.serial + 2,
+          issuedAt: 1763300000000,
+          place: { country: 'SG', asn: 13335 },
+          regions: [
+            {
+              id: 'sg-off',
+              name: 'Singapore Official',
+              url: OFFICIAL_DOMAIN,
+              group: 'official',
+              state: 'active',
+            },
+            {
+              id: 'sh-off-ip',
+              name: 'Shanghai Official IP',
+              url: OFFICIAL_IP,
+              pin: PIN,
+              group: 'official',
+              state: 'active',
+            },
+            { id: 'hk-1', name: 'Hong Kong', url: HK, group: 'community', state: 'active' },
+            { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+          ],
+          stun: [],
+        }),
+      ),
+    )
+    const sig = encodeRelayBytes(
+      await key.sign(new TextEncoder().encode(`${vectors.regions.context}${payload}`)),
+    )
+    const signedRegions = { key: vectors.regions.key.id, payload, signature: sig }
+
+    const kr1ProPayload = encodeRelayBytes(
+      new TextEncoder().encode(
+        JSON.stringify({ k: 'k1', a: 'acct_pro', g: ['official', 'community'] }),
+      ),
+    )
+    const kr1ProToken = `kr1.${kr1ProPayload}.sig`
+    mockNetwork({ signedRegions, relayToken: kr1ProToken })
+
+    const proAccount = {
+      accountId: 'acct_pro',
+      accessToken: async () => 'access-pro',
+      status: () => ({ state: 'signed-in', relayGroups: ['official', 'community'] }),
+    } as unknown as HostedAccount
+    const proRelay = new HostedRelay(
+      proAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(proRelay.source.list).toBeNull()
+    expect(await proRelay.token()).toBe(kr1ProToken)
+    expect(proRelay.entitledGroups()).toEqual(['official', 'community'])
+
+    // ensureRegions loads the verified signed list on demand when not yet loaded.
+    const loaded = await proRelay.ensureRegions()
+    expect(loaded?.some((r) => r.url === OFFICIAL_DOMAIN)).toBe(true)
+
+    // Before attach(), pairingRegions applies v5 official-only groups: excludes main/community,
+    // keeps verified domain official nodes and trusted cross-region named official URLs, and
+    // rejects untrusted external URLs.
+    const officialPairing = proRelay.pairingRegions({ groups: ['official'] })
+    expect(
+      officialPairing.endpoints('unattached-host', [
+        REMOTE_OFFICIAL,
+        HK,
+        MAIN,
+        'https://evil.example.com',
+      ]),
+      // Huli: and a relay named by a code or a welcome is never trusted for its name alone.
+    ).toEqual([{ url: OFFICIAL_DOMAIN }])
+    expect(officialPairing.endpoints('unattached-host', [MAIN])).toEqual([{ url: OFFICIAL_DOMAIN }])
+    // Does not mutate attached host state for subsequent un-scoped queries.
+    expect(proRelay.endpoints('unattached-host', [MAIN]).map((e) => e.url)).toContain(MAIN)
+
+    // Confirmed community-only Free account never dials official nodes even for v5 official groups.
+    const kr1FreePayload = encodeRelayBytes(
+      new TextEncoder().encode(JSON.stringify({ k: 'k1', a: 'acct_free', g: ['community'] })),
+    )
+    const kr1FreeToken = `kr1.${kr1FreePayload}.sig`
+    mockNetwork({ signedRegions, relayToken: kr1FreeToken })
+    const freeAccount = {
+      accountId: 'acct_free',
+      accessToken: async () => 'access-free',
+      status: () => ({ state: 'signed-in', relayGroups: ['community'] }),
+    } as unknown as HostedAccount
+    const freeRelay = new HostedRelay(
+      freeAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(await freeRelay.token()).toBe(kr1FreeToken)
+    await freeRelay.ensureRegions()
+    expect(freeRelay.entitledGroups()).toEqual(['community'])
+    expect(
+      freeRelay
+        .pairingRegions({ groups: ['official'] })
+        .endpoints('unattached-host', [REMOTE_OFFICIAL, MAIN]),
+    ).toEqual([])
+  })
+
+  it('deduplicates concurrent token() exchanges and honors 429 retryAfter backoff', async () => {
+    let exchangeCalls = 0
+    let respond429 = false
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const url = new URL(String(input))
+        if (url.pathname === '/v1') {
+          return new Response(
+            JSON.stringify({
+              relay: 'kettu',
+              protocol: 1,
+              regions: [],
+              features: ['regions', 'relay-tokens'],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (url.pathname === '/api/v1/relay/token') {
+          exchangeCalls++
+          if (respond429) {
+            return new Response(
+              JSON.stringify({ error: 'rate_limited', message: 'slow down', retryAfter: 120 }),
+              {
+                status: 429,
+                headers: { 'content-type': 'application/json', 'retry-after': '120' },
+              },
+            )
+          }
+          await new Promise((r) => setTimeout(r, 10))
+          return new Response(
+            JSON.stringify({
+              token: 'relay-dedup',
+              expiresAt: Date.now() + 12 * 3_600_000,
+              expiresIn: 43_200,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response(null, { status: 404 })
+      }),
+    )
+
+    const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
+    const [t1, t2, t3] = await Promise.all([relay.token(), relay.token(), relay.token()])
+    expect([t1, t2, t3]).toEqual(['relay-dedup', 'relay-dedup', 'relay-dedup'])
+    expect(exchangeCalls).toBe(1)
+
+    // A fresh instance receiving 429 backs off instead of hammering /api/v1/relay/token.
+    respond429 = true
+    const limited = new HostedRelay(
+      fakeAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(await limited.token()).toBe('account-access-token')
+    expect(exchangeCalls).toBe(2)
+    expect(await limited.token()).toBe('account-access-token')
+    expect(exchangeCalls).toBe(2)
+  })
 })

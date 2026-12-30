@@ -17,6 +17,7 @@ import { DragDropProvider, type DragEndEvent } from '@dnd-kit/react'
 import { DragFeedback, lightPlugins } from '@renderer/components/drag-feedback'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
 import {
+  AddSquareIcon,
   ArrowDown01Icon,
   ArrowExpand01Icon,
   ArrowLeft01Icon,
@@ -24,12 +25,14 @@ import {
   ArrowShrink01Icon,
   Cancel01Icon,
   CancelCircleIcon,
+  Chatting01Icon,
   Clock01Icon,
   GitCompareIcon,
   Layout2ColumnIcon,
   LayoutBottomIcon,
   MessageAdd01Icon,
   PencilEdit02Icon,
+  PictureInPictureOnIcon,
   PinIcon,
   PlusSignIcon,
   Search01Icon,
@@ -52,7 +55,7 @@ import type { ActiveControl, SurfaceControl } from '@shared/control'
 import { countSwarmActivity } from '@shared/swarm'
 import type { TerminalActivity } from '@shared/terminal-host'
 import type { AgentId, ThreadState } from '@shared/thread'
-import { SESSION_DEVICE_LIMIT, type DeviceInfo } from '@shared/device-host'
+import type { DeviceInfo } from '@shared/device-host'
 import { useEntry } from '@renderer/lib/features'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
@@ -76,9 +79,6 @@ import {
   DropdownMenuLabel,
   DropdownMenuList,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -97,22 +97,15 @@ import { addressText } from '@renderer/features/browser/address'
 import { BrowserMark } from '@renderer/features/browser/sign-in-parts'
 import { browserMarkId, shortBrowserName } from '@renderer/features/browser/sign-in-text'
 import { SiteMark } from '@renderer/features/browser/site-mark'
-import { markOf, rowOf, statusOf, useAddable } from '@renderer/features/devices/device-marks'
-import { DeviceRow } from '@renderer/features/devices/device-row'
+import { markOf, statusOf } from '@renderer/features/devices/device-marks'
 import { markSwarmAutoOpenDismissed } from '@renderer/features/swarm/swarm-store'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
-import { runSessionMenuAccelerator } from '@renderer/features/sidebar/session-menu-model'
 import { requestCloseAllTerminals } from '@renderer/features/terminal/close-all-terminals-model'
-import { TerminalFolderSubmenu } from '@renderer/features/terminal/terminal-folder-menu'
-import {
-  openTerminalForFolder,
-  type TerminalFolderOption,
-} from '@renderer/features/terminal/terminal-folders'
 import { toast } from '@renderer/components/ui/toast'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
-import { isMac, isWeb } from '@renderer/lib/platform'
+import { isWeb } from '@renderer/lib/platform'
 import { runningFor } from '@renderer/lib/format'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { resolveInlineRenameValue } from '@shared/inline-rename'
@@ -125,13 +118,7 @@ import {
   restorePages,
   useBrowserStore,
 } from '@renderer/stores/browser'
-import {
-  closeDevice,
-  devicesOf,
-  selectDevice,
-  useDevicePolling,
-  useDevicesStore,
-} from '@renderer/stores/devices'
+import { closeDevice, devicesOf, selectDevice, useDevicesStore } from '@renderer/stores/devices'
 import {
   asksBeforeClose,
   closeFileDoc,
@@ -142,6 +129,14 @@ import {
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { sideAsked, useSideWindow } from '@renderer/stores/sides'
+import { TurnDots } from '@renderer/features/session/turn-dots'
+import {
+  closeCannotAsk,
+  nameSide,
+  popSideToFloat,
+  sideName,
+} from '@renderer/features/side-window/side-actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
@@ -156,7 +151,6 @@ import {
 } from '@renderer/stores/surface-tabs'
 import {
   closeIdleTerminals,
-  createTerminal,
   forgetTerminal,
   isRunningTerminal,
   killTerminal,
@@ -171,6 +165,7 @@ import {
 } from '@renderer/stores/terminals'
 import {
   closeDoc,
+  closeNewTab,
   closeSidePanel,
   docKey,
   isDocKind,
@@ -178,37 +173,31 @@ import {
   isNewSessionPanel,
   keepDoc,
   leaveEmptySidePanel,
+  NEW_TAB_KEY,
   newSessionPanelHost,
   newSessionPanelPath,
   noteSelectedTab,
+  openNewTab,
+  openSideNotice,
   panelBrowserSession,
   panelSession,
   isBoardFloatingNow,
   removeSideTab,
   selectDoc,
+  shownDoc,
   shownFileTab,
+  SIDE_NOTICE_KEY,
   toggleSidePane,
-  toggleTerminal,
   useViewStore,
   type DocTab,
 } from '@renderer/stores/view'
+import { useNewTabStore } from '@renderer/stores/view-side-tabs'
 import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import { useCaptioned, useCornered } from './corner'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { moveTerminalPlacement } from './open-surfaces'
-import { SurfaceList, SurfaceMenuItems } from './surface-list'
-import {
-  focusSurfaceList,
-  startArtifact,
-  startPluginPane,
-  startSurface,
-  SURFACE_ICON,
-  useArtifactChoices,
-  usePluginPaneChoices,
-  useSurfaceRows,
-  type SurfaceRowId,
-} from './surface-rows'
-import { PaneBody, PaneIcon, PaneSpinner, PanelButton } from './panel-button'
+import { focusSurfaceList, requestSurfaceListFocus, SURFACE_ICON } from './surface-icons'
+import { PaneIcon, PaneSpinner, PanelButton } from './panel-button'
 import { revealTab, useStripScroll } from './strip-scroll'
 import { TabMark } from './tab-mark'
 import { SHEET_HEAD } from './sheet'
@@ -225,10 +214,8 @@ const KEEP_SHARE = 0.5
 const FILTER_FROM = 10
 /** How long after the wheel turns the row a tab under the pointer opens no tooltip. */
 const WHEEL_QUIET_MS = 600
-/** Only a start that takes a while shows its Starting tab, so a quick one shows its tab at once. */
-const SLOW_START_MS = 400
 
-type Tone = 'fox' | 'live' | 'info' | 'warning' | 'neutral' | 'danger'
+type Tone = 'fox' | 'blue' | 'live' | 'info' | 'warning' | 'neutral' | 'danger'
 
 /** One tab of the row, whatever its kind. */
 interface SurfaceItem {
@@ -347,15 +334,24 @@ const TONE_OF = {
 const NOT_A_DOC = { note: '', preview: false, doc: null } as const
 const NO_DOCS: DocTab[] = []
 
-/** The panel's diff, artifact and plugin tabs; file tabs live inside the Files workspace. */
+/** The panel's diff, artifact, plugin and side chat tabs; file tabs live inside Files. */
 function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
-  const { t, i18n } = useTranslation(['shell', 'artifacts'])
+  const { t, i18n } = useTranslation(['shell', 'artifacts', 'session'])
   const surfaces = usePluginSurfaces(hostId)
   const docs = useViewStore((s) => s.sideDocs[panel] ?? NO_DOCS)
   const shown = useViewStore((s) => (isDocKind(s.sidePane[panel]) ? s.sideDoc[panel] : undefined))
   const artifacts = useArtifactsStore((s) => s.list)
   const sessionId = panelSession(panel)
   const sessionAgent = useSessionsStore((s) => (sessionId ? s.byId[sessionId]?.agentId : null))
+  const sideSessions = useSessionsStore(
+    useShallow((s) => {
+      const out: Record<string, (typeof s.byId)[string] | undefined> = {}
+      for (const tab of docs) {
+        if (tab.kind === 'side') out[tab.id] = s.byId[tab.id]
+      }
+      return out
+    }),
+  )
   const editingSessions = useSessionsStore(
     useShallow((s) => {
       const out: Record<string, (typeof s.byId)[string] | undefined> = {}
@@ -445,6 +441,31 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
           dot: null,
         }
       }
+      if (tab.kind === 'side') {
+        const side = sideSessions[tab.id]
+        const asked = side !== undefined && sideAsked(side)
+        const name = asked ? sideName(side) : t('session:side.new')
+        const running = side?.status === 'running' || side?.status === 'starting'
+        const waiting = side?.status === 'awaiting_permission'
+        const unread = !item.selected && side?.attention === 'unread'
+        const dot: SurfaceItem['dot'] = waiting
+          ? { tone: 'fox', label: t('session:side.waiting') }
+          : unread
+            ? { tone: 'blue', label: t('session:side.answered', { name }) }
+            : null
+        return {
+          ...item,
+          name,
+          note: '',
+          detail: running ? t('session:side.replying') : (dot?.label ?? ''),
+          icon: running ? (
+            <TurnDots phase="working" className="size-3.5 text-(--control-on)" />
+          ) : (
+            <PaneIcon icon={Chatting01Icon} size={14} />
+          ),
+          dot,
+        }
+      }
       const path = tab.path
       const name = nameOf(path)
       const note = names.get(`diff:${name}`)! > 1 ? nameOf(folderOf(path)) : ''
@@ -469,6 +490,7 @@ function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
     surfaces.plugins,
     sessionAgent,
     hostId,
+    sideSessions,
     editingSessions,
   ])
 }
@@ -633,6 +655,12 @@ function useSurfaceItems(
     hasBrowserTabs && sessionId ? askedTabs(s.replicas[sessionId]?.state) : '',
   )
   const order = useViewStore((s) => s.sideOrder[panel])
+  const selectedSideDoc = useViewStore((s) => shownDoc(s, panel)?.kind === 'side')
+  const cannotAskInPanel = useSideWindow(
+    sessionId ?? '',
+    (window) => window.cannotAskHome === 'panel',
+  )
+  const blankTabOpen = useNewTabStore((s) => s.byPanel[panel] === true)
   const singles = useSingleItems(panel, hostId, includeBoard)
   const docs = useDocItems(panel, hostId)
 
@@ -814,6 +842,48 @@ function useSurfaceItems(
       }
     }
     list.push(...singles, ...docs)
+    if (cannotAskInPanel) {
+      const name = t('shell:surfaces.list.side')
+      list.push({
+        key: SIDE_NOTICE_KEY,
+        kind: 'side',
+        id: '',
+        name,
+        ...NOT_A_DOC,
+        detail: '',
+        selected: shown === 'side' && !selectedSideDoc,
+        control: null,
+        icon: <PaneIcon icon={Chatting01Icon} size={14} />,
+        dot: null,
+        code: null,
+        needs: 0,
+        dim: false,
+        terminal: null,
+        agent: '',
+        shared: false,
+      })
+    }
+    if (shown === 'surfaces' || blankTabOpen) {
+      const name = t('shell:surfaces.newTab')
+      list.push({
+        key: NEW_TAB_KEY,
+        kind: 'surfaces',
+        id: '',
+        name,
+        ...NOT_A_DOC,
+        detail: '',
+        selected: shown === 'surfaces',
+        control: null,
+        icon: <PaneIcon icon={AddSquareIcon} size={14} />,
+        dot: null,
+        code: null,
+        needs: 0,
+        dim: false,
+        terminal: null,
+        agent: '',
+        shared: false,
+      })
+    }
     const byKey = new Map(list.map((item) => [item.key, item]))
     return arrangeSurfaceKeys(
       order,
@@ -827,6 +897,9 @@ function useSurfaceItems(
     sessionId,
     sessionAgent,
     shown,
+    selectedSideDoc,
+    cannotAskInPanel,
+    blankTabOpen,
     terminals,
     activeId,
     rightId,
@@ -873,16 +946,19 @@ const CONTROL_NOTE = {
 function selectSurface(panel: string, item: Pick<SurfaceItem, 'kind' | 'id' | 'key'>): void {
   const sessionId = panelSession(panel)
   const browserSessionId = panelBrowserSession(panel)
-  if (isDocKind(item.kind)) return selectDoc(panel, item.key)
-  toggleSidePane(panel, item.kind, true)
-  if (item.kind === 'terminal') showTerminal(panel, item.id)
+  if (item.key === SIDE_NOTICE_KEY) return openSideNotice(panel)
+  if (isDocKind(item.kind)) return selectDoc(panel, item.key, { keepNewTab: true })
+  toggleSidePane(panel, item.kind, true, { keepNewTab: true })
+  if (item.kind === 'surfaces') {
+    requestSurfaceListFocus(panel)
+  } else if (item.kind === 'terminal') showTerminal(panel, item.id)
   else if (item.kind === 'browser') {
     if (browserSessionId && item.id === EXTERNAL_BROWSER_TAB_ID) {
       useBrowserStore.getState().setExternalTabOpen(browserSessionId, true)
     } else if (browserSessionId) {
       void window.kettu.browser.selectTab(browserSessionId, item.id)
     }
-  } else if (sessionId) selectDevice(sessionId, item.id)
+  } else if (item.kind === 'devices' && sessionId) selectDevice(sessionId, item.id)
 }
 
 /** What the row's measure keeps until its tabs change: their widths and what else the head holds. */
@@ -1088,7 +1164,6 @@ export function SurfaceTabs({
       ),
     )
   }, [sessionId, kinds.terminal, projectPath])
-  const [starting, setStarting] = useState(false)
   const sheetRef = useRef<HTMLElement | null>(null)
   // Exclude pure color/tone changes (`control`, `dot.tone`) so status transitions do not force a
   // full `data-measuring` reflow of the tab strip.
@@ -1098,7 +1173,7 @@ export function SurfaceTabs({
         `${item.key}|${item.name}|${item.note}|${item.preview}|${item.selected}|${item.dot !== null ? 1 : 0}|${item.code}|${item.needs}`,
     )
     .join('\n')
-  const { stripRef, tight } = useRowFit(`${signature}|${starting}`)
+  const { stripRef, tight } = useRowFit(signature)
   // One tooltip for the row, which each tab's button opens with its own key. The wheel closes it,
   // and the tabs it moves under the pointer open none until it rests.
   const tip = useMemo(() => TooltipPrimitive.createHandle<string>(), [])
@@ -1115,7 +1190,7 @@ export function SurfaceTabs({
     const key = revealed.current?.[0]
     if (strip && key) revealTab(strip, key, false)
   }, [stripRef])
-  const { page } = useStripScroll(stripRef, `${signature}|${starting}|${tight}`, {
+  const { page } = useStripScroll(stripRef, `${signature}|${tight}`, {
     onResize: keepSelected,
     onWheel: hideTip,
   })
@@ -1209,7 +1284,15 @@ export function SurfaceTabs({
         else void window.kettu.browser.close(browserSessionId)
       } else if (item.kind === 'devices') {
         if (sessionId) void closeDevice(sessionId, item.id)
-      } else if (item.doc?.kind === 'artifact' || item.doc?.kind === 'plugin') {
+      } else if (item.kind === 'surfaces') {
+        closeNewTab(panel)
+      } else if (item.key === SIDE_NOTICE_KEY) {
+        if (sessionId) closeCannotAsk(sessionId, false)
+      } else if (
+        item.doc?.kind === 'artifact' ||
+        item.doc?.kind === 'plugin' ||
+        item.doc?.kind === 'side'
+      ) {
         closeDoc(panel, item.key)
       } else if (item.doc) {
         if (projectPath) closeFileDoc(panel, projectPath, item.doc)
@@ -1259,6 +1342,7 @@ export function SurfaceTabs({
   // unsaved changes.
   const requestClose = useCallback(
     (item: SurfaceItem) => {
+      if (item.kind === 'surfaces' && itemsRef.current.length <= 1) return
       if (readOnly && isSurfaceKind(item.kind)) return
       if (endsRun(item)) setClosing((waiting) => [...waiting, item])
       else if (item.kind === 'file' && projectPath && asksBeforeClose(panel, projectPath, item.id))
@@ -1360,33 +1444,6 @@ export function SurfaceTabs({
     [items, readOnly, requestClose, panel, projectPath],
   )
 
-  const newTerminal = () => {
-    if (readOnly || !projectPath) return
-    toggleTerminal(panel, true)
-    if (terminalInBottom) {
-      void createTerminal(projectPath, panel)
-      return
-    }
-    const slow = window.setTimeout(() => setStarting(true), SLOW_START_MS)
-    void createTerminal(projectPath, panel).finally(() => {
-      window.clearTimeout(slow)
-      setStarting(false)
-    })
-  }
-
-  const newTerminalInFolder = (option: TerminalFolderOption) => {
-    if (readOnly || !projectPath) return
-    if (terminalInBottom) {
-      void openTerminalForFolder(option, projectPath, panel)
-      return
-    }
-    const slow = window.setTimeout(() => setStarting(true), SLOW_START_MS)
-    void openTerminalForFolder(option, projectPath, panel).finally(() => {
-      window.clearTimeout(slow)
-      setStarting(false)
-    })
-  }
-
   const dragEnded = (event: DragEndEvent) => {
     if (event.canceled) return
     const source = event.operation.source ?? null
@@ -1467,6 +1524,7 @@ export function SurfaceTabs({
                   item={item}
                   index={index}
                   readOnly={readOnly}
+                  soleBlank={items.length === 1 && item.kind === 'surfaces'}
                   tip={tip}
                   onSelect={() => selectSurface(panel, item)}
                   onClose={() => closeByKey(item.key)}
@@ -1494,18 +1552,6 @@ export function SurfaceTabs({
                   }
                 />
               ))}
-              {starting && (
-                <span className="kp-stab">
-                  <span className="kp-stab__btn">
-                    <span className="kp-stab__icon">
-                      <span className="kp-stab__glyph">
-                        <PaneSpinner />
-                      </span>
-                    </span>
-                    <span className="kp-stab__name">{t('terminal:panel.starting')}</span>
-                  </span>
-                </span>
-              )}
             </div>
           </DragDropProvider>
           {/* For the pointer only: the keyboard reaches every tab, which scrolls into view. */}
@@ -1553,13 +1599,7 @@ export function SurfaceTabs({
             }}
           </Tooltip>
         </div>
-        <AddMenu
-          panel={panel}
-          projectPath={projectPath}
-          listShown={shown === 'surfaces'}
-          onTerminal={newTerminal}
-          onTerminalFolder={newTerminalInFolder}
-        />
+        <NewTabButton panel={panel} listShown={shown === 'surfaces'} />
         {/* The tools' own padding after it is the rest of the room. */}
         <BarRoom fixed className="-mr-2.5" />
       </div>
@@ -1676,6 +1716,7 @@ function sameTab(a: SurfaceTabProps, b: SurfaceTabProps): boolean {
     a.index === b.index &&
     a.tip === b.tip &&
     a.readOnly === b.readOnly &&
+    a.soleBlank === b.soleBlank &&
     !a.onCloseOthers === !b.onCloseOthers &&
     !a.onCloseRight === !b.onCloseRight &&
     !a.onCloseAllTerminals === !b.onCloseAllTerminals &&
@@ -1692,6 +1733,8 @@ interface SurfaceTabProps {
   /** The row's tooltip, which the tab's button opens with the tab's key. */
   tip: TooltipPrimitive.Handle<string>
   readOnly: boolean
+  /** True when this is the blank tab and the only tab in the row, so it has no close button. */
+  soleBlank: boolean
   onSelect: () => void
   onClose: () => void
   /** Null where the row has no other tab, or none after this one. */
@@ -1715,6 +1758,7 @@ const SurfaceTab = memo(function SurfaceTab({
   index,
   tip,
   readOnly,
+  soleBlank,
   onSelect,
   onClose,
   onCloseOthers,
@@ -1722,7 +1766,7 @@ const SurfaceTab = memo(function SurfaceTab({
   onCloseAllTerminals,
   onMoveTerminalToBottom,
 }: SurfaceTabProps) {
-  const { t } = useTranslation(['terminal', 'browser', 'devices', 'common', 'shell'])
+  const { t } = useTranslation(['terminal', 'browser', 'devices', 'common', 'shell', 'session'])
   const [editing, setEditing] = useState(false)
   const [caretAt, setCaretAt] = useState<CaretPoint | null>(null)
   const button = useRef<HTMLButtonElement | null>(null)
@@ -1739,6 +1783,8 @@ const SurfaceTab = memo(function SurfaceTab({
     [handleRef],
   )
   const terminal = item.terminal
+  const realSide = item.kind === 'side' && Boolean(item.doc)
+  const sideSessionId = realSide ? panelSession(panel) : null
   const split = useTerminalsStore((s) => (terminal ? !!s.split[panel] : false))
 
   useEffect(() => {
@@ -1751,8 +1797,21 @@ const SurfaceTab = memo(function SurfaceTab({
     setCaretAt(at)
     setEditing(true)
   }
+
+  useEffect(() => {
+    if (!realSide || readOnly) return
+    return onAppEvent((event) => {
+      if (event.kind === 'rename-side-tab' && event.panel === panel && event.sideId === item.id) {
+        requestAnimationFrame(() => startRename(null))
+      }
+    })
+  }, [realSide, item.id, panel, readOnly])
+
   const finishRename = (value: string | null, restoreFocus: boolean) => {
-    if (value !== null && terminal) void renameTerminal(terminal.id, value)
+    if (value !== null) {
+      if (terminal) void renameTerminal(terminal.id, value)
+      else if (realSide) nameSide(item.id, value)
+    }
     refocus.current = restoreFocus
     setEditing(false)
   }
@@ -1761,10 +1820,11 @@ const SurfaceTab = memo(function SurfaceTab({
     item.kind === 'devices'
       ? t('devices:actions.disconnect', { name: item.name })
       : t('browser:actions.closeTab', { name: item.name })
-  const surfaceLocked = readOnly && isSurfaceKind(item.kind)
+  const surfaceLocked = (readOnly && isSurfaceKind(item.kind)) || soleBlank
   const mention = !readOnly && isSurfaceKind(item.kind) ? MENTION_OF[item.kind] : null
   const hasTopMenuActions =
     (terminal && (!readOnly || !!onMoveTerminalToBottom)) ||
+    realSide ||
     !!mention ||
     (!readOnly && item.shared) ||
     item.preview
@@ -1779,10 +1839,13 @@ const SurfaceTab = memo(function SurfaceTab({
       aria-selected={item.selected}
       onClick={onSelect}
       onDoubleClick={(event) => {
-        if (!terminal) keepDoc(panel, item.key)
-        else if (!readOnly) startRename(pressPoint(event))
+        if (terminal || realSide) {
+          if (!readOnly) startRename(pressPoint(event))
+        } else if (item.doc) {
+          keepDoc(panel, item.key)
+        }
       }}
-      onAuxClick={(event) => event.button === 1 && onClose()}
+      onAuxClick={(event) => !surfaceLocked && event.button === 1 && onClose()}
       className="kp-stab__btn"
       style={editing ? { visibility: 'hidden' } : undefined}
     >
@@ -1849,6 +1912,8 @@ const SurfaceTab = memo(function SurfaceTab({
         data-editing={editing || undefined}
         data-dim={item.dim || undefined}
         data-preview={item.preview || undefined}
+        data-closable={!editing && !surfaceLocked && !themed ? '' : undefined}
+        data-has-dot={item.dot ? '' : undefined}
       >
         {/* Stays mounted while renaming, hidden under the input, so the tab keeps its width. */}
         <TooltipTrigger
@@ -1891,7 +1956,7 @@ const SurfaceTab = memo(function SurfaceTab({
           <TabNameInput
             caretAt={caretAt}
             initial={item.name}
-            label={t('terminal:tab.nameLabel')}
+            label={realSide ? t('session:side.name') : t('terminal:tab.nameLabel')}
             onFinish={finishRename}
           />
         ) : !surfaceLocked && !themed ? (
@@ -1916,6 +1981,26 @@ const SurfaceTab = memo(function SurfaceTab({
         ) : null}
       </ContextMenuTrigger>
       <ContextMenuContent>
+        {realSide && (
+          <>
+            {!readOnly && (
+              <ContextMenuItem
+                onClick={() => {
+                  renameAfterMenu.current = true
+                }}
+              >
+                <PaneIcon icon={PencilEdit02Icon} size={16} />
+                {t('session:side.rename')}
+              </ContextMenuItem>
+            )}
+            {sideSessionId && (
+              <ContextMenuItem onClick={() => popSideToFloat(sideSessionId, item.id)}>
+                <PaneIcon icon={PictureInPictureOnIcon} size={16} />
+                {t('session:side.popToFloat')}
+              </ContextMenuItem>
+            )}
+          </>
+        )}
         {terminal && (
           <>
             {!readOnly && (
@@ -2075,163 +2160,36 @@ function TabNameInput({
   )
 }
 
-/** 侧边面板 + 菜单项列表，含本机移动设备子菜单。 */
-function SurfaceMenu({
-  panel,
-  projectPath,
-  onTerminal,
-  onTerminalFolder,
-}: {
-  panel: string
-  projectPath: string | null
-  /** Starts a terminal in the list's place, where the row shows one that takes a while. */
-  onTerminal?: () => void
-  onTerminalFolder?: (option: TerminalFolderOption) => void
-}) {
-  const sessionId = panelSession(panel)
-  const rows = useSurfaceRows(panel, projectPath)
-  const artifacts = useArtifactChoices(panel)
-  const panes = usePluginPaneChoices(panel, projectPath)
-  const open = useDevicesStore((s) => devicesOf(s.devices, sessionId).length)
-  const full = open >= SESSION_DEVICE_LIMIT
-  const devicesOn = rows.some((row) => row.id === 'devices')
-  // 菜单打开并展示移动设备入口时按需开启设备轮询，菜单关闭即停止。
-  useDevicePolling(devicesOn)
-  return (
-    <SurfaceMenuItems
-      rows={rows}
-      artifacts={artifacts}
-      panes={panes}
-      onPick={(id: SurfaceRowId) =>
-        id === 'terminal' && onTerminal ? onTerminal() : startSurface(panel, projectPath, id)
-      }
-      onArtifact={(id) => startArtifact(panel, id)}
-      onPane={(pane) => startPluginPane(panel, pane)}
-      afterTerminal={
-        projectPath ? (
-          <TerminalFolderSubmenu
-            projectPath={projectPath}
-            panel={panel}
-            onPick={(option) =>
-              onTerminalFolder
-                ? onTerminalFolder(option)
-                : void openTerminalForFolder(option, projectPath, panel)
-            }
-          />
-        ) : null
-      }
-      devices={(row) =>
-        sessionId && (
-          <DropdownMenuSub key={row.id}>
-            <DropdownMenuSubTrigger data-accelerator={row.key ?? undefined}>
-              <PaneIcon icon={row.icon} size={16} />
-              {row.label}
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="min-w-64">
-              <DeviceItems sessionId={sessionId} open={open} full={full} panel={panel} />
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-        )
-      }
-    />
-  )
-}
-
-/** **+**: the side panel's list. While the panel shows the list, **+** only takes the focus to it. */
-function AddMenu({
-  panel,
-  projectPath,
-  listShown,
-  onTerminal,
-  onTerminalFolder,
-}: {
-  panel: string
-  projectPath: string | null
-  /** The panel shows the list itself, with the same rows. */
-  listShown: boolean
-  onTerminal: () => void
-  onTerminalFolder: (option: TerminalFolderOption) => void
-}) {
+/** **+**: opens or selects the panel's blank tab, never a dropdown menu. */
+function NewTabButton({ panel, listShown }: { panel: string; listShown: boolean }) {
   const { t } = useTranslation('shell')
-  const trigger = (
-    <button
-      type="button"
-      aria-label={t('surfaces.add')}
-      className="kp-tool kp-tool--sm app-region-no-drag"
-      onClick={listShown ? () => focusSurfaceList(panel) : undefined}
-    />
-  )
   return (
-    <DropdownMenu>
-      <Tooltip>
-        <TooltipTrigger render={listShown ? trigger : <DropdownMenuTrigger render={trigger} />}>
-          <PaneIcon icon={PlusSignIcon} size={14} />
-        </TooltipTrigger>
-        <TooltipContent>{t('surfaces.add')}</TooltipContent>
-      </Tooltip>
-      <DropdownMenuContent
-        align="start"
-        className="w-68"
-        onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-label={t('surfaces.newTab')}
+            className="kp-tool kp-tool--sm app-region-no-drag"
+            onClick={() => {
+              if (listShown) {
+                focusSurfaceList(panel)
+              } else {
+                openNewTab(panel)
+                requestSurfaceListFocus(panel)
+              }
+            }}
+          />
+        }
       >
-        <SurfaceMenu
-          panel={panel}
-          projectPath={projectPath}
-          onTerminal={onTerminal}
-          onTerminalFolder={onTerminalFolder}
-        />
-      </DropdownMenuContent>
-    </DropdownMenu>
+        <PaneIcon icon={PlusSignIcon} size={14} />
+      </TooltipTrigger>
+      <TooltipContent>{t('surfaces.newTab')}</TooltipContent>
+    </Tooltip>
   )
 }
 
-function DeviceItems({
-  panel,
-  sessionId,
-  open,
-  full,
-}: {
-  panel: string
-  sessionId: string
-  open: number
-  full: boolean
-}) {
-  const { t } = useTranslation('devices')
-  const groups = useAddable(sessionId)
-  const pick = (device: DeviceInfo) => {
-    toggleSidePane(panel, 'devices', true)
-    void rowOf(device).act(sessionId)
-  }
-  return (
-    <>
-      <DropdownMenuGroup>
-        <DropdownMenuLabel>
-          {t('add.title', { open, limit: SESSION_DEVICE_LIMIT })}
-        </DropdownMenuLabel>
-      </DropdownMenuGroup>
-      {groups.length === 0 && (
-        <div className="px-2 py-1.5 text-hint text-secondary">{t('picker.none')}</div>
-      )}
-      {groups.map((group) => (
-        <DropdownMenuGroup key={group.title}>
-          <DropdownMenuLabel>{group.title}</DropdownMenuLabel>
-          {group.devices.map((device) => (
-            <DropdownMenuItem
-              key={device.id}
-              disabled={full}
-              className={cn(device.sessionId !== null && 'h-auto items-start py-1.5')}
-              onClick={() => pick(device)}
-            >
-              <DeviceRow device={device} />
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuGroup>
-      ))}
-    </>
-  )
-}
-
-const KIND_ORDER = ['terminal', 'browser', 'devices', 'panes'] as const
+const KIND_ORDER = ['terminal', 'browser', 'devices', 'side', 'panes'] as const
 
 /**
  * The count at the row's end while only icons fit: every tab by kind with what it is doing, the
@@ -2282,7 +2240,7 @@ function CountMenu({
   const [query, setQuery] = useState('')
   const groups = KIND_ORDER.map((kind) => {
     const own = items.filter((item) =>
-      kind === 'panes' ? !isSurfaceKind(item.kind) : item.kind === kind,
+      kind === 'panes' ? !isSurfaceKind(item.kind) && item.kind !== 'side' : item.kind === kind,
     )
     if (own.length === 0) return null
     return (
@@ -2435,29 +2393,5 @@ function EndTerminal({
         </AlertDialogPrimitive.Popup>
       </AlertDialogPrimitive.Portal>
     </AlertDialog>
-  )
-}
-
-/**
- * The side panel's list in the panel itself, while its row has no tab selected: a short list at
- * the top of the panel rather than a card in its middle.
- */
-export function SurfacesPane({
-  panel,
-  projectPath,
-}: {
-  panel: string
-  projectPath: string | null
-}) {
-  const { t } = useTranslation(['shell'])
-  return (
-    <PaneBody>
-      <div className="kp-body overflow-y-auto px-3 pt-3 pb-4">
-        <p className="px-2.25 pb-1.5 text-hint text-(--text-tertiary)">
-          {t('shell:surfaces.empty.text')}
-        </p>
-        <SurfaceList panel={panel} projectPath={projectPath} flat />
-      </div>
-    </PaneBody>
   )
 }

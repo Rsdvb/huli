@@ -30,6 +30,7 @@ import {
   validateMigrationPlanV1,
   type MigrationApplyOptions,
   type MigrationApplyParams,
+  type MigrationApplyPhase,
   type MigrationApplyResult,
   type MigrationCacheStatus,
   type MigrationDetectResult,
@@ -39,8 +40,10 @@ import {
   type MigrationPreviewSummary,
   type MigrationProgressEvent,
   type MigrationScanParams,
+  type MigrationSourceId,
   type MigrationWarning,
   type MigratedBot,
+  type MigratedBotMemory,
   type MigratedSession,
   type SkippedItem,
 } from '@shared/migration-contract'
@@ -57,9 +60,11 @@ import { configLocations } from '../agent-details'
 import { notFound } from '../errors'
 import { getEnv } from '../find-command'
 import { t } from '../i18n'
-import { cut, hasEntryHeader, parseEntry } from '../memory/entry-file'
-import { canonicalPath, normalizeLocalPath, pathKey } from '../paths'
+import { cut, hasEntryHeader, normalizeBody, oneLine, parseEntry } from '../memory/entry-file'
+import { MemoryError } from '../memory/errors'
+import { canonicalPath, pathKey } from '../paths'
 import { canonicalizeConfigDir, primaryConfigDirFor } from '../session-import/config-dirs'
+import { withSessionImportBatch } from '../session-import/batch-cache'
 import type { DiskReplicaTurn } from '../session-import/reader-types'
 import type { TitledImportParams } from '../sessions/imports'
 import { detectExternalWorkbenches } from './detect'
@@ -69,17 +74,57 @@ import {
   inspectOfflineMigrationTarget,
   type OfflineBotSource,
 } from './offline-import'
+import { normalizeMigrationPath } from './paths'
 import { sanitizeMigrationPlanSecrets, scanMigrationTextForSecrets } from './secret-scan'
 
 /** How long a chosen package may wait in a dialog before it has to be chosen again. */
 export const OFFLINE_HANDLE_TTL_MS = 30 * 60_000
 const MAX_OFFLINE_HANDLES = 32
+const APPLY_PROGRESS_INTERVAL_MS = 120
 
 export interface MigrationServiceAgentInfo {
   id: AgentId
   harnessId: HarnessId
   disabled: boolean
   configDir: string | null
+}
+
+/**
+ * Coalesces bursts of `projects.changed` notifications (such as bulk migration imports) into a
+ * single final callback carrying the latest snapshot once the outermost batch finishes.
+ */
+export interface ProjectChangeBatcher {
+  wrap<Args extends unknown[]>(listener: (...args: Args) => void): (...args: Args) => void
+  run<T>(fn: () => Promise<T>): Promise<T>
+}
+
+export function createProjectChangeBatcher(): ProjectChangeBatcher {
+  let depth = 0
+  let pending: (() => void) | null = null
+  return {
+    wrap(listener) {
+      return (...args) => {
+        if (depth > 0) {
+          pending = () => listener(...args)
+          return
+        }
+        listener(...args)
+      }
+    },
+    async run(fn) {
+      depth += 1
+      try {
+        return await fn()
+      } finally {
+        depth -= 1
+        if (depth === 0 && pending !== null) {
+          const flush = pending
+          pending = null
+          flush()
+        }
+      }
+    },
+  }
 }
 
 export interface MigrationServiceDeps {
@@ -90,6 +135,8 @@ export interface MigrationServiceDeps {
   listProjects: () => Project[]
   addProject: (folderPath: string) => Promise<Project>
   updateProjectScripts: (projectPath: string, scripts: ProjectScript[]) => Promise<Project>
+  /** Batches `projects.changed` broadcasts across a bulk apply into one final notification. */
+  batchProjectChanges?: <T>(fn: () => Promise<T>) => Promise<T>
   listAgents: () => MigrationServiceAgentInfo[]
   defaultAgentId: () => AgentId | null
   findImportedSession: (lookup: {
@@ -114,9 +161,12 @@ export interface MigrationServiceDeps {
     id: string | null,
     draft: MemoryDraft,
     by: MemorySource,
+    /** When a new entry counts as written; entries are listed by it, the latest first. */
+    at?: number,
   ) => Promise<unknown>
   createRoutine: (draft: RoutineDraft) => Promise<RoutineView>
   onProgress?: (event: MigrationProgressEvent) => void
+  dirExists?: (folderPath: string) => Promise<boolean>
   now?: () => number
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
 }
@@ -182,6 +232,25 @@ function buildRoleWithSkills(bot: MigratedBot): string {
   return base ? `${base}\n\n${section}\n` : `${section}\n`
 }
 
+// A part ends at a line break in its second half, or else at the limit, so that none is only
+// a few lines, such as a heading before one very long fact. Line breaks there are not counted.
+const MEMORY_PART = new RegExp(
+  `[^]{${MEMORY_BODY_CHARS / 2},${MEMORY_BODY_CHARS}}(?:\\n+|$)|[^]{1,${MEMORY_BODY_CHARS}}`,
+  'gu',
+)
+/** A part that is one heading and nothing under it. */
+const LONE_HEADING = /^#{1,6}[ \t][^\n]{0,200}$/
+/** Headings and the instruction line of an Orca `MEMORY.md` say nothing about what a file holds. */
+const NOT_A_DESCRIPTION = /^(#|One line per fact, newest first\.)/
+
+/** The first line that says something about what a file or a part of it holds. */
+function firstFact(text: string): string | undefined {
+  return text
+    .split(/\r?\n/)
+    .map(oneLine)
+    .find((line) => line && !NOT_A_DESCRIPTION.test(line))
+}
+
 function memoryDraftFromFile(filename: string, content: string): MemoryDraft {
   const base = path.basename(filename, path.extname(filename)) || 'Memory'
   if (hasEntryHeader(content)) {
@@ -193,17 +262,60 @@ function memoryDraftFromFile(filename: string, content: string): MemoryDraft {
     }
   }
   const headingMatch = /^#\s+(.+)$/m.exec(content)
-  const title = (headingMatch?.[1]?.trim() || base).slice(0, 120)
-  const firstLine =
-    content
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((line) => line.length > 0 && !line.startsWith('#')) ?? `Imported from ${filename}`
+  const title = oneLine(headingMatch?.[1] ?? '') || oneLine(base) || 'Memory'
+  const firstLine = firstFact(content) ?? `Imported from ${filename}`
   return {
     title,
-    description: firstLine.slice(0, 200),
-    body: content.trim().slice(0, 8_000),
+    description: cut(oneLine(firstLine), MEMORY_DESCRIPTION_CHARS),
+    // Cut for a file that is too long and has no part to keep, only headings and white space.
+    body: cut(content.trim(), MEMORY_BODY_CHARS),
   }
+}
+
+/** Titles for one Bot's entries: a name, cut to fit, and numbered until no other entry has it. */
+function titleGiver(): (name: string, numbered: boolean) => string {
+  const taken = new Set<string>()
+  // Where the numbering of a name goes on, so that many parts do not each count from 1.
+  const last = new Map<string, number>()
+  return (name, numbered) => {
+    const key = `${numbered} ${name.toLowerCase()}`
+    for (let n = last.get(key) ?? 1; ; n++) {
+      const suffix = numbered || n > 1 ? ` (${n})` : ''
+      const title = `${cut(name, MEMORY_TITLE_CHARS - suffix.length)}${suffix}`
+      if (taken.has(title.toLowerCase())) continue
+      taken.add(title.toLowerCase())
+      last.set(key, n)
+      return title
+    }
+  }
+}
+
+/** The entries a Bot's memory file becomes: one, or its parts in order when too long for one. */
+function memoryDraftsFromFile(
+  file: MigratedBotMemory,
+  freeTitle: ReturnType<typeof titleGiver>,
+): MemoryDraft[] {
+  const whole = memoryDraftFromFile(file.filename, file.content)
+  // Cut once here, so that numbering works on a short text however long the heading is.
+  const name = cut(whole.title, MEMORY_TITLE_CHARS)
+  // A file with Kettu's header is an entry already.
+  const source = hasEntryHeader(file.content) ? '' : normalizeBody(file.content)
+  const parts = Array.from(source.matchAll(MEMORY_PART))
+    .filter(({ 0: part, index }) => {
+      const text = part.trim()
+      // A split within a line can leave a part that only looks like a heading.
+      const startsLine = index === 0 || source[index - 1] === '\n'
+      return text !== '' && !(startsLine && LONE_HEADING.test(text))
+    })
+    .map(([part]) => part)
+  if (parts.length === 0) return [{ ...whole, title: freeTitle(name, false) }]
+  const numbered = parts.length > 1
+  return parts.map((body, index) => {
+    const description = index
+      ? cut(oneLine(firstFact(body) ?? name), MEMORY_DESCRIPTION_CHARS)
+      : whole.description
+    return { title: freeTitle(name, numbered), description, body }
+  })
 }
 
 /** Whether a Bot has `space/` files that only the package it was read from can give back. */
@@ -263,6 +375,7 @@ type SessionTargetResolver = (session: MigratedSession) => Promise<SessionTarget
 
 export class MigrationService {
   private readonly offlineHandles = new Map<string, OfflineHandle>()
+  private readonly activeApplies = new Map<string, AbortController>()
 
   constructor(private readonly deps: MigrationServiceDeps) {}
 
@@ -316,7 +429,16 @@ export class MigrationService {
     return { cancelled: this.deps.runner.cancelScan(scanId) }
   }
 
+  cancelApply(applyId: string): { cancelled: boolean } {
+    const controller = this.activeApplies.get(applyId)
+    if (!controller) return { cancelled: false }
+    controller.abort()
+    return { cancelled: true }
+  }
+
   dispose(): void {
+    for (const controller of this.activeApplies.values()) controller.abort()
+    this.activeApplies.clear()
     this.deps.runner.dispose()
   }
 
@@ -535,7 +657,7 @@ export class MigrationService {
   > {
     const { platform } = this.deps
     const keyOf = async (folder: string): Promise<string> =>
-      pathKey(await canonicalPath(normalizeLocalPath(folder, platform)), platform)
+      pathKey(await canonicalPath(normalizeMigrationPath(folder, platform)), platform)
     const existing = new Set<string>()
     for (const project of this.deps.listProjects()) existing.add(await keyOf(project.path))
     const seen = new Set<string>()
@@ -550,22 +672,26 @@ export class MigrationService {
   /** Computes deduplicated review summary counts against current Kettu projects and sessions. */
   async buildSummary(plan: MigrationPlanV1): Promise<MigrationPreviewSummary> {
     const standingOf = await this.projectStandings()
+    const checkDir = this.deps.dirExists ?? dirExists
     const projectNames: string[] = []
     let projectsAlreadyAdded = 0
     let projectsRepeated = 0
     const worktreeSet = new Set<string>()
     for (const project of plan.projects) {
-      const standing = await standingOf(project.path)
+      const projectPath = normalizeMigrationPath(project.path, this.deps.platform)
+      const standing = await standingOf(projectPath)
       if (standing === 'repeated') projectsRepeated += 1
       else projectNames.push(project.name)
       if (standing === 'existing') projectsAlreadyAdded += 1
       for (const wt of project.worktreePaths) {
-        worktreeSet.add(pathKey(wt, this.deps.platform))
+        worktreeSet.add(pathKey(normalizeMigrationPath(wt, this.deps.platform), this.deps.platform))
       }
     }
     for (const session of plan.sessions) {
       if (session.externalWorktree) {
-        worktreeSet.add(pathKey(session.cwd, this.deps.platform))
+        worktreeSet.add(
+          pathKey(normalizeMigrationPath(session.cwd, this.deps.platform), this.deps.platform),
+        )
       }
     }
 
@@ -579,7 +705,8 @@ export class MigrationService {
         sessionsAlreadyImported += 1
         continue
       }
-      const effectiveTier = importTierOf(session, target, await dirExists(session.cwd))
+      const sessionCwd = normalizeMigrationPath(session.cwd, this.deps.platform)
+      const effectiveTier = importTierOf(session, target, await checkDir(sessionCwd))
       if (effectiveTier === 'replica') sessionsReplicaCount += 1
       else sessionsNativeCount += 1
     }
@@ -628,30 +755,45 @@ export class MigrationService {
     }
     const plan = sanitizeMigrationPlanSecrets(validated.plan)
     const { options } = params
+    const applyId = params.applyId
+    const controller = applyId ? new AbortController() : null
+    if (applyId && controller) this.activeApplies.set(applyId, controller)
+    const applyContext = { applyId, signal: controller?.signal }
 
-    // Refused before anything is written, so the user can choose the package again and retry.
-    const chosenIds = options.botOverrides?.length
-      ? new Set(options.botOverrides.map((entry) => entry.botId))
-      : null
-    const waiting = options.importBots
-      ? plan.bots.filter((bot) => needsOfflinePackage(bot) && (chosenIds?.has(bot.id) ?? true))
-      : []
-    if (waiting.length === 0) return this.applyPlan(plan, options, null)
-    const source = this.takeOfflineSource(params.offlineHandle)
-    if (!source || waiting.some((bot) => bot.id !== source.botId)) {
-      throw notFound(t('migration.packageGone'))
-    }
-    let restored = false
     try {
-      return await this.applyPlan(plan, options, {
-        path: source.path,
-        onRestored: () => {
-          restored = true
-        },
-      })
+      // Refused before anything is written, so the user can choose the package again and retry.
+      const chosenIds = options.botOverrides?.length
+        ? new Set(options.botOverrides.map((entry) => entry.botId))
+        : null
+      const waiting = options.importBots
+        ? plan.bots.filter((bot) => needsOfflinePackage(bot) && (chosenIds?.has(bot.id) ?? true))
+        : []
+      if (waiting.length === 0) return await this.applyPlan(plan, options, null, applyContext)
+      const source = this.takeOfflineSource(params.offlineHandle)
+      if (!source || waiting.some((bot) => bot.id !== source.botId)) {
+        throw notFound(t('migration.packageGone'))
+      }
+      let restored = false
+      try {
+        return await this.applyPlan(
+          plan,
+          options,
+          {
+            path: source.path,
+            onRestored: () => {
+              restored = true
+            },
+          },
+          applyContext,
+        )
+      } finally {
+        // The Bot was not made, so the same choice may be tried again.
+        if (!restored) this.offlineHandles.set(params.offlineHandle!, source)
+      }
     } finally {
-      // The Bot was not made, so the same choice may be tried again.
-      if (!restored) this.offlineHandles.set(params.offlineHandle!, source)
+      if (applyId && this.activeApplies.get(applyId) === controller) {
+        this.activeApplies.delete(applyId)
+      }
     }
   }
 
@@ -659,7 +801,24 @@ export class MigrationService {
     plan: MigrationPlanV1,
     options: MigrationApplyOptions,
     offlinePackage: { path: string; onRestored: () => void } | null,
+    context: { applyId?: string; signal?: AbortSignal },
   ): Promise<MigrationApplyResult> {
+    const run = async (): Promise<MigrationApplyResult> => {
+      return withSessionImportBatch(
+        () => this.applyPlanInner(plan, options, offlinePackage, context),
+        { signal: context.signal },
+      )
+    }
+    return this.deps.batchProjectChanges ? this.deps.batchProjectChanges(run) : run()
+  }
+
+  private async applyPlanInner(
+    plan: MigrationPlanV1,
+    options: MigrationApplyOptions,
+    offlinePackage: { path: string; onRestored: () => void } | null,
+    context: { applyId?: string; signal?: AbortSignal },
+  ): Promise<MigrationApplyResult> {
+    const { applyId, signal } = context
     let projectsAdded = 0
     let projectsSkipped = 0
     let projectsRepeated = 0
@@ -670,9 +829,13 @@ export class MigrationService {
     let sessionsSkipped = 0
     let sessionsFailed = 0
     let botsCreated = 0
+    let botsFailed = 0
     let botMemoriesImported = 0
     let botRoutinesCreatedPaused = 0
     let repoInitScriptsSaved = 0
+    let scriptsSkipped = 0
+    let scriptsFailed = 0
+    let cancelled = false
     const createdBotIds: string[] = []
     const skippedItems: SkippedItem[] = [...plan.skipped]
     const warnings = [...plan.warnings]
@@ -682,29 +845,121 @@ export class MigrationService {
       errors.push(`"${warning.label}": ${warning.message}`)
     }
 
+    const onlyOverrideIds =
+      options.botOverrides && options.botOverrides.length > 0
+        ? new Set(options.botOverrides.map((entry) => entry.botId))
+        : null
+    const selectedBots = options.importBots
+      ? onlyOverrideIds
+        ? plan.bots.filter((bot) => onlyOverrideIds.has(bot.id))
+        : plan.bots
+      : []
+
+    const totalItems =
+      (options.importProjects ? plan.projects.length : 0) +
+      (options.importSessions ? plan.sessions.length : 0) +
+      selectedBots.length +
+      (options.importRepoInitScripts ? plan.repoInitScripts.length : 0)
+
+    const progressSource: MigrationSourceId | 'offline' =
+      plan.sources.find((s) => s.detected)?.source ??
+      plan.projects[0]?.source ??
+      plan.sessions[0]?.source ??
+      plan.bots[0]?.source ??
+      plan.repoInitScripts[0]?.source ??
+      'offline'
+
+    let processed = 0
+    let currentPhase: MigrationApplyPhase =
+      options.importProjects && plan.projects.length > 0
+        ? 'projects'
+        : options.importSessions && plan.sessions.length > 0
+          ? 'sessions'
+          : selectedBots.length > 0
+            ? 'bots'
+            : options.importRepoInitScripts && plan.repoInitScripts.length > 0
+              ? 'scripts'
+              : 'cleanup'
+    let lastProgressAt = 0
+
+    const emitApplyProgress = (
+      phase: MigrationApplyPhase,
+      stage: 'applying' | 'done' | 'cancelled' = 'applying',
+      force = false,
+    ): void => {
+      if (!applyId || !this.deps.onProgress) return
+      const now = this.now()
+      const phaseChanged = phase !== currentPhase
+      currentPhase = phase
+      if (
+        !force &&
+        !phaseChanged &&
+        stage === 'applying' &&
+        processed < totalItems &&
+        now - lastProgressAt < APPLY_PROGRESS_INTERVAL_MS
+      ) {
+        return
+      }
+      lastProgressAt = now
+      const succeeded = projectsAdded + sessionsImported + botsCreated + repoInitScriptsSaved
+      const skipped = projectsSkipped + projectsRepeated + sessionsSkipped + scriptsSkipped
+      const failed = projectsFailed + sessionsFailed + botsFailed + scriptsFailed
+      const percent =
+        stage === 'done'
+          ? 100
+          : totalItems > 0
+            ? Math.min(99, Math.round((processed / totalItems) * 100))
+            : 50
+      this.deps.onProgress({
+        scanId: applyId,
+        source: progressSource,
+        stage,
+        phase,
+        percent,
+        processed,
+        total: totalItems,
+        succeeded,
+        skipped,
+        failed,
+      })
+    }
+
+    emitApplyProgress(currentPhase, 'applying', true)
+
     // 1. Projects (deduplicated by real path, against Kettu's own and within the plan)
-    if (options.importProjects) {
+    const checkDir = this.deps.dirExists ?? dirExists
+    if (options.importProjects && !cancelled) {
+      if (plan.projects.length > 0) emitApplyProgress('projects', 'applying', true)
       const standingOf = await this.projectStandings()
       for (const project of plan.projects) {
-        const standing = await standingOf(project.path)
+        if (signal?.aborted) {
+          cancelled = true
+          break
+        }
+        const projectPath = normalizeMigrationPath(project.path, this.deps.platform)
+        const standing = await standingOf(projectPath)
         if (standing !== 'new') {
           if (standing === 'existing') projectsSkipped += 1
           else projectsRepeated += 1
+          processed += 1
+          emitApplyProgress('projects')
           continue
         }
-        if (!(await dirExists(project.path))) {
+        if (!(await checkDir(projectPath))) {
           warnings.push({
             source: project.source,
             code: 'project_dir_missing',
             label: project.name,
-            message: t('migration.folderMissing', { path: project.path }),
-            path: project.path,
+            message: t('migration.folderMissing', { path: projectPath }),
+            path: projectPath,
           })
           projectsFailed += 1
+          processed += 1
+          emitApplyProgress('projects')
           continue
         }
         try {
-          await this.deps.addProject(project.path)
+          await this.deps.addProject(projectPath)
           projectsAdded += 1
         } catch (error) {
           projectsFailed += 1
@@ -713,21 +968,34 @@ export class MigrationService {
             code: 'project_add_failed',
             label: project.name,
             message: errorText(error),
-            path: project.path,
+            path: projectPath,
           })
         }
+        processed += 1
+        emitApplyProgress('projects')
       }
     }
 
     // 2. Sessions (reuses Session Import 2.0 deduplication, Tier A/B/C & externalWorktree: true)
-    if (options.importSessions) {
+    if (options.importSessions && !cancelled) {
+      if (plan.sessions.length > 0) emitApplyProgress('sessions', 'applying', true)
       const seenBatchKeys = new Set<string>()
       const targetOf = this.sessionTargets()
       for (const session of plan.sessions) {
+        if (signal?.aborted) {
+          cancelled = true
+          break
+        }
         const batchDedupeKey = session.dedupeKey
         const target = await targetOf(session)
+        if (signal?.aborted) {
+          cancelled = true
+          break
+        }
         if (seenBatchKeys.has(batchDedupeKey) || this.isSessionAlreadyImported(target)) {
           sessionsSkipped += 1
+          processed += 1
+          emitApplyProgress('sessions')
           continue
         }
         seenBatchKeys.add(batchDedupeKey)
@@ -746,6 +1014,8 @@ export class MigrationService {
 
         if (!target.agentId) {
           failSession(t('migration.noAgent'))
+          processed += 1
+          emitApplyProgress('sessions')
           continue
         }
 
@@ -761,8 +1031,10 @@ export class MigrationService {
         const createdMs = session.createdAt ? Date.parse(session.createdAt) : NaN
         const updatedMs = session.updatedAt ? Date.parse(session.updatedAt) : NaN
 
-        const cwdExists = await dirExists(session.cwd)
-        const rootExists = await dirExists(session.projectRoot)
+        const sessionCwd = normalizeMigrationPath(session.cwd, this.deps.platform)
+        const sessionProjectRoot = normalizeMigrationPath(session.projectRoot, this.deps.platform)
+        const cwdExists = await checkDir(sessionCwd)
+        const rootExists = await checkDir(sessionProjectRoot)
         // Its history is worth keeping also when its project was deleted or moved: it goes into
         // the repository around the folder, or else into No project.
         const noProject = !cwdExists && !rootExists
@@ -792,8 +1064,15 @@ export class MigrationService {
                 ? t('migration.isolatedHistoryMissing', { path: target.sourceDir })
                 : t('migration.historyMissing'),
             )
+            processed += 1
+            emitApplyProgress('sessions')
             continue
           }
+        }
+
+        if (signal?.aborted) {
+          cancelled = true
+          break
         }
 
         const importParams: TitledImportParams = {
@@ -802,8 +1081,8 @@ export class MigrationService {
           ...(noProject
             ? { projectPath: null }
             : {
-                projectPath: rootExists ? session.projectRoot : session.cwd,
-                overrideCwd: cwdExists ? session.cwd : session.projectRoot,
+                projectPath: rootExists ? sessionProjectRoot : sessionCwd,
+                overrideCwd: cwdExists ? sessionCwd : sessionProjectRoot,
               }),
           ...(target.sourceHarness ? { sourceHarnessId: target.sourceHarness } : {}),
           ...(target.configDir !== null ? { configDir: target.configDir } : {}),
@@ -830,6 +1109,10 @@ export class MigrationService {
           if (effectiveTier === 'replica') sessionsReplicaImported += 1
           else sessionsNativeImported += 1
         } catch (error) {
+          if (signal?.aborted) {
+            cancelled = true
+            break
+          }
           // If native/resumable failed (e.g. session not listed in upstream CLI) and we have
           // transcript turns, fall back cleanly to Tier C replica so history isn't lost.
           if (effectiveTier !== 'replica' && turns.length > 0) {
@@ -847,19 +1130,30 @@ export class MigrationService {
               })
               sessionsImported += 1
               sessionsReplicaImported += 1
+              processed += 1
+              emitApplyProgress('sessions')
               continue
             } catch (fallbackError) {
+              if (signal?.aborted) {
+                cancelled = true
+                break
+              }
               failSession(errorText(fallbackError))
+              processed += 1
+              emitApplyProgress('sessions')
               continue
             }
           }
           failSession(errorText(error))
         }
+        processed += 1
+        emitApplyProgress('sessions')
       }
     }
 
     // 3. Bots (always standalone new Bots, zero silent project grants, paused routines)
-    if (options.importBots && plan.bots.length > 0) {
+    if (options.importBots && selectedBots.length > 0 && !cancelled) {
+      emitApplyProgress('bots', 'applying', true)
       const enabledAgents = this.deps.listAgents().filter((a) => !a.disabled)
       const preferred = this.deps.defaultAgentId()
       const botAgentId =
@@ -868,16 +1162,20 @@ export class MigrationService {
         null
 
       if (!botAgentId) {
-        const chosen = options.botOverrides?.length
-          ? plan.bots.filter((bot) => options.botOverrides!.some((o) => o.botId === bot.id))
-          : plan.bots
-        for (const bot of chosen) {
+        for (const bot of selectedBots) {
+          if (signal?.aborted) {
+            cancelled = true
+            break
+          }
+          botsFailed += 1
           fail({
             source: bot.source,
             code: 'bot_import_failed',
             label: bot.name,
             message: t('migration.noAgent'),
           })
+          processed += 1
+          emitApplyProgress('bots')
         }
       } else {
         const existingBots = await this.deps.listBots()
@@ -885,13 +1183,12 @@ export class MigrationService {
         const overridesByBotId = new Map(
           (options.botOverrides ?? []).map((entry) => [entry.botId, entry]),
         )
-        const onlyOverrideIds =
-          options.botOverrides && options.botOverrides.length > 0
-            ? new Set(options.botOverrides.map((entry) => entry.botId))
-            : null
 
-        for (const bot of plan.bots) {
-          if (onlyOverrideIds && !onlyOverrideIds.has(bot.id)) continue
+        for (const bot of selectedBots) {
+          if (signal?.aborted) {
+            cancelled = true
+            break
+          }
           const override = overridesByBotId.get(bot.id)
           const requestedHandle = override?.handle?.trim() || bot.handle || bot.name
           const baseHandle = slugifyBotHandle(requestedHandle)
@@ -983,7 +1280,10 @@ export class MigrationService {
               }
             }
 
-            // Import clean Bot memories (defense-in-depth secret scan per entry).
+            // Import clean Bot memories (defense-in-depth secret scan per whole file). All entries
+            // are prepared first, so that a full memory can say what it leaves out.
+            const freeTitle = titleGiver()
+            const entries: { filename: string; draft: MemoryDraft }[] = []
             for (const mem of bot.memories) {
               const secret = scanMigrationTextForSecrets(mem.content)
               if (secret) {
@@ -997,21 +1297,35 @@ export class MigrationService {
                 continue
               }
               if (!mem.content.trim()) continue
+              for (const draft of memoryDraftsFromFile(mem, freeTitle)) {
+                entries.push({ filename: mem.filename, draft })
+              }
+            }
+            // Written in order, so that a full memory keeps the first ones, and each dated before
+            // the last, so that they are listed in that order.
+            const writtenAt = this.now()
+            for (const [index, { filename, draft }] of entries.entries()) {
               try {
                 await this.deps.saveBotMemory(
                   { layer: 'bot', botId: created.id },
                   null,
-                  memoryDraftFromFile(mem.filename, mem.content),
+                  draft,
                   { agentId: botAgentId, sessionId: null },
+                  writtenAt - index,
                 )
                 botMemoriesImported += 1
               } catch (memError) {
+                const full = memError instanceof MemoryError && memError.code === 'full'
+                const left = { count: entries.length - index, title: draft.title }
                 warnings.push({
                   source: bot.source,
-                  code: 'bot_memory_skipped',
-                  label: `${bot.name}/${mem.filename}`,
-                  message: errorText(memError),
+                  code: full ? 'bot_memory_full' : 'bot_memory_skipped',
+                  label: `${bot.name}/${filename}`,
+                  message: full
+                    ? t('migration.memoryFull', left)
+                    : `${draft.title}: ${errorText(memError)}`,
                 })
+                if (full) break
               }
             }
 
@@ -1056,6 +1370,7 @@ export class MigrationService {
               }
             }
           } catch (botError) {
+            botsFailed += 1
             fail({
               source: bot.source,
               code: 'bot_import_failed',
@@ -1063,20 +1378,28 @@ export class MigrationService {
               message: errorText(botError),
             })
           }
+          processed += 1
+          emitApplyProgress('bots')
         }
       }
     }
 
     // 4. Repo init scripts — strictly opt-in; ONLY saves config, NEVER executes any command!
-    if (options.importRepoInitScripts && plan.repoInitScripts.length > 0) {
+    if (options.importRepoInitScripts && plan.repoInitScripts.length > 0 && !cancelled) {
+      emitApplyProgress('scripts', 'applying', true)
       const projectsByKey = new Map<string, Project>()
       for (const existing of this.deps.listProjects()) {
         projectsByKey.set(pathKey(existing.path, this.deps.platform), existing)
         projectsByKey.set(pathKey(await canonicalPath(existing.path), this.deps.platform), existing)
       }
       for (const script of plan.repoInitScripts) {
-        const rawKey = pathKey(script.projectPath, this.deps.platform)
-        const realKey = pathKey(await canonicalPath(script.projectPath), this.deps.platform)
+        if (signal?.aborted) {
+          cancelled = true
+          break
+        }
+        const scriptProjectPath = normalizeMigrationPath(script.projectPath, this.deps.platform)
+        const rawKey = pathKey(scriptProjectPath, this.deps.platform)
+        const realKey = pathKey(await canonicalPath(scriptProjectPath), this.deps.platform)
         const project = projectsByKey.get(rawKey) ?? projectsByKey.get(realKey)
         if (!project) {
           warnings.push({
@@ -1086,10 +1409,18 @@ export class MigrationService {
             message: t('migration.scriptProjectMissing', { path: script.projectPath }),
             path: script.filePath,
           })
+          scriptsFailed += 1
+          processed += 1
+          emitApplyProgress('scripts')
           continue
         }
         const command = script.preview.trim()
-        if (!command) continue
+        if (!command) {
+          scriptsSkipped += 1
+          processed += 1
+          emitApplyProgress('scripts')
+          continue
+        }
         const existingScripts = project.scripts ?? []
         const scriptName = `Init (${script.filename})`.slice(0, 80)
         if (
@@ -1097,6 +1428,9 @@ export class MigrationService {
             (existing) => existing.name === scriptName && existing.command === command,
           )
         ) {
+          scriptsSkipped += 1
+          processed += 1
+          emitApplyProgress('scripts')
           continue
         }
         const candidate: ProjectScript = {
@@ -1114,6 +1448,9 @@ export class MigrationService {
             message: t('migration.scriptInvalid', { reason: check.reason }),
             path: script.filePath,
           })
+          scriptsFailed += 1
+          processed += 1
+          emitApplyProgress('scripts')
           continue
         }
         try {
@@ -1125,6 +1462,7 @@ export class MigrationService {
           projectsByKey.set(realKey, updated)
           repoInitScriptsSaved += 1
         } catch (scriptError) {
+          scriptsFailed += 1
           warnings.push({
             source: script.source,
             code: 'init_script_save_failed',
@@ -1133,18 +1471,23 @@ export class MigrationService {
             path: script.filePath,
           })
         }
+        processed += 1
+        emitApplyProgress('scripts')
       }
     }
 
-    // 5. Automatic cache cleanup after finishing migration (unless explicitly opted out).
+    // 5. Automatic cache cleanup after finishing migration (kept on cancel so retry is instant).
     let cacheCleared = false
-    if (options.clearCacheAfter !== false) {
+    if (!cancelled && options.clearCacheAfter !== false) {
+      emitApplyProgress('cleanup', 'applying', true)
       cacheCleared = await this.deps.runner.clearCache().catch(() => false)
     }
 
+    emitApplyProgress(cancelled ? currentPhase : 'cleanup', cancelled ? 'cancelled' : 'done', true)
+
     this.deps.log?.(
       'info',
-      `External migration applied: +${projectsAdded} projects, +${sessionsImported} sessions, +${botsCreated} bots, +${repoInitScriptsSaved} init scripts, cacheCleared=${String(cacheCleared)}`,
+      `External migration ${cancelled ? 'cancelled' : 'applied'}: +${projectsAdded} projects, +${sessionsImported} sessions, +${botsCreated} bots, +${repoInitScriptsSaved} init scripts, cacheCleared=${String(cacheCleared)}`,
     )
 
     return {
@@ -1166,6 +1509,7 @@ export class MigrationService {
       cacheCleared,
       errors,
       ...(createdBotIds.length > 0 ? { createdBotIds } : {}),
+      ...(cancelled ? { cancelled: true } : {}),
     }
   }
 }

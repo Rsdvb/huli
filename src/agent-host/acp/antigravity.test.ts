@@ -263,6 +263,101 @@ describe("agy's /compact", () => {
     const { entries } = await compactTurn('1.5.8', '/compact')
     expect(dividers(entries())).toEqual([])
   })
+
+  it('replays bare /compact as a compaction divider with pending usage instead of a user bubble, and keeps /compact <args> with a divider', async () => {
+    const replayedUpdates: unknown[] = []
+    const app = agent({ name: 'agy-replay-compact-test' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { resume: {}, close: {}, load: {}, list: {}, fork: {} },
+          _meta: { antigravity: { tier: true, systemPrompt: { append: true } } },
+        },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.6.5' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.load, async (ctx) => {
+        for (const value of replayedUpdates) {
+          await ctx.client.notify(
+            methods.client.session.update,
+            update(ctx.params.sessionId, value),
+          )
+        }
+        return {}
+      })
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      agentId: 'antigravity',
+      name: 'Antigravity',
+      log: () => {},
+      ignored: () => {},
+      traffic: () => {},
+      account: () => {},
+    })
+    await connection.initialize('1.0.0')
+
+    // Case 1: Turn 1 + bare /compact + stale trailing pre-compact usage_update -> compaction divider,
+    // no `/compact` user bubble, and usage stays pending instead of displaying stale 47%.
+    let replaying = true
+    const target1 = threadTarget()
+    const origCtx1 = target1.target.context.bind(target1.target)
+    target1.target.context = () => ({ ...origCtx1(), replaying })
+    connection.register('s-replay-1', target1.target)
+    replayedUpdates.splice(
+      0,
+      replayedUpdates.length,
+      { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'First question' } },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'First answer' } },
+      {
+        sessionUpdate: 'user_message_chunk',
+        content: { type: 'text', text: '/compact' },
+      },
+      { sessionUpdate: 'usage_update', used: 492_000, size: 1_048_576 },
+    )
+    await connection.loadSession('s-replay-1', '/tmp/agy-probe')
+    replaying = false
+    expect(target1.entries().map((entry) => entry.kind)).toEqual(['user', 'agent', 'compaction'])
+    expect(target1.entries()[2]).toMatchObject({
+      kind: 'compaction',
+      status: 'completed',
+      summary: '',
+    })
+    expect(target1.usage()).toMatchObject({ used: 0, size: 1_048_576, pending: true })
+
+    // Case 2: `/compact <instructions>` keeps the user prompt AND emits a compaction divider,
+    // and a subsequent turn clears pending usage so the final usage_update displays normally.
+    replaying = true
+    const target2 = threadTarget()
+    const origCtx2 = target2.target.context.bind(target2.target)
+    target2.target.context = () => ({ ...origCtx2(), replaying })
+    connection.register('s-replay-2', target2.target)
+    replayedUpdates.splice(
+      0,
+      replayedUpdates.length,
+      { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Turn 1' } },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Reply 1' } },
+      {
+        sessionUpdate: 'user_message_chunk',
+        content: { type: 'text', text: '/compact keep auth details' },
+      },
+      { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Turn 2' } },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Reply 2' } },
+      { sessionUpdate: 'usage_update', used: 80_000, size: 1_048_576 },
+    )
+    await connection.loadSession('s-replay-2', '/tmp/agy-probe')
+    replaying = false
+    expect(target2.entries().map((entry) => entry.kind)).toEqual([
+      'user',
+      'agent',
+      'user',
+      'compaction',
+      'user',
+      'agent',
+    ])
+    expect(target2.usage()).toMatchObject({ used: 80_000, size: 1_048_576 })
+    expect(target2.usage()?.pending).toBeUndefined()
+    connection.close()
+  })
 })
 
 describe("agy's tool calls", () => {
@@ -10552,6 +10647,240 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
       }
     } finally {
       await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('forces clean session/resume with fresh mcpServers before next turn after an unexpected agy server restart (#11321)', async () => {
+    const RESTART_TEXT =
+      '[Notice] All your subagents and background tasks have been stopped due to server restart.'
+    const kettuServer = {
+      type: 'http' as const,
+      name: 'kettu',
+      url: 'http://127.0.0.1:43123/mcp',
+      headers: [{ name: 'Authorization', value: 'Bearer kettu-live-token' }],
+    }
+    const resumeCalls: Array<{ sessionId: string; mcpServers: unknown }> = []
+    const events: string[] = []
+    let promptCount = 0
+
+    const fakeAgy = agent({ name: 'agy-restart-v1' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.6.3' },
+        agentCapabilities: {
+          loadSession: true,
+          mcpCapabilities: { http: true },
+          sessionCapabilities: { close: {}, resume: {}, load: {} },
+        },
+      }))
+      .onRequest(methods.agent.session.new, () => ({
+        sessionId: 'agy-restart-s1',
+        configOptions: [
+          agyModes('default'),
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            currentValue: 'gemini-4-neon',
+            options: [{ value: 'gemini-4-neon', name: 'Gemini Neon' }],
+          },
+        ],
+      }))
+      .onRequest(methods.agent.session.resume, (ctx) => {
+        events.push('resume')
+        resumeCalls.push({ sessionId: ctx.params.sessionId, mcpServers: ctx.params.mcpServers })
+        return {
+          configOptions: [
+            agyModes('default'),
+            {
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              type: 'select',
+              currentValue: 'gemini-4-neon',
+              options: [{ value: 'gemini-4-neon', name: 'Gemini Neon' }],
+            },
+          ],
+        }
+      })
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        promptCount++
+        events.push(`prompt-${promptCount}`)
+        if (promptCount === 1) {
+          // Unexpected mid-turn server restart drops dynamically injected kettu MCP.
+          await ctx.client.notify(methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: {
+              sessionUpdate: 'session_message',
+              messageId: 'sys-restart-unexpected',
+              content: [{ type: 'text', text: RESTART_TEXT }],
+            },
+          })
+        } else if (promptCount === 2) {
+          // Spurious restart notice from the freshly re-attached process must be suppressed
+          // and must not trigger another re-attach loop before turn 3.
+          await ctx.client.notify(methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: {
+              sessionUpdate: 'notice',
+              severity: 'warning',
+              title: RESTART_TEXT,
+            },
+          })
+        }
+        return { stopReason: 'end_turn' as const }
+      })
+      .onRequest(methods.agent.session.close, () => ({}))
+
+    const connection = AcpConnection.connect(inProcessTransport(fakeAgy), {
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+      agyTailReader: null,
+      agyCleaner: async () => {},
+    })
+    try {
+      await connection.initialize('1.0.0')
+      const opened = await connection.newSession('/repo', { mcpServers: [kettuServer] })
+      const base = threadTarget()
+      connection.register(opened.sessionId, base.target)
+
+      await connection.prompt(opened.sessionId, text('turn 1'))
+      expect(resumeCalls).toHaveLength(0)
+
+      await connection.prompt(opened.sessionId, text('turn 2'))
+      expect(resumeCalls).toHaveLength(1)
+      expect(resumeCalls[0]).toEqual({
+        sessionId: 'agy-restart-s1',
+        mcpServers: [
+          {
+            type: 'http',
+            name: 'kettu',
+            url: 'http://127.0.0.1:43123/mcp',
+            headers: [{ name: 'Authorization', value: 'Bearer kettu-live-token' }],
+          },
+        ],
+      })
+      expect(events).toEqual(['prompt-1', 'resume', 'prompt-2'])
+
+      // Turn 3 must NOT re-attach again because turn 2's spurious restart notice was suppressed.
+      await connection.prompt(opened.sessionId, text('turn 3'))
+      expect(resumeCalls).toHaveLength(1)
+      expect(events).toEqual(['prompt-1', 'resume', 'prompt-2', 'prompt-3'])
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('falls back to muted session/load with fresh mcpServers during v1 restart re-attach (#11321)', async () => {
+    const RESTART_TEXT =
+      'All your subagents and background tasks have been stopped due to server restart.'
+    const kettuServer = {
+      type: 'http' as const,
+      name: 'kettu',
+      url: 'http://127.0.0.1:43124/mcp',
+      headers: [{ name: 'Authorization', value: 'Bearer kettu-fallback-token' }],
+    }
+    const loadCalls: Array<{ sessionId: string; mcpServers: unknown }> = []
+    let promptCount = 0
+
+    const fakeAgy = agent({ name: 'agy-restart-load-v1' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.6.3' },
+        agentCapabilities: {
+          loadSession: true,
+          mcpCapabilities: { http: true },
+          sessionCapabilities: { close: {}, resume: {}, load: {} },
+        },
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 'agy-load-s1' }))
+      .onRequest(methods.agent.session.resume, (ctx) => {
+        throw new RequestError(
+          -32603,
+          `Failed to read session ${ctx.params.sessionId}; retry, or load it with session/load`,
+        )
+      })
+      .onRequest(methods.agent.session.load, async (ctx) => {
+        loadCalls.push({ sessionId: ctx.params.sessionId, mcpServers: ctx.params.mcpServers })
+        // Emit replayed text during muted load; must not duplicate into the live thread.
+        await ctx.client.notify(methods.client.session.update, {
+          sessionId: ctx.params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Replayed old reply' },
+          },
+        })
+        return {}
+      })
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        promptCount++
+        if (promptCount === 1) {
+          await ctx.client.notify(methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: `\n⚠ [Notice] ${RESTART_TEXT}\n` },
+            },
+          })
+          return { stopReason: 'end_turn' as const }
+        }
+        await ctx.client.notify(methods.client.session.update, {
+          sessionId: ctx.params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Fresh reply after load' },
+          },
+        })
+        return { stopReason: 'end_turn' as const }
+      })
+      .onRequest(methods.agent.session.close, () => ({}))
+
+    const connection = AcpConnection.connect(inProcessTransport(fakeAgy), {
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+      agyTailReader: null,
+      agyCleaner: async () => {},
+    })
+    try {
+      await connection.initialize('1.0.0')
+      const opened = await connection.newSession('/repo', { mcpServers: [kettuServer] })
+      const base = threadTarget()
+      connection.register(opened.sessionId, base.target)
+
+      await expect(connection.prompt(opened.sessionId, text('turn 1'))).rejects.toThrow(
+        RESTART_TEXT,
+      )
+      await connection.prompt(opened.sessionId, text('turn 2'))
+
+      expect(loadCalls).toHaveLength(1)
+      expect(loadCalls[0]).toEqual({
+        sessionId: 'agy-load-s1',
+        mcpServers: [
+          {
+            type: 'http',
+            name: 'kettu',
+            url: 'http://127.0.0.1:43124/mcp',
+            headers: [{ name: 'Authorization', value: 'Bearer kettu-fallback-token' }],
+          },
+        ],
+      })
+      expect(
+        base
+          .entries()
+          .filter((e): e is Extract<ThreadEntry, { kind: 'agent' }> => e.kind === 'agent')
+          .map((e) => e.markdown),
+      ).toEqual(['Fresh reply after load'])
+    } finally {
+      connection.close()
     }
   })
 })

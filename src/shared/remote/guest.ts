@@ -77,6 +77,8 @@ const OWNER_GROUPS: readonly string[] = [
   'protocolBridge.',
   // The agents' inbox gathers what every session's agents asked or reported.
   'agentInbox.',
+  // Reading other apps' sessions and settings on the computer, and taking them over into Kite.
+  'migration.',
   // The cards every session's replies may use, the reads below aside.
   'cards.',
   // Seeing and driving the computer's whole screen, which the remote host gives its owner alone.
@@ -394,16 +396,23 @@ const SHARED_READS: ReadonlySet<string> = new Set([
   'media.authorize',
 ])
 
+/** The methods that carry a message to a session, whose content is checked for a guest. */
+export const MESSAGE_METHODS: ReadonlySet<string> = new Set([
+  'sessions.prompt',
+  'sessions.send',
+  'sessions.queue',
+])
+
 /** What a guest that may send can call beyond the reads. */
 const SHARED_SENDS: ReadonlySet<string> = new Set([
-  'sessions.prompt',
-  'sessions.queue',
+  ...MESSAGE_METHODS,
   'sessions.attachEarly',
   'sessions.cancel',
   'sessions.unqueue',
   'sessions.restoreUnqueued',
   'sessions.discardUnqueued',
   'sessions.steer',
+  'sessions.interruptSteer',
   'sessions.sendNow',
   // What stopped, gone on with by the same agent: no more than sending the message again.
   'sessions.retry',
@@ -476,9 +485,10 @@ export function sharedAllows(access: SharedAccess, method: string, params: unkno
     const { switchAgent, startOver } = params as { switchAgent?: unknown; startOver?: unknown }
     return switchAgent === undefined && startOver !== true
   }
-  if (method !== 'sessions.prompt' && method !== 'sessions.queue') return true
-  const { content, commentBatch } = params as { content?: unknown; commentBatch?: unknown }
-  return commentBatch === undefined && sharedContent(content)
+  if (!MESSAGE_METHODS.has(method)) return true
+  const { content, commentBatch, unarchive } = params as Record<string, unknown>
+  // Bringing it back from the archive is the owner's to do, also along with a message.
+  return commentBatch === undefined && unarchive !== true && sharedContent(content)
 }
 
 /** The events about a shared session its guest hears. */

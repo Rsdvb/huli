@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { ProviderDiscoveredModel, ProviderModel } from '@shared/providers'
 import { markEdits } from './model-edits'
-import { mergeUpstreamModels, type MergeUpstreamOptions } from './upstream-models'
+import {
+  applySyncedModels,
+  mergeUpstreamModels,
+  reconcileModelSync,
+  type MergeUpstreamOptions,
+} from './upstream-models'
 
 const DAY = 24 * 60 * 60_000
 const NOW = 100 * DAY
@@ -287,5 +292,126 @@ describe('mergeUpstreamModels', () => {
     expect(mark(tick(edited), edited).onlyTicked).toBeUndefined()
     // Saving the form as it was changes nothing.
     expect(mark({ ...plain, reasoning: false, userModified: true }, plain).onlyTicked).toBe(true)
+  })
+
+  it('never flags manually added custom models as missingUpstream and clears stale flags (#14048)', () => {
+    const custom = stored('cn:deepseek-v4.1-flash', {
+      source: 'custom',
+      enabled: true,
+      userModified: true,
+    })
+    const staleCustom = stored('us:claude-opus-4-6', {
+      source: 'custom',
+      enabled: true,
+      missingUpstream: true,
+      missingSince: NOW - DAY,
+    })
+    const synced = stored('deepseek-v4.1-flash')
+
+    for (const isLocal of [false, true]) {
+      const merged = merge([custom, staleCustom, synced], listed('other-model'), { isLocal })
+      expect(merged.get('cn:deepseek-v4.1-flash')).toMatchObject({
+        enabled: true,
+        source: 'custom',
+      })
+      expect(merged.get('cn:deepseek-v4.1-flash')?.missingUpstream).toBeUndefined()
+      expect(merged.get('us:claude-opus-4-6')?.missingUpstream).toBeUndefined()
+      expect(merged.get('us:claude-opus-4-6')?.missingSince).toBeUndefined()
+      if (!isLocal) expect(merged.get('deepseek-v4.1-flash')?.missingUpstream).toBe(true)
+    }
+
+    // Complete empty listing on a local proxy marks synced models missing, not custom ones.
+    const emptyLocal = mergeUpstreamModels([custom, staleCustom, synced], [], {
+      isLocal: true,
+      complete: true,
+      now: NOW,
+    })
+    expect(emptyLocal.changed).toBe(true)
+    const byId = new Map(emptyLocal.models.map((model) => [model.id, model]))
+    expect(byId.get('cn:deepseek-v4.1-flash')?.missingUpstream).toBeUndefined()
+    expect(byId.get('us:claude-opus-4-6')?.missingUpstream).toBeUndefined()
+    expect(byId.get('deepseek-v4.1-flash')?.missingUpstream).toBe(true)
+
+    // Partial or remote empty listing still clears stale missingUpstream on custom models.
+    const emptyRemote = mergeUpstreamModels([staleCustom, synced], [], {
+      isLocal: false,
+      complete: true,
+      now: NOW,
+    })
+    expect(emptyRemote.changed).toBe(true)
+    expect(emptyRemote.models.find((m) => m.id === 'us:claude-opus-4-6')?.missingUpstream).toBe(
+      undefined,
+    )
+    expect(emptyRemote.models.find((m) => m.id === 'deepseek-v4.1-flash')?.missingUpstream).toBe(
+      undefined,
+    )
+  })
+})
+
+describe('reconcileModelSync and applySyncedModels', () => {
+  it('filters redundant disguised upstream ids and migrates stored disguised ids cleanly (#12217)', () => {
+    const current = [
+      stored('claude-opus-5-6'),
+      stored('claude-fable-5-dd-o4-tpg', {
+        contextWindow: 64_000,
+        edits: { contextWindow: true },
+        missingUpstream: true,
+        missingSince: NOW - DAY,
+      }),
+    ]
+    const upstream = listed('claude-opus-5-6', 'claude-fable-5-dd-o4-tpg', 'gpt-4o', 'glm-5')
+
+    const sync = reconcileModelSync(current, upstream, { complete: true, checkedAt: NOW })
+    expect(sync.added.map((model) => model.id)).toEqual(['glm-5'])
+    expect(sync.missing).toEqual([])
+    expect(sync.unchanged).toEqual(['claude-opus-5-6', 'gpt-4o'])
+    expect(sync.renamed).toEqual({ 'claude-fable-5-dd-o4-tpg': 'gpt-4o' })
+    expect(sync.modelsChanged).toBe(true)
+    expect(sync.models.find((model) => model.id === 'gpt-4o')).toMatchObject({
+      id: 'gpt-4o',
+      contextWindow: 64_000,
+      enabled: true,
+    })
+    expect(sync.models.find((model) => model.id === 'gpt-4o')?.missingUpstream).toBeUndefined()
+  })
+
+  it('drops disguised additions alongside real ids and records renames on applySyncedModels (#12217)', () => {
+    const current = [stored('claude-fable-5-dd-o4-tpg')]
+    const applied = applySyncedModels(current, {
+      remove: ['claude-fable-5-dd-o4-tpg'],
+      add: [stored('gpt-4o'), stored('claude-fable-5-dd-o4-tpg')],
+    })
+    expect(applied.models.map((model) => model.id)).toEqual(['gpt-4o'])
+    expect(applied.renamed).toEqual({ 'claude-fable-5-dd-o4-tpg': 'gpt-4o' })
+
+    const merged = applySyncedModels(current, {
+      add: [stored('gpt-4o', { enabled: false })],
+    })
+    expect(merged.models.map((model) => model.id)).toEqual(['gpt-4o'])
+    expect(merged.renamed).toEqual({ 'claude-fable-5-dd-o4-tpg': 'gpt-4o' })
+  })
+
+  it('keeps custom models out of missing and clears stale missingUpstream in reconcileModelSync (#14048)', () => {
+    const current = [
+      stored('deepseek-v4.1-flash'),
+      stored('deepseek-old', { source: 'preset' }),
+      stored('cn:deepseek-v4.1-flash', {
+        source: 'custom',
+        missingUpstream: true,
+        missingSince: NOW - DAY,
+      }),
+    ]
+    const sync = reconcileModelSync(current, listed('deepseek-v4.1-flash'), {
+      complete: true,
+      checkedAt: NOW,
+    })
+    expect(sync.unchanged).toEqual(['deepseek-v4.1-flash'])
+    expect(sync.missing).toEqual(['deepseek-old'])
+    expect(sync.modelsChanged).toBe(true)
+    expect(sync.models.find((m) => m.id === 'deepseek-old')?.missingUpstream).toBe(true)
+    expect(sync.models.find((m) => m.id === 'cn:deepseek-v4.1-flash')?.missingUpstream).toBe(
+      undefined,
+    )
+    expect(sync.models.find((m) => m.id === 'cn:deepseek-v4.1-flash')?.missingSince).toBeUndefined()
   })
 })

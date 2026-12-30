@@ -1,4 +1,5 @@
-import { isReplyCardKind, type ReplyCard } from './types'
+import { findCodeNotes } from './fences'
+import { isBuiltInReplyCardKind, type ReplyCard } from './types'
 
 // Reads a card's block. Models say one thing in several ways, so what they usually write is taken
 // as well as what they were told: a task list for steps, a table without its outer pipes, a rule
@@ -64,6 +65,16 @@ export function replyCardName(meta: string | undefined): string {
   return /^\s*@?([\w-]+(?:\/[\w.-]+)?)/.exec(meta ?? '')?.[1]?.toLowerCase() ?? 'table'
 }
 
+/** Whether the first content lines after settings form a Markdown table (header + rule row). */
+function startsWithTable(source: string): boolean {
+  const lines = source.replace(/\r\n?/g, '\n').split('\n')
+  let at = 0
+  while (at < lines.length && (lines[at]!.trim() === '' || RAW_SETTING.test(lines[at]!))) at++
+  const head = lines[at] ?? ''
+  const rule = lines[at + 1] ?? ''
+  return head.includes('|') && rule.includes('-') && RULE_ROW.test(rule)
+}
+
 /**
  * Reads the block of the card `name`. `installed` finds the card from the Marketplace that a name
  * without its author means.
@@ -74,8 +85,15 @@ export function parseReplyCard(
   done: boolean,
   installed?: (name: string) => string | null,
 ): ReplyCard {
-  const alias = isReplyCardKind(name) || name.includes('/') ? undefined : ALIASES[name]
-  const type = alias?.[0] ?? (isReplyCardKind(name) ? name : (installed?.(name) ?? name))
+  const alias = isBuiltInReplyCardKind(name) || name.includes('/') ? undefined : ALIASES[name]
+  const rawType = alias?.[0] ?? name
+  const type = isBuiltInReplyCardKind(rawType)
+    ? rawType
+    : rawType.includes('/')
+      ? rawType
+      : (rawType === 'code' || rawType === 'draft') && !startsWithTable(source)
+        ? rawType
+        : (installed?.(rawType) ?? rawType)
   const card: Draft = {
     type,
     set: alias?.[1] ? { kind: alias[1] } : {},
@@ -108,18 +126,25 @@ function readRaw(card: Draft, all: string[]): string[] {
       card.set[key!.toLowerCase()] = unquoted(value!)
     }
   }
+  if (card.type === 'code') {
+    if (at > 0 && /^\s*$/.test(lines[at] ?? 'x')) at++
+    // The line being written may still turn out to be a setting.
+    else if (!card.done && at >= lines.length - 1) at = lines.length
+    if (!card.done && /^`+$/.test(lines.at(-1) ?? '')) lines = lines.slice(0, -1)
+    const notes = findCodeNotes(lines, at, card.done)
+    card.raw = lines.slice(at, notes < 0 ? undefined : notes).join('\n')
+    return notes < 0 ? [] : lines.slice(notes)
+  }
   if (/^(?:-{3,})?\s*$/.test(lines[at] ?? 'x')) at++
   // The line being written may still turn out to be a setting.
   else if (!card.done && at >= lines.length - 1) at = lines.length
   if (!card.done && /^`+$/.test(lines.at(-1) ?? '')) lines = lines.slice(0, -1)
-  const notes =
-    card.type === 'code' ? lines.findIndex((line, i) => i >= at && /^\|/.test(line)) : -1
   card.raw = lines
-    .slice(at, notes < 0 ? undefined : notes)
+    .slice(at)
     .join('\n')
     .replace(/^(?:-{3,}|\s*```\w*)\s*\n/, '')
     .replace(/\n\s*```\s*$/, '')
-  return notes < 0 ? [] : lines.slice(notes)
+  return []
 }
 
 function readLines(card: Draft, lines: readonly string[]): void {
@@ -147,11 +172,13 @@ function readLines(card: Draft, lines: readonly string[]): void {
         text!,
         box !== undefined && /x/i.test(box)
           ? 'done'
-          : /中$|^正在|ing\b/.test(text!)
-            ? 'running'
-            : box !== undefined
-              ? 'waiting'
-              : '',
+          : box === ' '
+            ? 'waiting'
+            : /中$|^正在|ing\b/.test(text!)
+              ? 'running'
+              : box !== undefined
+                ? 'waiting'
+                : '',
       ])
       return
     }

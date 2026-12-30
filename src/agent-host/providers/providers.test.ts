@@ -11,7 +11,9 @@ import type { ProviderModel, ProviderPresetManifest } from '@shared/providers'
 import { applyProviderModelToggle, applyProviderModelUpsert } from '@shared/provider-mutation-queue'
 import { withEditedPrice } from '@shared/provider-price'
 import { sanitizeModelProviderStructure } from '../../main/sync/provider'
-import { matchExistingProvider } from './backup'
+import { buildSessionProviderLaunch } from './adapters'
+import { validateOptionalSessionProvider } from './agent-validate'
+import { isValidModelId, matchExistingProvider, validateModelId } from './backup'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import {
   LOCAL_MODELS_FRESH_MS,
@@ -34,11 +36,13 @@ import {
   modelsEndpointUrl,
   pickProbeModelForProtocol,
   pickProbeModelsForProtocol,
+  testProviderConnection,
 } from './probe'
 import {
   validateProviderCreate,
   validateProviderRefreshBalances,
   validateProviderRefreshModels,
+  validateProviderSyncApply,
   validateProviderTest,
   validateProviderUpdate,
 } from './validate'
@@ -462,6 +466,68 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     expect(library.getSecretKey(second.id)).toBeNull()
     expect(persistedKeys.has(second.id)).toBe(false)
     expect(changeEvents).toBe(1)
+  })
+
+  it('serializes concurrent update() and remove() so deleted providers never resurrect (#12436)', async () => {
+    const dir = await makeTempDir()
+    const providersFile = path.join(dir, 'state', 'providers.json')
+    const persistedKeys = new Map<string, string>()
+
+    const makeLibrary = () =>
+      new ProviderLibrary({
+        userDataPath: dir,
+        saveSecretKey: async (id, key) => {
+          if (key === null) persistedKeys.delete(id)
+          else persistedKeys.set(id, key)
+        },
+      })
+
+    // Case 1: update() queued before remove(). Both succeed and final state is deleted.
+    const lib1 = makeLibrary()
+    await lib1.load()
+    const first = await lib1.create({
+      name: 'Alpha',
+      endpoints: { chat: 'https://api.example.com/v1' },
+      apiKey: 'sk-race-alpha-12436',
+    })
+    const [updateFirst, removeSecond] = await Promise.allSettled([
+      lib1.update(first.id, { name: 'Edited' }),
+      lib1.remove(first.id),
+    ])
+    await lib1.flush()
+    expect(updateFirst.status).toBe('fulfilled')
+    expect(removeSecond.status).toBe('fulfilled')
+    expect(lib1.list()).toEqual([])
+    expect(lib1.getSecretKey(first.id)).toBeNull()
+    expect(persistedKeys.has(first.id)).toBe(false)
+    expect(JSON.parse(await readFile(providersFile, 'utf8')).providers).toEqual([])
+
+    const reloaded1 = makeLibrary()
+    await reloaded1.load()
+    expect(reloaded1.list()).toEqual([])
+
+    // Case 2: remove() queued before update(). remove() succeeds, update() rejects with not_found,
+    // and the provider stays deleted on disk and in memory.
+    const second = await reloaded1.create({
+      name: 'Beta',
+      endpoints: { chat: 'https://api.example.com/v1' },
+      apiKey: 'sk-race-beta-12436',
+    })
+    const [removeFirst, updateSecond] = await Promise.allSettled([
+      reloaded1.remove(second.id),
+      reloaded1.update(second.id, { name: 'Edited After Remove' }),
+    ])
+    await reloaded1.flush()
+    expect(removeFirst.status).toBe('fulfilled')
+    expect(updateSecond.status).toBe('rejected')
+    expect(reloaded1.list()).toEqual([])
+    expect(reloaded1.getSecretKey(second.id)).toBeNull()
+    expect(persistedKeys.has(second.id)).toBe(false)
+    expect(JSON.parse(await readFile(providersFile, 'utf8')).providers).toEqual([])
+
+    const reloaded2 = makeLibrary()
+    await reloaded2.load()
+    expect(reloaded2.list()).toEqual([])
   })
 
   it('keeps providers of one preset apart: own ids, keys and log masks (#8988)', async () => {
@@ -1505,12 +1571,22 @@ describe('a saved key and the addresses it was entered for (#9003, #9080)', () =
   })
 })
 
-describe('bundled 49-provider catalog, single-address detection, and protocol error kinds', () => {
-  it('loads the bundled 49-entry catalog across all five groups including partner and local loopback presets', () => {
+describe('bundled 51-provider catalog, single-address detection, and protocol error kinds', () => {
+  it('loads the bundled 51-entry catalog across all five groups including partner and local loopback presets', () => {
     const manifest = loadBundledProviderManifest()
-    // Huli: official 49 presets + Kite's bundled BytePlus Coding Plan preset (`byteplus-coding`).
-    expect(manifest.presets.length).toBe(50)
+    // Huli: Kettu's 51 and Kite's own BytePlus Coding Plan (`byteplus-coding`).
+    expect(manifest.presets.length).toBe(52)
     expect(manifest.presets.some((p) => p.id === 'byteplus-coding')).toBe(true)
+    expect(manifest.presets.filter((p) => p.category === 'partner').map((p) => p.id)).toEqual([
+      'packycode',
+      'modelgo',
+      'yuyu',
+      'infistar',
+      'hrouter',
+      'apophiscode',
+      'codecat',
+      'nexa-api',
+    ])
     const packycode = manifest.presets.find((p) => p.id === 'packycode')
     expect(packycode?.category).toBe('partner')
     expect(packycode?.iconSvg).toBeTruthy()
@@ -1529,6 +1605,26 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     ])
     expect(packycode?.banner).toMatchObject({ zhOffer: '最高省 80%', facts: [{}, {}] })
     expect(manifest.presets.filter((p) => p.banner).map((p) => p.id)).toEqual(['packycode'])
+    const modelgo = manifest.presets.find((p) => p.id === 'modelgo')
+    expect(modelgo?.category).toBe('partner')
+    expect(modelgo?.badge).toBe('Up to $25')
+    expect(modelgo?.zhBadge).toBe('首充赠 $25')
+    expect(modelgo?.currency).toBe('USD')
+    expect(modelgo?.keyUrl).toBe('https://www.kettu.sh/go/modelgo/app-provider')
+    expect(modelgo?.dashboardUrl).toBe('https://www.kettu.sh/go/modelgo/app-provider')
+    expect(modelgo?.endpoints).toEqual({
+      anthropic: 'https://api.modelgo.ai',
+      chat: 'https://api.modelgo.ai/v1',
+      responses: 'https://api.modelgo.ai/v1',
+      gemini: 'https://api.modelgo.ai/v1beta',
+    })
+    expect(modelgo?.models.map((m) => m.id)).toEqual([
+      'gpt-6.3-astra',
+      'claude-opus-5.5',
+      'claude-sonnet-5.5',
+      'gemini-3.7-flash',
+      'deepseek-flash',
+    ])
     const yuyu = manifest.presets.find((p) => p.id === 'yuyu')
     expect(yuyu?.category).toBe('partner')
     expect(yuyu?.badge).toBe('Dual-route')
@@ -1605,23 +1701,40 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     expect(codecat?.keyUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
     expect(codecat?.dashboardUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
     expect(codecat?.endpoints).toEqual({
-      anthropic: 'https://api.catgw.com',
-      chat: 'https://api.catgw.com/v1',
-      responses: 'https://api.catgw.com/v1',
-      gemini: 'https://api.catgw.com/v1beta',
+      anthropic: 'https://api.codecat.fun',
+      chat: 'https://api.codecat.fun/v1',
+      responses: 'https://api.codecat.fun/v1',
+      gemini: 'https://api.codecat.fun/v1beta',
     })
-    expect(codecat?.endpointHint).toBe(
-      'Codecat’s official API domain, separate from the main website for improved reliability.',
-    )
-    expect(codecat?.zhEndpointHint).toBe(
-      '这是 Codecat 官方专用 API 域名，与官网域名分离，降低同时受不可抗力影响的风险。',
-    )
+    expect(codecat?.endpointHint).toBeUndefined()
+    expect(codecat?.zhEndpointHint).toBeUndefined()
     expect(codecat?.models.map((m) => m.id)).toEqual([
       'claude-opus-5-5',
       'claude-sonnet-5-5',
       'gpt-6.2-sol',
       'gpt-6.3-astra',
       'gemini-4-carbon',
+    ])
+    const nexa = manifest.presets.find((p) => p.id === 'nexa-api')
+    expect(nexa?.category).toBe('partner')
+    expect(nexa?.badge).toBe('Invoices')
+    expect(nexa?.zhBadge).toBe('自营可开票')
+    expect(nexa?.currency).toBe('USD')
+    expect(nexa?.balance).toEqual({ reader: 'sub2api' })
+    expect(nexa?.keyUrl).toBe('https://www.kettu.sh/go/nexa-api/app-provider')
+    expect(nexa?.dashboardUrl).toBe('https://www.kettu.sh/go/nexa-api/app-provider')
+    expect(nexa?.endpoints).toEqual({
+      anthropic: 'https://sub.nexastore.cn',
+      chat: 'https://sub.nexastore.cn/v1',
+      responses: 'https://sub.nexastore.cn/v1',
+      gemini: 'https://sub.nexastore.cn/v1beta',
+    })
+    expect(nexa?.models.map((m) => m.id)).toEqual([
+      'gpt-6.3-astra',
+      'claude-opus-5-6',
+      'claude-sonnet-5-6',
+      'gemini-4-carbon',
+      'deepseek-v4-pro',
     ])
     const locals = manifest.presets.filter((p) => p.category === 'local')
     expect(locals.map((p) => p.id)).toEqual(['magpie', 'cliproxy', 'ollama', 'lmstudio', 'vllm'])
@@ -2212,6 +2325,168 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     expect(library.get(id)?.status.state).toBe(before)
   })
 
+  it('prefers region_blocked over 401/403 key errors on mixed multi-protocol failures (#12263)', async () => {
+    const dir = await makeTempDir()
+    const key = { apiKey: 'sk-mixed-region-key', authKind: 'bearer' } as const
+    const regionJson = () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'region_unavailable',
+            message: 'Our services are currently unavailable in your region.',
+          },
+        }),
+        { status: 403 },
+      )
+    const googleRegionJson = () =>
+      new Response(
+        JSON.stringify({
+          error: { message: 'User location is not supported for the API use.' },
+        }),
+        { status: 400 },
+      )
+    const auth401 = () =>
+      new Response(JSON.stringify({ error: { message: 'Invalid API key' } }), { status: 401 })
+    const forbidden403 = () =>
+      new Response(JSON.stringify({ error: { message: 'This key is not allowed' } }), {
+        status: 403,
+      })
+
+    // 1a. probeSingleBaseUrl: anthropic 401 + chat region_blocked -> region_blocked.
+    const singleMixed = await testProviderConnection({
+      ...key,
+      baseUrl: 'https://mixed.example.com/v1',
+      fetch: async (input, init) => {
+        const url = String(input)
+        if (init?.method === 'GET') return auth401()
+        if (url.endsWith('/v1/messages')) return auth401()
+        if (url.endsWith('/chat/completions')) return regionJson()
+        return new Response('not found', { status: 404 })
+      },
+    })
+    expect(singleMixed.outcome).toBe('error')
+    expect(singleMixed.errorKind).toBe('region_blocked')
+    expect(singleMixed.httpStatus).toBe(403)
+
+    // 1b. probeSingleBaseUrl: Step 1 /v1/models region_blocked + Step 2 inference 401 -> region_blocked.
+    const singleStep1Region = await testProviderConnection({
+      ...key,
+      baseUrl: 'https://step1-region.example.com/v1',
+      fetch: async (_input, init) => (init?.method === 'GET' ? regionJson() : auth401()),
+    })
+    expect(singleStep1Region.outcome).toBe('error')
+    expect(singleStep1Region.errorKind).toBe('region_blocked')
+
+    // 1c. probeSingleBaseUrl: Step 1 /v1/models region_blocked, but chat inference succeeds -> ok.
+    const singleStep1Ok = await testProviderConnection({
+      ...key,
+      baseUrl: 'https://step1-ok.example.com/v1',
+      fetch: async (input, init) => {
+        if (init?.method === 'GET') return regionJson()
+        if (String(input).endsWith('/chat/completions')) {
+          return new Response(JSON.stringify({ error: { message: 'messages required' } }), {
+            status: 400,
+          })
+        }
+        return auth401()
+      },
+    })
+    expect(singleStep1Ok.outcome).toBe('ok')
+
+    // 2a. testProviderConnection (shared /v1/models): anthropic 401 + chat region_blocked -> region_blocked.
+    const connShared = await testProviderConnection({
+      ...key,
+      endpoints: {
+        anthropic: 'https://shared-mixed.example.com',
+        chat: 'https://shared-mixed.example.com/v1',
+      },
+      fetch: async (input, init) => {
+        if (init?.method === 'GET') return auth401()
+        return String(input).endsWith('/v1/messages') ? auth401() : regionJson()
+      },
+    })
+    expect(connShared.outcome).toBe('error')
+    expect(connShared.errorKind).toBe('region_blocked')
+
+    // 2b. testProviderConnection (separate endpoints): chat 401 + gemini 400 region_blocked -> region_blocked.
+    const connSplit = await testProviderConnection({
+      ...key,
+      endpoints: {
+        chat: 'https://chat-mixed.example.com/v1',
+        gemini: 'https://generativelanguage.googleapis.com/v1beta',
+      },
+      fetch: async (input) =>
+        String(input).includes('googleapis.com') ? googleRegionJson() : auth401(),
+    })
+    expect(connSplit.outcome).toBe('error')
+    expect(connSplit.errorKind).toBe('region_blocked')
+    expect(connSplit.httpStatus).toBe(400)
+
+    // 3a. fetchProviderModels: chat 401 + anthropic region_blocked -> region_blocked.
+    const fetch401VsRegion = await fetchProviderModels({
+      ...key,
+      endpoints: {
+        anthropic: 'https://fetch-mixed.example.com',
+        chat: 'https://fetch-mixed.example.com/v1',
+      },
+      fetch: async (_input, init) =>
+        new Headers(init?.headers).has('anthropic-version') ? regionJson() : auth401(),
+    })
+    expect(fetch401VsRegion.outcome).toBe('error')
+    expect(fetch401VsRegion.errorKind).toBe('region_blocked')
+
+    // 3b. fetchProviderModels: auth_forbidden + region_blocked in either order -> region_blocked.
+    for (const regionOnAnthropic of [true, false]) {
+      const fetchForbiddenVsRegion = await fetchProviderModels({
+        ...key,
+        endpoints: {
+          anthropic: 'https://fetch-403.example.com',
+          chat: 'https://fetch-403.example.com/v1',
+        },
+        fetch: async (_input, init) => {
+          const isAnthropic = new Headers(init?.headers).has('anthropic-version')
+          return isAnthropic === regionOnAnthropic ? regionJson() : forbidden403()
+        },
+      })
+      expect(fetchForbiddenVsRegion.outcome).toBe('error')
+      expect(fetchForbiddenVsRegion.errorKind).toBe('region_blocked')
+    }
+
+    // 3c. refreshModels keeps saved key valid when one protocol gets 401 and another gets region_blocked.
+    let failMixed = false
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (_input, init) => {
+        if (!failMixed) {
+          return new Response(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Headers(init?.headers).has('anthropic-version') ? regionJson() : auth401()
+      },
+    })
+    await library.load()
+    library.setSecretKeys({})
+    const { id } = await library.create({
+      name: 'Mixed Region Relay',
+      icon: 'custom',
+      endpoints: {
+        anthropic: 'https://mixed-refresh.example.com',
+        chat: 'https://mixed-refresh.example.com/v1',
+      },
+      ...key,
+    })
+    await library.refreshModels({ providerIds: [id], force: true })
+    expect(library.get(id)?.status.state).toBe('connected')
+    failMixed = true
+    expect((await library.refreshModels({ providerIds: [id], force: true })).failedIds).toEqual([
+      id,
+    ])
+    expect(library.get(id)?.status.state).toBe('connected')
+  })
+
   it('heals legacy yuyuapi.com endpoints on load, preserves chosen preset routes on manifest refresh, and respects downloadService opt-out', async () => {
     const dir = await makeTempDir()
     const stateDir = path.join(dir, 'state')
@@ -2476,8 +2751,8 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
       contextWindow: 400_000,
       source: 'synced',
     })
-    // Manually added custom model missing upstream is flagged rather than deleted.
-    expect(afterFirst.models.find((m) => m.id === 'manual-model')?.missingUpstream).toBe(true)
+    // Manually added custom model stays usable even when absent from `/v1/models`.
+    expect(afterFirst.models.find((m) => m.id === 'manual-model')?.missingUpstream).toBeUndefined()
 
     // User manually disables gpt-5.4 -> must remain disabled across future refreshes.
     await library.update(magpie.id, {
@@ -2525,18 +2800,146 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     expect(fetchCount).toBe(3)
     expect(changeEvents).toBe(0)
 
-    // Forced refresh bypasses cooldown immediately.
+    // Forced refresh bypasses cooldown immediately and refreshes metadata when upstream later lists it.
     upstreamModels = [
       { id: 'gpt-5.4', context_window: 400_000 },
       { id: 'gemini-3-pro', context_window: 1_048_576 },
-      { id: 'manual-model', context_window: 128_000 },
+      { id: 'manual-model', context_window: 256_000 },
     ]
     const forced = await library.refreshModels({ providerIds: [magpie.id], force: true })
     expect(forced.updatedIds).toEqual([magpie.id])
     expect(fetchCount).toBe(4)
+    expect(library.get(magpie.id)?.models.find((m) => m.id === 'manual-model')).toMatchObject({
+      source: 'custom',
+      contextWindow: 256_000,
+    })
     expect(
       library.get(magpie.id)?.models.find((m) => m.id === 'manual-model')?.missingUpstream,
-    ).toBe(undefined)
+    ).toBeUndefined()
+  })
+
+  it('heals persisted custom models with missingUpstream on load and strips it on update (#14048)', async () => {
+    const dir = await makeTempDir()
+    const file = path.join(dir, 'state', 'providers.json')
+    await mkdir(path.dirname(file), { recursive: true })
+    await writeFile(
+      file,
+      JSON.stringify({
+        version: 1,
+        providers: [
+          {
+            id: 'relay',
+            name: 'Relay',
+            icon: 'custom',
+            kind: 'custom',
+            presetId: null,
+            followPresetUpdates: false,
+            endpoints: { chat: 'https://relay.example.com/v1' },
+            authKind: 'bearer',
+            headers: {},
+            currency: 'CNY',
+            balanceSpec: null,
+            balance: null,
+            budget: null,
+            status: { state: 'connected', checkedAt: 1000, latencyMs: 50, error: null },
+            models: [
+              {
+                id: 'cn:deepseek-v4.1-flash',
+                contextWindow: null,
+                price: null,
+                enabled: true,
+                source: 'custom',
+                missingUpstream: true,
+                missingSince: 1000,
+                userModified: true,
+              },
+              {
+                id: 'deepseek-v4.1-flash',
+                contextWindow: 128_000,
+                price: null,
+                enabled: false,
+                source: 'synced',
+                missingUpstream: true,
+                missingSince: 1000,
+              },
+            ],
+            modelsPicked: true,
+            createdAt: 1000,
+            updatedAt: 1000,
+          },
+        ],
+      }),
+    )
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async () =>
+        new Response(JSON.stringify({ data: [{ id: 'deepseek-v4.1-flash' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    })
+    await library.load()
+
+    const loadedCustom = library.get('relay')?.models.find((m) => m.id === 'cn:deepseek-v4.1-flash')
+    expect(loadedCustom).toBeDefined()
+    expect(loadedCustom?.missingUpstream).toBeUndefined()
+    expect(loadedCustom?.missingSince).toBeUndefined()
+    expect(
+      library.get('relay')?.models.find((m) => m.id === 'deepseek-v4.1-flash')?.missingUpstream,
+    ).toBe(true)
+
+    // Persisted file is healed immediately on load.
+    const saved = JSON.parse(await readFile(file, 'utf8')) as {
+      providers: { models: ProviderModel[] }[]
+    }
+    const savedCustom = saved.providers[0]?.models.find((m) => m.id === 'cn:deepseek-v4.1-flash')
+    expect(savedCustom?.missingUpstream).toBeUndefined()
+    expect(savedCustom?.missingSince).toBeUndefined()
+
+    // Older clients sending missingUpstream on custom models cannot re-introduce it.
+    const validated = validateProviderUpdate({
+      providerId: 'relay',
+      patch: {
+        models: [
+          {
+            id: 'cn:deepseek-v4.1-flash',
+            contextWindow: null,
+            price: null,
+            enabled: true,
+            source: 'custom',
+            missingUpstream: true,
+            missingSince: 2000,
+          },
+        ],
+      },
+    })
+    expect(validated.patch.models?.[0]?.missingUpstream).toBeUndefined()
+    expect(validated.patch.models?.[0]?.missingSince).toBeUndefined()
+
+    await library.update('relay', {
+      models: [
+        {
+          id: 'cn:deepseek-v4.1-flash',
+          contextWindow: null,
+          price: null,
+          enabled: true,
+          source: 'custom',
+          missingUpstream: true,
+          missingSince: 2000,
+        },
+      ],
+    })
+    const afterUpdate = library.get('relay')?.models.find((m) => m.id === 'cn:deepseek-v4.1-flash')
+    expect(afterUpdate?.missingUpstream).toBeUndefined()
+    expect(afterUpdate?.missingSince).toBeUndefined()
+
+    // Refreshing `/v1/models` still keeps the custom model usable even though upstream does not list it.
+    await library.refreshModels({ providerIds: ['relay'], force: true })
+    const afterRefresh = library.get('relay')?.models.find((m) => m.id === 'cn:deepseek-v4.1-flash')
+    expect(afterRefresh?.enabled).toBe(true)
+    expect(afterRefresh?.missingUpstream).toBeUndefined()
   })
 
   it('respects remote cooldown, keeps curated remote presets clean, and reconciles models on library.test()', async () => {
@@ -3331,7 +3734,7 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     })
 
     // 1. Initial complete sync discovers model-a (chat) and model-b (anthropic) as synced,
-    //    and flags manual-only as missingUpstream.
+    //    while keeping custom manual-only usable without flagging missingUpstream.
     const initial = await library.refreshModels({ providerIds: [custom.id], force: true })
     expect(initial.updatedIds).toEqual([custom.id])
     const afterInitial = library.get(custom.id)!
@@ -3345,7 +3748,7 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
       enabled: true,
       contextWindow: 200_000,
     })
-    expect(afterInitial.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(true)
+    expect(afterInitial.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBeUndefined()
 
     // Clear missingUpstream on manual-only and disable model-b-disabled to verify partial
     // failures preserve both enabled and disabled synced models without flagging custom models.
@@ -3461,7 +3864,7 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     ).toBeUndefined()
 
     // 5. Recovery: when both endpoints succeed and model-b is genuinely absent upstream, the
-    //    complete catalog flags model-b, which was in the menu, and manual-only.
+    //    complete catalog flags synced model-b while keeping custom manual-only usable.
     anthropicResponse = async () =>
       new Response(JSON.stringify({ data: [{ id: 'model-e', context_window: 200_000 }] }), {
         status: 200,
@@ -3473,7 +3876,9 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     const afterRecovery = library.get(custom.id)!
     expect(afterRecovery.models.find((m) => m.id === 'model-b')?.missingUpstream).toBe(true)
     expect(afterRecovery.models.find((m) => m.id === 'model-e')?.source).toBe('synced')
-    expect(afterRecovery.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(true)
+    expect(
+      afterRecovery.models.find((m) => m.id === 'manual-only')?.missingUpstream,
+    ).toBeUndefined()
   })
 
   it('treats same-URL deduplication and no-models adjacent protocols as complete catalogs while guarding local fallback tests (#6665)', async () => {
@@ -4332,9 +4737,9 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
       enabled: false,
       missingUpstream: true,
     })
-    expect(afterCompleteEmpty.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(
-      true,
-    )
+    expect(
+      afterCompleteEmpty.models.find((m) => m.id === 'manual-only')?.missingUpstream,
+    ).toBeUndefined()
   })
 
   it('excludes gpt-image and other non-chat/image-generation models from protocol probes and prefers enabled models (#7295)', async () => {
@@ -6129,5 +6534,127 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     await expect(newerLib.refreshBalance('any')).rejects.toThrow(/newer/i)
     await expect(newerLib.syncModels('any')).rejects.toThrow(/newer/i)
     expect(fetchCalls).toBe(0)
+  })
+
+  it('aligns non-ASCII and space-containing custom gateway model IDs across refreshModels, RPC validation, and session provider launch (#12884)', async () => {
+    const cjkSpacedId = '前缀 名称/tier/claude-sonnet-4-6'
+    const asciiSpacedId = 'My Gateway/claude opus 4.6'
+    const controlId = 'bad\x01model'
+    const newlineId = 'bad\nmodel'
+    const tabId = 'bad\tmodel'
+    const nulId = 'bad\0model'
+
+    expect(isValidModelId(cjkSpacedId)).toBe(true)
+    expect(isValidModelId(asciiSpacedId)).toBe(true)
+    expect(validateModelId(`  ${cjkSpacedId}  `)).toBe(cjkSpacedId)
+    for (const invalid of [controlId, newlineId, tabId, nulId, '   ', 'a'.repeat(257)]) {
+      expect(isValidModelId(invalid)).toBe(false)
+      expect(() => validateModelId(invalid)).toThrow('Invalid model identifier')
+    }
+
+    const dir = await makeTempDir()
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            data: [
+              { id: cjkSpacedId },
+              { id: asciiSpacedId },
+              { id: controlId },
+              { id: newlineId },
+              { id: tabId },
+              { id: nulId },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    })
+    await library.load()
+
+    const createdInput = validateProviderCreate({
+      name: 'Custom CJK Gateway',
+      endpoints: { anthropic: 'https://gateway.example.com' },
+      authKind: 'bearer',
+      apiKey: 'sk-gateway-key',
+      models: [
+        {
+          id: cjkSpacedId,
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const created = await library.create(createdInput)
+
+    // refreshModels keeps non-ASCII and space-containing IDs while filtering out control chars/NULs.
+    await library.refreshModels({ providerIds: [created.id], force: true })
+    const refreshed = library.get(created.id)!
+    expect(refreshed.models.map((m) => m.id)).toEqual([cjkSpacedId, asciiSpacedId])
+
+    // RPC validators consistently accept non-ASCII/space model IDs and reject control chars/NULs.
+    expect(
+      validateProviderTest({
+        providerId: created.id,
+        modelId: cjkSpacedId,
+      }).modelId,
+    ).toBe(cjkSpacedId)
+    expect(
+      validateProviderSyncApply({
+        providerId: created.id,
+        remove: [asciiSpacedId],
+      }).remove,
+    ).toEqual([asciiSpacedId])
+    expect(
+      validateOptionalSessionProvider({
+        providerId: created.id,
+        model: cjkSpacedId,
+        protocol: 'anthropic',
+      }),
+    ).toEqual({
+      providerId: created.id,
+      model: cjkSpacedId,
+      protocol: 'anthropic',
+    })
+    for (const invalid of [controlId, newlineId, tabId, nulId]) {
+      expect(() =>
+        validateProviderUpdate({
+          providerId: created.id,
+          patch: {
+            models: [
+              { id: invalid, contextWindow: null, price: null, enabled: true, source: 'custom' },
+            ],
+          },
+        }),
+      ).toThrow()
+      expect(() => validateProviderTest({ providerId: created.id, modelId: invalid })).toThrow()
+      expect(() =>
+        validateProviderSyncApply({ providerId: created.id, remove: [invalid] }),
+      ).toThrow()
+      expect(() =>
+        validateOptionalSessionProvider({ providerId: created.id, model: invalid }),
+      ).toThrow()
+    }
+
+    // buildSessionProviderLaunch succeeds end-to-end with the refreshed non-ASCII/space model ID.
+    const launch = buildSessionProviderLaunch({
+      harnessId: 'claude-code',
+      provider: refreshed,
+      binding: { providerId: created.id, mainModel: cjkSpacedId },
+      protocol: 'anthropic',
+      model: cjkSpacedId,
+      baseUrl: 'https://gateway.example.com',
+      apiKey: 'sk-gateway-key',
+    })
+    expect(launch.claudeFlagEnv).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://gateway.example.com',
+      ANTHROPIC_AUTH_TOKEN: 'sk-gateway-key',
+      ANTHROPIC_MODEL: cjkSpacedId,
+      ANTHROPIC_SMALL_FAST_MODEL: cjkSpacedId,
+      CLAUDE_CODE_SUBAGENT_MODEL: cjkSpacedId,
+    })
   })
 })

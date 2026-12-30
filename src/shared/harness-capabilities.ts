@@ -400,6 +400,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
   'corust-agent': acpProfile(LIMITS_NOT_YET_SUPPORTED),
   deveco: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   dimcode: acpProfile(LIMITS_NOT_YET_SUPPORTED),
+  'gitlab-duo': acpProfile(LIMITS_NOT_YET_SUPPORTED),
   // Huli reads GLM Agent's Coding Plan quota (vendor-usage/glm.ts).
   glm: acpProfile(SUPPORTED),
   hermes: acpProfile(LIMITS_NOT_YET_SUPPORTED),

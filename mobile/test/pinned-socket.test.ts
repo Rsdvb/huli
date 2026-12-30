@@ -65,7 +65,7 @@ it('counts UTF-8 and raw payload bytes until native completion, independently pe
   a.socket.close()
 })
 
-it('holds a real HostLink upload over 256 KiB until the pinned transport drains', async () => {
+it('holds a real HostLink upload over 2 MiB until the pinned transport drains', async () => {
   const { socket, sent } = opened()
   const transport = await webSocketTransport(socket, true)
   const send = vi.fn(async () => {})
@@ -87,19 +87,20 @@ it('holds a real HostLink upload over 256 KiB until the pinned transport drains'
     },
   } as unknown as HostLinkOptions)
   link.start()
-  const size = 480 * 1024
+  const size = 2560 * 1024
+  const low = 512 * 1024
   const request = link.request('attachments.add', new Uint8Array(size)).catch(() => {})
   await vi.advanceTimersByTimeAsync(80)
   const queued = transport.buffered()
-  expect(queued).toBeGreaterThan(256 * 1024)
+  expect(queued).toBeGreaterThan(2 * 1024 * 1024)
   expect(queued).toBeLessThan(size)
-  sent(queued - 1)
+  sent(queued - low - 1)
   await vi.advanceTimersByTimeAsync(80)
-  expect(transport.buffered()).toBe(1)
+  expect(transport.buffered()).toBe(low + 1)
   expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'stream.end' }))
   sent(1)
   await vi.advanceTimersByTimeAsync(20)
-  expect(transport.buffered()).toBe(size - queued)
+  expect(transport.buffered()).toBe(low + size - queued)
   expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: 'stream.end' }))
   link.stop()
   await request

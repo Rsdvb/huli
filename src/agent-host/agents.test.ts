@@ -14,7 +14,9 @@ import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentOptionsStore, hasModelOption, type AgentOptionsFile } from './agent-options'
 import { AgentManager } from './agents'
 import { agentError } from './agent-manager/errors'
-import { processLauncher, type AgentLauncher } from './agent-manager/deps'
+import { processLauncher, type AgentLauncher, type AgentManagerDeps } from './agent-manager/deps'
+import { signInCommandsIn } from './agent-manager/slot'
+import * as agentProcess from './agent-process'
 import type { ExitInfo, SpawnedAgent, SpawnImpl } from './agent-process'
 import { sleepWithAbort } from './spawn-retry'
 import {
@@ -53,7 +55,10 @@ import {
   type DetectContext,
   type Detection,
 } from './catalog'
-import type { AgentDriver } from './driver'
+import type { AgentDriver, HostedContext } from './driver'
+import { OpenCodeFolders } from './opencode/folders'
+import * as openCodeServer from './opencode/server'
+import { FakeServer } from './opencode/testing'
 import { preferredProtocol, type DriverOverrides } from './drivers'
 import { hostSettings, mergeSettings, withAgentBinary } from '../main/settings-schema'
 import { BUNDLED } from './harness-versions'
@@ -125,6 +130,7 @@ function availableBinaryDetection(program: string, args: string[] = ['acp']): De
 async function createManager(options: {
   catalog: readonly AgentDefinition[]
   settings: () => HostSettings
+  runProgram?: AgentManagerDeps['runProgram']
   detect: (def: AgentDefinition, ctx: DetectContext) => Promise<Detection>
   probeCli?: (
     program: string,
@@ -133,6 +139,7 @@ async function createManager(options: {
   ) => Promise<CliVersion>
   isOfficialDisabled?: (agentId: AgentId) => boolean
   hasUsableBoundProvider?: (agentId: AgentId) => boolean
+  authCommands?: (commands: string[]) => void
 }) {
   const root = await tempFolder('kettu-agents-remembered-')
   const program = path.join(root, process.platform === 'win32' ? 'agent.cmd' : 'agent')
@@ -167,6 +174,7 @@ async function createManager(options: {
       },
     },
     settings: options.settings,
+    runProgram: options.runProgram,
     reportsDir: path.join(root, 'reports'),
     adaptersDir: root,
     detect: async (def, ctx) => options.detect(def, ctx),
@@ -176,7 +184,7 @@ async function createManager(options: {
     remember: (file) => rememberedSnapshots.push(file),
     status: (status) => emitted.push(status),
     processes: () => {},
-    authCommands: () => {},
+    authCommands: options.authCommands ?? (() => {}),
     ...(options.isOfficialDisabled ? { isOfficialDisabled: options.isOfficialDisabled } : {}),
     ...(options.hasUsableBoundProvider
       ? { hasUsableBoundProvider: options.hasUsableBoundProvider }
@@ -559,6 +567,69 @@ describe('AgentManager 能力缓存防闪烁与跨目录降级持久化 (#4778)'
   })
 })
 
+describe('sending the state of every agent', () => {
+  const accounts = (['claude-code~a', 'claude-code~b', 'claude-code~c'] as const).map((id) => ({
+    id,
+    name: id,
+    configDir: path.join(os.tmpdir(), 'kettu-no-such-folder', id),
+    created: true,
+  }))
+  const detect = async (def: AgentDefinition): Promise<Detection> => ({
+    state: 'available',
+    spec: null,
+    adapter: null,
+    cli: { path: `/tools/${def.id}`, version: '2.1.347', variable: null, problem: null },
+  })
+
+  it('works each status out once for a change of settings', async () => {
+    let settings = makeSettings({ addedAgents: accounts })
+    const { agents } = await createManager({
+      catalog: [CLAUDE_CODE, OMP],
+      settings: () => settings,
+      detect,
+    })
+    try {
+      await agents.list()
+      const previous = settings
+      settings = { ...settings, sessionTitles: false }
+      const status = vi.spyOn(agents, 'status')
+      await agents.settingsChanged(previous, settings)
+      const asked = status.mock.calls.map(([id]) => id)
+      expect(asked.toSorted()).toEqual(agents.ids(true).toSorted())
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('keeps the sign-in commands of all agents as accounts come and go', async () => {
+    let settings = makeSettings({ addedAgents: accounts.slice(0, 1) })
+    const sent: string[][] = []
+    const { agents } = await createManager({
+      catalog: [CLAUDE_CODE, OMP],
+      settings: () => settings,
+      detect,
+      authCommands: (commands) => sent.push(commands),
+    })
+    const expected = () => [...new Set(agents.statuses().flatMap(signInCommandsIn))]
+    const change = async (addedAgents: HostSettings['addedAgents']) => {
+      const previous = settings
+      settings = { ...settings, addedAgents }
+      await agents.settingsChanged(previous, settings)
+    }
+    try {
+      await agents.list()
+      expect(expected().length).toBeGreaterThan(0)
+      expect(sent.at(-1)).toEqual(expected())
+      await change(accounts)
+      expect(sent.at(-1)).toEqual(expected())
+      await change([])
+      expect(sent.at(-1)).toEqual(expected())
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})
+
 describe('AgentManager per-agent proxy lifecycle (#3108)', () => {
   it('launches agents with per-agent proxy env, recycles idle processes, and defers busy ones', async () => {
     const root = await tempFolder('kettu-agents-proxy-')
@@ -777,9 +848,42 @@ describe('AgentManager per-agent proxy lifecycle (#3108)', () => {
       expect(agents.toolListing('codex')).toBe('all')
       expect(agents.toolListing('pi')).toBe('all')
       expect(agents.toolListing('antigravity')).toBe('core')
+      expect(agents.toolGateway('antigravity')).toBe(true)
+      expect(agents.toolListing('antigravity', '1.5.25')).toBe('core')
+      expect(agents.toolGateway('antigravity', '1.5.25')).toBe(true)
+      expect(agents.toolListing('antigravity', '1.5.26')).toBe('all')
+      expect(agents.toolGateway('antigravity', '1.5.26')).toBe(false)
+      expect(agents.defersMcpTools('antigravity', '1.6.4')).toBe(true)
       expect(agents.toolListing('opencode')).toBe('core')
       expect(agents.toolListing('cline')).toBe('core')
       expect(agents.toolListing('kimi')).toBe('core')
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('uses detected Antigravity >= 1.5.26 version to bypass toolGateway and list all MCP tools', async () => {
+    const { agents } = await createManager({
+      catalog: [ANTIGRAVITY],
+      settings: () => makeSettings(),
+      detect: async () => ({
+        state: 'available',
+        spec: {
+          command: '/bin/true',
+          args: ['acp'],
+          env: {},
+          shell: false,
+          display: { command: '/bin/true', args: ['acp'], env: {} },
+        },
+        adapter: null,
+        cli: { path: '/bin/true', version: '1.6.4', variable: null, problem: null },
+      }),
+    })
+    try {
+      await agents.detectAll()
+      expect(agents.defersMcpTools('antigravity')).toBe(true)
+      expect(agents.toolGateway('antigravity')).toBe(false)
+      expect(agents.toolListing('antigravity')).toBe('all')
     } finally {
       await agents.stopAll()
     }
@@ -3398,11 +3502,196 @@ describe('Harn retirement from active catalog (#7461)', () => {
   })
 })
 
+describe('OpenCode account requests', () => {
+  it.each(['refresh', 'activate'])(
+    'waits for the binary version before a cold %s',
+    async (action) => {
+      let finish!: (answer: CliVersion) => void
+      const version = new Promise<CliVersion>((resolve) => (finish = resolve))
+      const runProgram = vi.fn()
+      const { agents } = await createManager({
+        catalog: [OPENCODE],
+        settings: () => makeSettings({ agents: { opencode: { enabled: true } } }),
+        detect: async () => availableBinaryDetection('opencode'),
+        probeCli: () => version,
+        runProgram,
+      })
+      const server = new FakeServer()
+      server.on('GET', /^\/api\/integration$/, () => ({
+        data: [{ id: 'anthropic', connections: [{ type: 'credential', id: 'cred_a' }] }],
+      }))
+      server.on('POST', /^\/api\/credential\/cred_a\/activate$/, () => ({}))
+      const start = vi.spyOn(openCodeServer, 'startAccountServer').mockResolvedValue({
+        api: server.api,
+        version: '2.6.7',
+        exited: new Promise(() => {}),
+        stop: vi.fn(),
+      })
+      try {
+        await agents.detectAll()
+        const pending =
+          action === 'refresh'
+            ? agents.refreshLimits('opencode')
+            : agents.providerAction({
+                agentId: 'opencode',
+                providerId: 'anthropic',
+                action: 'activate',
+                credentialId: 'cred_a',
+              })
+        const result = pending.catch((error: unknown) => error)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(start).not.toHaveBeenCalled()
+        expect(runProgram).not.toHaveBeenCalled()
+        finish({ version: '2.6.7' })
+        expect(await result).toBeUndefined()
+        expect(agents.status('opencode').providers).toMatchObject([{ id: 'anthropic' }])
+        expect(server.sent.filter(({ method }) => method === 'POST')).toHaveLength(
+          action === 'activate' ? 1 : 0,
+        )
+        expect(runProgram).not.toHaveBeenCalled()
+      } finally {
+        finish({ version: '2.6.7' })
+        start.mockRestore()
+        await agents.stopAll()
+      }
+    },
+  )
+
+  it.each([false, true])('owns a starting account server through quit (hung: %s)', async (hung) => {
+    const runProgram = vi.fn()
+    const { agents } = await createManager({
+      catalog: [OPENCODE],
+      settings: () => makeSettings({ agents: { opencode: { enabled: true } } }),
+      detect: async () => availableBinaryDetection('opencode'),
+      runProgram,
+    })
+    const slot = agents['slot']('opencode')
+    slot.h.detection = availableBinaryDetection('opencode')
+    slot.h.binaryVersion = '2.6.7'
+    agents['timings'].quitStopMs = 50
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+    })
+    let ended = false
+    let finish!: (info: ExitInfo) => void
+    const exited = new Promise<ExitInfo>((resolve) => (finish = resolve))
+    const exit = (): void => {
+      if (ended) return
+      ended = true
+      child.emit('exit', 0)
+      child.emit('close', 0)
+      finish({ code: 0, signal: null })
+    }
+    const stop = vi.fn(() => {
+      if (!hung) exit()
+      return exited
+    })
+    const kill = vi.fn(async () => exit())
+    const spawn = vi.spyOn(agentProcess, 'spawnAgent').mockReturnValue({
+      child: child as unknown as ChildProcess,
+      pid: 123,
+      startedAt: 456,
+      get hasExited() {
+        return ended
+      },
+      exited,
+      stop,
+      kill,
+      transport: { kind: 'stdio', stdin: child.stdin, stdout: child.stdout },
+    })
+    try {
+      const client = agents['openCodeClient'](slot)
+      const reading = client.providers().catch((error: unknown) => error)
+      spawn.mock.calls[0]![1].onStderr('account diagnostics')
+      expect(agents['deps'].diagnostics.stderrText(slot.id).toString()).toContain(
+        'account diagnostics',
+      )
+      expect(slot.runStderr.toString()).not.toContain('account diagnostics')
+      expect(agents.processes()).toEqual([{ agentId: slot.id, pid: 123, startedAt: 456 }])
+      await agents.stopAll()
+      expect(stop).toHaveBeenCalledWith({ quitting: true })
+      expect(kill).toHaveBeenCalledTimes(hung ? 1 : 0)
+      expect(await reading).toBeInstanceOf(Error)
+      expect(agents.processes()).toEqual([])
+      await expect(client.providers()).rejects.toThrow()
+      expect(spawn).toHaveBeenCalledOnce()
+      expect(runProgram).not.toHaveBeenCalled()
+    } finally {
+      exit()
+      spawn.mockRestore()
+      await agents.stopAll()
+    }
+  })
+
+  it('skips a stopping or restarting server even when the client already exists', async () => {
+    const server = new FakeServer()
+    server.on('GET', /^\/api\/integration$/, () => ({ data: [{ id: 'anthropic' }] }))
+    const folders = new OpenCodeFolders(
+      { env: {}, hooks: {} } as unknown as HostedContext,
+      async () => ({
+        api: server.api,
+        version: '2.3.2',
+        exited: new Promise(() => {}),
+        stop: () => {},
+      }),
+    )
+    const runProgram = vi.fn(async () => ({
+      code: 0,
+      signal: null,
+      timedOut: false,
+      aborted: false,
+      output: new TextRing(4096),
+      stdout: '{"data":[{"id":"anthropic"}]}',
+    }))
+    const { agents } = await createManager({
+      catalog: [OPENCODE],
+      settings: () => makeSettings({ agents: { opencode: { enabled: true } } }),
+      detect: async () => availableBinaryDetection('opencode'),
+      runProgram,
+    })
+    const slot = agents['slot']('opencode')
+    try {
+      const init = await folders.initialize('0.0.0')
+      slot.runtime = { agentId: slot.id, connection: folders, init, kettu: false }
+      const client = agents['openCodeClient'](slot)
+      await client.providers()
+      expect(runProgram).not.toHaveBeenCalled()
+      slot.stopping = Promise.resolve()
+      await client.providers()
+      slot.stopping = null
+      slot.openCodeRestartPending = true
+      await client.providers()
+      slot.openCodeRestartPending = false
+      slot.proxyRestartPending = true
+      await client.providers()
+      slot.proxyRestartPending = false
+      slot.unhealthyRestartPending = true
+      await client.providers()
+      slot.unhealthyRestartPending = false
+      await client.providers()
+      expect(runProgram).toHaveBeenCalledTimes(4)
+      expect(runProgram).toHaveBeenCalledWith(
+        expect.objectContaining({
+          args: ['api', 'get', '/api/integration', '--standalone'],
+          env: expect.objectContaining({ OPENCODE_DISABLE_PROJECT_CONFIG: '1' }),
+        }),
+      )
+      expect(server.sent.filter(({ path }) => path === '/api/integration')).toHaveLength(2)
+    } finally {
+      slot.runtime = null
+      slot.stopping = null
+      folders.close()
+      await agents.stopAll()
+    }
+  })
+})
+
 describe('OpenCode usage cold-start preservation and error retry recovery (#6054)', () => {
   it('preserves persisted limits on cold-start usage error and retries immediately without 60s cooldown', async () => {
     const root = await tempFolder('kettu-opencode-usage-')
     const nodeRuntime = { command: process.execPath, env: {} }
-    let usageMode: 'error' | 'ready' | 'logged-out' = 'error'
+    let usageMode: 'cold' | 'error' | 'ready' | 'logged-out' = 'error'
     let integrationCalls = 0
     let usageCalls = 0
     let credentialId = 'cred_oc_1'
@@ -3445,10 +3734,12 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
       reportsDir: path.join(root, 'reports'),
       adaptersDir: root,
       detect: async () => availableBinaryDetection('/usr/local/bin/opencode'),
+      probeCli: async () => ({ error: 'timeout' }),
       runProgram: async (options) => {
         const [command, method, route] = options.args
         if (command === 'api' && method === 'get' && route === '/api/integration') {
           integrationCalls++
+          if (usageMode === 'cold') return makeRun('{"data":[]}')
           return makeRun(
             JSON.stringify({
               data: [
@@ -3565,27 +3856,36 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
       await agents.refreshLimits('opencode')
       expect(integrationCalls).toBe(2)
 
-      // 4. Forced refresh after credential change with error clears previous account's limits and
-      // allows immediate non-forced recovery once online again.
-      credentialId = 'cred_oc_2'
-      usageMode = 'error'
       // Huli: a forced read repeats one only after a short gap.
       const forcedLater = async (gapMs: number): Promise<void> => {
         const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + gapMs)
         await agents.refreshLimits('opencode', { force: true }).finally(() => clock.mockRestore())
       }
-      await forcedLater(60_000)
-      expect(integrationCalls).toBe(3)
+      // A CLI without a known version can answer before its built-in catalog is ready.
+      usageMode = 'cold'
+      await expect(forcedLater(60_000)).rejects.toThrow()
+      expect(agents.status('opencode')).toMatchObject({
+        account: afterRecovery.account,
+        providers: afterRecovery.providers,
+        limits: afterRecovery.limits,
+      })
+
+      // 4. Forced refresh after credential change with error clears previous account's limits and
+      // allows immediate non-forced recovery once online again.
+      credentialId = 'cred_oc_2'
+      usageMode = 'error'
+      await forcedLater(120_000)
+      expect(integrationCalls).toBe(4)
       expect(agents.status('opencode').limits).toEqual([])
 
       usageMode = 'ready'
       await agents.refreshLimits('opencode')
-      expect(integrationCalls).toBe(4)
+      expect(integrationCalls).toBe(5)
       expect(agents.status('opencode').limits).toHaveLength(2)
 
       // 5. Logging out (needsAuth) does not retain old limits.
       usageMode = 'logged-out'
-      await forcedLater(120_000)
+      await forcedLater(180_000)
       expect(agents.status('opencode').limits).toEqual([])
     } finally {
       await agents.stopAll()
@@ -8903,6 +9203,309 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
       expect(agents.status('opencode').updateChecksOff).toBeUndefined()
       expect(agents.status('opencode').updateSkipped).toBe(false)
       await vi.waitFor(() => expect(requests).toContain('registry'))
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('keeps @minimax-ai/code-acp and global @minimax-ai/code updates and uninstalls separate', async () => {
+    const root = await realpath(await tempFolder('kettu-minimax-split-'))
+    const prefix = path.join(root, 'prefix')
+    const cliEntry = path.join(prefix, 'lib', 'node_modules', '@minimax-ai', 'code', 'cli.js')
+    await mkdir(path.dirname(cliEntry), { recursive: true })
+    await writeFile(cliEntry, '#!/usr/bin/env node\n')
+    await chmod(cliEntry, 0o755)
+    const npm = path.join(root, 'bin', 'npm')
+    await mkdir(path.dirname(npm), { recursive: true })
+    await writeFile(npm, '#!/bin/sh\n')
+    await chmod(npm, 0o755)
+
+    const fetchedPackages: string[] = []
+    const ranPrograms: Array<{ program: string; args: string[] }> = []
+    let useUserMcode = true
+    const managedEntry = path.join(
+      root,
+      'adapters',
+      'minimax',
+      '0.9.2',
+      'node_modules',
+      '@minimax-ai',
+      'code-acp',
+      'acp.js',
+    )
+
+    const env = new EnvironmentService({
+      platform: 'darwin',
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: { PATH: path.dirname(npm), HOME: root },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: '22.19.0', npmPath: npm, nodePath: process.execPath }),
+    })
+
+    const agents = new AgentManager({
+      catalog: [MINIMAX],
+      platform: 'darwin',
+      nodeRuntime: { command: process.execPath, env: {} },
+      appVersion: '0.1.0-test',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('unexpected launch')
+        },
+      },
+      settings: () => makeSettings({ agents: { minimax: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: path.join(root, 'adapters'),
+      detect: async () =>
+        useUserMcode
+          ? {
+              state: 'available',
+              spec: {
+                command: cliEntry,
+                args: ['acp'],
+                env: {},
+                shell: false,
+                display: { command: cliEntry, args: ['acp'], env: {} },
+              },
+              adapter: null,
+              cli: { path: cliEntry, version: '0.9.2', variable: null, problem: null },
+            }
+          : {
+              state: 'available',
+              spec: {
+                command: process.execPath,
+                args: [managedEntry, 'acp'],
+                env: {},
+                shell: false,
+                display: { command: process.execPath, args: [managedEntry, 'acp'], env: {} },
+                version: '0.9.2',
+              },
+              adapter: {
+                package: '@minimax-ai/code-acp',
+                version: '0.9.2',
+                installed: true,
+                current: {
+                  version: '0.9.2',
+                  dir: path.join(root, 'adapters', 'minimax', '0.9.2'),
+                  entry: managedEntry,
+                  installedAt: 1,
+                },
+                node: process.execPath,
+                nodeVersion: '22.19.0',
+                npm,
+                fallback: null,
+              },
+            },
+      fetchLatest: async (options) => {
+        fetchedPackages.push(options.package)
+        return { adapterVersion: '0.9.3', cliVersion: null }
+      },
+      fetchRegistry: async () => BUNDLED.registry,
+      runProgram: async (options) => {
+        ranPrograms.push({ program: options.program, args: [...options.args] })
+        return {
+          code: 0,
+          signal: null,
+          stdout: '',
+          stderr: '',
+          output: new TextRing(1024),
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      // 1. User's global mcode (@minimax-ai/code): checks, updates and uninstalls @minimax-ai/code.
+      await agents.checkUpdates()
+      expect(fetchedPackages).toEqual(['@minimax-ai/code'])
+      const withUserCli = agents.status('minimax')
+      expect(withUserCli.package).toBeNull()
+      expect(withUserCli.automatic).toBeNull()
+      expect(withUserCli.cli?.command).toBe('mcode')
+      expect(withUserCli.cli?.newerVersion).toBe('0.9.3')
+      await vi.waitFor(() =>
+        expect(agents.status('minimax').cli?.update?.command).toBe(
+          `npm install -g --prefix ${prefix} @minimax-ai/code@latest`,
+        ),
+      )
+      expect(withUserCli.uninstallCommand).toBe(
+        `npm uninstall -g --prefix ${prefix} @minimax-ai/code`,
+      )
+
+      // 2. Managed @minimax-ai/code-acp (no user mcode): follows ACP Registry, never queries or
+      // uninstalls @minimax-ai/code globally.
+      fetchedPackages.length = 0
+      useUserMcode = false
+      await agents.check('minimax')
+      await agents.checkUpdates()
+      expect(fetchedPackages).toEqual([])
+      const withManaged = agents.status('minimax')
+      expect(withManaged.package).toEqual({
+        name: '@minimax-ai/code-acp',
+        version: '0.9.2',
+        installed: true,
+      })
+      expect(withManaged.automatic?.follows).toBe('registry')
+      expect(withManaged.uninstallCommand).toBeNull()
+
+      const uninstallResult = await agents.uninstall('minimax', true)
+      expect(uninstallResult).toEqual({ command: null, error: null })
+      expect(ranPrograms).toEqual([])
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})
+
+describe('AgentManager.uninstall guard (#11235)', () => {
+  it('fails cleanly without logging removal when a harness is already not-installed with nothing to remove', async () => {
+    const root = await tempFolder('kettu-uninstall-guard-')
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const diagnostics = new Diagnostics()
+    const eventSpy = vi.spyOn(diagnostics, 'event')
+    let currentSettings = makeSettings({ locale: 'en' })
+    let detectResult: Detection = {
+      state: 'not-installed',
+      detail: 'Google Antigravity is not installed.',
+      reason: { kind: 'not-installed' },
+    }
+
+    const agents = new AgentManager({
+      catalog: [ANTIGRAVITY, CLAUDE_CODE],
+      platform: 'linux',
+      nodeRuntime,
+      appVersion: '0.1.109',
+      env: new EnvironmentService({
+        platform: 'linux',
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: root },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.19.0',
+          npmPath: '/usr/local/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics,
+      detect: async (def): Promise<Detection> =>
+        def.id === 'antigravity'
+          ? detectResult
+          : {
+              state: 'available',
+              spec: null,
+              adapter: {
+                package: '@anthropic-ai/claude-agent-sdk',
+                version: '0.3.0',
+                installed: false,
+                current: null,
+                node: process.execPath,
+                nodeVersion: '22.19.0',
+                npm: '/usr/local/bin/npm',
+                fallback: null,
+              },
+            },
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch real agent')
+        },
+      },
+      settings: () => currentSettings,
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: path.join(root, 'adapters'),
+      fetchRegistry: emptyRegistry,
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      expect(agents.status('antigravity')).toMatchObject({
+        state: 'not-installed',
+        uninstalled: false,
+        release: null,
+        binaryOverride: null,
+      })
+
+      // 1. Not-installed binary harness with no CLI, release, override, or adapter folder fails cleanly.
+      await expect(agents.uninstall('antigravity', false)).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+      expect(eventSpy).not.toHaveBeenCalledWith('antigravity', 'uninstall', expect.anything())
+
+      // 2. Package harness awaiting initial install (no package on disk, no CLI, no override) also fails cleanly.
+      await expect(agents.uninstall('claude-code', false)).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+      expect(eventSpy).not.toHaveBeenCalledWith('claude-code', 'uninstall', expect.anything())
+
+      // 3. When a Kettu adapter folder exists on disk, uninstall succeeds and removes it; a second call fails cleanly.
+      const adapterDir = path.join(root, 'adapters', 'antigravity')
+      await mkdir(adapterDir, { recursive: true })
+      await writeFile(path.join(adapterDir, 'marker'), 'installed', 'utf8')
+      await expect(agents.uninstall('antigravity', false)).resolves.toEqual({
+        command: null,
+        error: null,
+      })
+      expect(eventSpy).toHaveBeenCalledWith(
+        'antigravity',
+        'uninstall',
+        'removed what Kettu installed',
+      )
+
+      eventSpy.mockClear()
+      await expect(agents.uninstall('antigravity', false)).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+      expect(eventSpy).not.toHaveBeenCalledWith('antigravity', 'uninstall', expect.anything())
+
+      // 4. Custom binaryPath override allows uninstall even when detection reports not-installed.
+      currentSettings = makeSettings({
+        locale: 'en',
+        agents: { antigravity: { binaryPath: '/custom/missing/agy' } },
+      })
+      await agents.redetect()
+      await expect(agents.uninstall('antigravity', false)).resolves.toEqual({
+        command: null,
+        error: null,
+      })
+      expect(eventSpy).toHaveBeenCalledWith(
+        'antigravity',
+        'uninstall',
+        'removed what Kettu installed',
+      )
+
+      // 5. Installed binary on PATH still allows uninstall (to remove from Kettu).
+      currentSettings = makeSettings({ locale: 'en' })
+      detectResult = availableBinaryDetection('/usr/local/bin/agy', ['acp'])
+      await agents.redetect()
+      eventSpy.mockClear()
+      await expect(agents.uninstall('antigravity', false)).resolves.toEqual({
+        command: null,
+        error: null,
+      })
+      expect(eventSpy).toHaveBeenCalledWith(
+        'antigravity',
+        'uninstall',
+        'removed what Kettu installed',
+      )
     } finally {
       await agents.stopAll()
     }

@@ -14,6 +14,9 @@ export function conflictLabel(
   if (conflict.kind === 'stop-shortcut') {
     return tSettings('shortcuts.errors.conflictStopShortcut')
   }
+  if (conflict.kind === 'stop-session') {
+    return tSettings('shortcuts.errors.conflictStopSession')
+  }
   if (conflict.kind === 'toggle-window') {
     return tSettings('shortcuts.errors.conflictToggleWindow')
   }
@@ -27,8 +30,6 @@ export function conflictLabel(
       ? tSettings('shortcuts.builtin.filesSearch')
       : conflict.builtinId === 'devTools'
         ? tSettings('shortcuts.builtin.devTools')
-        : conflict.builtinId === 'newBrowserTab'
-          ? tSettings('shortcuts.builtin.newBrowserTab')
-          : tShell(`shortcuts.${conflict.builtinId}`)
+        : tShell(`shortcuts.${conflict.builtinId}`)
   return tSettings('shortcuts.errors.conflictBuiltin', { name: builtinName })
 }

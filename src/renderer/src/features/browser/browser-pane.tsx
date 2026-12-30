@@ -870,6 +870,7 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
   const agentHasPage = agentOwnsSelected
   const noticeBlocksAnnotate =
     state?.notice?.kind === 'load-failed' ||
+    state?.notice?.kind === 'media-range-unsupported' ||
     state?.notice?.kind === 'cert-error' ||
     state?.notice?.kind === 'crashed' ||
     state?.notice?.kind === 'unresponsive'
@@ -1676,6 +1677,22 @@ function Notice({
     notice.kind === 'load-failed' && !readOnly && !agentOwnsSelected && sessionId
       ? notice.httpFallbackUrl
       : undefined
+  const message =
+    notice.kind === 'downloaded'
+      ? t('notice.downloaded', { name: notice.name })
+      : notice.kind === 'saved'
+        ? t('notice.saved', { name: notice.name })
+        : notice.kind === 'download-failed'
+          ? t('notice.downloadFailed', { name: notice.name })
+          : notice.kind === 'form-resubmit'
+            ? t('notice.formResubmit', { origin: originLabel(notice.origin) })
+            : notice.kind === 'load-failed'
+              ? t('notice.loadFailed', { error: notice.description })
+              : notice.kind === 'media-range-unsupported'
+                ? t('notice.mediaRangeUnsupported')
+                : notice.kind === 'crashed'
+                  ? t('notice.crashed')
+                  : t('notice.unresponsive')
   return (
     <div
       role="status"
@@ -1684,15 +1701,8 @@ function Notice({
       data-denied={notice.kind === 'form-resubmit' ? undefined : ''}
     >
       <span className="kp-origin__text">
-        <span className="truncate">
-          {notice.kind === 'downloaded' && t('notice.downloaded', { name: notice.name })}
-          {notice.kind === 'saved' && t('notice.saved', { name: notice.name })}
-          {notice.kind === 'download-failed' && t('notice.downloadFailed', { name: notice.name })}
-          {notice.kind === 'form-resubmit' &&
-            t('notice.formResubmit', { origin: originLabel(notice.origin) })}
-          {notice.kind === 'load-failed' && t('notice.loadFailed', { error: notice.description })}
-          {notice.kind === 'crashed' && t('notice.crashed')}
-          {notice.kind === 'unresponsive' && t('notice.unresponsive')}
+        <span className="truncate" title={message}>
+          {message}
         </span>
       </span>
       {notice.kind === 'download-failed' && (
@@ -1700,11 +1710,16 @@ function Notice({
           {t('actions.openExternal')}
         </button>
       )}
+      {notice.kind === 'media-range-unsupported' && sessionId && (
+        <button type="button" onClick={open} data-browser-open-external="" className="kp-link">
+          {t('actions.openExternalBrowser')}
+        </button>
+      )}
       {!readOnly &&
-        notice.kind !== 'download-blocked' &&
         notice.kind !== 'download-failed' &&
         notice.kind !== 'downloaded' &&
         notice.kind !== 'saved' &&
+        notice.kind !== 'media-range-unsupported' &&
         notice.kind !== 'form-resubmit' &&
         sessionId && (
           <span className="kp-notice__acts">

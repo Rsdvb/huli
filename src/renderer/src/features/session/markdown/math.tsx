@@ -36,6 +36,19 @@ function Formula({ tex, display }: { tex: string; display: boolean }) {
     if (!element) return
     // A half-typed formula keeps its last drawing while the message is written (below).
     const error = drawTex(tex, display, element, true)
+    if (display) {
+      const katexHtml = element.querySelector('.katex-display > .katex > .katex-html')
+      const hasTag = Boolean(katexHtml?.querySelector(':scope > .tag'))
+      const mathBlock = element.closest('[data-math-block]')
+      if (mathBlock) {
+        if (hasTag) mathBlock.setAttribute('data-math-tagged', '')
+        else mathBlock.removeAttribute('data-math-tagged')
+      }
+      if (katexHtml) {
+        if (hasTag) katexHtml.setAttribute('data-has-tag', '')
+        else katexHtml.removeAttribute('data-has-tag')
+      }
+    }
     setFailed(error ? { tex, error, drawn: element.childNodes.length > 0 } : null)
   }, [tex, display])
   useLayoutEffect(() => {

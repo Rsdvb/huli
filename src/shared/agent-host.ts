@@ -11,7 +11,13 @@ export type {
   UnusedProgramReason,
 } from './installed-program'
 import type { AgentGateway, AgentGatewayModels, AgentGatewayUpdate } from './agent-gateway'
+import type { SessionHome } from './at-limit'
 import type { BotToolSet } from './bot-tools'
+import {
+  BOT_REMOTE_HANDOFF_METHODS,
+  type BotRemoteHandoffContract,
+  type BotRemoteHandoffEvent,
+} from './bot-remote-handoff'
 import { AVATAR_PACK_METHODS, type AvatarPackContract } from './avatar-pack-calls'
 import type { PackAvatarBundle } from './avatar-packs'
 import { CARD_METHODS, type CardContract } from './market-card-calls'
@@ -59,8 +65,10 @@ import type {
   MigratedTranscriptTurn,
   MigrationApplyOptions,
   MigrationApplyParams,
+  MigrationApplyPhase,
   MigrationApplyResult,
   MigrationCacheStatus,
+  MigrationCancelApplyParams,
   MigrationCancelScanParams,
   MigrationDetectResult,
   MigrationImportTier,
@@ -89,8 +97,10 @@ export type {
   MigratedTranscriptTurn,
   MigrationApplyOptions,
   MigrationApplyParams,
+  MigrationApplyPhase,
   MigrationApplyResult,
   MigrationCacheStatus,
+  MigrationCancelApplyParams,
   MigrationCancelScanParams,
   MigrationDetectResult,
   MigrationImportTier,
@@ -109,6 +119,8 @@ export type {
   SkippedItemCategory,
 }
 import type { DiagramEmbedContract, DiagramExportPictures } from './diagram-embed'
+import type { DshHarnessDiagnostics } from './dsh-diagnostics'
+export type * from './dsh-diagnostics'
 import type { SessionChangeOutcome } from './session-change'
 import type { SessionFailureReason } from './session-failure'
 import type {
@@ -246,6 +258,7 @@ import type {
   AgentInboxArchiveReportsResult,
   AgentInboxItem,
   AgentInboxListStatus,
+  AgentInboxSender,
 } from './agent-inbox'
 import type { SessionReminder, SessionReminderHow, SetReminderParams } from './session-reminders'
 import type { ArtifactChanges } from './artifact-changes'
@@ -288,12 +301,10 @@ import type {
   BotChannelView,
   BotChanges,
   BotChatStart,
-  BotCheckFolderResult,
   BotDraft,
   BotGrantLevel,
   BotGrantRef,
   BotHostProjectMode,
-  BotHostTarget,
   BotList,
   BotMoveBundle,
   BotMoveInResult,
@@ -378,7 +389,6 @@ import {
   type ExternalBotContract,
   type ExternalConnectEvent,
 } from './external-bots'
-import type { BotHandoffPayload } from './bot-handoff'
 import type { ProjectGroup } from './project-groups'
 export {
   MAX_PROJECT_GROUP_ID,
@@ -600,6 +610,8 @@ import type { AgentColor } from './settings'
 import type { CatalogSection } from './settings-catalog'
 import type { SwarmBadgeSummary } from './swarm'
 export type { SwarmBadgeSummary } from './swarm'
+import type { SessionGoal, SessionGoalAction } from './session-goal'
+export type { SessionGoal, SessionGoalAction } from './session-goal'
 import type {
   AllowProjectConfigResult,
   ProjectConfigConsentRow,
@@ -1443,6 +1455,7 @@ export interface AgentStatus {
     /** 上游仅原生支持末尾分叉时，历史消息点分叉自动降级为携带截断上下文的新会话。 */
     forkAtMessageFallback?: boolean
     steering: boolean // `_session/steering` into a running turn
+    quickReply?: boolean // non-interrupting mid-turn quick reply (e.g. Claude Code `quick_reply_v1`)
     rewind?: boolean // cuts a session's conversation before a turn, for an edit from a message
     rewindFiles?: boolean // that cut also takes back the files the agent changed since
     branches?: boolean // browses and switches native conversation branches inside one session
@@ -1534,6 +1547,8 @@ export interface AgentDetails {
   /** The CLI an adapter runs, such as Claude Code inside its ACP adapter; null for the others. */
   cliVersion: string | null
   config: AgentConfigItem[]
+  /** Read-only profile, plugin, and load diagnostics for DeepSeek Harness. */
+  dsh?: DshHarnessDiagnostics
 }
 
 /** One model's row of a Claude Code agent's auto-compact window setting. */
@@ -2098,10 +2113,18 @@ export interface FilesRestored {
   backup: string | null
 }
 
+import type {
+  AutoArchiveSummaryPayload,
+  SessionAutoArchived,
+  SessionSendParams,
+} from './session-auto-archive'
+export type { SessionAutoArchived } from './session-auto-archive'
 export interface SessionSummary {
   id: string
   agentId: AgentId
   isolationChoice?: string
+  /** The agent, model and level the user chose, while another agent has the session after a limit. */
+  home?: SessionHome
   projectPath: string
   /** Primary path of the owning project when `projectPath` is one of its additional source folders. */
   projectOwner?: string
@@ -2179,6 +2202,7 @@ export interface SessionSummary {
   pinnedAt: number | null // when the user pinned it; a top-level session only
   pinScope?: SessionPinScope // 'project' top of project/No project; omitted/'global' on its computer; 'sidebar' global Pinned
   archivedAt: number | null // when the user archived it; off the sidebar while set
+  autoArchived?: SessionAutoArchived | null
   acpSessionId: string | null // the harness's own id for it, which its CLI resumes; null until known
   /** Set on untouched bot_main sessions that have no conversation content yet. */
   empty?: true
@@ -2260,6 +2284,8 @@ export interface SessionSummary {
   interrupted?: SessionInterrupted | null
   /** 活跃或历史 Swarm 协同的轻量徽标摘要；非 Swarm 会话缺省或为 null。 */
   swarm?: SwarmBadgeSummary | null
+  /** Active or paused native harness goal (e.g. Kimi Code); absent or null when none. */
+  goal?: SessionGoal | null
 }
 
 /**
@@ -2442,6 +2468,8 @@ export interface LastTurn {
    * planned.
    */
   continuesAt?: number | null
+  /** Agent that will carry the session on at `continuesAt` when it differs from the current one. */
+  continuesBy?: AgentId
   /**
    * Structured reason why Kettu paused automatic continue instead of scheduling it (for example,
    * when prompt cache expiry on a heavy context is guaranteed by reset time).
@@ -2803,7 +2831,8 @@ export interface HostContract
     ExternalBotContract,
     SideContract,
     AvatarPackContract,
-    CardContract {
+    CardContract,
+    BotRemoteHandoffContract {
   // Huli: `known`, the hash of each agent's status a device holds, by id (AGENT_LIST_KNOWN_FEATURE):
   // the answer is then KnownItems, with only the statuses that are not as the device holds them.
   'agents.list': {
@@ -2910,6 +2939,9 @@ export interface HostContract
   'agents.readFirstOptions': { params: { agentId: AgentId }; result: void }
   // Reads an agent's options now, however fresh the kept ones are; rejects with the reason.
   'agents.refreshOptions': { params: { agentId: AgentId }; result: OptionsRefresh }
+  // Looks for kept model lists that are out of date, as after an update of an agent's program, and
+  // reads only those again in the background; what changed comes with `agent.options`.
+  'agents.checkOptions': { params: void; result: void }
   // `ask`: the user asked for this read now, with a button of their own. Only such a read runs a
   // read an agent's terms frown on when done by itself, such as Antigravity's `agy -p /usage`.
   'agents.refreshLimits': {
@@ -3795,8 +3827,13 @@ export interface HostContract
   /** The user's answer on a delivery card. */
   'bots.deliveryAction': {
     // `expected` is what the user was shown before `discard`; without it, a worktree whose work
-    // would be lost stays.
-    params: { requestId: string; action: BotDeliveryAction; expected?: WorktreeInspection }
+    // would be lost stays. `note` travels with actions that message the Bot work session.
+    params: {
+      requestId: string
+      action: BotDeliveryAction
+      expected?: WorktreeInspection
+      note?: string
+    }
     result: BotRequest
   }
   // Moves work waiting for its computer to another computer, null for this one.
@@ -3873,19 +3910,6 @@ export interface HostContract
   'bots.readAvatar': {
     params: { botId: string; file?: string }
     result: { dataUrl: string } | null
-  }
-  'bots.listTargets': {
-    params: { botId?: string; force?: boolean } | void
-    result: { targets: BotHostTarget[] }
-  }
-  /** Validates a local or remote extra folder path for safety and existence without adding it to sidebar projects. */
-  'bots.checkFolder': {
-    params: { hostId: string | null; path: string }
-    result: BotCheckFolderResult
-  }
-  'bots.handoff': {
-    params: BotHandoffPayload & { requestId?: string }
-    result: { botSessionId: string; entryId: string }
   }
   /** Detaches a single Bot work session and promotes it to a regular user project session. */
   'bots.detachSession': { params: { sessionId: string }; result: { ok: boolean } }
@@ -4436,10 +4460,8 @@ export interface HostContract
     params: { sessionIds: string[]; focused?: boolean; opened?: string[]; reminders?: boolean }
     result: void
   }
-  'sessions.prompt': {
-    params: { sessionId: string; content: UserContent[]; language?: string; requestId?: string }
-    result: void
-  }
+  'sessions.prompt': { params: SessionSendParams; result: void }
+  'sessions.send': { params: SessionSendParams; result: { itemId: string | null } }
   /**
    * Whether a message sent with `requestId` ran, for a client that got no answer to it. `scope` is
    * what it was to: the id of its session, Bot or task, or the method for a start of one.
@@ -4452,6 +4474,10 @@ export interface HostContract
   // the message need not wait for its start. Nothing is sent; unused, it is let go again.
   'sessions.attachEarly': { params: { sessionId: string }; result: void }
   'sessions.cancel': { params: { sessionId: string }; result: void }
+  'sessions.goalAction': {
+    params: { sessionId: string; action: SessionGoalAction }
+    result: SessionGoal | null
+  }
   // What ending these sessions and their sub-sessions would stop, for the ones with any.
   'sessions.runningWork': { params: { sessionIds: string[] }; result: { sessions: RunningWork[] } }
   // Live or stored usage for these sessions, for rolling up a session family's tokens and cost.
@@ -4517,6 +4543,7 @@ export interface HostContract
   }
   // Drops the continuation Kettu planned after the plan window that stopped the last turn resets.
   'sessions.cancelContinue': { params: { sessionId: string }; result: void }
+  'sessions.planContinue': { params: { sessionId: string }; result: void }
   // Explicitly resumes a session interrupted by a host restart, update, or crash.
   'sessions.resumeInterrupted': { params: { sessionId: string }; result: { resumed: boolean } }
   // Dismisses the interrupted-by-restart marker on a session without sending a prompt.
@@ -4626,6 +4653,7 @@ export interface HostContract
       summarize?: boolean
       language?: string
       requestId?: string
+      unarchive?: boolean
     }
     result: void
   }
@@ -4697,7 +4725,7 @@ export interface HostContract
   }
   /** Internal tool/Bot archive RPC for remote work sessions without bypassing user read-only guards. */
   'sessions.toolArchive': {
-    params: { sessionId: string; subSessions?: boolean }
+    params: { sessionId: string; subSessions?: boolean; summary?: AutoArchiveSummaryPayload }
     result: void
   }
   /** Internal tool/Bot rename RPC for remote work sessions without bypassing user read-only guards. */
@@ -4796,6 +4824,7 @@ export interface HostContract
        * gets the first answer and runs nothing, after a restart of the host too.
        */
       requestId?: string
+      unarchive?: boolean
     }
     result: { itemId: string | null } // null when it was sent at once
   }
@@ -4830,7 +4859,15 @@ export interface HostContract
     params: { sessionId: string; itemId: string }
     result: void
   }
-  'sessions.steer': { params: { sessionId: string; itemId: string }; result: void }
+  'sessions.steer': {
+    params: { sessionId: string; itemId: string; quickReply?: true }
+    result: void
+  }
+  /** Escalates an unread non-interrupting quick-reply steer to an immediate interrupting steer. */
+  'sessions.interruptSteer': {
+    params: { sessionId: string; entryId: string }
+    result: { interrupted: boolean }
+  }
   /** Sends a message plugins changed again as the user wrote it, queued while a turn runs. */
   'sessions.sendOriginal': { params: { sessionId: string; entryId: string }; result: void }
   /**
@@ -5548,8 +5585,26 @@ export interface HostContract
   // With `page` it answers that many items and the cursor of the next page; hosts before 0.1.98
   // take no notice of it and answer everything, as every host does for a client that omits it.
   'agentInbox.list': {
-    params: { status?: AgentInboxListStatus; limit?: number; page?: number; cursor?: string }
-    result: { items: AgentInboxItem[]; nextCursor?: string }
+    params: {
+      status?: AgentInboxListStatus
+      limit?: number
+      page?: number
+      cursor?: string
+      finished?: true
+    }
+    result: { items: AgentInboxItem[]; nextCursor?: string; muted?: AgentInboxSender[] }
+  }
+  'agentInbox.mute': {
+    params: { sender: AgentInboxSender; muted: boolean }
+    result: { muted: AgentInboxSender[] }
+  }
+  'agentInbox.removeSender': {
+    params: { sender: AgentInboxSender }
+    result: { removedIds: string[]; undoUntil: number }
+  }
+  'agentInbox.restoreSender': {
+    params: { sender: AgentInboxSender }
+    result: { items: AgentInboxItem[] }
   }
   'agentInbox.answer': {
     params: { id: string; answer: AgentInboxAnswer; label?: string }
@@ -5940,7 +5995,7 @@ export interface HostContract
       sessionId: string
       entryId: string
       path?: string
-      runningSend?: 'queue' | 'steer'
+      runningSend?: 'queue' | 'steer' | 'quickReply'
     }
     result: { cancelled: boolean; copiedPath?: string }
   }
@@ -5957,7 +6012,11 @@ export interface HostContract
     result: void
   }
   'fileAccess.completeFallback': {
-    params: { sessionId: string; entryId: string; runningSend?: 'queue' | 'steer' }
+    params: {
+      sessionId: string
+      entryId: string
+      runningSend?: 'queue' | 'steer' | 'quickReply'
+    }
     result: { sent: boolean }
   }
   // Managed SSH Servers: session approval card answers, active leases, and live connection probes.
@@ -6138,6 +6197,7 @@ export interface HostContract
     result: MigrationPlanPreview
   }
   'migration.apply': { params: MigrationApplyParams; result: MigrationApplyResult }
+  'migration.cancelApply': { params: MigrationCancelApplyParams; result: { cancelled: boolean } }
 }
 
 export type HostMethod = keyof HostContract
@@ -6206,6 +6266,7 @@ export const HOST_METHODS = [
   'agents.readOptions',
   'agents.readFirstOptions',
   'agents.refreshOptions',
+  'agents.checkOptions',
   'agents.gatewayModels',
   'agents.refreshGateway',
   'agents.updateGateway',
@@ -6434,9 +6495,11 @@ export const HOST_METHODS = [
   'sessions.unwatch',
   'sessions.show',
   'sessions.prompt',
+  'sessions.send',
   'sessions.checkSend',
   'sessions.attachEarly',
   'sessions.cancel',
+  'sessions.goalAction',
   'sessions.runningWork',
   'sessions.usages',
   'sessions.idleRelease',
@@ -6456,6 +6519,7 @@ export const HOST_METHODS = [
   ...SIDE_METHODS,
   'sessions.retry',
   'sessions.cancelContinue',
+  'sessions.planContinue',
   'sessions.resumeInterrupted',
   'sessions.dismissInterrupted',
   'sessions.dismissNotice',
@@ -6513,6 +6577,7 @@ export const HOST_METHODS = [
   'sessions.restoreUnqueued',
   'sessions.discardUnqueued',
   'sessions.steer',
+  'sessions.interruptSteer',
   'sessions.sendOriginal',
   'sessions.retryEmpty',
   'sessions.sendNow',
@@ -6631,9 +6696,7 @@ export const HOST_METHODS = [
   'bots.readAvatar',
   ...AVATAR_PACK_METHODS,
   ...CARD_METHODS,
-  'bots.listTargets',
-  'bots.checkFolder',
-  'bots.handoff',
+  ...BOT_REMOTE_HANDOFF_METHODS,
   'bots.detachSession',
   'bots.copyAsMySession',
   'bots.channelsList',
@@ -6892,6 +6955,9 @@ export const HOST_METHODS = [
   'agentInbox.reopen',
   'agentInbox.archive',
   'agentInbox.archiveReports',
+  'agentInbox.mute',
+  'agentInbox.removeSender',
+  'agentInbox.restoreSender',
   'reminders.list',
   'reminders.set',
   'reminders.cancel',
@@ -7041,6 +7107,7 @@ export const HOST_METHODS = [
   'migration.cancelScan',
   'migration.inspectOffline',
   'migration.apply',
+  'migration.cancelApply',
 ] as const satisfies readonly HostMethod[]
 
 /** Huli: a list asked for with the hashes of the items a device holds (`itemHash`). */
@@ -7144,6 +7211,7 @@ export type HostEvent =
   | { type: 'market.skillTerminalChanged' }
   // How many files of a catalog skill the host has read, a few times a second while it reads them.
   | { type: 'market.skillProgress'; id: string; done: number; total: number }
+  | { type: 'market.pluginProgress'; id: string; done: number; total: number }
   | { type: 'market.mcpCheckChanged'; serverId: string; check: McpCheck }
   | { type: 'market.mcpToolsChanged'; serverId: string; changes: McpToolChanges | null }
   | { type: 'market.keysChanged' } // the Marketplace's keys changed; a page showing them reads again
@@ -7228,6 +7296,7 @@ export type HostEvent =
   | ExternalConnectEvent
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
   | { type: 'bot.requestsRemoved'; botId: string; requestIds: string[] }
+  | BotRemoteHandoffEvent
   | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user
   | { type: 'bot.channelsChanged'; channels: BotChannelView[] } // Plugin Bot channel states or config changed
   | { type: 'bot.targetsChanged' } // This computer's target metadata (such as its display name) changed
@@ -7268,6 +7337,7 @@ export type HostEvent =
       item?: AgentInboxItem
       removedId?: string
       allRead?: boolean
+      muted?: AgentInboxSender[]
     }
   | { type: 'reminder.changed'; reminder?: SessionReminder; removedId?: string }
 
@@ -7291,6 +7361,14 @@ export interface AgentsApi {
   onEvent(listener: (event: HostEvent) => void): () => void
   /** Calls the listener with the current state, if there is one yet, and then on every change. */
   onConnection(listener: (state: PortConnectionState) => void): () => void
-  /** Starts the host again after it failed (crashed too often); does nothing otherwise. */
+  /**
+   * Calls the listener with since when (epoch ms) this computer's host has not answered, null while
+   * it does, and then on every change.
+   */
+  onSilent(listener: (since: number | null) => void): () => void
+  /**
+   * Starts the host again after it failed (crashed too often), or in place of one that does not
+   * answer, which ends the turns running in it; does nothing otherwise.
+   */
   restart(): Promise<void>
 }

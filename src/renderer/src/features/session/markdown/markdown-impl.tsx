@@ -28,6 +28,11 @@ import { useTranslation } from 'react-i18next'
 import { githubIssueUrl } from '@shared/git'
 import { parseInlineCodeWebUrl } from '@shared/inline-code-url'
 import { fenceBareJson } from '@shared/markdown-bare-json'
+import {
+  BoundedTextLruCache,
+  MARKDOWN_BLOCKS_CACHE_CHARS,
+  MARKDOWN_BLOCKS_CACHE_ENTRIES,
+} from '@shared/markdown-cache'
 import { resolveMarkdownContainCutoff, syncMarkdownChunkAttributes } from '@shared/markdown-chunks'
 import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import { remoteImageLabel } from '@shared/markdown-image-label'
@@ -41,11 +46,17 @@ import {
 import { Kbd } from '@renderer/components/ui/kbd'
 import { AgentFileLink, FileLink, OutsideFileLink } from '@renderer/features/files/file-link'
 import {
+  FileRefPendingEffect,
+  FileRefsSnapshotContext,
+  mightBeOutsideOrAgentPath,
   PreviewFileContext,
   ProjectPathContext,
+  resolveFileRefInSnapshot,
+  UNPROVIDED_FILE_REFS,
   useAgentFileRef,
   useFileRef,
   useOutsideFile,
+  type FileRef,
 } from '@renderer/features/files/file-refs'
 import { PreviewImage } from '@renderer/features/files/preview-image'
 import { useProjectRepository } from '@renderer/features/git/gh-reference-data'
@@ -101,7 +112,7 @@ import {
   type View,
 } from './in-parts'
 import { SessionRef } from './session-ref'
-import { InsideLink, LiveContext } from './live'
+import { InsideLink, LiveContext, WritingContext } from './live'
 import type { MarkdownProps } from './index'
 
 // KaTeX, its styles and fonts load with the first formula, not with every reply.
@@ -222,15 +233,16 @@ function UnlistedRef({ children }: { children: ReactNode }) {
   )
 }
 
-/** A link: a project file, or a web link with its site's icon. */
-export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
-  const raw = typeof props.href === 'string' ? props.href : ''
-  const gap = iconGapProps(props)
-  const local = localTarget(raw)
-  const href = local ?? raw
-  const file = useFileRef(href, true)
-  const own = useAgentFileRef(local)
-  const outside = useOutsideFile(file || own ? null : local, true)
+function renderLinkBody(
+  props: ComponentProps<'a'> & ExtraProps & IconGapProps,
+  raw: string,
+  gap: IconGapProps,
+  local: string | null,
+  href: string,
+  file: (FileRef & { projectPath: string }) | null,
+  own: ReturnType<typeof useAgentFileRef>,
+  outside: ReturnType<typeof useOutsideFile>,
+) {
   const labelText = textOf(props.children)
   if (file) {
     const customLabel = shouldPreserveFileLinkLabel(labelText, {
@@ -325,6 +337,66 @@ export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
   )
 }
 
+function LocalLinkFallback({
+  props,
+  raw,
+  gap,
+  local,
+  href,
+}: {
+  props: ComponentProps<'a'> & ExtraProps & IconGapProps
+  raw: string
+  gap: IconGapProps
+  local: string
+  href: string
+}) {
+  const own = useAgentFileRef(local)
+  const outside = useOutsideFile(own ? null : local, true)
+  return renderLinkBody(props, raw, gap, local, href, null, own, outside)
+}
+
+function StandaloneLink(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
+  const raw = typeof props.href === 'string' ? props.href : ''
+  const gap = iconGapProps(props)
+  const local = localTarget(raw)
+  const href = local ?? raw
+  const file = useFileRef(href, true)
+  if (!file && local !== null && mightBeOutsideOrAgentPath(local)) {
+    return <LocalLinkFallback props={props} raw={raw} gap={gap} local={local} href={href} />
+  }
+  return renderLinkBody(props, raw, gap, local, href, file, null, null)
+}
+
+/** A link: a project file, or a web link with its site's icon. */
+export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
+  const snapshot = useContext(FileRefsSnapshotContext)
+  if (snapshot === UNPROVIDED_FILE_REFS) {
+    return <StandaloneLink {...props} />
+  }
+  const raw = typeof props.href === 'string' ? props.href : ''
+  const gap = iconGapProps(props)
+  const local = localTarget(raw)
+  const href = local ?? raw
+  const lookup = resolveFileRefInSnapshot(href, true, snapshot)
+  const pending = lookup.unindexedInlineRoots !== '' || lookup.pendingLinkChecks !== ''
+  const body =
+    !lookup.ref && local !== null && mightBeOutsideOrAgentPath(local) ? (
+      <LocalLinkFallback props={props} raw={raw} gap={gap} local={local} href={href} />
+    ) : (
+      renderLinkBody(props, raw, gap, local, href, lookup.ref, null, null)
+    )
+  if (!pending) return body
+  return (
+    <>
+      <FileRefPendingEffect
+        unindexedInlineRoots={lookup.unindexedInlineRoots}
+        pendingLinkChecks={lookup.pendingLinkChecks}
+      />
+      {body}
+    </>
+  )
+}
+
 /**
  * An image: a local file from the media scheme, in the Files pane's preview a project file found
  * from the previewed file's folder, a remote one as a link to it named by its alt text, since the
@@ -396,11 +468,7 @@ function canBeInlineCodeRef(text: string): boolean {
   return !/\s/.test(trimmed) || SPACED_PATH.test(trimmed)
 }
 
-function InlineCodeRef({ raw, className }: { raw: string; className?: string }) {
-  const file = useFileRef(raw)
-  const outside = useOutsideFile(file ? null : raw)
-  if (file) return <FileLink file={file} />
-  if (outside) return <OutsideFileLink file={outside} />
+function renderPlainInlineCode(raw: string, className?: string) {
   const webUrl = parseInlineCodeWebUrl(raw)
   if (webUrl !== null) {
     return (
@@ -416,6 +484,47 @@ function InlineCodeRef({ raw, className }: { raw: string; className?: string }) 
   )
   const threadRef = parseInlineThreadRef(raw)
   return threadRef ? <SessionRef target={threadRef} fallback={code} /> : code
+}
+
+function OutsideInlineCodeRef({ raw, className }: { raw: string; className?: string }) {
+  const outside = useOutsideFile(raw)
+  if (outside) return <OutsideFileLink file={outside} />
+  return renderPlainInlineCode(raw, className)
+}
+
+function StandaloneInlineCodeRef({ raw, className }: { raw: string; className?: string }) {
+  const file = useFileRef(raw)
+  if (file) return <FileLink file={file} />
+  if (mightBeOutsideOrAgentPath(raw)) {
+    return <OutsideInlineCodeRef raw={raw} className={className} />
+  }
+  return renderPlainInlineCode(raw, className)
+}
+
+function InlineCodeRef({ raw, className }: { raw: string; className?: string }) {
+  const snapshot = useContext(FileRefsSnapshotContext)
+  if (snapshot === UNPROVIDED_FILE_REFS) {
+    return <StandaloneInlineCodeRef raw={raw} className={className} />
+  }
+  const lookup = resolveFileRefInSnapshot(raw, false, snapshot)
+  const pending = lookup.unindexedInlineRoots !== '' || lookup.pendingLinkChecks !== ''
+  const body = lookup.ref ? (
+    <FileLink file={lookup.ref} />
+  ) : mightBeOutsideOrAgentPath(raw) ? (
+    <OutsideInlineCodeRef raw={raw} className={className} />
+  ) : (
+    renderPlainInlineCode(raw, className)
+  )
+  if (!pending) return body
+  return (
+    <>
+      <FileRefPendingEffect
+        unindexedInlineRoots={lookup.unindexedInlineRoots}
+        pendingLinkChecks={lookup.pendingLinkChecks}
+      />
+      {body}
+    </>
+  )
 }
 
 /**
@@ -499,8 +608,15 @@ function Paragraph(props: ComponentProps<'p'> & ExtraProps) {
 }
 
 function ListItem({ children, ...props }: ComponentProps<'li'> & ExtraProps) {
+  const taskChecked = props.node?.children?.some(
+    (child) =>
+      child.type === 'element' &&
+      child.tagName === 'input' &&
+      child.properties?.type === 'checkbox' &&
+      Boolean(child.properties?.checked),
+  )
   return (
-    <DefaultListItem {...props}>
+    <DefaultListItem {...props} data-task-checked={taskChecked ? 'true' : undefined}>
       {children}
       <MediaUnder node={props.node} />
     </DefaultListItem>
@@ -693,15 +809,30 @@ function useBareJson(
   return shown ? fenced : null
 }
 
+// Bounded caches for a finished text's blocks, so entering a session again skips parsing them.
+const settledBlocksCache = new BoundedTextLruCache<string[]>({
+  maxEntries: MARKDOWN_BLOCKS_CACHE_ENTRIES,
+  maxChars: MARKDOWN_BLOCKS_CACHE_CHARS,
+})
+const settledSpacedImagesCache = new BoundedTextLruCache<string>({
+  maxEntries: MARKDOWN_BLOCKS_CACHE_ENTRIES,
+  maxChars: MARKDOWN_BLOCKS_CACHE_CHARS,
+})
+
+const parseSettledMarkdownBlocks = (text: string): string[] =>
+  settledBlocksCache.getOrCompute(text, parseMarkdownBlocks)
+
 /**
  * The text's chunks, kept from the previous render while the text only grows. A long message's are
  * kept while it is not shown too, with the places its chunks were laid out at (in-parts.ts).
+ * `plain` leaves the text as written: no fences for a bare `<svg>` or formula in it.
  */
 function useChunks(
   markdown: string,
   live: boolean,
   key: string | null,
   step: TextStep | undefined,
+  plain: boolean,
 ): SavedParts {
   const [validator, setValidator] = useState<DisplayTexValidator | null>(loadedDisplayTexValidator)
   const activeValidator = validator ?? undefined
@@ -709,7 +840,7 @@ function useChunks(
   const [split, setSplit] = useState<SavedParts & { textId: number | null }>(() => {
     const kept = savedParts(key, markdown)
     return {
-      ...splitIntoChunks(markdown, live, kept ?? undefined, undefined, activeValidator),
+      ...splitIntoChunks(markdown, live, kept ?? undefined, undefined, activeValidator, plain),
       slots: kept?.slots ?? new Map(),
       textId,
     }
@@ -719,6 +850,7 @@ function useChunks(
   if (
     split.markdown === markdown &&
     split.live === live &&
+    split.plain === plain &&
     split.validateBareTex === activeValidator
   ) {
     if (split.textId !== textId) {
@@ -738,6 +870,7 @@ function useChunks(
         split,
         appended ? step.appended : undefined,
         activeValidator,
+        plain,
       ),
       slots: split.validateBareTex === activeValidator ? split.slots : new Map(),
       textId,
@@ -853,6 +986,7 @@ function MarkdownImpl({
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
   hardBreaks = true,
+  rawHtml = true,
   bareJson = false,
   progressive = false,
 }: MarkdownProps) {
@@ -868,7 +1002,13 @@ function MarkdownImpl({
   const key =
     json === null && sessionId !== null && entryId !== null ? `${sessionId}\0${entryId}` : null
   const activeMarkdown = json ?? text.markdown
-  const split = useChunks(activeMarkdown, live, key, json === null ? text.step : undefined)
+  const split = useChunks(
+    activeMarkdown,
+    live,
+    key,
+    json === null ? text.step : undefined,
+    !rawHtml,
+  )
   const { settled, tail, slots, references } = split
   const count = settled.length + 1
   const progressiveEnabled = progressive !== false
@@ -981,17 +1121,19 @@ function MarkdownImpl({
       className={cn('markdown', !streaming && 'markdown-written', className)}
       data-bare-json={jsonMode ? '' : undefined}
     >
-      <NamedMediaContext value={named}>
-        <KeepInPlace root={root} view={view}>
-          {count === 1
-            ? tailElement
-              ? [tailElement]
-              : []
-            : tailElement
-              ? [...settledElements, tailElement]
-              : settledElements}
-        </KeepInPlace>
-      </NamedMediaContext>
+      <WritingContext value={live}>
+        <NamedMediaContext value={named}>
+          <KeepInPlace root={root} view={view}>
+            {count === 1
+              ? tailElement
+                ? [tailElement]
+                : []
+              : tailElement
+                ? [...settledElements, tailElement]
+                : settledElements}
+          </KeepInPlace>
+        </NamedMediaContext>
+      </WritingContext>
     </div>
   )
 }
@@ -1030,8 +1172,16 @@ const Chunk = memo(function Chunk({
     [baseRemarkPlugins, customRemarkPlugins],
   )
   const { source, scope } = useMemo(
-    () => renderInput(spacedImages(markdown), prefix, suffix, last),
-    [markdown, prefix, suffix, last],
+    () =>
+      renderInput(
+        live
+          ? spacedImages(markdown)
+          : settledSpacedImagesCache.getOrCompute(markdown, spacedImages),
+        prefix,
+        suffix,
+        last,
+      ),
+    [markdown, prefix, suffix, last, live],
   )
   const hasDisplayMath = useMemo(() => DISPLAY_MATH_RE.test(markdown), [markdown])
   const scopedPlugins = useMemo<typeof rehypePlugins>(
@@ -1049,7 +1199,9 @@ const Chunk = memo(function Chunk({
         data-has-display-math={hasDisplayMath ? '' : undefined}
         mode="streaming"
         parseIncompleteMarkdown={live && !suffix}
-        parseMarkdownIntoBlocksFn={scope ? singleBlock : parseMarkdownBlocks}
+        parseMarkdownIntoBlocksFn={
+          scope ? singleBlock : live ? parseMarkdownBlocks : parseSettledMarkdownBlocks
+        }
         remend={repair}
         isAnimating={live}
         animated={false}

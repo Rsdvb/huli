@@ -276,13 +276,17 @@ async function showPairing(
     const key = await deviceKey()
     if (signal?.aborted) return false
     const relays = relaysOf(account)
+    if (code.relay.groups?.includes('official')) {
+      await relays.ensureRegions(signal)
+      if (signal?.aborted) return false
+    }
     const paired = await pair(
       {
         dial: relayDial(
           code.relay,
           () => relays.token(),
           () => {},
-          prioritizeRelays(relays, code.relay.urls),
+          prioritizeRelays(relays.pairingRegions(code.relay), code.relay.urls),
           signal,
         ),
         payload: code,

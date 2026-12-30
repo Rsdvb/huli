@@ -10,8 +10,9 @@ import {
 import { useProjectsStore } from '@renderer/stores/projects'
 import { activityBucketVersion, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { isSideNarrow, shownSides, topFloatId, useSidesStore } from '@renderer/stores/sides'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { shownLayoutSessions, useViewStore } from '@renderer/stores/view'
+import { shownDoc, shownLayoutSessions, shownPanel, useViewStore } from '@renderer/stores/view'
 import {
   activityItems,
   countActivityItems,
@@ -56,6 +57,53 @@ interface ActivityOptions {
   requestsById: ReturnType<typeof useBotsStore.getState>['requestsById']
 }
 
+function panelSideVisibilityKey(state: ReturnType<typeof useViewStore.getState>): string {
+  if (state.settings.open) return ''
+  const panel = shownPanel(state)
+  if (!panel) return ''
+  const pane = state.sidePane[panel] ?? ''
+  const doc = pane === 'side' ? (state.sideDoc[panel] ?? '') : ''
+  return `${panel}\0${pane}\0${doc}\0${state.sidePaneMaximized ? '1' : '0'}`
+}
+
+/** Stable newline-joined key of side chats visible over `activeKey` sessions (floats or active panel tab). */
+function activeSideIdsKey(
+  activeKey: string,
+  bySession: ReturnType<typeof useSidesStore.getState>['bySession'],
+  view: ReturnType<typeof useViewStore.getState>,
+): string {
+  if (!activeKey) return ''
+  const ids = activeKey.split('\n')
+  const activePanel = view.settings.open ? null : shownPanel(view)
+  const panelOpen = activePanel !== null && view.sidePane[activePanel] !== undefined
+  const narrow = isSideNarrow()
+  const floatsCovered = panelOpen && (view.sidePaneMaximized || narrow)
+  const openSides: string[] = []
+  for (const id of ids) {
+    if (!floatsCovered) {
+      const win = bySession[id]
+      if (win) {
+        const floatList = narrow
+          ? (() => {
+              const top = topFloatId(win)
+              return top ? [top] : []
+            })()
+          : win.floats
+        for (const sideId of floatList) {
+          if (!openSides.includes(sideId)) openSides.push(sideId)
+        }
+      }
+    }
+    if (activePanel === id) {
+      const doc = shownDoc(view, id)
+      if (doc?.kind === 'side' && !openSides.includes(doc.id)) {
+        openSides.push(doc.id)
+      }
+    }
+  }
+  return openSides.join('\n')
+}
+
 /** Collects Activity scope: projects, visible hosts, foreground sessions/Bot chats, and Bot state. */
 function useActivityOptions(): ActivityOptions {
   const projects = useProjectsStore((s) => s.projects)
@@ -66,6 +114,11 @@ function useActivityOptions(): ActivityOptions {
   const hostOrder = useViewStore((s) => s.hostOrder)
   const hostWorkspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
   const activeKey = useViewStore(activeSessionIdsKey)
+  const panelSideKey = useViewStore(panelSideVisibilityKey)
+  const activeSideKey = useSidesStore((s) => {
+    void panelSideKey
+    return activeSideIdsKey(activeKey, s.bySession, useViewStore.getState())
+  })
   const activeTaskKey = useViewStore(activeTaskIdKey)
   const activeBotId = useViewStore(activeBotIdKey)
   const activeBotSessionId = useBotsStore((s) =>
@@ -82,9 +135,14 @@ function useActivityOptions(): ActivityOptions {
   )
   const activeIds = useMemo(() => {
     const ids = activeKey ? activeKey.split('\n') : []
+    if (activeSideKey) {
+      for (const sideId of activeSideKey.split('\n')) {
+        if (sideId) ids.push(sideId)
+      }
+    }
     if (activeBotSessionId) ids.push(activeBotSessionId)
     return ids.length > 0 ? new Set(ids) : undefined
-  }, [activeKey, activeBotSessionId])
+  }, [activeKey, activeSideKey, activeBotSessionId])
   const activeTaskIds = useMemo(
     () => (activeTaskKey ? new Set([activeTaskKey]) : undefined),
     [activeTaskKey],
@@ -124,7 +182,10 @@ export function useActivitySessions(): {
     [byId, tasks, taskHosts, options],
   )
   const items = useKeptActivityItems(rawItems)
-  const counts = useMemo(() => countActivitySessions(items), [items])
+  const counts = useMemo(
+    () => countActivitySessions(items, options.activeIds, options.activeTaskIds),
+    [items, options.activeIds, options.activeTaskIds],
+  )
 
   return {
     items,
@@ -147,6 +208,7 @@ interface SharedCountsCache {
   hostOrder: ReturnType<typeof useViewStore.getState>['hostOrder']
   hostWorkspaces: ReturnType<typeof useSettingsStore.getState>['settings']['hostWorkspaces']
   activeKey: string
+  activeSideKey: string
   activeTaskKey: string
   activeBotSessionId: string
   hosts: (string | null)[] | null
@@ -172,6 +234,7 @@ function getSharedActivityCounts(): ActivityCounts {
   const hostOrder = viewState.hostOrder
   const hostWorkspaces = useSettingsStore.getState().settings.hostWorkspaces
   const activeKey = activeSessionIdsKey(viewState)
+  const activeSideKey = activeSideIdsKey(activeKey, useSidesStore.getState().bySession, viewState)
   const activeTaskKey = activeTaskIdKey(viewState)
   const activeBotId = activeBotIdKey(viewState)
   const activeBotSessionId = activeBotId
@@ -192,6 +255,7 @@ function getSharedActivityCounts(): ActivityCounts {
     prev.hostOrder === hostOrder &&
     prev.hostWorkspaces === hostWorkspaces &&
     prev.activeKey === activeKey &&
+    prev.activeSideKey === activeSideKey &&
     prev.activeTaskKey === activeTaskKey &&
     prev.activeBotSessionId === activeBotSessionId
   ) {
@@ -213,6 +277,9 @@ function getSharedActivityCounts(): ActivityCounts {
       ? prev.away
       : others.filter((host) => isAway(host.connection)).map((host) => host.id)
   const activeList = activeKey ? activeKey.split('\n') : []
+  if (activeList.length > 0) {
+    for (const sideId of shownSides(activeList)) activeList.push(sideId)
+  }
   if (activeBotSessionId) activeList.push(activeBotSessionId)
   const activeIds = activeList.length > 0 ? new Set(activeList) : undefined
   const activeTaskIds = activeTaskKey ? new Set([activeTaskKey]) : undefined
@@ -240,6 +307,7 @@ function getSharedActivityCounts(): ActivityCounts {
     hostOrder,
     hostWorkspaces,
     activeKey,
+    activeSideKey,
     activeTaskKey,
     activeBotSessionId,
     hosts,
@@ -268,6 +336,7 @@ function subscribeActivityCounts(listener: () => void): () => void {
     lastEmittedActivityCounts = getSharedActivityCounts()
     const unsubs = [
       useSessionsStore.subscribe(notifyActivityCountListeners),
+      useSidesStore.subscribe(notifyActivityCountListeners),
       useTasksStore.subscribe(notifyActivityCountListeners),
       useProjectsStore.subscribe(notifyActivityCountListeners),
       useBotsStore.subscribe(notifyActivityCountListeners),

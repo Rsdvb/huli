@@ -17,11 +17,21 @@ import type { Locale } from '@shared/locale'
 import { sessionKey } from '@shared/session-keys'
 import { dismissToast, eventToast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import {
+  clearPendingInboxNotices,
+  tryHandleNoticeViaInbox,
+} from '@renderer/features/inbox/inbox-notify'
+import { openInboxItem, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import { inboxSenderHostKey, resolveItemSender } from '@renderer/features/inbox/senders-model'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
+import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { noticeOfReminder } from '@renderer/features/reminders/notices'
+import { pickSide } from '@renderer/features/side-window/side-actions'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { shownSides, useSidesStore } from '@renderer/stores/sides'
 import { taskGone } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
@@ -108,7 +118,27 @@ function isNoticeVisible(notice: AttentionNotice): boolean {
     return false
   }
   const sid = resolveNoticeSessionId(notice.sessionId, notice.hostId)
+  if (notice.sideSessionId) {
+    const sideId = resolveNoticeSessionId(notice.sideSessionId, notice.hostId)
+    return shownLayoutSessions(view).includes(sid) && shownSides([sid]).includes(sideId)
+  }
   if (shownLayoutSessions(view).includes(sid)) return true
+  if (notice.inboxItemId && view.main.kind === 'overview' && !view.settings.open) {
+    const inboxItem = useAgentInboxStore.getState().byId[notice.inboxItemId]
+    if (inboxItem) {
+      const hostId = useAgentInboxStore.getState().hosts[inboxItem.id] ?? notice.hostId ?? null
+      const senderKey = inboxSenderHostKey(hostId, resolveItemSender(inboxItem))
+      const ui = useInboxUiStore.getState()
+      if (ui.readingPaneMounted) {
+        if (ui.readingPaneSenderKey === senderKey) return true
+      } else if (
+        useOverviewUiStore.getState().tab === 'inbox' &&
+        ui.selectedSenderKey === senderKey
+      ) {
+        return true
+      }
+    }
+  }
   const activeBotId = shownBotId(view)
   return Boolean(activeBotId && shownBotChatSession(activeBotId) === sid)
 }
@@ -120,6 +150,10 @@ function openNoticeTarget(notice: AttentionNotice): boolean {
     openTask(command.taskId)
     return true
   }
+  if (command.kind === 'open-inbox-item') {
+    openInboxItem(command.itemId, command.hostId ?? null, command.sessionId)
+    return true
+  }
   const sid = resolveNoticeSessionId(command.sessionId, command.hostId)
   const summary = useSessionsStore.getState().byId[sid]
   if (!summary) return false
@@ -127,6 +161,9 @@ function openNoticeTarget(notice: AttentionNotice): boolean {
     openBotChat(summary.bot.botId, summary.id)
   } else {
     openSession(summary.id, summary.projectPath)
+    if (!isTaskAttentionNotice(notice) && notice.sideSessionId) {
+      pickSide(summary.id, resolveNoticeSessionId(notice.sideSessionId, notice.hostId))
+    }
   }
   return true
 }
@@ -174,11 +211,16 @@ export function noticeOf(notice: AttentionNotice): void {
     )
     return
   }
+  if (isNoticeVisible(notice)) return
+  if (tryHandleNoticeViaInbox(notice, resolveNoticeSessionId, () => controller.push(notice))) {
+    return
+  }
   controller.push(notice)
 }
 
 /** Dismisses the active attention toast and clears all merged notices at once. */
 export function dismissAllAttentionNotices(): boolean {
+  clearPendingInboxNotices()
   return controller.dismissAll()
 }
 
@@ -214,10 +256,14 @@ export function useAttentionNotices(): void {
     const offBots = useBotsStore.subscribe(() => {
       controller.pruneVisible()
     })
+    const offSides = useSidesStore.subscribe(() => {
+      controller.pruneVisible()
+    })
     return () => {
       offAttention()
       offView()
       offBots()
+      offSides()
     }
   }, [])
 }

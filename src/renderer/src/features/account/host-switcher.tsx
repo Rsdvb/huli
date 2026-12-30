@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { connectionText } from '@renderer/features/settings/host-text'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
@@ -17,8 +17,8 @@ import { useThisComputerName } from './use-account'
 
 /**
  * The hosted web client's read-only mark at the top of the sidebar while it knows one computer
- * alone: its name, its system and whether it is connected. Several computers are picked in the bar
- * at the sidebar's foot instead, as in the desktop app, and the direct web client names its host
+ * alone: its name, its system and whether it is connected. Several computers are switched from the
+ * computer button's panel instead, as in the desktop app, and the direct web client names its host
  * in the account row.
  */
 export function HostSwitcher() {
@@ -41,9 +41,19 @@ function HostedHostBadge() {
     statusText,
   })
   const note = noteTextOf(ts, badge.indicator.noteKind)
+  const rootRef = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const ws = rootRef.current?.closest('.ui-as-side__ws')
+    if (!ws) return
+    ws.setAttribute('data-has-host-switcher', '')
+    return () => {
+      ws.removeAttribute('data-has-host-switcher')
+    }
+  }, [])
 
   return (
     <span
+      ref={rootRef}
       className="ui-as-anchor kettu-host-switcher"
       data-readonly=""
       data-away={badge.indicator.away || undefined}

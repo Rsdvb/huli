@@ -33,11 +33,16 @@ export function foregroundOff(): ComputerToolError {
   )
 }
 
-export function stoppedError(): ComputerToolError {
+export function stoppedError(hostLabel?: string): ComputerToolError {
   return new ComputerToolError(
     'stopped',
-    'The user stopped computer use for this turn. Do not use the computer again until they send ' +
-      'another message.',
+    hostLabel
+      ? `The user stopped remote computer use on “${hostLabel}” for this turn (user stop, not a ` +
+          'pairing permission limit or offline host). Wait for their next message before using ' +
+          `“${hostLabel}” again.`
+      : 'The user stopped computer use for this turn (user stop, not a settings or permission ' +
+          'limit). Do not use the computer again until they send another message.',
+    'user_stopped',
   )
 }
 
@@ -46,6 +51,7 @@ export function disabledError(): ComputerToolError {
     'unavailable',
     'Computer use is disabled in Kettu settings. Turn on “Allow agents to use this computer” in ' +
       'Settings › Permissions › Computer use first.',
+    'host_disabled',
   )
 }
 

@@ -53,7 +53,9 @@ describe('Huli: what a guest’s own device shows', () => {
   it('offers a shared session what the owner shared of it', () => {
     expect(takes('sessions.page', 'view')).toEqual(['full', 'folder', 'watch'])
     expect(takes('sessions.queue', 'view')).toEqual([])
-    expect(takes('sessions.queue', 'send')).toEqual(['full', 'folder', 'watch'])
+    for (const method of ['sessions.queue', 'sessions.send', 'sessions.interruptSteer']) {
+      expect(takes(method, 'send'), method).toEqual(['full', 'folder', 'watch'])
+    }
     expect(takes('files.read', 'view')).toEqual(['full'])
     for (const method of ['sessions.rename', 'sessions.archive', 'permissions.respondAll']) {
       expect(takes(method, 'send'), method).toEqual([])

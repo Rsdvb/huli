@@ -2,6 +2,7 @@
 
 import type { StartNotice } from '@shared/agent-host'
 import { canonicalClaudeModel, type HarnessId } from '@shared/agents'
+import { DROID_MODE_OPTION_ID } from '@shared/permission-modes'
 import {
   harnessOf,
   sameConfigValue,
@@ -222,6 +223,8 @@ export function modeOptionId(agentId: AgentId): string | null {
       return PI_CONFIG.mode
     case 'omp':
       return OMP_MODE_OPTION
+    case 'droid':
+      return DROID_MODE_OPTION_ID
     default:
       return null
   }

@@ -32,7 +32,6 @@ import { matchLocale, resolveLocale, type Locale } from '@shared/locale'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
 import {
   ARTIFACT_RECORDS,
-  type DiagnosticsStatus,
   type HostAttention,
   type HostUpdatesUnavailableReason,
 } from '@shared/remote/host-admin'
@@ -145,6 +144,7 @@ import {
 import { createDeepLinkDispatcher, registerDeepLinkArgvSecrets } from './deep-link'
 import { findKettuDeepLinkInArgv } from '@shared/provider-links'
 import { broadcast, sendCommand } from './events'
+import { createMainDiagnostics } from './perf'
 import { fullDiskAccessStatus } from './file-access'
 import { AreaCapture } from './area-capture'
 import { GlobalShortcut, toggleMainWindow } from './global-shortcut'
@@ -154,7 +154,11 @@ import { createOnDemandHostWaker, HostSessions } from './host-sessions'
 import { grantedFiles } from './attachments'
 import { PortForwards } from './port-forwards'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
-import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
+import {
+  toHostTargetProject,
+  type HostBridgeAnswer,
+  type HostBridgeCall,
+} from '@shared/host-dispatch'
 import { MAX_PINNED_MODELS } from '@shared/agent-host'
 import {
   DYNAMIC_ISLAND_PLUGIN_ID,
@@ -163,7 +167,14 @@ import {
 } from '@shared/native-plugins'
 import { portChannelOf } from './port-channel'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
+import {
+  enableMainExposeGcSwitch,
+  scheduleMainStartupGc,
+  type MainStartupGcHandle,
+} from './idle-gc'
 import { IslandBridge } from './island/bridge'
+import { listIslandDisplays, watchIslandDisplays, watchWindowDisplay } from './island/displays'
+import { registerIslandDriver } from './island/driver'
 import { ISLAND_HOST_EVENTS } from './island/host-feed'
 import { appUpdate } from './island/notices'
 import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
@@ -410,6 +421,7 @@ const chromiumFeatures = [
   ...(process.platform === 'linux' ? ['OverlayScrollbar'] : []),
 ]
 app.commandLine.appendSwitch('enable-features', chromiumFeatures.join(','))
+enableMainExposeGcSwitch(app.commandLine)
 
 // Set before anything reads the data folder and before the single-instance lock, which Electron
 // keys on it.
@@ -1375,14 +1387,11 @@ async function start(): Promise<void> {
     keptRecalls: () => keptRecalls(userDataPath, logNativePlugins),
     onChanged: (snapshot) => broadcast('native-plugins:changed', snapshot),
   })
-  // 防止 nativePlugins 与 settings.notifications.island 双向同步时产生重入循环。
-  let syncingIslandSetting = false
   // Every host signed in to an account says its plan limit notices; this computer says each once.
   const repeatedNotices = new RepeatedNotices()
   const colorMode = (): 'light' | 'dark' => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
-  // The notch island: macOS only, managed as Tier 3 native plugin, started once the first window
-  // shows. Huli: never for an agent's test copy, which would draw over the owner's notch.
-  // The read-only sanitized JSON snapshot runs across all desktop platforms via the same multi-host feed.
+  // Notch island helper is macOS-only; sanitized JSON snapshot exports across all desktop platforms.
+  // Huli: never for an agent's test copy, which would draw over the owner's notch.
   const islandSnapshot = new IslandSnapshotWriter({
     filePath: islandSnapshotPath(userDataPath),
     log: islandLog,
@@ -1393,6 +1402,7 @@ async function start(): Promise<void> {
       nativePlugins.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) &&
       settings.get().notifications.island &&
       !testInBackground(),
+    snapshotEnabled: () => true,
     allowed: (kind) =>
       kind === 'update'
         ? settings.get().notifications.updates
@@ -1402,6 +1412,7 @@ async function start(): Promise<void> {
     sides: () => settings.get().notifications.islandSides,
     reduceMotion: () => shownReduceMotion(settings.get().appearance),
     style: () => settings.get().notifications.islandStyle,
+    display: () => settings.get().notifications.islandDisplay,
     version: app.getVersion(),
     locale: () => currentLocale(),
     limitView: () => settings.get().usage.limits,
@@ -1452,42 +1463,11 @@ async function start(): Promise<void> {
     localPlatform: process.platform,
     snapshot: islandSnapshot,
   })
-  // 将 Dynamic Island 注册为 ClientNativePluginHost 的首个官方 Tier 3 试点驱动。
-  nativePlugins.registerDriver({
-    id: DYNAMIC_ISLAND_PLUGIN_ID,
-    getRunState: () => island.state(),
-    sync: ({ installed, enabled }) => {
-      const active = installed && enabled
-      if (settings.get().notifications.island !== active) {
-        syncingIslandSetting = true
-        try {
-          settings.update({ notifications: { island: active } })
-        } finally {
-          syncingIslandSetting = false
-        }
-      }
-      island.settingsChanged()
-    },
-    restart: async ({ installed, enabled }) => {
-      if (!installed) return
-      if (enabled && !settings.get().notifications.island) {
-        syncingIslandSetting = true
-        try {
-          settings.update({ notifications: { island: true } })
-        } finally {
-          syncingIslandSetting = false
-        }
-      }
-      if (island.state().state === 'failed') {
-        island.retry()
-        return
-      }
-      await island.stopAndWait()
-      island.settingsChanged()
-    },
-    stop: async () => {
-      await island.stopAndWait()
-    },
+  const islandDriver = registerIslandDriver({
+    nativePlugins,
+    settings,
+    island,
+    log: nativePluginsLog,
   })
   registerProtocolBridge(nativePlugins, {
     appVersion: app.getVersion(),
@@ -1536,8 +1516,11 @@ async function start(): Promise<void> {
     })
   if (modeSelected()) startNativePluginUpdateChecks(false)
   nativeTheme.on('updated', () => island.appearanceChanged())
+  let startupGc: MainStartupGcHandle | null = null
   const stopWatchingThemes = watchThemeFolder(themesDir, () => themes.refresh({ rescan: true }))
   app.on('will-quit', () => {
+    startupGc?.cancel()
+    startupGc = null
     stopWatchingThemes()
     nativePlugins.stopBackgroundUpdateChecks()
     island.quit()
@@ -2300,10 +2283,24 @@ async function start(): Promise<void> {
       island.remoteEvent(hostId, event)
       closeRemoteReminder(hostId, event)
       trayHostAgents?.event(hostId, event)
+      const typed = event as HostEvent
+      if (typed?.type === 'projects.changed') {
+        const known = remoteHost.hosts?.find((h) => h.id === hostId)
+        const projects = known
+          ? typed.projects
+              .filter((p) => !p.missing)
+              .map((p) => toHostTargetProject(p, known.platform))
+          : undefined
+        agentHost.pushBotRemoteEvent({
+          kind: 'projects_changed',
+          hostId,
+          ...(projects ? { projects } : {}),
+        })
+        return
+      }
       const wantsBot = agentHost.wantsBotRemoteEvents
       const wantsBridge = agentHost.wantsHostBridgeEvents
       if (!wantsBot && !wantsBridge) return
-      const typed = event as HostEvent
       if (typed?.type === 'session.summary') {
         const s = typed.summary
         if (wantsBot) {
@@ -2316,6 +2313,19 @@ async function start(): Promise<void> {
             summary: s,
           })
         }
+      } else if (typed?.type === 'bot.handoffSettled' && wantsBot) {
+        agentHost.pushBotRemoteEvent({
+          kind: 'handoff_settled',
+          hostId,
+          handoffId: typed.handoffId,
+          botId: typed.botId,
+          botName: typed.botName,
+          botHandle: typed.botHandle,
+          status: typed.status,
+          summary: typed.summary,
+          endedAt: typed.endedAt,
+          ...(typed.files ? { files: typed.files } : {}),
+        })
       } else if (typed?.type === 'session.removed') {
         if (wantsBot) {
           agentHost.pushBotRemoteEvent({
@@ -3203,6 +3213,11 @@ async function start(): Promise<void> {
     join(homedir(), KETTU_HOME_FOLDER, AGENTS_FOLDER),
     (folder) => shell.trashItem(folder),
     (message) => log.warn(message),
+    homedir(),
+    {
+      beforeRemove: (id) => agentHost.prepareAgentRemove(id),
+      onRemoveFailed: (id) => agentHost.prepareAgentRemove(id, { release: true }),
+    },
   )
   agentFoldersRef = agentFolders
   await agentFolders.moveCreatedAgents(join(userDataPath, 'agent-config'))
@@ -3210,7 +3225,7 @@ async function start(): Promise<void> {
   const reports = new Reports(
     {
       build: async (params) => {
-        if (agentHost.state === 'ready') return agentHost.report(params)
+        if (agentHost.answers) return agentHost.report(params)
         // The agent host is what the report is often about; main reads the logs itself then.
         return writeReport(
           {
@@ -3277,13 +3292,18 @@ async function start(): Promise<void> {
   })
   betaVerificationRef = betaVerification
 
-  const diagnosticsStatus = (): DiagnosticsStatus => ({
-    recording: reports.recordingState(),
-    debug: debugStatus(),
-    canRecord: true,
-    canClearVerbose: true,
-    canRestartNormally: true,
+  const mainDiagnosticsApi = createMainDiagnostics({
+    reports,
+    debugStatus,
+    clearVerbose: () => clearVerboseRecords(),
+    restartNormally: () => {
+      // Defer one tick so the RPC response reaches the remote host before shutdown begins.
+      setImmediate(() => quitFlow.restart(() => prepareRelaunch(false)))
+    },
+    onChanged: (status) => hostAdmin?.diagnosticsChanged(status),
+    onPerfRecorded: (span) => sendCommand({ kind: 'report-problem', span, perf: true }),
   })
+  const diagnosticsStatus = mainDiagnosticsApi.status
   onDebugChanged(() => hostAdmin?.diagnosticsChanged(diagnosticsStatus()))
 
   const storageCleanup = createStorageCleanupService({
@@ -3381,22 +3401,7 @@ async function start(): Promise<void> {
     runningWork: () => quitFlow.runningWork(),
     computerStatus: computerUseStatus,
     remoteDesktopSupported,
-    diagnostics: {
-      status: diagnosticsStatus,
-      startRecording: () => {
-        reports.startRecording('remote')
-        return diagnosticsStatus()
-      },
-      stopRecording: () => {
-        const span = reports.stopRecording('remote')
-        return { status: diagnosticsStatus(), span }
-      },
-      clearVerbose: () => clearVerboseRecords(),
-      restartNormally: () => {
-        // Defer one tick so the RPC response reaches the remote host before shutdown begins.
-        setImmediate(() => quitFlow.restart(() => prepareRelaunch(false)))
-      },
-    },
+    diagnostics: mainDiagnosticsApi.admin,
     storage: storageCleanup,
     themes,
     marketKeys,
@@ -3537,17 +3542,8 @@ async function start(): Promise<void> {
       globalToggleShortcut.sync(next.shortcuts.toggleWindow)
       syncCaptureShortcut(next.shortcuts)
     }
-    if (
-      !syncingIslandSetting &&
-      changed.has('notifications') &&
-      nativePlugins.isInstalled(DYNAMIC_ISLAND_PLUGIN_ID) &&
-      nativePlugins.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) !== next.notifications.island
-    ) {
-      void nativePlugins
-        .setEnabled(DYNAMIC_ISLAND_PLUGIN_ID, next.notifications.island)
-        .catch((error: unknown) => {
-          nativePluginsLog.warn(`同步灵动岛启用状态失败: ${String(error)}`)
-        })
+    if (changed.has('notifications')) {
+      islandDriver.syncFromSettings(next.notifications.island)
     }
     island.settingsChanged()
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
@@ -3689,6 +3685,8 @@ async function start(): Promise<void> {
     if (changed.has('backup')) backup.settingsChanged()
   })
 
+  watchIslandDisplays((displays) => broadcast('island:displays-changed', displays))
+
   registerIpcHandlers({
     settings,
     account,
@@ -3765,6 +3763,7 @@ async function start(): Promise<void> {
     reports,
     storage: storageCleanup,
     island,
+    islandDisplays: listIslandDisplays,
     nativePlugins,
     globalShortcuts: { toggleWindow: globalToggleShortcut, captureArea: globalCaptureShortcut },
     areaCapture,
@@ -3908,6 +3907,7 @@ async function start(): Promise<void> {
     // 主窗口进入/退出 HTML 全屏（如视频全屏）时暂隐并无损恢复内置浏览器视图，防止原生子视图压盖全屏内容。
     window.on('enter-html-full-screen', () => browserViews.setHtmlFullscreen(window, true))
     window.on('leave-html-full-screen', () => browserViews.setHtmlFullscreen(window, false))
+    watchWindowDisplay(window, (id) => island.windowDisplayChanged(id))
     // A real app window receives Windows session-end directly, so the tray-only fallback is not needed.
     windowsSessionEnd?.dispose()
     // Handle revoked-window recovery reloads and dev/debug DevTools shortcuts without globally
@@ -4102,6 +4102,7 @@ async function start(): Promise<void> {
     // Remembers access that works now, so that a later refusal reads as stale.
     void fullDiskAccessStatus()
     scheduleShortcutSync()
+    startupGc = scheduleMainStartupGc({ log })
   }
   if (start === 'hidden') {
     hiddenShortcutSyncTimer = setTimeout(() => {
@@ -4117,13 +4118,12 @@ async function start(): Promise<void> {
     startDeferredServices()
   }, 10_000)
   deferredServicesTimer.unref?.()
-  if (window.isVisible()) {
-    startDeferredServices()
-  }
-  window.once('show', () => {
+  const onFirstShown = (): void => {
     startDeferredServices()
     void nativePluginsReady.finally(() => island.firstWindowShown())
-  })
+  }
+  if (window.isVisible()) onFirstShown()
+  else window.once('show', onFirstShown)
   ready = true
   deepLinks.markReady()
 

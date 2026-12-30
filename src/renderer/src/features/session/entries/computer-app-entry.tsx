@@ -76,6 +76,7 @@ export const ComputerAppEntry = memo(function ComputerAppEntry({
       className={animation}
       action={t('access.action.app')}
       target={app}
+      targetDetail={entry.appPath}
       glyph={DashboardSquare01Icon}
       reason={
         workSessionId && entry.workSessionTitle ? (

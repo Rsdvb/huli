@@ -65,6 +65,7 @@ export type UsageRequest =
   | { id: number; op: 'cancel' }
   | { id: number; op: 'removeLogs'; agentId: AgentId; includeAdded?: boolean }
   | { id: number; op: 'clearRecord' }
+  | { id: number; op: 'shrinkMemory' }
   | { id: number; op: 'close' }
 
 export type UsageReply =

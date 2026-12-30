@@ -18,7 +18,8 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { findCard } from '@shared/market-cards'
 import {
-  isReplyCardKind,
+  isBuiltInReplyCardKind,
+  listOf,
   parseReplyCard,
   replyCardMarkdown,
   type ReplyCard,
@@ -48,11 +49,12 @@ import { AppCard } from './app'
 import { Ask } from './ask'
 import { CardContext, useCard, type CardPlace } from './card-context'
 import { Chart } from './chart'
-import { Checks } from './checks'
+import { Checks, ChecksSum } from './checks'
 import { Choice } from './choice'
-import { Code } from './code'
+import { Code, PlainCode } from './code'
 import { Compare } from './compare'
 import { Draft } from './draft'
+import { useDraftName } from './draft-names'
 import { Facts } from './facts'
 import { Files, FilesTotal } from './files'
 import { Form } from './form'
@@ -87,7 +89,6 @@ export interface ReplyCardProps {
 }
 
 const NO_MEMORY: CardMemory = {}
-const NARROW = 480
 
 /** A short name for a card's text, which with its reply tells it from every other card. */
 function textKey(text: string): string {
@@ -109,7 +110,7 @@ export default function ReplyCardView({
   plain = false,
   page,
 }: ReplyCardProps) {
-  const cards = useReplyCards(sessionId, !plain && !isReplyCardKind(name))
+  const cards = useReplyCards(sessionId, !plain && !isBuiltInReplyCardKind(name))
   const card = useMemo(
     () => parseReplyCard(name, source, done, (said) => findCard(cards ?? [], said)?.ref ?? null),
     [name, source, done, cards],
@@ -127,15 +128,28 @@ export default function ReplyCardView({
       resetKey={source}
       fallback={() => <PlainText lines={source.split('\n')} />}
     >
-      <CardSection
-        card={card}
-        memoryKey={key}
-        sessionId={sessionId}
-        entryId={entryId}
-        live={live}
-        plain={plain}
-        page={page}
-      />
+      {card.type === 'draft' && !plain ? (
+        <DraftCardSection
+          card={card}
+          source={source}
+          memoryKey={key}
+          sessionId={sessionId}
+          entryId={entryId}
+          live={live}
+          plain={plain}
+          page={page}
+        />
+      ) : (
+        <CardSection
+          card={card}
+          memoryKey={key}
+          sessionId={sessionId}
+          entryId={entryId}
+          live={live}
+          plain={plain}
+          page={page}
+        />
+      )}
     </ErrorBoundary>
   )
 }
@@ -156,7 +170,7 @@ function usePlace(
   large: boolean,
   page: string | null,
 ): CardPlace {
-  const { width, scale, family } = useCardSize(box)
+  const { width, narrow, scale, family } = useCardSize(box)
   const measure = useMeasure(family)
   const memory = useReplyCardsStore((s) => s.byKey[memoryKey]) ?? NO_MEMORY
   const remember = useCallback(
@@ -174,7 +188,7 @@ function usePlace(
       sessionId,
       entryId,
       width,
-      narrow: width < NARROW,
+      narrow,
       large,
       scale,
       measure,
@@ -183,7 +197,42 @@ function usePlace(
       send,
       page,
     }),
-    [sessionId, entryId, width, large, scale, measure, memory, remember, send, page],
+    [sessionId, entryId, width, narrow, large, scale, measure, memory, remember, send, page],
+  )
+}
+
+function DraftCardSection({
+  card,
+  source,
+  memoryKey,
+  sessionId,
+  entryId,
+  live,
+  plain,
+  page,
+}: {
+  card: ReplyCard
+  source: string
+  memoryKey: string
+  sessionId: string | null
+  entryId: string | null
+  live: boolean
+  plain: boolean
+  page?: string
+}) {
+  const { t } = useTranslation('session')
+  const draftName = useDraftName(source, sessionId, entryId, t)
+  return (
+    <CardSection
+      card={card}
+      memoryKey={memoryKey}
+      sessionId={sessionId}
+      entryId={entryId}
+      live={live}
+      plain={plain}
+      page={page}
+      draftName={draftName}
+    />
   )
 }
 
@@ -196,6 +245,7 @@ function CardSection({
   plain,
   large = false,
   page = null,
+  draftName = null,
 }: {
   card: ReplyCard
   memoryKey: string
@@ -206,19 +256,26 @@ function CardSection({
   page?: string | null
   /** In the dialog, where it has the room of the window and no tools of its own. */
   large?: boolean
+  draftName?: string | null
 }) {
   const { t } = useTranslation('session')
   const box = useRef<HTMLElement>(null)
   const place = usePlace(memoryKey, sessionId, entryId, box, large, page)
   const { memory, remember } = place
-  const said = useSaidAfter(WAITS.has(card.type) ? sessionId : null, entryId)
-  const answer = memory.sent ?? answerOf(card, said, t)
+  const said = useSaidAfter(!plain && WAITS.has(card.type) ? sessionId : null, entryId)
+  const answer = plain ? null : (memory.sent ?? answerOf(card, said, t, draftName))
   const folded = answer !== null && !memory.open && !large && !plain && card.done
   const [enlarged, setEnlarged] = useState(false)
   if (card.text) {
     if (card.text.length === 0 && !card.set.title) return null
     return (
-      <section ref={box} data-block-frame="" className="rc" data-card="text" data-framed="">
+      <section
+        ref={box}
+        data-block-frame=""
+        className="rc"
+        data-card="text"
+        data-framed={!plain || undefined}
+      >
         <CardContext value={place}>
           {card.set.title && (
             <header className="rc-head">
@@ -245,7 +302,7 @@ function CardSection({
       data-block-frame={large ? undefined : ''}
       className="rc"
       data-card={type.includes('/') ? 'market' : type}
-      data-framed={(type !== 'stats' && !large) || undefined}
+      data-framed={(type !== 'stats' && !plain && !large) || undefined}
       data-narrow={place.narrow || undefined}
       data-live={live || undefined}
       data-folded={folded || undefined}
@@ -265,7 +322,7 @@ function CardSection({
                 onEnlarge={() => setEnlarged(true)}
               />
             )}
-            <Body card={card} plain={plain} />
+            <Body card={card} plain={plain} draftName={draftName} />
             {card.set.note && !WAITS.has(type) && (
               <p className="rc-note">
                 <CardText>{card.set.note}</CardText>
@@ -281,7 +338,9 @@ function CardSection({
             className="rc-large sm:max-w-[min(1080px,calc(100vw-64px))]"
           >
             <DialogHeader>
-              <DialogTitle>{card.set.title ?? t('cards.enlarged')}</DialogTitle>
+              <DialogTitle>
+                {card.set.title ? <CardText>{card.set.title}</CardText> : t('cards.enlarged')}
+              </DialogTitle>
               <DialogDescription className="sr-only">{t('cards.enlarged')}</DialogDescription>
             </DialogHeader>
             <CardSection
@@ -292,6 +351,7 @@ function CardSection({
               live={false}
               plain={plain}
               page={page}
+              draftName={draftName}
               large
             />
           </DialogContent>
@@ -347,6 +407,8 @@ function Aside({ card }: { card: ReplyCard }): ReactNode {
       const states = stepStates(card)
       return `${states.filter((state) => state === 'ok').length} / ${states.length}`
     }
+    case 'checks':
+      return <ChecksSum card={card} beside />
     case 'files':
       return <FilesTotal card={card} />
     case 'timeline':
@@ -383,13 +445,19 @@ function Head({
   const from = useInstalledCard(sessionId, entryId, plain ? '' : card.type)
   const drawn = from?.enabled === true || page !== null
   const title = titleOf(card, t)
-  const tools = card.done && !NO_TOOLS.has(card.type)
+  const tools = card.done && (plain || !NO_TOOLS.has(card.type))
   const asChart = !plain && card.type === 'table' ? chartOf(card) : null
   const views =
     drawn || (!plain && ((['chart', 'stats'].includes(card.type) && card.head !== null) || asChart))
   const shows = memory.view ?? (card.type === 'table' ? 'table' : 'chart')
   const other = drawn ? t('cards.market.show') : t('cards.showChart')
-  const aside = plain ? null : <Aside card={card} />
+  const aside = plain ? (
+    card.type === 'code' && card.set.file ? (
+      <code>{card.set.file}</code>
+    ) : null
+  ) : (
+    <Aside card={card} />
+  )
   return (
     <header className="rc-head" data-bare={(!title && card.done) || undefined}>
       <h4>{title ? <CardText>{title}</CardText> : card.done ? null : <Wait width="180px" />}</h4>
@@ -403,7 +471,7 @@ function Head({
       {tools && (
         <div className="rc-tools">
           {from && sessionId !== null && <CardOrigin card={from} sessionId={sessionId} />}
-          {card.type === 'app' && sessionId !== null && <SaveAsCard card={card} />}
+          {!plain && card.type === 'app' && sessionId !== null && <SaveAsCard card={card} />}
           {views && (
             <BlockAction
               label={shows === 'chart' ? t('cards.showTable') : other}
@@ -416,11 +484,11 @@ function Head({
               />
             </BlockAction>
           )}
-          {card.type !== 'app' && (
+          {(card.type !== 'app' || plain) && (
             <BlockCopy
               label={t('cards.copy')}
               text={() =>
-                card.type === 'code' && card.raw
+                (card.type === 'code' || card.type === 'app') && card.raw
                   ? card.raw.trim()
                   : card.type === 'draft'
                     ? draftBody(card)
@@ -437,9 +505,36 @@ function Head({
   )
 }
 
-function Body({ card, plain }: { card: ReplyCard; plain: boolean }) {
+function PlainBody({ card }: { card: ReplyCard }) {
+  if (card.type === 'draft') return <Draft card={card} plain />
+  if (card.type === 'code' || card.type === 'app') return <PlainCode card={card} />
+  if (!card.head && card.set.images) {
+    const images = listOf(card.set.images)
+    if (images.length === 0) return null
+    return (
+      <div className="rc-text">
+        {images.map((src, i) => (
+          <p key={i}>
+            <CardText>{src}</CardText>
+          </p>
+        ))}
+      </div>
+    )
+  }
+  return <DataTable card={card} plain />
+}
+
+function Body({
+  card,
+  plain,
+  draftName,
+}: {
+  card: ReplyCard
+  plain: boolean
+  draftName: string | null
+}) {
   const { memory } = useCard()
-  if (plain) return <DataTable card={card} plain />
+  if (plain) return <PlainBody card={card} />
   if (card.type.includes('/')) {
     return memory.view === 'table' ? <DataTable card={card} plain /> : <MarketCard card={card} />
   }
@@ -488,7 +583,7 @@ function Body({ card, plain }: { card: ReplyCard; plain: boolean }) {
     case 'todo':
       return <Todo card={card} />
     case 'draft':
-      return <Draft card={card} />
+      return <Draft card={card} draftName={draftName} />
     case 'app':
       return <AppCard card={card} />
     default:

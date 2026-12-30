@@ -3,6 +3,7 @@
 // `refs.DEEPSEEK_API_KEY` and leaves what else the file holds as it was. The key and the account
 // grant are read only for DeepSeek's own balance and account requests (vendor-usage/deepseek.ts).
 
+import { createHash } from 'node:crypto'
 import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -83,12 +84,41 @@ export async function readProvider(env: Env, cwd?: string): Promise<Provider | n
   return null
 }
 
-/** When the credential file last changed, as when a route's key is set in dsh; 0 without one. */
+/** When `.credentials.yaml` or `.env` last changed, as when a route's key is set in dsh; 0 without either. */
 export async function credentialsStamp(env: Env): Promise<number> {
-  return stat(path.join(dshHome(env), FILE)).then(
-    (stats) => stats.mtimeMs,
-    () => 0,
-  )
+  const home = dshHome(env)
+  const [yamlStamp, envStamp] = await Promise.all([
+    stat(path.join(home, FILE)).then(
+      (stats) => stats.mtimeMs,
+      () => 0,
+    ),
+    stat(path.join(home, '.env')).then(
+      (stats) => stats.mtimeMs,
+      () => 0,
+    ),
+  ])
+  return Math.max(yamlStamp, envStamp)
+}
+
+/** Non-sensitive SHA-256 digest of DeepSeek Harness local credentials (`.credentials.yaml`, `.env`, env key). */
+export async function hashDshCredentials(env: Env): Promise<string> {
+  const home = dshHome(env)
+  const [yamlText, envText] = await Promise.all([
+    readText(path.join(home, FILE)),
+    readText(path.join(home, '.env')),
+  ])
+  return createHash('sha256')
+    .update(yamlText ?? '')
+    .update('\0')
+    .update(envText ?? '')
+    .update('\0')
+    .update(env[API_KEY]?.trim() ?? '')
+    .digest('hex')
+}
+
+/** Watch targets for DeepSeek Harness credential and dotenv files. */
+export function dshAuthWatchTargets(homeDir: string): { dir: string; names: string[] }[] {
+  return [{ dir: homeDir, names: [FILE, '.env'] }]
 }
 
 /**
@@ -125,7 +155,8 @@ async function changeKey(home: string, key: string | null): Promise<void> {
   const file = path.join(home, FILE)
   await withSettingsFileLock(file, async () => {
     const text = await readText(file)
-    const doc = parseDocument(text ?? 'version: 1\n')
+    const empty = text !== null && text.trim() === ''
+    const doc = parseDocument(text === null || empty ? 'version: 1\n' : text)
     if (text !== null && doc.errors.length > 0) {
       throw new Error(t('dsh.credentialsInvalid', { file }))
     }
@@ -138,6 +169,10 @@ async function changeKey(home: string, key: string | null): Promise<void> {
       doc.deleteIn(['refs', API_KEY])
     } else {
       if (!doc.has('version')) doc.set('version', 1)
+      if (doc.has('refs') && !isMap(doc.get('refs', true))) {
+        if (doc.get('refs') == null) doc.set('refs', doc.createNode({}))
+        else throw new Error(t('dsh.credentialsNotMap', { file }))
+      }
       doc.setIn(['refs', API_KEY], key)
     }
     await mkdir(home, { recursive: true, mode: 0o700 })

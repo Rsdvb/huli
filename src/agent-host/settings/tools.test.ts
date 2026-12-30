@@ -327,7 +327,7 @@ describe('dedicated global Updates settings section', () => {
   })
 })
 
-describe('Kite Settings nav regrouping, aliases, and zh-CN Model providers rename (#8599, #8602)', () => {
+describe('Kite Settings nav regrouping, aliases, and zh-CN section labels (#8599, #8602)', () => {
   const caller = { sessionId: 's1', agentId: 'codex' as const, project: '/project' }
 
   it('lists the sections and keeps every alias working', () => {
@@ -350,6 +350,7 @@ describe('Kite Settings nav regrouping, aliases, and zh-CN Model providers renam
       'providers',
       'memory',
       'workflows',
+      'bots',
       'devtools',
       'artifacts',
       'remote',
@@ -361,10 +362,11 @@ describe('Kite Settings nav regrouping, aliases, and zh-CN Model providers renam
       'updates',
       'about',
     ])
-    expect(SETTINGS_SECTIONS).toHaveLength(28)
+    expect(SETTINGS_SECTIONS).toHaveLength(29)
 
     expect(Object.hasOwn(SETTINGS_PARTS, 'hosts')).toBe(true)
     expect(Object.hasOwn(SETTINGS_PARTS, 'ssh-servers')).toBe(false)
+    expect(Object.hasOwn(SETTINGS_PARTS, 'bots')).toBe(false)
     expect(settingsPlace('layout', null)).toEqual({ section: 'layout', item: null })
     expect(settingsPlace('hosts', null)).toEqual({ section: 'remote', item: null })
     expect(settingsPlace('hosts', 'mac-2')).toEqual({ section: 'remote', item: 'hosts:mac-2' })
@@ -374,8 +376,8 @@ describe('Kite Settings nav regrouping, aliases, and zh-CN Model providers renam
       item: 'servers',
     })
 
-    expect(settingsPlace('bots', null)).toEqual({ section: 'workflows', item: null })
-    expect(defaultRowOfPart('bots')).toBe('bots-manage')
+    expect(settingsPlace('bots', null)).toEqual({ section: 'bots', item: null })
+    expect(defaultRowOfPart('bots')).toBeNull()
     expect(settingsPlace('usage', null)).toEqual({ section: 'storage', item: null })
     expect(defaultRowOfPart('usage')).toBe('from-computer')
     expect(settingsPlace('migration', null)).toEqual({ section: 'storage', item: null })
@@ -406,8 +408,16 @@ describe('Kite Settings nav regrouping, aliases, and zh-CN Model providers renam
     expect(CATALOG['usage.indicators'].section).toBe('conversation')
     expect(CATALOG['general.prompt-cache-drop-notice'].section).toBe('notifications')
     expect(CATALOG['conversation.prompt-cache-expiry-notice'].section).toBe('notifications')
-    expect(CATALOG['agents.bots-manage'].section).toBe('workflows')
-    expect(CATALOG['conversation.auto-archive-finished-bot-work'].section).toBe('workflows')
+    expect(CATALOG['agents.bots-manage'].section).toBe('bots')
+    expect(CATALOG['agents.bots-manage'].group).toBeUndefined()
+    expect(CATALOG['agents.bots-max-concurrent'].section).toBe('bots')
+    expect(CATALOG['agents.bots-max-concurrent'].group).toBe('bots.groups.work')
+    expect(CATALOG['agents.bots-allow-handoff'].section).toBe('bots')
+    expect(CATALOG['agents.bots-allow-handoff'].group).toBe('bots.groups.work')
+    expect(CATALOG['conversation.auto-archive-finished-bot-work'].section).toBe('bots')
+    expect(CATALOG['conversation.auto-archive-finished-bot-work'].group).toBe('bots.groups.work')
+    expect(zhSettings.sections.bots).toBe('Bot')
+    expect(enSettings.sections.bots).toBe('Bots')
     expect(CATALOG['agents.workflow-auto'].section).toBe('workflows')
     expect(CATALOG['agents.workflow-auto'].row).toBe('workflow-auto')
     expect(CATALOG['ssh-servers.servers'].section).toBe('ssh-servers')
@@ -909,5 +919,100 @@ describe('SettingsTools for a plugin, which asks nobody', () => {
     const session = await list({ sessionId: 's1', project: '/project' })
     expect(session.get('remote.remote')).toMatchObject({ change: 'asks' })
     expect(session.get('agents.start-mode:claude-code')!.values).toHaveLength(4)
+  })
+
+  it('exposes Antigravity threshold auto-compact and idle-compact policy controls for change_settings', async () => {
+    const applied: SettingsPatch[] = []
+    let file = structuredClone(DEFAULT_SETTINGS)
+    const snapshot = (): SettingsSnapshot => ({
+      file: structuredClone(file),
+      facts: {},
+      desktop: true,
+    })
+    const tools = new SettingsTools({
+      platform: 'darwin',
+      read: async () => snapshot(),
+      apply: async (patch) => {
+        applied.push(patch)
+        file = mergeSettings(file, patch)
+        return snapshot()
+      },
+      setPluginSetting: vi.fn(async () => {}),
+      local: async () => ({
+        agents: [
+          { id: 'antigravity', name: 'Google Antigravity', harnessId: 'antigravity' },
+          { id: 'claude-code', name: 'Claude Code', harnessId: 'claude-code' },
+        ],
+        harnesses: [
+          { id: 'antigravity', name: 'Google Antigravity' },
+          { id: 'claude-code', name: 'Claude Code' },
+        ],
+        modes: {},
+        plugins: [],
+        facts: {},
+      }),
+      directAccess: () => true,
+      ask: () => ({ entryId: 'ask-1', answer: Promise.resolve({ decision: 'change' }) }),
+      recorded: () => 'rec-1',
+      settle: () => {},
+      open: () => true,
+      words: (key) => key,
+      english: (key) => key,
+    })
+    const caller = { sessionId: 's1', project: '/project' }
+    const res = await tools.call(caller, CHANGE_SETTINGS, {
+      changes: [
+        { id: 'agents.antigravity-auto-compact:antigravity', value: 75 },
+        { id: 'agents.idle-compact-min-percent', value: 70 },
+        { id: 'agents.idle-compact-lead-minutes', value: 10 },
+        { id: 'agents.idle-compact-short-cache', value: true },
+      ],
+    })
+    expect(res.isError).toBeUndefined()
+    expect(applied).toEqual([
+      {
+        agents: { antigravity: { autoCompactThreshold: 75 } },
+        idleSessions: {
+          compactMinPercent: 70,
+          compactLeadMinutes: 10,
+          compactShortCache: true,
+        },
+      },
+    ])
+    const offRes = await tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'agents.antigravity-auto-compact:antigravity', value: false }],
+    })
+    expect(offRes.isError).toBeUndefined()
+    expect(file.agents.antigravity?.autoCompactThreshold).toBeUndefined()
+  })
+
+  it('resolves sidebar-arrangement choices to strings (#13362)', async () => {
+    const readKey = (catalog: object) => (key: string) => {
+      const value = key
+        .split('.')
+        .reduce<unknown>((at, part) => (at as Record<string, unknown> | undefined)?.[part], catalog)
+      if (value !== null && typeof value === 'object') {
+        throw new Error(`key '${key}' returned an object instead of string.`)
+      }
+      return typeof value === 'string' ? value : key
+    }
+    expect(() => readKey(enSettings)('appearance.sidebarArrangement.byHost')).toThrow('object')
+    expect(() => readKey(zhSettings)('appearance.sidebarArrangement.flat')).toThrow('object')
+    for (const [catalog, expected] of [
+      [enSettings, ['By computer', 'Flat']],
+      [zhSettings, ['按电脑', '平铺']],
+    ] as const) {
+      const { tools } = makeTools({}, { words: readKey(catalog), english: readKey(enSettings) })
+      const res = await tools.call({ sessionId: 's1', project: '/project' }, FIND_SETTINGS, {
+        query: 'sidebar arrangement',
+      })
+      expect(res.isError).not.toBe(true)
+      const { rows } = res.structuredContent as {
+        rows: { id: string; valueText?: string; values?: { label: string }[] }[]
+      }
+      const row = rows.find((item) => item.id === 'appearance.sidebar-arrangement')
+      expect(row?.valueText).toBe(expected[0])
+      expect(row?.values?.map((option) => option.label)).toEqual(expected)
+    }
   })
 })

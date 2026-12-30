@@ -12,7 +12,8 @@ import {
 } from '@renderer/components/ui/context-menu'
 import { useMessageScroller } from '@renderer/components/ui/message-scroller'
 import { RingSpinner } from '@renderer/components/ui/spinner'
-import { namedModelText } from '@renderer/features/agents/model-origins'
+import { namedModelLine } from '@renderer/features/agents/model-origins'
+import { useModelLine } from '@renderer/features/agents/model-line'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { press } from '@renderer/features/theme-components/press'
 import { Themed } from '@renderer/features/theme-components/themed'
@@ -107,6 +108,7 @@ function SubagentBlock({
     (s) => s.replicas[childId]?.state?.session.thinkingTokens ?? 0,
   )
   const names = useSubagentNames(child?.parentId ?? parentId, digest?.ran)
+  const modelLine = useModelLine()
   // A theme's own button is in the root, without Kettu's.
   const rename = useRenaming(
     () =>
@@ -117,6 +119,7 @@ function SubagentBlock({
 
   const { scrollToMessage } = useMessageScroller()
   const [highlight, setHighlight] = useState(0)
+  const [menuMounted, setMenuMounted] = useState(false)
   const reveal = useRevealRequest(entryId)
   useRevealScroll(
     reveal,
@@ -288,9 +291,9 @@ function SubagentBlock({
         name,
         ...(child?.description ? { about: child.description } : {}),
         ...(names.model
-          ? { model: namedModelText({ origin: names.origin, name: names.model }) }
+          ? { model: namedModelLine(modelLine, { origin: names.origin, name: names.model }) }
           : {}),
-        ...(names.effort ? { effort: names.effort } : {}),
+        ...(names.effort && !modelLine.hidden.includes('effort') ? { effort: names.effort } : {}),
         ...(progress.tools === null ? {} : { tools: progress.tools }),
         ...(progress.elapsedMs === null ? {} : { seconds: Math.floor(progress.elapsedMs / 1000) }),
         meta,
@@ -321,19 +324,29 @@ function SubagentBlock({
 
   if (!child) return block
   return (
-    <ContextMenu onOpenChangeComplete={rename.menu.onOpenChangeComplete}>
+    <ContextMenu
+      onOpenChange={(open) => {
+        if (open) setMenuMounted(true)
+      }}
+      onOpenChangeComplete={(open) => {
+        rename.menu.onOpenChangeComplete(open)
+        if (!open) setMenuMounted(false)
+      }}
+    >
       {themed ? block : <ContextMenuTrigger render={block} className="select-auto" />}
-      <ContextMenuContent
-        finalFocus={rename.menu.finalFocus}
-        onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
-      >
-        {/* A sub-agent's menu has no Delete: it goes when its parent goes. */}
-        <SessionMenuItems
-          summary={child}
-          onNewSubSession={rename.menu.onLeave}
-          onDelete={() => {}}
-        />
-      </ContextMenuContent>
+      {menuMounted && (
+        <ContextMenuContent
+          finalFocus={rename.menu.finalFocus}
+          onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
+        >
+          {/* A sub-agent's menu has no Delete: it goes when its parent goes. */}
+          <SessionMenuItems
+            summary={child}
+            onNewSubSession={rename.menu.onLeave}
+            onDelete={() => {}}
+          />
+        </ContextMenuContent>
+      )}
     </ContextMenu>
   )
 }

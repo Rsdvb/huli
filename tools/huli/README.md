@@ -2241,7 +2241,8 @@ sooner, and the window is interactive as soon as before (17 launches each).
 - The bundles are ASCII. V8 keeps a script's text at one byte a character only when all of it is
   ASCII, and a single Chinese word or `—` makes the whole file two bytes a character. Main's build
   (which the hosts' `?modulePath` builds inherit) and the daemon's escape non-ASCII text and leave
-  out doc comments (`output.charset`, `output.comments`); the renderer's escapes it too, which took
+  out doc comments (`asciiSources()` in `tools/build/ascii-source.ts`, `output.comments`); the
+  renderer's escapes it too, which took
   the scripts' text the window holds from 13.5 to 8.1 MB.
 - A worker thread costs 15-20 MB however little it does. The usage worker and the thread reader
   stop after a minute without a request (`IDLE_MS` in `agent-host/usage/store.ts`,
@@ -3694,14 +3695,15 @@ conflict, someone on a branch:
   number up, and `SCHEMA_VERSION` with them (Kettu's 10–15 are Kite's 11–16: `ORIGINS`,
   `SET_ASIDE`, `ARTIFACT_SEEN`, `TOKENS_APART`, `ARTIFACT_OWNER`, `ARTIFACT_COMMENT_SENT`; Kettu's
   16 is Kite's 17, `AUTOFIX_WATCHES`; Kettu's 17 is Kite's 18, `MAINTENANCE_STATE`; Kettu's 18 and
-  19, the comment batches, are Kite's 19 and 20), and so does a
+  19, the comment batches, are Kite's 19 and 20; Kettu's 20 is Kite's 21), and so does a
   test that builds a database at the version before one (`schemaAt(16)` for `AUTOFIX_WATCHES`,
   `schemaAt(17)` for `MAINTENANCE_STATE`). Never renumber a migration an installed Kite has run.
 - The usage database: Kite's schema 4 is the image columns (`addImageColumns`), so a usage migration
   of Kettu's takes the next number up, and `SCHEMA_VERSION` with it (Kettu's 4, the cost column, is
   Kite's 5, `UPGRADE_4`, its 5, Antigravity's placeholder models, Kite's 6, and its 6,
   Antigravity's accounts, Kite's 7; Kettu's 7, the local gateway, was never Kite's, and its 8,
-  which removes it, is Kite's 8); `addImageColumns` and the cost upgrade each add only what is
+  which removes it, is Kite's 8; from 9 on both count the same, 11 since the 2026-12-30 merge);
+  `addImageColumns` and the cost upgrade each add only what is
   missing, so a Kite 3 to 7 file and a Kettu 4 to 8 file all upgrade.
 - Code of Kettu's that lists the kinds of a union Kite extended drops Kite's: `coalescePatches`
   dropped Kite's `entry.remove` until it got its case. Read such switches in a merge's diff.
@@ -4483,6 +4485,36 @@ And as the 2026-12-27 merge (Kettu v0.1.108 to v0.1.110, `99d56daa6`) settled it
 - Reply cards (Kettu's `cards.*`) draw on the desktop; the phone shows them as a code block.
 - macOS: `process-control.node` is built by `tools/install/device-helpers.mjs`, which the release
   runs. Privacy prompts and the Windows helpers' descriptions say Kite.
+
+And as the 2026-12-30 merge (Kettu v0.1.111 to v0.2.0, `2edaff527`) settled it:
+
+- Databases: thread database 21, usage database 11. An older Kite refuses the upgraded files, so
+  going back needs the backup from before.
+- Doubao is Kite's (`agents/doubao.ts`, `doubao/*`, its marks and brand colours): one
+  `doubao -p -` per turn, with no `builds` of its own. Kettu's definition of the same agent is out.
+- Bots and routines: Kettu split `bots/manager.ts` and `routines/manager.ts`; Kite's changes moved
+  with the code (`bots/work-roots.ts` keeps a project folder that is missing, `bots/handoff-*.ts`,
+  `routines/helpers.ts`, where only a schedule starts by the clock). A report's `handoff` between
+  computers is `botHandoff`, as `handoff` was Kite's own already.
+- Plan limits: an agent with an `atLimit` rule of its own follows Kettu's controller, every other
+  one Kite's resume (`atLimit.waitsByRule`), never both.
+- Sign-ins: a forced read of OpenCode's providers waits `PROVIDERS_FORCED_MS`, unless a session said
+  the sign-in ran out; then a check runs for every agent, those `checkedHidden` leaves out too.
+- Relays: `trustedRelay` is the main relay alone. What Kettu checks of a signed list's regions is
+  `underMainDomain`; a relay a code or a welcome names is never dialled for its name alone.
+- Uploads hold up to 2 MiB in the transport and go on at 512 KiB (`HIGH_WATER`, `LOW_WATER` in
+  `remote/link.ts`), on the phone's pinned sockets too.
+- Workflows: `setEnabled`, new in Kettu, refuses a workflow in Kite's recycle bin as every other
+  call does. Read each new method of `workflow/library.ts` for `listed()`.
+- Settings: the notch island's display picker is hidden (`HELPER_PICKS_DISPLAY`), as Kite's helper
+  takes none. Removing an agent is Kite's dialog, so Kettu's one for a failed trash is out with
+  its texts.
+- Guests: `sessions.send` and `sessions.interruptSteer` ask like the prompts they are
+  (`PROMPTS` in `remote-host/server.ts`); `sessions.goalAction` needs the right to send.
+- Bundles are ASCII through Kettu's `asciiSources()` plug-in instead of `output.charset`.
+- Deleting a Bot tries again for half a second when Windows still holds its folder.
+- Outside tests the `kettu.sh` count is 163, the four new lines two partners' links.
+- Kettu's `outside-pr.yml` is left out; Kite keeps its own `feature.yml`.
 
 ### Kettu's public Marketplace (社区市场)
 

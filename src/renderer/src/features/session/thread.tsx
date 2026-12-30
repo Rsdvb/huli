@@ -15,6 +15,7 @@ import {
 } from 'react'
 import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
+import { lazySoon } from '@renderer/components/lazy-part'
 import type { ToastId } from '@renderer/components/affect/toaster'
 import {
   MessageScroller,
@@ -61,13 +62,13 @@ import { resetTurnStepsExpanded } from './entries/turn-steps-model'
 import { FindInSession } from './find/find-in-session'
 import { JumpToLatest } from './jump-to-latest'
 import { LimitReachedNotice } from './limit-reached-part'
+import { AutoArchivedThreadBar } from './session-states'
 import { useSideChat } from '@renderer/features/side-window/side-context'
-import { SideMarks } from '@renderer/features/side-window/side-marks'
+import { SideMarks } from '@renderer/features/side-window/side-slot'
 import { MessageOutline } from './outline/message-outline'
 import { RevealTarget } from './outline/reveal-target'
 import { hoverReply } from './reply-hover'
 import { ReplyMarks } from './reply-marks'
-import { ReplyToSelection } from './reply-selection'
 import { attachScrollSteady, type ScrollSteady } from './scroll-steady'
 import { SubSessionStart } from './subagent/sub-session-start'
 import {
@@ -125,6 +126,10 @@ import {
   type IndexRange,
   type ScrollHitTestCache,
 } from './thread-window'
+
+const ReplyToSelection = lazySoon(() =>
+  import('./reply-selection').then((module) => ({ default: module.ReplyToSelection })),
+)
 
 // A thread renders near its viewport, so opening one costs its first screen however long it is.
 // It opens on its latest page with its newest items rendered. Whenever less than a viewport of
@@ -1678,8 +1683,10 @@ export const Thread = memo(function Thread({
   useLayoutEffect(() => {
     const column = content.current
     if (!column) return
-    syncWidthBucket(column.clientWidth)
-    if (typeof ResizeObserver === 'undefined') return
+    if (typeof ResizeObserver === 'undefined') {
+      syncWidthBucket(column.clientWidth)
+      return
+    }
     let deferredByDrag = false
     const settleWidth = (): void => {
       syncWidthBucket(column.clientWidth)
@@ -2505,6 +2512,7 @@ export const Thread = memo(function Thread({
               <SwarmThreadApprovals sessionId={sessionId} />
               <LimitReachedNotice sessionId={sessionId} agentName={agentName} locked={locked} />
               <BotLastSyncLine sessionId={sessionId} />
+              <AutoArchivedThreadBar sessionId={sessionId} />
               <ReplyMarks
                 sessionId={sessionId}
                 viewport={viewport}

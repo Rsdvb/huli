@@ -70,10 +70,15 @@ function answered(card: ReplyCard, said: string, words: AnswerWords): string | n
       return picked.length > 0 ? picked.join(words.listSeparator) : null
     }
     case 'ask': {
-      const lines = said.split('\n')
-      const answers = readQuestions(card).map(({ text }) =>
-        lines.find((line) => line.startsWith(`${text} `))?.slice(text.length + 1),
-      )
+      const lines = said.split(/\r?\n/)
+      let next = 0
+      const answers = readQuestions(card).map(({ text }) => {
+        const prefix = `${text} `
+        const index = lines.findIndex((line, i) => i >= next && line.startsWith(prefix))
+        if (index < 0) return undefined
+        next = index + 1
+        return lines[index]!.slice(prefix.length)
+      })
       return answers.length > 0 && answers.every((answer) => answer !== undefined)
         ? answers.join(' · ')
         : null

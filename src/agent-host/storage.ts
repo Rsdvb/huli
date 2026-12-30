@@ -2,6 +2,8 @@
 
 import { copyFile, link, open, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
+import { readSessionHome, type SessionHome } from '@shared/at-limit'
+import { parseStoredSessionGoal, type SessionGoal } from '@shared/session-goal'
 import { parseBotToolSet, type BotToolSet } from '@shared/bot-tools'
 import {
   isPinnedProjectSortMode,
@@ -33,6 +35,7 @@ import {
 } from '@shared/git'
 import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
 import { parsePendingIdleReports, type PendingIdleReport } from './sessions/idle-reports'
+import { parseStoredArchiveFields, type SessionAutoArchived } from './sessions/auto-archive'
 import { BOT_ROLE_ID } from '@shared/bot-channel-roles'
 import { storedDelivery } from '@shared/routine-delivery'
 import { isRoutineHold } from '@shared/routine-hold'
@@ -131,7 +134,8 @@ import type { StorageWriteOutcome } from './disk-full'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
 import { withoutCommands } from './sessions/prompt-sender'
-import { sideRecordOf, type SideRecord } from './sessions/side-record'
+import { earlierOf, sideRecordOf, type EarlierAgent, type SideRecord } from './sessions/side-record'
+export type { EarlierAgent }
 import { isTurnOrigin, type TurnOrigin } from './turn-origin'
 import { UnreadableEntries, type UnreadableEntry } from './unreadable'
 import { isVersion } from './versions'
@@ -789,6 +793,7 @@ export interface SessionRecord {
   pinnedAt?: number // when the user pinned it, which orders pinned sessions
   pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted means global Pinned group
   archivedAt?: number // when the user archived it; off the sidebar while set
+  autoArchived?: SessionAutoArchived
   /** When it was last restored or imported, from which its time without activity counts anew. */
   unarchivedAt?: number
   /** Who holds an unsent draft for it: paired devices by id, `local` for this computer's windows. */
@@ -900,6 +905,10 @@ export interface SessionRecord {
   refs?: string[]
   /** How its last turn ended; cleared when a turn starts. */
   lastTurn?: LastTurn
+  /** Home agent and options before an automatic relay; cleared on manual switch or return home. */
+  home?: SessionHome
+  /** True when the user explicitly clicked "continue at the reset" on a stopped session. */
+  manualContinue?: true
   /** 用户主动点击「不自动继续」取消自动续跑的限额窗口签名；仅在用户主动发起新回合/重试或限额窗口变更时清除。 */
   cancelledLimit?: CancelledLimitWindow
   /** An edit from a message set the turns from it aside; its agent's session is cut at the next send. */
@@ -945,6 +954,8 @@ export interface SessionRecord {
   externalWorktree?: true
   /** Session Import 2.0 metadata (tier, original tool history flag, source harness/id). */
   importInfo?: SessionImportInfo
+  /** Active or paused native harness goal (e.g. Kimi Code); absent when none. */
+  goal?: SessionGoal
   /** Entry ids of non-blocking decision cards still waiting for an answer while not live. */
   waitingDecisions?: string[]
   /** True once the session has recorded at least one conversation message or dispatch card. */
@@ -1047,21 +1058,6 @@ export interface PendingCarry {
   fallbackValues?: Record<string, string | boolean>
   /** Server-authoritative permission ceiling enforced when the takeover opens (from tool switches). */
   maxRank?: ModeRank
-}
-
-/** An agent that had a session before another took it over, and its own session for it. */
-export interface EarlierAgent {
-  agentId: AgentId
-  /** Its own session id; empty once it no longer resumes, as in a fork. */
-  acpSessionId: string
-  configDir?: string
-  /**
-   * Model API provider the native session ran under; `null` for the agent's official/native
-   * provider, and omitted on legacy records written before this field existed.
-   */
-  provider?: SessionProviderView | null
-  /** The takeover entry that ended its turns, so it has seen every entry before it. */
-  endedAt: string
 }
 
 export interface SessionsFile {
@@ -1786,6 +1782,7 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
   const retryAt =
     failureReason !== undefined ? sanitizeRetryAt(value.retryAt, value.endedAt) : undefined
   const continuesAt = isNullable(isTime)(value.continuesAt) ? value.continuesAt : undefined
+  const continuesBy = isAgentId(value.continuesBy) ? value.continuesBy : undefined
   const continuePaused =
     value.reason === 'limit' && typeof continuesAt !== 'number'
       ? sanitizeContinuePaused(value.continuePaused)
@@ -1812,6 +1809,7 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
       ...(failureReason !== undefined ? { failureReason } : {}),
       ...(retryAt !== undefined ? { retryAt } : {}),
       ...(continuesAt !== undefined ? { continuesAt } : {}),
+      ...(continuesBy !== undefined ? { continuesBy } : {}),
       ...(continuePaused !== undefined ? { continuePaused } : {}),
       ...(isRecord(limit) &&
       isString(limit.window) &&
@@ -1927,36 +1925,6 @@ function botRefOf(value: unknown): { bot?: BotSessionRef } {
       ...(isBotWorkVisibility(value.visibility) ? { visibility: value.visibility } : {}),
     },
   }
-}
-
-function earlierProviderOf(value: unknown): { provider?: SessionProviderView | null } {
-  if (value === null) return { provider: null }
-  return sessionProviderOf(value)
-}
-
-/** The earlier agents a session lists; one that does not read is dropped, not the session. */
-function earlierOf(value: unknown): { earlier?: EarlierAgent[] } {
-  if (!Array.isArray(value)) return {}
-  const earlier = value.flatMap((item): EarlierAgent[] =>
-    isRecord(item) &&
-    isAgentId(item.agentId) &&
-    isString(item.acpSessionId) &&
-    isString(item.endedAt) &&
-    item.endedAt !== ''
-      ? [
-          {
-            agentId: item.agentId as AgentId,
-            acpSessionId: item.acpSessionId,
-            ...(isString(item.configDir) && item.configDir !== ''
-              ? { configDir: item.configDir }
-              : {}),
-            ...earlierProviderOf(item.provider),
-            endedAt: item.endedAt,
-          },
-        ]
-      : [],
-  )
-  return earlier.length > 0 ? { earlier } : {}
 }
 
 function configValuesOf(value: unknown): { config?: Record<string, string | boolean> } {
@@ -2547,10 +2515,9 @@ export function parseSessionsFile(
         : isTime(item.pinnedAt) && item.pinScope === 'sidebar'
           ? { pinScope: 'sidebar' as const }
           : {}),
-      ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
+      ...parseStoredArchiveFields(item.archivedAt, item.autoArchived, item.unarchivedAt),
       ...sideRecordOf(item.side),
       ...(origin === 'bot_main' ? movedChatFields(item.movedChat, item.archivedAt) : {}),
-      ...(isTime(item.unarchivedAt) ? { unarchivedAt: item.unarchivedAt } : {}),
       ...(Array.isArray(item.draftedOn) && item.draftedOn.length > 0
         ? { draftedOn: item.draftedOn.filter(isString) }
         : {}),
@@ -2570,7 +2537,7 @@ export function parseSessionsFile(
       ...sessionSandbox(item.sandbox, item.sandboxUnknown),
       ...pullRequestsOf(item.pullRequests),
       ...dismissedReferencesOf(item.dismissedReferences),
-      ...earlierOf(item.earlier),
+      ...earlierOf(item.earlier, sessionProviderOf),
       ...carryOf(item.carry),
       ...worktreeOf(item.worktree),
       ...agentWorktreeOf(item.agentWorktree),
@@ -2610,6 +2577,8 @@ export function parseSessionsFile(
       ...seenOf(item.seen),
       ...refsOf(item.refs),
       ...lastTurnOf(item.lastTurn),
+      ...readSessionHome(item.home),
+      ...(item.manualContinue === true ? { manualContinue: true as const } : {}),
       ...cancelledLimitOf(item.cancelledLimit),
       ...rewoundOf(item.rewound),
       ...carriedOf(item.carried),
@@ -2629,6 +2598,7 @@ export function parseSessionsFile(
       ...(item.importTitleChecked === true ? { importTitleChecked: true as const } : {}),
       ...(item.externalWorktree === true ? { externalWorktree: true as const } : {}),
       ...importInfoOf(item.importInfo),
+      ...parseStoredSessionGoal(item.goal),
       ...waitingDecisionsOf(item.waitingDecisions),
       ...(item.hasMessages === true ? { hasMessages: true as const } : {}),
       ...interruptedOf(item.interrupted),
@@ -3151,6 +3121,7 @@ function interruptedOf(value: unknown): { interrupted?: SessionInterrupted } {
       ...(waitingBackground ? { waitingBackground } : {}),
       ...(scheduled ? { scheduled } : {}),
       ...(fromVersion ? { fromVersion } : {}),
+      ...(value.hostOnly === true ? { hostOnly: true } : {}),
     },
   }
 }
