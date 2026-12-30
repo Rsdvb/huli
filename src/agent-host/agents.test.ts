@@ -9355,6 +9355,7 @@ describe('agent update checks and the copy an update changes (#6633)', () => {
         name: '@minimax-ai/code-acp',
         version: '0.9.2',
         installed: true,
+        isCli: true,
       })
       expect(withManaged.automatic?.follows).toBe('registry')
       expect(withManaged.uninstallCommand).toBeNull()

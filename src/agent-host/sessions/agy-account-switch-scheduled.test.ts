@@ -141,6 +141,7 @@ async function createAccountSwitchHarness(options?: {
     authRequired: () => {},
     status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
     statuses: () => [],
+    hasLimits: () => false,
   } as unknown as AgentManager
 
   const projects = {
