@@ -170,6 +170,10 @@ function ShareForm({ summary }: { summary: SessionSummary }) {
                   { value: 'off', label: t('share.off') },
                   { value: 'view', label: t('share.view') },
                   ...(guest.watch ? [] : [{ value: 'send' as const, label: t('share.send') }]),
+                  // Whole holds this too; a host from before it does not offer it.
+                  ...((guest.approves && !guest.whole) || guest.access === 'approve'
+                    ? [{ value: 'approve' as const, label: t('share.approve') }]
+                    : []),
                   ...(guest.whole ? [{ value: 'own' as const, label: t('share.own') }] : []),
                 ]}
               />
@@ -180,6 +184,9 @@ function ShareForm({ summary }: { summary: SessionSummary }) {
       {guests && guests.length > 0 && (
         <div className="flex flex-col gap-1.5 text-xs leading-relaxed text-muted-foreground">
           {guests.some((guest) => guest.whole) && <p>{t('share.ownNote')}</p>}
+          {guests.some((guest) => guest.approves && !guest.whole) && (
+            <p>{t('share.approveNote')}</p>
+          )}
           <p>{t('share.note')}</p>
         </div>
       )}

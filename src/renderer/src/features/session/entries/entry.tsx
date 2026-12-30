@@ -2,6 +2,8 @@ import { memo, type ReactNode } from 'react'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { SharedEntry } from '../share/owner-answers'
+import { useShared } from '../share/use-shared'
 import {
   AgentEntry,
   CompactionEntry,
@@ -130,21 +132,28 @@ const DecisionThreadCard = lazyPart(() =>
   import('../decision/decision-card').then((m) => ({ default: m.DecisionThreadCard })),
 )
 
-/** One thread entry, by its kind. */
-export const Entry = memo(function Entry({
-  sessionId,
-  entryId,
-  endId,
-  projectPath,
-  agentName,
-}: {
+interface EntryProps {
   sessionId: string
   entryId: string
   /** A message's turn end, when the turn got no reply. */
   endId?: string
   projectPath: string
   agentName: string
-}) {
+}
+
+/** One thread entry, by its kind. Huli: in a session shared with this guest, its owner's asks. */
+export const Entry = memo(function Entry(props: EntryProps) {
+  const shared = useShared(props.sessionId)
+  const card = <EntryCard {...props} />
+  if (!shared) return card
+  return (
+    <SharedEntry sessionId={props.sessionId} entryId={props.entryId} shared={shared}>
+      {card}
+    </SharedEntry>
+  )
+})
+
+function EntryCard({ sessionId, entryId, endId, projectPath, agentName }: EntryProps) {
   const kind = useThreadsStore((s) => s.replicas[sessionId]?.state?.byId[entryId]?.kind)
   const props = { sessionId, entryId }
   switch (kind) {
@@ -301,4 +310,4 @@ export const Entry = memo(function Entry({
       return null
   }
   return <PartBoundary>{lazyEntry}</PartBoundary>
-})
+}

@@ -29,7 +29,7 @@ import {
   type FeatureEntry,
   type FeatureSettings,
 } from '@shared/features'
-import { sharedTakes } from '@shared/remote/guest'
+import { sharedOf, sharedTakes } from '@shared/remote/guest'
 import { guestMay, type GuestKind } from '@shared/remote/guest-may'
 import { NETWORK_ANSWER_MS, type HostLink, type LinkState } from '@shared/remote/link'
 import {
@@ -357,12 +357,12 @@ export function mayAsk(method: string, computer?: string): boolean {
 
 /** Huli: `mayAsk` about a session, which its owner may have shared to read or to send in alone. */
 export function maySession(
-  session: Pick<SessionSummary, 'shared'> | null | undefined,
+  session: Pick<SessionSummary, 'shared' | 'sharedApproves'> | null | undefined,
   method: string,
   computer?: string,
 ): boolean {
-  if (!session?.shared) return mayAsk(method, computer)
-  return mayAsk(method, computer) && sharedTakes(session.shared, method)
+  const shared = sharedOf(session)
+  return mayAsk(method, computer) && (!shared || sharedTakes(shared, method))
 }
 
 /** Huli: whether this phone may read the files of a session's folder on the active computer. */
@@ -376,7 +376,7 @@ export function useMaySession(id: string | null | undefined, method: string): bo
   return useHostSelector(
     useCallback(
       (d: HostData) =>
-        guestMay(selectGuest(d), method, id ? d.sessions.get(id)?.shared : undefined),
+        guestMay(selectGuest(d), method, sharedOf(id ? d.sessions.get(id) : undefined)),
       [id, method],
     ),
   )

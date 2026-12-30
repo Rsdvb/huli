@@ -22,6 +22,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { isRunningPhase } from './turn-dot-patterns'
 import { StatusGlint, TurnDots } from './turn-dots'
 import { ConnectionHint } from './connection-hint'
+import { useWaitsOnOwner } from './share/use-shared'
 import { clearBeat, setBeatTimeout } from '@renderer/lib/beat'
 import {
   askedStep,
@@ -245,6 +246,8 @@ export const TurnStatus = memo(function TurnStatus({
     return used?.control.kind === 'you' ? used.name : null
   })
   const subagentWaiting = useSessionsStore((s) => subagentWaits(s.byId, sessionId))
+  // Huli: what waits in a session shared with this guest may be its owner's to answer.
+  const onOwner = useWaitsOnOwner(sessionId)
   const awaySince = useSessionAwaySince(sessionId)
   const stale = awaySince !== undefined
   const app = computer?.app ?? null
@@ -309,7 +312,9 @@ export const TurnStatus = memo(function TurnStatus({
                   ? t('control:status.using.app', { target: device.name })
                   : (modelWaitLabel ??
                     (detail === null
-                      ? t(`thread.phase.${phase}`, { count })
+                      ? onOwner
+                        ? t('thread.phase.owner')
+                        : t(`thread.phase.${phase}`, { count })
                       : t(`thread.doing.${doingKey(phase, count, quoted)}`, { count, detail })))
   // The thought's estimate follows its own label only, never one of an app or a step to do.
   const thought =

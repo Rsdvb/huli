@@ -36,7 +36,7 @@ import type {
   SessionGuest,
   SessionShare,
   SessionShares,
-  SharedAccess,
+  SharedMarks,
 } from './remote/guest'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
@@ -2173,7 +2173,9 @@ export interface SessionSummary {
   // Huli: for the owner alone, the guests it is shared with and what each may do; absent for none.
   sharedWith?: SessionShare[]
   // Huli: for a guest alone, a session of the owner's shared with it and what it may do there.
-  shared?: SharedAccess
+  // `sharedApproves` marks one it may also answer the agent's requests in; read both with `sharedOf`.
+  shared?: SharedMarks['shared']
+  sharedApproves?: true
   pinnedAt: number | null // when the user pinned it; a top-level session only
   pinScope?: SessionPinScope // 'project' top of project/No project; omitted/'global' on its computer; 'sidebar' global Pinned
   archivedAt: number | null // when the user archived it; off the sidebar while set

@@ -102,6 +102,8 @@ export type PermissionRequestProps = {
   children?: ReactNode;
   /** Locks the buttons, e.g. while the answer is on its way */
   disabled?: boolean;
+  /** In place of the buttons and their keys, e.g. where someone else answers */
+  answer?: ReactNode;
   /** Every word the card shows, for a translation */
   labels?: Partial<PermissionLabels>;
   className?: string;
@@ -348,6 +350,7 @@ export function PermissionRequest({
   trailingActions,
   children,
   disabled = false,
+  answer,
   labels,
   className,
 }: PermissionRequestProps) {
@@ -415,7 +418,7 @@ export function PermissionRequest({
 
   const onKey = (e: KeyboardEvent) => {
     const action = resolvePermissionRequestKey(e, {
-      disabled: Boolean(current) || disabled,
+      disabled: Boolean(current) || disabled || answer != null,
       destructive: risk === "destructive",
       targetTagName: (e.target as HTMLElement | null)?.tagName,
       imeGuard,
@@ -685,6 +688,9 @@ export function PermissionRequest({
             </div>
 
             {/* ----- How long, and the answer ----- */}
+            {answer != null ? (
+              <div className="ui-prc__answer">{answer}</div>
+            ) : (
             <div className="ui-prc__answer">
               {offered.length > 1 && renderScopes?.({ scopes: offered, scope, onChange: setScope, label: scopeLabel })}
               {/* The words a translation gives the built-in chips */}
@@ -759,6 +765,7 @@ export function PermissionRequest({
                 {trailingActions}
               </div>
             </div>
+            )}
           </div>
         )}
       </div>

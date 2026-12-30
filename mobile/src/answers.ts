@@ -5,6 +5,7 @@
 
 import type { SharedAccess } from '@shared/remote/guest'
 import { guestMay, type GuestKind } from '@shared/remote/guest-may'
+import { sharedAnswers } from '@shared/remote/shared-answers'
 import type { ThreadEntry } from '@shared/thread'
 
 /** The method that answers each kind; a kind without one is answered on the computer alone. */
@@ -47,7 +48,5 @@ export function answersHere(
 ): boolean {
   const method = ANSWERED_BY[entry.kind]
   if (!method) return true
-  if (!guestMay(guest, method, shared)) return false
-  // A guest the owner lets send answers what the agent asks it, never what the agent may do.
-  return !shared || (entry.kind === 'tool' && (entry.permission?.questions?.length ?? 0) > 0)
+  return guestMay(guest, method, shared) && (!shared || sharedAnswers(entry, shared))
 }

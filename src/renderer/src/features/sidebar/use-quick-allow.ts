@@ -10,7 +10,7 @@ import {
   type QuickAllow,
   type SessionQueue,
 } from './quick-allow-model'
-import { rowWaitingSources, waitingSources, type WaitingSource } from './waiting'
+import { mayAllow, rowWaitingSources, waitingSources, type WaitingSource } from './waiting'
 
 /** A session whose requests a row reads, keyed so the key moves whenever what waits there may. */
 interface Wanted {
@@ -38,8 +38,8 @@ function readKey(
   tree: boolean,
 ): string {
   const head = rowWaitingSources(byId, rootId, count)[0]
-  const all = tree ? waitingSources(byId, rootId, true) : []
-  const keys = [head ? sourceKey(head) : '']
+  const all = tree ? waitingSources(byId, rootId, true).filter(mayAllow) : []
+  const keys = [head && mayAllow(head) ? sourceKey(head) : '']
   if (all.some((source) => source.place === 'subSession')) keys.push(...all.map(sourceKey))
   return keys.join('\t')
 }

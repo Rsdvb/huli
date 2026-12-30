@@ -3049,6 +3049,20 @@ export class SessionManager {
     return pending ? Boolean(pending.questions) : live?.answered.has(requestId) === true
   }
 
+  /**
+   * Huli: whether the option allows once or denies a plain request, all a guest the owner lets
+   * approve can answer: never a plan, a form or anything that lasts, which stay the owner's.
+   */
+  answersOnce(sessionId: string, requestId: string, optionId: string): boolean {
+    const live = this.live.get(sessionId)
+    const pending = live?.permissions.get(requestId)
+    const entry = pending && live?.thread.byId[pending.toolEntryId]
+    if (!pending || entry?.kind !== 'tool' || entry.question !== undefined) return false
+    if (pending.questions || pending.plan || pending.elicitation) return false
+    const option = pending.options.find((o) => o.id === optionId)
+    return option?.kind === 'allow_once' || option?.kind === 'reject_once'
+  }
+
   /** Huli: sends the session's summary again under a new revision, as who sees it changed. */
   resendSummary(sessionId: string): void {
     this.lastSummaries.delete(sessionId)

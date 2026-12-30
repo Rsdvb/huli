@@ -6,6 +6,7 @@
 import { afterEach, expect, it } from 'vitest'
 import type { SessionListDelta, SessionSummary } from '@shared/agent-host'
 import type { DeviceGuest } from '@shared/remote/device'
+import type { GuestAccess } from '@shared/remote/guest'
 import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
 
 const hosts: TestHost[] = []
@@ -16,6 +17,8 @@ afterEach(async () => {
 
 const LABMATE: DeviceGuest = { id: 'labmate-account', name: 'labmate' }
 const ALICE: DeviceGuest = { id: 'lan-0123456789abcdef01234567', name: 'Alice' }
+/** Alice as the owner's list of guests holds one held to nothing. */
+const ALICE_ROW = { ...ALICE, approves: true }
 const labmatePhone = { id: 'a'.repeat(32), name: 'iPhone', guest: LABMATE }
 const alicePhone = { id: 'b'.repeat(32), name: 'Pixel', guest: ALICE }
 
@@ -39,7 +42,7 @@ async function setup() {
 const share = (
   port: TestPort,
   sessionId: string,
-  access: 'view' | 'send' | 'own' | null,
+  access: GuestAccess | null,
   guest = LABMATE,
   all?: boolean,
 ) =>
@@ -61,10 +64,10 @@ it('lets a guest read a shared session and nothing more, and no other guest see 
   await expect(labmate.request('sessions.open', { sessionId: id })).rejects.toEqual(forbidden)
 
   expect((await window.request('sessions.shares', { sessionId: id })).guests).toEqual([
-    { ...LABMATE, access: null },
-    { ...ALICE, access: null },
+    { ...LABMATE, access: null, approves: true },
+    { ...ALICE_ROW, access: null },
   ])
-  expect((await share(window, id, 'view')).guests[0]).toEqual({ ...LABMATE, access: 'view' })
+  expect((await share(window, id, 'view')).guests[0]).toMatchObject({ ...LABMATE, access: 'view' })
   // Its open device hears of it at once, and the owner's window sees with whom it is shared.
   await labmate.until(() => labmate.summary(id)?.shared === 'view')
   await window.until(() => window.summary(id)?.sharedWith?.[0]?.name === 'labmate')
@@ -134,6 +137,60 @@ it('takes a guest’s message as an outsider’s, and leaves approvals to the ow
 
   await window.request('sessions.prompt', { sessionId: id, content: text('hi') })
   expect(host.host.sessions.turnOrigin(id)).toBe('owner')
+})
+
+it('lets a guest the owner lets approve allow once or deny, and the agent goes on', async () => {
+  const { host, window, id } = await setup()
+  expect((await share(window, id, 'approve')).guests[0]).toMatchObject({ access: 'approve' })
+  const labmate = host.connect(labmatePhone)
+  await labmate.open(id)
+  expect(await listed(labmate)).toMatchObject([{ id, shared: 'send', sharedApproves: true }])
+  await labmate.request('sessions.prompt', {
+    sessionId: id,
+    content: text('/parallel-permissions'),
+  })
+  await labmate.until(() => labmate.summary(id)?.permissionCount === 3)
+  const waiting = window
+    .entries(id)
+    .flatMap((entry) => (entry.kind === 'tool' && entry.permission ? [entry.permission] : []))
+  const [first, ...rest] = waiting.map(({ requestId }) => requestId)
+  const lasting = waiting[0]!.options.find(({ kind }) => kind === 'allow_always')
+  if (lasting) {
+    await expect(
+      labmate.request('permissions.respond', {
+        sessionId: id,
+        requestId: first!,
+        optionId: lasting.id,
+      }),
+    ).rejects.toEqual(forbidden)
+  }
+  await labmate.request('permissions.respond', {
+    sessionId: id,
+    requestId: first!,
+    optionId: 'allow-once',
+  })
+  await window.until(() => window.summary(id)?.permissionCount === 2)
+  await labmate.request('permissions.respondAll', {
+    sessionId: id,
+    requestIds: rest,
+    decision: 'deny',
+  })
+  await window.untilStatus(id, 'ready')
+
+  // Less again: what waits then is the owner's to answer.
+  await share(window, id, 'send')
+  await labmate.until(() => {
+    const now = labmate.summary(id)
+    return now?.shared === 'send' && now.sharedApproves === undefined
+  })
+})
+
+it('lets no guest held to a folder approve', async () => {
+  const { host, window, id } = await setup()
+  host.host.setGuests([{ ...LABMATE, limit: { kind: 'watch' } }, ALICE])
+  const { guests } = await window.request('sessions.shares', { sessionId: id })
+  expect(guests.map(({ approves }) => approves)).toEqual([undefined, true])
+  await expect(share(window, id, 'approve')).rejects.toMatchObject({ code: 'restricted' })
 })
 
 it('takes a share back at once, on an open device and on one that was away', async () => {
@@ -210,11 +267,11 @@ it('lets the owner say what a guest may do in a session it started, and share it
   const { host, window, labmate, ids } = await startedByLabmate(1)
   const id = ids[0]!
   const alice = host.connect(alicePhone)
-  const mine = { ...LABMATE, creator: true, whole: true }
+  const mine = { ...LABMATE, creator: true, whole: true, approves: true }
   expect(await window.request('sessions.shares', { sessionId: id })).toEqual({
     guests: [
       { ...mine, access: 'own' },
-      { ...ALICE, access: null },
+      { ...ALICE_ROW, access: null },
     ],
     creator: { ...LABMATE, here: true, sessions: 1 },
   })
@@ -258,9 +315,9 @@ it('changes all sessions of a guest at once, and gives them to another once it i
   await share(window, first, 'view', ALICE)
   const all = await window.request('sessions.shares', { sessionId: first, all: true })
   expect(all.creator?.sessions).toBe(3)
-  expect(all.guests[1]).toEqual({ ...ALICE, access: null, mixed: true })
+  expect(all.guests[1]).toEqual({ ...ALICE_ROW, access: null, mixed: true })
   expect((await share(window, second, 'send', ALICE, true)).guests[1]).toEqual({
-    ...ALICE,
+    ...ALICE_ROW,
     access: 'send',
   })
   const alice = host.connect(alicePhone)
@@ -271,7 +328,7 @@ it('changes all sessions of a guest at once, and gives them to another once it i
   await host.host.stopGuest(LABMATE.id)
   const gone = await window.request('sessions.shares', { sessionId: first })
   expect(gone).toEqual({
-    guests: [{ ...ALICE, access: 'send', whole: true }],
+    guests: [{ ...ALICE_ROW, access: 'send', whole: true }],
     creator: { ...LABMATE, here: false, sessions: 3 },
   })
   expect((await share(window, first, 'own', ALICE, true)).creator).toEqual({

@@ -1498,7 +1498,7 @@ export function sessionsValidators(
       if (!GUEST_ID.test(guestId)) throw invalidParams('guestId is no guest')
       const { access } = o
       if (access !== null && access !== 'own' && !isSharedAccess(access)) {
-        throw invalidParams("access must be 'view', 'send', 'own' or null")
+        throw invalidParams("access must be 'view', 'send', 'approve', 'own' or null")
       }
       return { sessionId: sessionId(o), guestId, access, ...(o.all === true ? { all: true } : {}) }
     },

@@ -48,7 +48,7 @@ export function waitsBehind(queue: readonly QueuedRequest[], entryId: string): b
  * A plain request to use a tool, which allow once or deny answers: not an ask's questions, a plan,
  * an MCP server's form or a question put as a request, which the user answers on their own card.
  */
-export function plainRequest(entry: QueuedRequest): boolean {
+export function plainRequest(entry: ToolEntry & { permission: PendingPermission }): boolean {
   const { permission } = entry
   return (
     !permission.questions &&

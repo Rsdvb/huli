@@ -6,6 +6,7 @@ import type { SessionSummary } from '@shared/agent-host'
 const LEFT = {
   view: 'row.guestLeftView',
   send: 'row.guestLeftSend',
+  approve: 'row.guestLeftApprove',
   none: 'row.guestLeftNone',
 } as const
 

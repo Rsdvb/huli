@@ -1723,6 +1723,8 @@ export class AgentHost {
         this.sessions.sideOf(sessionId) ?? this.sessions.starterOf(sessionId),
       sideOf: (sessionId) => this.sessions.sideOf(sessionId),
       isQuestion: (sessionId, requestId) => this.sessions.isQuestion(sessionId, requestId),
+      answersOnce: (sessionId, requestId, optionId) =>
+        this.sessions.answersOnce(sessionId, requestId, optionId),
       artifactSession: (id) =>
         this.artifacts.get(id).then(
           (found) => this.sessionHere(found.artifact.sessionId),

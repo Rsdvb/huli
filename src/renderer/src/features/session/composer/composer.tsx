@@ -157,6 +157,8 @@ import {
 } from '@renderer/stores/reply-comments'
 import { commentsMessage } from '../entries/reply-quote'
 import { CommentList } from './comment-list'
+import { useShared, useWaitsOnOwner } from '../share/use-shared'
+import { OwnerSettings } from '../share/owner-settings'
 import { awaitsAnswer, endedOnRejection } from '../turn-phase'
 import { useArrivalFocus } from './arrival-focus'
 import {
@@ -1249,6 +1251,9 @@ function ComposerInner({
   const outOfCredit = useOutOfCredit(sessionId)
   const rejected = useThreadsStore((s) => endedOnRejection(s.replicas[sessionId]?.state))
   const asked = useThreadsStore((s) => awaitsAnswer(s.replicas[sessionId]?.state))
+  // Huli: in a session shared with this guest the owner sets the mode, the model and the rest.
+  const shared = useShared(sessionId) !== undefined
+  const onOwner = useWaitsOnOwner(sessionId)
   // An element picked in the artifact beside this thread goes with the next message.
   const picked = useArtifactsStore((s) =>
     s.paneSelection?.sessionId === sessionId ? s.paneSelection : null,
@@ -1626,6 +1631,7 @@ function ComposerInner({
   const quotaOut = useClock(
     (now) =>
       idle &&
+      !shared &&
       !keptQuota &&
       !pending &&
       !mustSwitch &&
@@ -1803,7 +1809,7 @@ function ComposerInner({
     pending?.agentId ?? (mustSwitch ? null : session.agentId),
     pending !== null,
   ])
-  const ownModeControl = useModeControl(mode, set, {
+  const ownModeControl = useModeControl(shared ? undefined : mode, set, {
     ...(botModeOptions ?? {}),
     scopeKey: optionScopeKey,
   })
@@ -3216,7 +3222,13 @@ function ComposerInner({
       : mustSwitch && !pending
         ? t('prompt.placeholder.pickAgent')
         : awaiting
-          ? t(asked ? 'prompt.placeholder.awaitingAnswer' : 'prompt.placeholder.awaiting')
+          ? t(
+              onOwner
+                ? 'prompt.placeholder.awaitingOwner'
+                : asked
+                  ? 'prompt.placeholder.awaitingAnswer'
+                  : 'prompt.placeholder.awaiting',
+            )
           : !activeRunning && reached && (reached.resetsAt || reached.extraUsage)
             ? t(
                 reached.extraUsage
@@ -3888,6 +3900,7 @@ function ComposerInner({
         {...modeControl}
         start={
           !starting &&
+          !shared &&
           !side && (
             <>
               {!mustSwitch && config.some((c) => c.id === 'cage-environment') && (
@@ -3920,7 +3933,7 @@ function ComposerInner({
                 disabled={stash.disabled}
                 onStash={stash.stashCurrent}
               />
-              {!starting && (
+              {!starting && !shared && (
                 <OptionMenus
                   options={rightOthers}
                   onSelect={stableChangeOption}
@@ -3936,7 +3949,9 @@ function ComposerInner({
             <SideModelSlot model={model} effort={effort} scopeKey={optionScopeKey} onSelect={set} />
           ) : (
             !starting &&
-            (swarmWorker ? (
+            (shared ? (
+              <OwnerSettings mode={mode} model={model} />
+            ) : swarmWorker ? (
               <SwarmWorkerModelSlot
                 sessionId={sessionId}
                 swarmWorker={swarmWorker}

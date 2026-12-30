@@ -22,6 +22,9 @@ function choices(guest: SessionShare): Segment<Choice>[] {
     { key: 'off', label: '不共享' },
     { key: 'view', label: '只能看' },
     ...(guest.watch ? [] : [{ key: 'send' as const, label: '能发消息' }]),
+    ...((guest.approves && !guest.whole) || guest.access === 'approve'
+      ? [{ key: 'approve' as const, label: '能批准' }]
+      : []),
     ...(guest.whole ? [{ key: 'own' as const, label: '完整操作' }] : []),
   ]
 }
@@ -159,9 +162,14 @@ export function ShareSheet(props: {
           「完整操作」和创建者一样：能批准授权、换模型和权限、改名、归档和删除。
         </Text>
       )}
+      {guests?.some((guest) => guest.approves && !guest.whole) && (
+        <Text style={note}>
+          「能批准」除了发消息，还能对授权请求点「允许一次」或「拒绝」，包括高风险的命令。始终允许、计划和表单仍由你处理。
+        </Text>
+      )}
       {guests !== null && guests.length > 0 && (
         <Text style={note}>
-          访客会看到整个对话和它的子对话。能发消息的访客能让智能体按这个对话现有的权限做事，如果是完全访问，就等于能操作这台电脑，遇到授权请求仍由你批准。
+          访客会看到整个对话和它的子对话。能发消息的访客能让智能体按这个对话现有的权限做事，如果是完全访问，就等于能操作这台电脑。选「能发消息」时，遇到授权请求仍由你批准。
         </Text>
       )}
       {error && <Text style={[typeScale.footnote, { color: c.danger }]}>{error}</Text>}

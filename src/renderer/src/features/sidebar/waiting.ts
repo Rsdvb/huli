@@ -73,6 +73,10 @@ export function rowWaitingSources(
   return own.reduce((n, s) => n + s.count, 0) < count ? waitingSources(byId, rootId, true) : own
 }
 
+/** Huli: whether the user may allow what waits there: not as a guest its owner left that to. */
+export const mayAllow = ({ summary }: WaitingSource): boolean =>
+  !summary.shared || summary.sharedApproves === true
+
 /** A short key of the sources, which changes only when what the row's mark says does. */
 export function waitingKey(sources: readonly WaitingSource[]): string {
   return sources.map((s) => `${s.summary.id}:${s.count}`).join(' ')

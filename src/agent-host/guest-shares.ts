@@ -98,6 +98,9 @@ export class GuestShares {
       throw new HostError('not_found', t('hostError.noGuest'))
     }
     if (access !== null) this.assertShareable(sessionId)
+    if (access === 'approve' && !this.mayApprove(this.known(guestId))) {
+      throw new HostError('restricted', t('hostError.notApprove', { name: guest.name }))
+    }
     if (access === 'own') {
       if (!this.mayHaveWhole(guest, sessionId)) {
         throw new HostError('restricted', t('hostError.notWhole', { name: guest.name }))
@@ -143,6 +146,14 @@ export class GuestShares {
     return guestSessions.fits(guest, sessionId)
   }
 
+  /**
+   * Whether the owner may let the guest answer what an agent asks to do: one of the computer held
+   * to nothing, as the answer may lead out of the folder another is held to.
+   */
+  private mayApprove(guest: DeviceGuest | undefined): boolean {
+    return guest !== undefined && !guest.limit
+  }
+
   /** The guests of the computer, the session's creator first, and what each may do in it. */
   private rows(sessionId: string): SessionShare[] {
     const { guestSessions } = this.deps
@@ -155,6 +166,7 @@ export class GuestShares {
       ...(guest.limit?.kind === 'watch' ? { watch: true } : {}),
       ...(guest.id === creatorId ? { creator: true } : {}),
       ...(this.mayHaveWhole(guest, sessionId) ? { whole: true } : {}),
+      ...(this.mayApprove(guest) ? { approves: true } : {}),
     }))
     const known = new Set(now.map((guest) => guest.id))
     return [

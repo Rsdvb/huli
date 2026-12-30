@@ -638,6 +638,7 @@
     "titleJoin": "；",
     "sharedViewTitle": "电脑主人共享给你的会话，只能看",
     "sharedSendTitle": "电脑主人共享给你的会话，可以发消息",
+    "sharedApproveTitle": "电脑主人共享给你的会话，可以发消息和批准",
     "nameJoin": "、",
     "move": "搬到另一台电脑…",
     "deleteRemovesAgentCopy_other": "从回收站彻底删除时，也会从 {{agent}} 自己的本地历史里删除，官方客户端和应用里不会再显示。",
@@ -650,6 +651,7 @@
     "guestTitle": "{{name}} 开的会话（访客）",
     "guestLeftView": "{{name}} 开的会话（访客），对方现在只能看",
     "guestLeftSend": "{{name}} 开的会话（访客），对方现在只能看和发消息",
+    "guestLeftApprove": "{{name}} 开的会话（访客），对方现在能看、发消息和批准",
     "guestLeftNone": "{{name}} 开的会话（访客），已收回，对方看不到"
   },
   "botWork": {

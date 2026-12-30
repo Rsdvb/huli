@@ -2,7 +2,7 @@
 // a guest's device only its own, in lists, deltas, search and events, and naming no other in a
 // request; the owner's windows and devices every session, a guest's marked.
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -48,6 +48,7 @@ async function setup(dir = mkdtempSync(path.join(os.tmpdir(), 'kite-guests-'))) 
     starterOf: (id) => starters[id] ?? (id === 'aside' ? 'owners' : null),
     sideOf: (id) => (id === 'aside' ? 'owners' : null),
     isQuestion: (_, requestId) => requestId === 'question',
+    answersOnce: (_, requestId, optionId) => requestId === 'tool' && optionId === 'allow',
     artifactSession: (id) => Promise.resolve(artifacts[id] ?? null),
     suggestionSession: (id) => Promise.resolve(id === 'card' ? 'owners' : null),
     changed: (sessions) => told.push(sessions),
@@ -558,6 +559,53 @@ describe('Huli: a session the owner shares with a guest', () => {
     expect(
       t.guests.refuses(otherPhone, 'sessions.stats', { sessionIds: ['owners', 'private'] }),
     ).toBe(true)
+  })
+
+  it('lets a guest the owner lets approve answer a request once, and nothing that lasts', async () => {
+    const t = await setup()
+    t.guests.share('owners', LABMATE, 'send')
+    expect(t.guests.share('owners', LABMATE, 'approve')).toBe(true)
+    const allowed = (method: string, params: object) =>
+      !t.guests.refuses(guestPhone, method, { sessionId: 'owners', ...params })
+    expect(allowed('sessions.prompt', { content })).toBe(true)
+    expect(allowed('permissions.respond', { requestId: 'question', answers: [] })).toBe(true)
+    expect(allowed('permissions.respond', { requestId: 'tool', optionId: 'allow' })).toBe(true)
+    expect(allowed('permissions.respondAll', { requestIds: ['tool'], decision: 'allow' })).toBe(
+      true,
+    )
+    for (const params of [
+      { requestId: 'tool', optionId: 'always' },
+      { requestId: 'tool', values: {} },
+      { requestId: 'plan', optionId: 'allow' },
+      { optionId: 'allow' },
+    ]) {
+      expect(allowed('permissions.respond', params), JSON.stringify(params)).toBe(false)
+    }
+    for (const method of ['sessions.setConfigOption', 'sessions.archive', 'sessions.fork']) {
+      expect(allowed(method, {}), method).toBe(false)
+    }
+    // A guest held to a folder or to watching gets no more than that.
+    const folder = { kind: 'folder', path: 'C:\\lab', environment: 'vm' } as unknown as GuestLimit
+    expect(t.guests.accessOf({ ...LABMATE, limit: folder }, 'owners')).toBe('send')
+    expect(t.guests.accessOf({ ...LABMATE, limit: { kind: 'watch' } }, 'owners')).toBe('view')
+
+    const event = { type: 'session.summary', summary: summary('owners') } as HostEvent
+    expect(t.guests.viewEvent(event, guestPhone)).toMatchObject({
+      summary: { shared: 'send', sharedApproves: true },
+    })
+    expect(t.guests.viewEvent(event, ownerPhone)).toMatchObject({
+      summary: { sharedWith: [{ ...LABMATE, access: 'approve' }] },
+    })
+    // The file keeps it as sending with a mark, so a version from before it reads that much.
+    await t.guests.flush()
+    const file = path.join(t.dir, 'state', 'guest-sessions.json')
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({
+      shares: { owners: { [LABMATE.id]: { name: 'labmate', access: 'send', approves: true } } },
+    })
+    const again = await setup(t.dir)
+    expect(again.guests.accessOf(LABMATE, 'child')).toBe('approve')
+    expect(again.guests.share('owners', LABMATE, 'send')).toBe(true)
+    expect(again.guests.accessOf(LABMATE, 'owners')).toBe('send')
   })
 
   it('shows the guest the session without the owner’s arrangement of it', async () => {

@@ -31,6 +31,8 @@ import {
   sessionModel,
   waitsForBackground,
 } from '@shared/session-groups'
+import { sharedOf, type SharedAccess } from '@shared/remote/guest'
+import { onceOptions } from '@shared/remote/shared-answers'
 import type { AgentId, PermissionKind, ToolKind } from '@shared/thread'
 import { newestLimits, type PlanReading } from '@shared/plan-readings'
 import { cutText } from '@shared/whole-text'
@@ -355,6 +357,32 @@ export function mayStillAnswer(
 interface BuiltRequest {
   request: IslandRequest
   answers: Map<string, HostAnswer>
+}
+
+/**
+ * Huli: the same of a session shared with the user here, with the answers alone its computer takes
+ * from this guest (`sharedAnswers`); the owner gives the others.
+ */
+function sharedRequest(
+  { request, answers }: BuiltRequest,
+  pending: PendingRequest,
+  shared: SharedAccess,
+): BuiltRequest {
+  const once = pending.kind === 'tool' ? onceOptions(pending.permission.options) : []
+  const plain =
+    pending.kind === 'tool' && !pending.permission.plan && pending.tool.question === undefined
+  const taken = [...answers].filter(([, answer]) => {
+    if (shared === 'view' || answer.method !== 'permissions.respond') return false
+    const { answers: chosen, optionId } = answer.params
+    return (
+      chosen !== undefined || (shared === 'approve' && plain && once.some((o) => o.id === optionId))
+    )
+  })
+  const kept = new Map(taken)
+  return {
+    request: { ...request, options: request.options.filter((option) => kept.has(option.id)) },
+    answers: kept,
+  }
 }
 
 /**
@@ -939,7 +967,7 @@ export function buildView(
         pending.kind === 'tool' && pending.workSessionId
           ? (state.sessions.get(pending.workSessionId)?.projectPath ?? summary.projectPath)
           : summary.projectPath
-      const built = buildRequest(
+      const whole = buildRequest(
         pending,
         summary.id,
         row.key,
@@ -947,6 +975,8 @@ export function buildView(
         waiting.askedAt[pending.entryId] ?? null,
         Math.min(room, MAX_WHOLE_CHARS),
       )
+      const shared = sharedOf(summary)
+      const built = shared ? sharedRequest(whole, pending, shared) : whole
       if (built.request.whole) {
         room -= built.request.lines.reduce((sum, line) => sum + line.length + 1, 0)
       }

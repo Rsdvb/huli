@@ -269,11 +269,32 @@ export function sessionsNamed(params: unknown): string[] {
   return named
 }
 
-/** How a guest may use a session of the owner's: read it, or send messages in it too. */
-export type SharedAccess = 'view' | 'send'
+/**
+ * How a guest may use a session of the owner's: read it, send messages in it too, or also answer
+ * what its agent asks to do, once each time.
+ */
+export type SharedAccess = 'view' | 'send' | 'approve'
 
 export function isSharedAccess(value: unknown): value is SharedAccess {
-  return value === 'view' || value === 'send'
+  return value === 'view' || value === 'send' || value === 'approve'
+}
+
+/**
+ * A share as a guest's summary carries it. `approve` goes as a mark of its own beside `send`, which
+ * is all an app from before it knows.
+ */
+export interface SharedMarks {
+  shared?: 'view' | 'send'
+  sharedApproves?: true
+}
+
+export function sharedMarks(access: SharedAccess): SharedMarks {
+  return access === 'approve' ? { shared: 'send', sharedApproves: true } : { shared: access }
+}
+
+/** What the guest may do in the session shared with it; undefined for one that is not. */
+export function sharedOf(summary: SharedMarks | null | undefined): SharedAccess | undefined {
+  return summary?.shared === 'send' && summary.sharedApproves ? 'approve' : summary?.shared
 }
 
 /** What a guest may do in a session: all of its own, or what the owner lets it. */
@@ -290,6 +311,8 @@ export interface SessionShare {
   creator?: true
   /** The guest may have the session whole (`own`): its creator, or anyone once that one is gone. */
   whole?: true
+  /** The guest may be let answer the agent's requests (`approve`): one held to nothing. */
+  approves?: true
   /** Asked of all the creator's sessions: what the guest may do is not the same in each. */
   mixed?: true
 }
@@ -364,9 +387,13 @@ const SHARED_SENDS: ReadonlySet<string> = new Set([
   'sessions.discardUnqueued',
   'sessions.steer',
   'sessions.sendNow',
-  // Its agent's questions alone; the agent host refuses an answer to anything else that waits.
+  // Its agent's questions, and with `approve` what a plain request offers for the one time; the
+  // agent host refuses an answer to anything else that waits.
   'permissions.respond',
 ])
+
+/** What a guest that may approve can call beyond that: 全部同意, which never lasts either. */
+const SHARED_APPROVALS: ReadonlySet<string> = new Set(['permissions.respondAll'])
 
 /** The artifact methods that read one of a shared session's; the rest change it or run its page. */
 const SHARED_ARTIFACT_READS: ReadonlySet<string> = new Set([
@@ -394,7 +421,13 @@ export function sharedReadsArtifact(method: string): boolean {
 /** Whether a guest gets any request of the method through for a session shared with it. */
 export function sharedTakes(access: SharedAccess, method: string): boolean {
   if (SHARED_READS.has(method) || SHARED_ARTIFACT_READS.has(method)) return true
-  return access === 'send' && SHARED_SENDS.has(method)
+  return sharedDoes(access, method)
+}
+
+/** Whether what the guest may do in the session, beyond reading it, holds the method. */
+function sharedDoes(access: SharedAccess, method: string): boolean {
+  if (SHARED_SENDS.has(method)) return access !== 'view'
+  return access === 'approve' && SHARED_APPROVALS.has(method)
 }
 
 /** What a message may hold: what the guest wrote and added, never a session, terminal or page. */
@@ -414,7 +447,7 @@ export function sharedContent(content: unknown): boolean {
 /** Whether a request that names a session shared with the guest may go through. */
 export function sharedAllows(access: SharedAccess, method: string, params: unknown): boolean {
   if (SHARED_READS.has(method)) return true
-  if (access !== 'send' || !SHARED_SENDS.has(method)) return false
+  if (!sharedDoes(access, method)) return false
   if (method !== 'sessions.prompt' && method !== 'sessions.queue') return true
   const { content, commentBatch } = params as { content?: unknown; commentBatch?: unknown }
   return commentBatch === undefined && sharedContent(content)

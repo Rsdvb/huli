@@ -12,6 +12,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { onceOptions } from '@shared/remote/shared-answers'
 import { isMcpToolDisplay } from '@shared/mcp-call'
 import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
@@ -52,6 +53,8 @@ import { KIND_GLYPH, stepFacts, useToolCallLabels } from './tool-call-model'
 import { RiskBadge } from './risk-badge'
 import { ContentBlock, ToolMedia } from './tool-parts'
 import { UntrustedFolderNote } from './untrusted-folder-note'
+import { OwnerAnswers } from '../share/owner-answers'
+import { useShared } from '../share/use-shared'
 import { useAnswering } from './use-answering'
 import { cachedStats, useDiffStats } from './use-diff-stats'
 import { useUntrustedFolder } from './use-untrusted-folder'
@@ -302,7 +305,13 @@ export function PermissionEntry({
   const tier = riskTier(risk)
   // A request stored before the host marked it keeps the old rule: every command and deletion.
   const risky = permission?.risky ?? (entry.toolKind === 'execute' || entry.toolKind === 'delete')
-  const answers = useMemo(() => answersOf(permission?.options ?? []), [permission])
+  // Huli: a guest the session is shared with answers once each time, or leaves it to the owner.
+  const shared = useShared(targetSessionId)
+  const ownersAnswer = shared !== undefined && shared !== 'approve'
+  const answers = useMemo(() => {
+    const options = permission?.options ?? []
+    return answersOf(shared ? onceOptions(options) : options)
+  }, [permission, shared])
   const label = toolLabel(entry, projectPath)
   const command = label.kind === 'command' ? label.target : null
   const displayKind =
@@ -315,7 +324,7 @@ export function PermissionEntry({
       : label.target
   const preview = previewOf(entry, projectPath, (diff) => cachedStats([diff]))
   const decision = permission ? null : result ? decisionOf(result) : null
-  const busy = away || answering !== null
+  const busy = away || answering !== null || ownersAnswer
 
   const respond = async (option: PermissionOption | null | undefined) => {
     if (!option || !permission || busy) return
@@ -567,6 +576,7 @@ export function PermissionEntry({
             }}
             revocable={false}
             disabled={busy}
+            answer={ownersAnswer ? <OwnerAnswers /> : undefined}
             actions={others.map((option) => (
               <button
                 key={option.id}

@@ -7,6 +7,7 @@ import { useState } from 'react'
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import { router } from 'expo-router'
 import type { HostLink } from '@shared/remote/link'
+import { onceOptions } from '@shared/remote/shared-answers'
 import { previewsCommand, type PermissionOption, type ToolEntry } from '@shared/thread'
 import { handDiff } from '../diff'
 import { sessionFolder } from '../git'
@@ -109,7 +110,9 @@ function ToolPermission(props: { entry: ToolEntry; sessionId: string; link: Host
   const [allShown, setAllShown] = useState(false)
   const [commandShown, setCommandShown] = useState(false)
   const permission = entry.permission!
-  const answers = answersOf(permission.options)
+  // Huli: a guest the session is shared with answers once each time.
+  const options = summary?.shared ? onceOptions(permission.options) : permission.options
+  const answers = answersOf(options)
   const label = toolLabel(entry, root)
   const command = label.kind === 'command' ? label.target : null
   const target = command ? command.split('\n')[0]! : label.target

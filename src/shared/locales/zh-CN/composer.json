@@ -4,6 +4,7 @@
     "placeholder": {
       "starting": "正在启动 {{agent}}…",
       "awaiting": "等待你的授权",
+      "awaitingOwner": "等电脑主人处理",
       "awaitingAnswer": "等待你的回答",
       "limitReached": "{{limit}}限额已用完 · {{time}} 重置",
       "limitReachedContinue": "{{limit}}限额已用完 · {{time}} 自动继续",

@@ -31,7 +31,7 @@ import {
 import { useSettingsStore } from '@renderer/stores/settings'
 import { allowAllOf, type AllowAll, type AllowPart, type QuickAllow } from './quick-allow-model'
 import { useQuickAllow, useRowActive } from './use-quick-allow'
-import { rowWaitingSources, type WaitingSource } from './waiting'
+import { mayAllow, rowWaitingSources, type WaitingSource } from './waiting'
 
 type Tr = TFunction<['sidebar', 'session']>
 
@@ -513,7 +513,7 @@ function waitingSessions(nodes: readonly SessionNode[]): WaitingSource[] {
   const seen = new Set<string>()
   return nodes.flatMap((node) =>
     rowWaitingSources(byId, node.summary.id, node.permissionCount).filter((source) => {
-      if (seen.has(source.summary.id)) return false
+      if (seen.has(source.summary.id) || !mayAllow(source)) return false
       seen.add(source.summary.id)
       return true
     }),

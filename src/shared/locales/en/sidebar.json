@@ -706,6 +706,7 @@
     "titleJoin": "; ",
     "sharedViewTitle": "Shared with you by the computer’s owner, to read only",
     "sharedSendTitle": "Shared with you by the computer’s owner; you can send messages",
+    "sharedApproveTitle": "Shared with you by the computer’s owner; you can send messages and approve",
     "nameJoin": ", ",
     "move": "Move to another computer…",
     "deleteRemovesAgentCopy_one": "Deleted from the bin for good, it’s also deleted from {{agent}}’s own local history, so the official app and CLI won’t show it anymore.",
@@ -720,6 +721,7 @@
     "guestTitle": "Started by {{name}}, a guest",
     "guestLeftView": "Started by {{name}}, a guest, who can only read it now",
     "guestLeftSend": "Started by {{name}}, a guest, who can only read it and send messages now",
+    "guestLeftApprove": "Started by {{name}}, a guest, who can read it, send messages and approve now",
     "guestLeftNone": "Started by {{name}}, a guest, who can’t see it any more"
   },
   "botWork": {

@@ -3042,6 +3042,7 @@
     "sharedSession": "The computer’s owner shared this session with you. Only the owner can do this.",
     "notShareable": "This session can’t be shared. Only top-level sessions that you or a guest started can be.",
     "notWhole": "{{name}} can’t have this session whole. Its creator is still a guest, or it is outside the folder they are held to.",
+    "notApprove": "{{name}} is held to one folder or to watching, so they can’t approve.",
     "noGuest": "That guest could not be found. They may have been removed.",
     "guestHeld": "This guest’s sessions can only run in the virtual machine and folder you chose for them.",
     "agentStopping": "The agent is stopping",

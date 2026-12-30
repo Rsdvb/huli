@@ -8,6 +8,7 @@
     "placeholder": {
       "starting": "Starting {{agent}}…",
       "awaiting": "Waiting for your approval",
+      "awaitingOwner": "Waiting for the computer’s owner",
       "awaitingAnswer": "Waiting for your answer",
       "limitReached": "{{limit}} limit reached · resets {{time}}",
       "limitReachedContinue": "{{limit}} limit reached · continues {{time}}",

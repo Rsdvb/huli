@@ -6,6 +6,7 @@
 import { useCallback } from 'react'
 import { StyleSheet, Text, View } from 'react-native'
 import type { SessionSummary } from '@shared/agent-host'
+import { sharedOf } from '@shared/remote/guest'
 import type { HostLink } from '@shared/remote/link'
 import type { SessionView, ThreadEntry } from '@shared/thread'
 import { answersHere } from '../../answers'
@@ -110,7 +111,7 @@ export function waitsForUser(entry: ThreadEntry, now = Date.now()): boolean {
 /** The card above the composer of an entry that waits. */
 export function WaitingCard(props: { entry: ThreadEntry; sessionId: string; link: HostLink }) {
   const guest = useGuestKind()
-  const shared = useSession(props.sessionId)?.shared
+  const shared = sharedOf(useSession(props.sessionId))
   // Huli: one this phone may not answer names who does.
   if (!answersHere(props.entry, guest, shared)) return <OwnerOnlyEntry entry={props.entry} />
   return <AnswerCard {...props} />

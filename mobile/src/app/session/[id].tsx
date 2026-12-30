@@ -202,6 +202,7 @@ import { openUrl } from '../../system/openUrl'
 import { reading, stopReadAloud } from '../../readAloud'
 import { queueOnce, requestOnce } from '../../sendOnce'
 import { openSession as openSessionScreen } from '../../openSession'
+import { sharedOf } from '@shared/remote/guest'
 import { guestMay } from '@shared/remote/guest-may'
 
 const pickLists = (d: HostData) => ({ loaded: d.loaded, fromCache: d.fromCache })
@@ -365,13 +366,14 @@ function Session() {
   // Huli: what the computer takes from this phone for the session, a guest's or a shared one: a
   // button of anything else would only fail.
   const guest = useGuestKind()
-  const may = (method: string): boolean => guestMay(guest, method, summary?.shared)
+  const shared = sharedOf(summary)
+  const may = (method: string): boolean => guestMay(guest, method, shared)
   const maySwitch = may('sessions.switchAgent')
   const maySet = may('sessions.setConfigOption')
   const mayRetry = may('sessions.retry')
   const mayQueue = may('sessions.queue')
   // A limited guest reads files in the folder of its own sessions alone.
-  const filesOpen = readsFiles(guest, summary?.shared)
+  const filesOpen = readsFiles(guest, shared)
   const session = useThreadSelector(view, selectSession)
   const hasThread = useThreadSelector(view, selectHasThread)
   const config = useSessionConfig(id, session)
@@ -525,7 +527,7 @@ function Session() {
     return [...seen.values()]
   }, [unread, waits])
   // Huli: one the phone may not answer, on a shared session, shows as the owner's to answer.
-  const answers = (entry: ThreadEntry) => answersHere(entry, guest, summary?.shared)
+  const answers = (entry: ThreadEntry) => answersHere(entry, guest, shared)
   const plansWaiting = requests.filter(isPlanAsk).filter(answers)
   const othersWaiting =
     plansWaiting.length > 0
@@ -534,8 +536,8 @@ function Session() {
   // Huli: the requests the agent waits on, answered in turn: the oldest as its card, the others
   // collapsed under it.
   const asked = useMemo(
-    () => requestQueue(othersWaiting.filter((e) => answersHere(e, guest, summary?.shared))),
-    [othersWaiting, guest, summary?.shared],
+    () => requestQueue(othersWaiting.filter((e) => answersHere(e, guest, shared))),
+    [othersWaiting, guest, shared],
   )
   const askedKey = asked.map((entry) => entry.id).join(' ')
   const credit = useThreadSelector(view, outOfCreditOf)
@@ -546,6 +548,8 @@ function Session() {
   const asking = requests.some(
     (entry) => entry.kind === 'tool' && !!entry.permission?.questions?.length,
   )
+  // Huli: all that waits is the computer's owner's to answer.
+  const onOwner = shared !== undefined && requests.length > 0 && !requests.some(answers)
   const processes = may('sessions.processes')
   const handBack = session?.computer?.control === 'you'
   // A worktree that is not ready says so above the composer, as the desktop's does.
@@ -1043,13 +1047,15 @@ function Session() {
     turn.asked ??
     (handBack
       ? `等你交还 ${app ?? '电脑'}`
-      : asking
-        ? '等待你的回答'
-        : waitingYou && turn.phase !== 'approval'
-          ? phaseText('approval', 1)
-          : app && !QUIET_PHASES.has(turn.phase)
-            ? `正在使用 ${app}`
-            : doingText(turn))
+      : onOwner
+        ? '等电脑主人处理'
+        : asking
+          ? '等待你的回答'
+          : waitingYou && turn.phase !== 'approval'
+            ? phaseText('approval', 1)
+            : app && !QUIET_PHASES.has(turn.phase)
+              ? `正在使用 ${app}`
+              : doingText(turn))
   const added =
     usage && startUsed !== null && usage.used > startUsed ? usage.used - startUsed : null
   const working =
@@ -1201,6 +1207,7 @@ function Session() {
     starting,
     pickAgent: mustSwitch && !pendingSwitch,
     awaiting,
+    onOwner,
     asking,
     running,
     steering,

@@ -375,7 +375,7 @@ export function limitTakes(
   shared?: SharedAccess,
 ): boolean {
   if (THREAD_READS.has(method) || ARTIFACT_READS.has(method)) return true
-  if (shared) return shared === 'send' && SENDS.has(method)
+  if (shared) return shared !== 'view' && SENDS.has(method)
   if (COMMON.has(method) || REMOTE.has(method) || ADMIN.has(method)) return true
   if (kind !== 'folder') return false
   return SENDS.has(method) || Object.hasOwn(OWN, method) || Object.hasOwn(FOLDER, method)

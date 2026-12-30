@@ -1,5 +1,5 @@
 import { threadQueue, waitsBehind } from '@shared/permission-queue'
-import type { ThreadEntry } from '@shared/thread'
+import type { ThreadEntry, ThreadState } from '@shared/thread'
 import type { AnswerPause } from '@renderer/lib/answer-pause'
 import { isOutOfReach } from '@renderer/lib/covered'
 import { queryProtectedEntryControl } from '@renderer/lib/protected-surface'
@@ -10,8 +10,7 @@ import { openSuggestion } from './entries/workflow-tools'
  * The entries that wait for the user's answer, in the order the keys take them; a request waiting
  * behind an older one has no card of its own until its turn.
  */
-function* waiting(sessionId: string): Generator<ThreadEntry> {
-  const state = useThreadsStore.getState().replicas[sessionId]?.state
+function* waiting(state: ThreadState | null | undefined): Generator<ThreadEntry> {
   if (!state) return
   const queue = threadQueue(state)
   for (const id of state.order) {
@@ -49,11 +48,18 @@ function* waiting(sessionId: string): Generator<ThreadEntry> {
   if (suggestion) yield state.byId[suggestion]!
 }
 
-export const waitingEntries = (sessionId: string): ThreadEntry[] => [...waiting(sessionId)]
+const stateOf = (sessionId: string) => useThreadsStore.getState().replicas[sessionId]?.state
+
+/** The same of a thread's state at hand, as a store's selector has it. */
+export const waitingIn = (state: ThreadState | null | undefined): ThreadEntry[] => [
+  ...waiting(state),
+]
+
+export const waitingEntries = (sessionId: string): ThreadEntry[] => waitingIn(stateOf(sessionId))
 
 /** The first card in the thread that waits for the user's answer. */
 export function firstWaiting(sessionId: string): string | null {
-  for (const entry of waiting(sessionId)) return entry.id
+  for (const entry of waiting(stateOf(sessionId))) return entry.id
   return null
 }
 

@@ -866,7 +866,13 @@ export const SessionRow = memo(function SessionRow({
           title={
             summary.sharedWith
               ? shareTitle
-              : t(summary.shared === 'view' ? 'row.sharedViewTitle' : 'row.sharedSendTitle')
+              : t(
+                  summary.shared === 'view'
+                    ? 'row.sharedViewTitle'
+                    : summary.sharedApproves
+                      ? 'row.sharedApproveTitle'
+                      : 'row.sharedSendTitle',
+                )
           }
           className="max-w-24 shrink-0 truncate rounded-sm bg-(--bg-subtle) px-1 text-caption text-tertiary"
         >

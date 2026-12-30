@@ -34,6 +34,8 @@ export function sessionPlaceholder(state: {
   /** The session's agent cannot go on, and none is picked yet. */
   pickAgent: boolean
   awaiting: boolean
+  /** Huli: what waits in a session shared with the user here is its computer's owner's to answer. */
+  onOwner?: boolean
   /** A question of the agent's waits above the composer, which the reply may answer too. */
   asking?: boolean
   running: boolean
@@ -44,6 +46,7 @@ export function sessionPlaceholder(state: {
 }): string {
   if (state.starting) return `正在启动 ${state.agent}…`
   if (state.pickAgent) return '选一个 Agent 接着做…'
+  if (state.onOwner) return '等电脑主人处理'
   if (state.asking) return '回复，或在上方作答'
   if (state.awaiting) return '等待你的授权'
   if (!state.running && state.reached?.resetsAt) {

@@ -21,6 +21,9 @@ import { queueOnce, requestOnce } from '../src/sendOnce'
 const entry = (kind: string, fields: object = {}) =>
   ({ id: 'e', kind, ...fields }) as unknown as ThreadEntry
 const allow = entry('tool', { permission: { requestId: 'r' } })
+const plain = entry('tool', {
+  permission: { requestId: 'r', options: [{ id: 'once', kind: 'allow_once', name: 'Allow' }] },
+})
 const question = entry('tool', { permission: { requestId: 'r', questions: [{}] } })
 
 describe('the requests a phone may answer', () => {
@@ -52,6 +55,13 @@ describe('the requests a phone may answer', () => {
       expect(answersHere(allow, guest, 'send')).toBe(false)
       expect(answersHere(question, guest, 'view')).toBe(false)
     }
+  })
+
+  it('are plain requests too in one the owner lets a full guest approve in', () => {
+    expect(answersHere(plain, 'full', 'approve')).toBe(true)
+    expect(answersHere(plain, 'full', 'send')).toBe(false)
+    expect(answersHere(question, 'full', 'approve')).toBe(true)
+    expect(answersHere(entry('settings_change'), 'full', 'approve')).toBe(false)
   })
 
   it('never hide the card of a kind the phone has no buttons for', () => {

@@ -6,6 +6,7 @@
 import { useState } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { bulkSplit, type QueuedRequest } from '@shared/permission-queue'
+import { sharedOf } from '@shared/remote/guest'
 import type { HostLink } from '@shared/remote/link'
 import { sessionFolder } from '../../git'
 import { useConnected, useSession } from '../../host'
@@ -34,7 +35,9 @@ export function RequestQueue(props: {
   const [confirming, setConfirming] = useState<Decision | null>(null)
   const later = queue.slice(1)
   const splits = { allow: bulkSplit(queue, 'allow'), deny: bulkSplit(queue, 'deny') }
-  const offers = (decision: Decision) => splits[decision].answered.length > 1
+  const shared = sharedOf(summary)
+  const offers = (decision: Decision) =>
+    (!shared || shared === 'approve') && splits[decision].answered.length > 1
   const busy = sender.busy !== null || !connected
   const split = confirming ? splits[confirming] : null
 

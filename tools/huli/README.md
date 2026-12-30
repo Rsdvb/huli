@@ -4759,7 +4759,8 @@ host told the device of it or told this host a guest started it.
 
 **Sessions the owner shares with a guest.** 共享给访客… in the menu of a top-level session, the
 owner's or a guest's (desktop and phone; also the chip of such a session in the desktop's top bar),
-gives each guest nothing, 只能看 (`view`) or 可以发消息 (`send`), and takes it back at any time
+gives each guest nothing, 只能看 (`view`), 可以发消息 (`send`) or 可以批准 (`approve`, for a guest
+held to nothing: `SessionShare.approves`), and takes it back at any time
 (`sessions.shares`, `sessions.share`, `src/agent-host/guest-shares.ts`, the owner's windows and
 devices alone; main tells the agent host the guests with `host:guests`). The shares are kept by
 session and guest in `state/guest-sessions.json` (`shares`), and reach what was started from the
@@ -4767,11 +4768,22 @@ session, not its side chats. The session stays whose it was, and everything not 
 `guest.ts` is refused for it, so a method or event added later is refused until it is listed there:
 
 - `SHARED_READS`: the thread, its outputs and the files it names. Looking at it marks nothing read
-  for the owner. `SHARED_SENDS`, for `send` alone: messages of text, pictures and attachments (no
+  for the owner. `SHARED_SENDS`, from `send` on: messages of text, pictures and attachments (no
   reference to a session, terminal, page or device), the queue, Stop, and answers to the agent's
-  questions. Approvals, plans, the model, the modes, the isolation, forks and every arrangement of
-  it stay the owner's. What names an artifact or a workflow card by its id is checked by that one's
-  session (`refusesHeld`).
+  questions. `SHARED_APPROVALS`, for `approve` alone: allow once or deny for a plain request, high
+  ones too (`SessionManager.answersOnce`), and 全部同意 / 全部拒绝, which still leaves the high ones.
+  What lasts, plans, forms, Kite's own confirmations, the model, the modes, the isolation, forks and
+  every arrangement of it stay the owner's. What names an artifact or a workflow card by its id is
+  checked by that one's session (`refusesHeld`).
+- `approve` goes over the wire and into the file as `send` with a mark (`sharedApproves` in the
+  summary, `approves` in the file; `sharedMarks`, `sharedOf`), so an app or a version from before it
+  reads that the guest may send. In a guest's app from before it the buttons were always drawn: the
+  one-time answers then work, the others are refused.
+- What this guest may not answer says so instead of offering buttons that fail
+  (`shared-answers.ts`, the one rule of the desktop, the phone and the island): 等电脑主人批准 in
+  place of a request's or a plan's buttons, any other card there to read with nothing to press
+  (`SharedEntry`), the same in the working line and the composer, and no quick allow in the sidebar.
+  The desktop's composer names the mode and the model instead of their menus (`OwnerSettings`).
 - The guest gets the summary with `shared` and without the owner's pin, board, snooze, mutes and
   read marks (`sharedSummary`); the owner gets `sharedWith`. No terminals or devices of it
   (`SessionTitles.isShared`), and no push notifications yet.

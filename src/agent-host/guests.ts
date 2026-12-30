@@ -41,6 +41,7 @@ import {
   sessionsNamed,
   sharedAllows,
   sharedHears,
+  sharedMarks,
   sharedReadsArtifact,
   type GuestAccess,
   type SessionShare,
@@ -64,12 +65,27 @@ interface StoredShare {
   access: SharedAccess | 'none'
 }
 
+/**
+ * A share as the file keeps it: `approve` as a mark beside `send`. A version from before it reads
+ * the `send` alone, where an access it does not know would drop the share, and with it what the
+ * owner left the guest of a session that guest started.
+ */
+interface FiledShare {
+  name: string
+  access: 'view' | 'send' | 'none'
+  approves?: true
+}
+
+function filedShare({ name, access }: StoredShare): FiledShare {
+  return access === 'approve' ? { name, access: 'send', approves: true } : { name, access }
+}
+
 interface GuestSessionsFile {
   version: 1
   /** By session id, the guest that started it. */
   sessions: Record<string, DeviceGuest>
   /** By session id and guest id, what the owner lets guests do there; absent from older files. */
-  shares: Record<string, Record<string, StoredShare>>
+  shares: Record<string, Record<string, FiledShare>>
   /** The folders guests were given, until the owner takes them back; absent from older files. */
   folders: string[]
 }
@@ -110,12 +126,13 @@ function parseShares(value: unknown): GuestSessionsFile['shares'] {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return kept
   for (const [sessionId, guests] of Object.entries(value).slice(0, MAX_SESSIONS)) {
     if (sessionId.length > 128 || typeof guests !== 'object' || guests === null) continue
-    const shares: Record<string, StoredShare> = {}
+    const shares: Record<string, FiledShare> = {}
     for (const [id, share] of Object.entries(guests).slice(0, MAX_SESSION_GUESTS)) {
-      const { name, access } = (share ?? {}) as { name?: unknown; access?: unknown }
+      const { name, access, approves } = (share ?? {}) as Record<string, unknown>
       const guest = parseDeviceGuest({ id, name })
       if (!guest || (access !== 'none' && !isSharedAccess(access))) continue
-      shares[guest.id] = { name: guest.name, access }
+      const kept = access === 'send' && approves === true ? 'approve' : access
+      shares[guest.id] = filedShare({ name: guest.name, access: kept })
     }
     if (Object.keys(shares).length > 0) kept[sessionId] = shares
   }
@@ -299,6 +316,8 @@ export interface GuestSessionsOptions {
   sideOf?(sessionId: string): string | null
   /** Whether what waits under a request's id is a question, which a guest that may send answers. */
   isQuestion?(sessionId: string, requestId: string): boolean
+  /** Whether the option allows once or denies a plain request, as a guest that may approve can. */
+  answersOnce?(sessionId: string, requestId: string, optionId: string): boolean
   /** The session an artifact, or a workflow card, is of; null when it is of none that is here. */
   artifactSession?(id: string): Promise<string | null>
   suggestionSession?(id: string): Promise<string | null>
@@ -327,7 +346,15 @@ export class GuestSessions {
       (data) => {
         this.sessions = new Map(Object.entries(data.sessions))
         this.shares = new Map(
-          Object.entries(data.shares).map(([id, guests]) => [id, new Map(Object.entries(guests))]),
+          Object.entries(data.shares).map(([id, guests]) => [
+            id,
+            new Map(
+              Object.entries(guests).map(([guestId, { name, access, approves }]) => [
+                guestId,
+                { name, access: approves ? 'approve' : access },
+              ]),
+            ),
+          ]),
         )
         // Kept beside those the owner's list named while the file was read.
         for (const folder of data.folders) this.addFolder(folder)
@@ -444,7 +471,9 @@ export class GuestSessions {
     if (access === null && this.guestOf(sessionId)?.id === guest.id) {
       return this.fits(guest, sessionId) ? 'own' : 'view'
     }
-    if (access === 'send' && guest.limit?.kind === 'watch') return 'view'
+    if (guest.limit?.kind === 'watch' && access !== null && access !== 'none') return 'view'
+    // What an agent asks may lead out of a guest's folder, so one held to it approves nothing.
+    if (guest.limit && access === 'approve') return 'send'
     return access === 'none' ? null : access
   }
 
@@ -604,8 +633,14 @@ export class GuestSessions {
       if (access === 'own') return false
       if (access === null || !sharedAllows(access, method, params)) return true
       if (method !== 'permissions.respond') return false
-      const { requestId } = params as { requestId?: unknown }
-      return typeof requestId !== 'string' || this.options.isQuestion?.(id, requestId) !== true
+      const { requestId, optionId } = params as { requestId?: unknown; optionId?: unknown }
+      if (typeof requestId !== 'string') return true
+      if (this.options.isQuestion?.(id, requestId) === true) return false
+      return (
+        access !== 'approve' ||
+        typeof optionId !== 'string' ||
+        this.options.answersOnce?.(id, requestId, optionId) !== true
+      )
     })
   }
 
@@ -868,7 +903,10 @@ export class GuestSessions {
       version: 1,
       sessions: Object.fromEntries(this.sessions),
       shares: Object.fromEntries(
-        [...this.shares].map(([id, guests]) => [id, Object.fromEntries(guests)]),
+        [...this.shares].map(([id, guests]) => [
+          id,
+          Object.fromEntries([...guests].map(([guestId, share]) => [guestId, filedShare(share)])),
+        ]),
       ),
       folders: [...this.folders],
     })
@@ -898,7 +936,7 @@ export class GuestSessions {
  * or its links to other sessions, which the guest has none of.
  */
 export function sharedSummary(summary: SessionSummary, access: SharedAccess): SessionSummary {
-  const shown: SessionSummary = { ...summary, pinnedAt: null, shared: access }
+  const shown: SessionSummary = { ...summary, pinnedAt: null, ...sharedMarks(access) }
   if (shown.attention === 'unread') shown.attention = 'none'
   delete shown.manualUnread
   delete shown.pinScope

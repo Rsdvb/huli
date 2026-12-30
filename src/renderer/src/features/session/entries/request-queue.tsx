@@ -7,6 +7,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import { host } from '@renderer/lib/host'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { useShared } from '../share/use-shared'
 import { labelText, toolLabel } from './helpers'
 import { RiskBadge } from './risk-badge'
 import { KIND_GLYPH } from './tool-call-model'
@@ -58,7 +59,9 @@ export function RequestQueue({
   const { answering, error, away, send } = useAnswering(sessionId)
   const later = queue.slice(1)
   const splits = { allow: bulkSplit(queue, 'allow'), deny: bulkSplit(queue, 'deny') }
-  const offers = (decision: Decision) => splits[decision].answered.length > 1
+  const shared = useShared(sessionId)
+  const offers = (decision: Decision) =>
+    (!shared || shared === 'approve') && splits[decision].answered.length > 1
   const busy = away || answering !== null
   const split = confirming ? splits[confirming] : null
 

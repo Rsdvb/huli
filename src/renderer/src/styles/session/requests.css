@@ -1151,6 +1151,28 @@
   display: grid;
   gap: calc(2px * var(--spacing-scale));
 }
+/* Huli: what only the computer's owner answers, in a session shared with this guest. */
+.ks-owner-answers {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.ks-shared-entry {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--spacing-scale));
+  min-width: 0;
+}
+.ks-shared-entry > div {
+  min-width: 0;
+}
+.ks-shared-entry[data-held] > [inert] {
+  opacity: 0.6;
+}
 .ks-question-round__question {
   font-weight: var(--weight-medium);
   color: var(--ui-xcc-strong);

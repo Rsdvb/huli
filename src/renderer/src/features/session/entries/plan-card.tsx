@@ -31,6 +31,8 @@ import { clearCardDraft, flushDraft, readCardDraft, writeCardDraft } from '../co
 import { Markdown } from '../markdown'
 import { respondToPermission } from './helpers'
 import { planDiff } from './plan-diff'
+import { OwnerAnswers } from '../share/owner-answers'
+import { useShared } from '../share/use-shared'
 import { useAnswering } from './use-answering'
 
 /** The Claude Code options that build in a mode, by the mode each sets. */
@@ -158,6 +160,8 @@ export function PlanCard({
   const modes = choices.filter((o) => Object.hasOwn(BUILD_MODES, o.id))
   const defaultChosen = (choices.find((o) => o.preferred) ?? choices[0])?.id ?? ''
   const targetSessionId = respondSessionId ?? sessionId
+  // Huli: a plan in a session shared with this guest is the owner's to answer.
+  const ownersAnswer = useShared(targetSessionId) !== undefined
   const [initialDraft] = useState(() =>
     restorePlanCardDraft(
       readCardDraft(targetSessionId, permission.requestId),
@@ -262,6 +266,8 @@ export function PlanCard({
             editLabel={answering === '__stop__' ? t('status.stopping') : t('planCard.stop')}
             allowAlways={false}
             shortcuts
+            hideActions={ownersAnswer}
+            note={ownersAnswer ? <OwnerAnswers /> : undefined}
             status="pending"
             onApprove={approve}
             onDeny={keepPlanning}
@@ -286,7 +292,7 @@ export function PlanCard({
                 ) : (
                   <PlanBody markdown={plan.markdown} forceOpenNonce={revealNonce} />
                 )}
-                {(modes.length > 0 || choices.length > 1) && (
+                {!ownersAnswer && (modes.length > 0 || choices.length > 1) && (
                   <>
                     <span className="ks-plan__label">
                       {modes.length > 0 ? t('planCard.buildIn') : t('planCard.implementAsk')}
@@ -310,7 +316,7 @@ export function PlanCard({
                     />
                   </>
                 )}
-                {keepOption?.note && (
+                {!ownersAnswer && keepOption?.note && (
                   <input
                     type="text"
                     className="ks-plan__note"

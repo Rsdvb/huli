@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import type { SharedAccess } from './guest'
 import { guestKindOf, guestMay, type GuestKind } from './guest-may'
 
 const kinds: GuestKind[] = ['full', 'folder', 'watch']
 /** The kinds of guest whose device gets the method through, for a session shared or not. */
-const takes = (method: string, shared?: 'view' | 'send') =>
+const takes = (method: string, shared?: SharedAccess) =>
   kinds.filter((kind) => guestMay(kind, method, shared))
 
 describe('Huli: what a guest’s own device shows', () => {
@@ -48,5 +49,7 @@ describe('Huli: what a guest’s own device shows', () => {
     for (const method of ['sessions.rename', 'sessions.archive', 'permissions.respondAll']) {
       expect(takes(method, 'send'), method).toEqual([])
     }
+    expect(takes('permissions.respondAll', 'approve')).toEqual(['full'])
+    expect(takes('sessions.rename', 'approve')).toEqual([])
   })
 })
