@@ -113,10 +113,14 @@ export function planResult(session, name, input, block, result, publish, turn) {
   publish({ sessionUpdate: 'plan', entries: [...tasks.values()] })
 }
 
+const agentTasks = new Set(['local_agent', 'local_workflow', 'workflow'])
+
 // Publish real CLI background tasks over Kite's task notification. The CLI stops them and gives
 // their output for as long as it runs, which is until the turn ends.
 export function backgroundTasks(report) {
   const rows = new Map()
+  // The subagents and workflows among them, once the CLI has listed what runs.
+  let agents
   const send = () => report([...rows.values()])
   const upsert = (msg, listed) => {
     const id = taskId(msg?.task_id)
@@ -162,6 +166,7 @@ export function backgroundTasks(report) {
     observe(msg) {
       if (msg.type !== 'system' || msg.parent_tool_use_id) return
       if (msg.subtype === 'background_tasks_changed' && Array.isArray(msg.tasks)) {
+        agents = msg.tasks.filter((t) => agentTasks.has(t?.task_type ?? t?.type)).length
         const live = new Set(msg.tasks.map((t) => upsert(t, true)).filter(Boolean))
         for (const [id, row] of rows) if (row.status === 'running' && !live.has(id)) rows.delete(id)
         send()
@@ -187,6 +192,10 @@ export function backgroundTasks(report) {
         rows.set(id, { ...row, status, summary: progress || null, endedAt: Date.now() })
         send()
       }
+    },
+    /** How many subagents and workflows run, or undefined from a CLI that does not list them. */
+    get agents() {
+      return agents
     },
     close() {
       // A closed stream cannot tell us the outcome. Drop running indicators

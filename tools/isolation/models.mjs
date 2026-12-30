@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { mkdtemp, realpath, rmdir } from 'node:fs/promises'
 import path from 'node:path'
+import { occupied } from './engine.mjs'
 import { probePath } from './rooms.mjs'
 import { UserError } from './workspaces.mjs'
 
@@ -184,7 +185,7 @@ function initialize(cli, selector, cwd, env) {
 function stateOf(data) {
   if (data?.account_locked) return 'locked'
   if (data?.storage_missing || data?.storage_recovery?.required) return 'storage'
-  if (data?.job?.running) return data.job.kind === 'start' ? 'starting' : 'busy'
+  if (occupied(data?.job)) return data.job.kind === 'start' ? 'starting' : 'busy'
   if (data?.environment_update_required || data?.untracked_base_build?.instance === 'base-building')
     return 'setup'
   if (data?.network_paused) return 'network'
@@ -267,7 +268,7 @@ export async function ensureEnvironment({
       next === 'ready' ||
       next === 'locked' ||
       next === 'storage' ||
-      (data.job?.running && data.job.kind && data.job.kind !== 'start') ||
+      (occupied(data.job) && data.job.kind && data.job.kind !== 'start') ||
       next === 'setup' ||
       data.network_paused ||
       (!data.job?.running && data.network_error)

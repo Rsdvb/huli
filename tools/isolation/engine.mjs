@@ -82,13 +82,14 @@ export function callCage(cli, profile, action, payload, signal) {
           r.config_path !== profile ||
           (!accepted && !r.data)
         ) {
-          reject(
-            new UserError(
-              action === 'status'
-                ? '无法确认 隔离环境状态，请打开并解锁目标环境，再检查出口'
-                : '原项目仍在使用或无法解除共享，请先结束其会话和编辑器',
-            ),
+          const status = action === 'status'
+          const error = new UserError(
+            status
+              ? '无法确认 隔离环境状态，请打开并解锁目标环境，再检查出口'
+              : '原项目仍在使用或无法解除共享，请先结束其会话和编辑器',
           )
+          // No answer says nothing about the VM, unlike one that says no.
+          reject(status ? unsure(error) : error)
         } else resolve(r.data)
       },
     )
@@ -121,23 +122,50 @@ export function startCage(cli, profile) {
   })
 }
 
+/** An error that says nothing final about the VM, so asking again soon may well help. */
+const unsure = (error) => Object.assign(error, { unsure: true })
+
+/** Asks again while the VM gives no final answer. `over` says once nobody needs one. */
+export async function patiently(ask, over = () => false, { limit = 45_000, pause = 1500 } = {}) {
+  const end = Date.now() + limit
+  for (;;) {
+    try {
+      return await ask()
+    } catch (error) {
+      if (!error?.unsure || over() || Date.now() >= end) throw error
+      await new Promise((r) => setTimeout(r, pause))
+    }
+  }
+}
+
+/**
+ * Whether the engine is at something a chat has to wait for. It downloads the subscriptions of its
+ * proxy by itself, every 15 minutes while that fails. This changes neither the VM nor its way out,
+ * and `validateStatus` checks the network all the same.
+ */
+export const occupied = (job) => !!job?.running && job.kind !== 'proxy-update'
+
 /** The folders the VM has, once its state allows a chat in `dir`. */
 export function validateStatus(data, dir) {
   check(
-    data?.ready === true && data.vm_running === true && !data.account_locked && !data.job?.running,
+    data?.ready === true && data.vm_running === true && !data.account_locked && !occupied(data.job),
     '请在 隔离工作台启动并解锁当前虚拟机，等待环境就绪',
   )
   const gate = data.safety?.gate
-  check(
-    data.network_open === true &&
-      !data.network_paused &&
-      !data.network_error &&
-      gate?.mode === 'open' &&
-      gate.policy_verified === true &&
-      !gate.fault &&
-      Date.parse(gate.until) > Date.now(),
-    '隔离出口尚未通过校验，已暂停发送。请检查代理和工作台网络状态',
-  )
+  if (
+    data.network_open !== true ||
+    data.network_paused ||
+    data.network_error ||
+    gate?.mode !== 'open' ||
+    gate.policy_verified !== true ||
+    gate.fault ||
+    !(Date.parse(gate.until) > Date.now())
+  ) {
+    const error = new UserError('隔离出口尚未通过校验，已暂停发送。请检查代理和工作台网络状态')
+    // The engine closes the way out while the proxy is lost and opens it again by itself. Nobody
+    // but the user pauses it, and a fault needs the user too.
+    throw data.network_paused || gate?.fault ? error : unsure(error)
+  }
   check(
     Object.hasOwn(data, 'projects') &&
       (data.projects === null || Array.isArray(data.projects)) &&

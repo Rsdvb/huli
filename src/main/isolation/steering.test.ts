@@ -354,7 +354,8 @@ test('with full access to the computer no VM tool asks, while questions to the p
   for (const [name, extra] of Object.entries(grants)) {
     const f = await fixture()
     t.onTestFinished(f.cleanup)
-    Object.assign(f.turn, { extra, validate: async () => Date.now() + 60000 })
+    const validate = async () => Date.now() + 60000
+    Object.assign(f.turn, { extra, validate, confirm: validate })
     const done = f.start()
     done.catch(() => {})
     const emit = (msg: object) => f.proc.stdout.write(JSON.stringify(msg) + '\n')

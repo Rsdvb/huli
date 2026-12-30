@@ -355,6 +355,10 @@ export function createActivity({
     finishTool,
     interrupt,
     roomOf: (id) => calls.get(id)?.room,
+    /** Whether subagents or workflows in the background work on without the reply. */
+    get working() {
+      return board.agents === undefined ? agents.working : board.agents > 0
+    },
     approved(id) {
       // The permission card temporarily supplies its own label and kind.
       // Restore the live action without resending private approval input.

@@ -50,6 +50,7 @@ import {
 } from './turn-recovery.mjs'
 import { askAnswer, askCard, guestTools, questions } from './guest-asks.mjs'
 import { createNotices } from './guest-notices.mjs'
+import { outlast } from './outlast.mjs'
 import { promptContent, steer } from './messages.mjs'
 import {
   branchOf,
@@ -80,6 +81,7 @@ import {
   childEnvironment,
   clientLabel,
   defaultClient,
+  patiently,
   startCage,
   validateStatus,
 } from './engine.mjs'
@@ -1149,6 +1151,7 @@ export class Bridge {
           )
           return Date.parse(data.safety.gate.until)
         }
+        turn.confirm = () => patiently(turn.validate, () => turn.cancelled || s.turn !== turn)
       }
       if (content.some((b) => b.type === 'file')) {
         check(!shared, '文件副本仅支持独立环境，避免其他共用账号访问。')
@@ -1300,6 +1303,12 @@ export class Bridge {
         deny: (id, denied) => finishTool(id, true, undefined, undefined, { denied }),
       })
       let errorLine = ''
+      const waiting = outlast({
+        working: () => activity.working,
+        asked: () => pendingInput.size > 0,
+        replaced: (msg) => meter.segment(msg),
+        done: (msg) => conclude(msg),
+      })
       const control = new Map()
       const asks = guestControl((data) => write(data))
       const stop = (turn.stop = () => {
@@ -1322,7 +1331,7 @@ export class Bridge {
           () => {
             // Nothing is wrong while the person has not answered, or a tool works for hours.
             const asks = [...this.pending.values()].some((p) => p.s === s)
-            if (ready && (asks || (calls.size && ++quiet < 12))) return again()
+            if (ready && (asks || ((calls.size || waiting.on) && ++quiet < 12))) return again()
             fail('隔离引擎长时间没有响应，请检查环境和网络')
           },
           ready ? 15 * 60_000 : 15000,
@@ -1342,7 +1351,8 @@ export class Bridge {
         const abort = new AbortController()
         let poll,
           expiry,
-          revoked = false
+          revoked = false,
+          reason
         const cancel = { finish: () => abort.abort() }
         const context = {
           target: direct?.target,
@@ -1370,7 +1380,7 @@ export class Bridge {
           directCalls.add(key)
           active.add(abort)
           if (isSurface) return true // monitor validates before dispatch and during the action
-          await turn.validate()
+          await turn.confirm()
           if (!available()) return false
           if (localWindows || (direct && turn.extra?.ssh === direct)) return true
           const approved = await this.confirm({ ...context, command })
@@ -1384,18 +1394,30 @@ export class Bridge {
           return approved
         }
         const revoke = () => {
+          // A call that is over, or whose reply is, lost no grant.
+          if (!available()) return
           revoked = true
           abort.abort()
+        }
+        // Without an answer the last one still counts, until what it confirmed runs out.
+        const lost = (error) => {
+          if (error instanceof UserError) reason = error.message
+          if (error?.unsure && available()) watch()
+          else revoke()
+        }
+        const watch = () => {
+          clearTimeout(poll)
+          poll = setTimeout(() => void monitor().catch(lost), 3000)
         }
         const monitor = async () => {
           const until = await turn.validate()
           if (!available() || until <= Date.now()) throw Error()
           clearTimeout(expiry)
           expiry = setTimeout(revoke, Math.min(60000, until - Date.now()))
-          poll = setTimeout(() => {
-            void monitor().catch(revoke)
-          }, 3000)
+          reason = undefined
+          watch()
         }
+        const begin = () => patiently(monitor, () => !available())
         const execute = async (command, how, about) => {
           if (!available()) throw Error()
           const called = rpc.params._meta?.['claudecode/toolUseId']
@@ -1428,10 +1450,10 @@ export class Bridge {
                 tasks: () => publishTasks(this, s),
                 wake: () => wake(this, s),
                 update,
-                monitor,
+                monitor: begin,
                 settle: async () => {
                   if (!available()) throw Error()
-                  await turn.validate()
+                  await turn.confirm()
                 },
                 holds: turn.holds,
               },
@@ -1448,11 +1470,11 @@ export class Bridge {
           const output = await this.connect({
             ...context,
             command,
-            validate: monitor,
-            revalidate: turn.validate,
+            validate: begin,
+            revalidate: turn.confirm,
           })
           if (!available()) throw Error()
-          await turn.validate()
+          await turn.confirm()
           const elapsed = Math.max(0, Date.now() - start) / 1000
           update(
             output.failed
@@ -1463,12 +1485,14 @@ export class Bridge {
         }
         try {
           const response = isSurface
-            ? await surface.call(rpc, approve, monitor, abort.signal)
+            ? await surface.call(rpc, approve, begin, abort.signal)
             : await directRequest(rpc, approve, execute, { ssh: !!direct, windows })
           if (surface && rpc?.method === 'tools/list' && response.result?.tools)
             response.result.tools.push(...(await surface.list()))
           if (revoked && control.has(key))
-            return fail('隔离授权或网络状态已变化，已停止工具调用。请核对任务状态。')
+            return fail(
+              (reason ?? '隔离授权已变化') + '。本机操作已停止，请先核对做到一半的步骤，再继续。',
+            )
           if (available())
             write({
               type: 'control_response',
@@ -1543,7 +1567,7 @@ export class Bridge {
           return
         }
         if (turn.extra?.vm && free) {
-          await turn.validate()
+          await turn.confirm()
           if (ended || turn.cancelled || result) return
           write({
             type: 'control_response',
@@ -1611,6 +1635,10 @@ export class Bridge {
           if (pending?.toolCallId) finishTool(pending.toolCallId, true)
           control.delete(msg.request_id)
         }
+        if (waiting.observe(msg)) {
+          partial = ''
+          emitted = false
+        }
         meter.observe(msg)
         activity.observe(msg)
         replies.observe(msg)
@@ -1655,7 +1683,9 @@ export class Bridge {
           ].filter((id) => typeof id === 'string' && id)
           // A resumed CLI first reports the background tasks that ended with the last
           // process. That result answers no message. The reply to this turn follows.
-          if (msg.origin?.kind === 'task-notification' && !ids.length) {
+          // Once this turn has replied, such a result is its own: of a subagent it waited for.
+          const news = msg.origin?.kind === 'task-notification' && !ids.length
+          if (news && (!waiting.replied || pendingInput.size)) {
             meter.segment(msg)
             partial = ''
             emitted = false
@@ -1688,41 +1718,50 @@ export class Bridge {
             emitted = false
             return
           }
-          if (msg.stop_reason === 'refusal') notices.refusal(errorLine)
-          else if (!lostConnection(msg)) this.text(s, errorLine)
-          delete turn.steer
-          stopCalls()
-          result = msg
-          if (
-            turn.signature &&
-            !failure &&
-            !turn.cancelled &&
-            !control.size &&
-            !calls.size &&
-            msg.session_id === guestID(s) &&
-            msg.subtype === 'success' &&
-            !msg.is_error &&
-            turn.until > Date.now() &&
-            proc.exitCode === null &&
-            proc.stdin.writable &&
-            !proc.killed
-          ) {
-            // The kept process must be quiet, so the answer comes first.
-            void readContext(s, asks, 1500).then(() => {
-              if (ended) return
-              if (!late) return settle(0, true)
-              proc.stdin.end()
-              clearTimeout(timer)
-              timer = setTimeout(stop, 5000)
-            })
+          if (!failure && !turn.cancelled && waiting.take(msg)) {
+            if (!emitted) this.text(s, msg.result)
+            emitted = true
             return
           }
-          // The CLI answers what was asked before its input ended, so nobody waits for it.
-          if (!msg.is_error) void readContext(s, asks)
-          proc.stdin.end()
-          clearTimeout(timer)
-          timer = setTimeout(stop, 5000)
+          conclude(msg)
         }
+      }
+      const conclude = (msg) => {
+        if (ended || result) return
+        if (msg.stop_reason === 'refusal') notices.refusal(errorLine)
+        else if (!lostConnection(msg)) this.text(s, errorLine)
+        delete turn.steer
+        stopCalls()
+        result = msg
+        if (
+          turn.signature &&
+          !failure &&
+          !turn.cancelled &&
+          !control.size &&
+          !calls.size &&
+          msg.session_id === guestID(s) &&
+          msg.subtype === 'success' &&
+          !msg.is_error &&
+          turn.until > Date.now() &&
+          proc.exitCode === null &&
+          proc.stdin.writable &&
+          !proc.killed
+        ) {
+          // The kept process must be quiet, so the answer comes first.
+          void readContext(s, asks, 1500).then(() => {
+            if (ended) return
+            if (!late) return settle(0, true)
+            proc.stdin.end()
+            clearTimeout(timer)
+            timer = setTimeout(stop, 5000)
+          })
+          return
+        }
+        // The CLI answers what was asked before its input ended, so nobody waits for it.
+        if (!msg.is_error) void readContext(s, asks)
+        proc.stdin.end()
+        clearTimeout(timer)
+        timer = setTimeout(stop, 5000)
       }
       reset()
       const lines = reuse
@@ -1757,6 +1796,7 @@ export class Bridge {
         asks.close()
         clearTimeout(timer)
         recovery.stop()
+        waiting.stop()
         this.clear(s)
         notices.close()
         activity.close()

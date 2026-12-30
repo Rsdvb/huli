@@ -253,8 +253,8 @@ bridge sends tool categories, short descriptions, guest filenames and counts.
 It does not import guest file contents, shell output or host file links for
 progress. Approval requests still show the proposed action. Background tasks of
 the VM are on the board while its CLI runs, which stops them and gives their
-output when asked (`guest-control.mjs`). They end with the reply, since the CLI
-does. Their ids start with `vm:`, so none passes for a command on this computer.
+output when asked (`guest-control.mjs`). Commands end with the reply, since the
+CLI does. Their ids start with `vm:`, so none passes for a command on this computer.
 For the same reason a description never gives a call the title of a Kite tool.
 
 When the CLI repeats a request, the chat says that it is reconnecting. When the
@@ -265,6 +265,11 @@ bridge. Stop ends the wait. If the network stays away, the turn ends with that
 reason. An expired sign-in, a used up limit and a failing service are named too
 and are not retried. A call that got no result because of this shows as
 cancelled, not failed.
+
+A reply can end while subagents or workflows it started still run in the
+background. The turn then goes on (`outlast.mjs`): the CLI tells the model as
+each one ends, which replies once more, and the turn ends with the last such
+reply. Stop ends them too.
 
 A subagent has a chat of its own under the chat that started it, with its
 prompt, tools and replies (`guest-agents.mjs`). The bridge asks for its text
@@ -552,6 +557,16 @@ image can be up to 5 MiB. Short follow-ups may reuse a quiet CLI process
 for up to 45 seconds after a successful turn. Reuse is disabled for shared
 VMs, active SSH targets, host browser, desktop and Windows command grants. Project identity,
 account and the network gate are checked on every turn.
+
+While a call works on this computer, the bridge asks the engine for the state of
+the VM every three seconds. A revoked grant, a changed share, a locked account, a
+paused network or a fault of the gate stops the call and the turn at once, and
+the turn names the reason. A state that says nothing final is asked for again:
+no answer from the engine, or a way out that is closed while the engine looks
+for its proxy. The last confirmed state then counts until its lease ends, for a
+minute at most. New calls wait up to 45 seconds for a clear answer. The engine
+downloads the subscriptions of its proxy by itself, every 15 minutes while that
+fails. This job (`proxy-update`) is no reason to stop anything.
 
 ## Existing environments
 

@@ -41,6 +41,10 @@ export function trackAgents({ session, publish, progress }) {
     room: (call) => (agents.has(call) ? call : undefined),
     /** Whether that chat's subagent runs in the background. */
     apart: (room) => !!agents.get(room)?.apart && !agents.get(room).ended,
+    /** Whether any subagent runs in the background. */
+    get working() {
+      return [...agents.values()].some((agent) => agent.apart && !agent.ended)
+    },
     start(id, input, parent) {
       if (agents.has(id) || !input || typeof input !== 'object' || !Object.keys(input).length)
         return

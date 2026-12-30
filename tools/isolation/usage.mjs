@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { guestID } from './branches.mjs'
+import { occupied } from './engine.mjs'
 
 // Only numeric metering and bounded model/window identifiers cross the VM boundary.
 // Claude's result.usage is per turn. modelUsage and total_cost_usd are running totals.
@@ -63,7 +64,7 @@ export async function readPlans(bridge, choices) {
           !status?.ready ||
           status.vm_running !== true ||
           status.account_locked ||
-          status.job?.running
+          occupied(status.job)
         )
           continue
         const gate = status.safety?.gate
