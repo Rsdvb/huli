@@ -96,24 +96,30 @@ async function setup() {
 
   const states: HostPairingState[] = []
   const hosts = await HostStore.load(tempDir(), log)
-  const client = new HostClient({
-    key: await generateKeyPair(),
-    hosts,
-    client: { kind: 'desktop', version: '1.0.0', platform: 'Windows 11' },
-    name: () => 'Friend PC',
-    changed: () => {},
-    pairing: (_, state) => states.push(state),
-    log,
-    account: () => FRIEND.id,
-    relay: {
-      main: MAIN,
-      token: () => 'friend-token',
-      openSocket: relays.openSocket,
-      fetchJson: relays.fetchJson,
-    },
-    timeoutMs: 15_000,
-  })
-  cleanups.push(() => client.stop())
+  const key = await generateKeyPair()
+  /** The friend's Kite, launched: the same key and hosts each time. */
+  const launch = (): HostClient => {
+    const launched = new HostClient({
+      key,
+      hosts,
+      client: { kind: 'desktop', version: '1.0.0', platform: 'Windows 11' },
+      name: () => 'Friend PC',
+      changed: () => {},
+      pairing: (_, state) => states.push(state),
+      log,
+      account: () => FRIEND.id,
+      relay: {
+        main: MAIN,
+        token: () => 'friend-token',
+        openSocket: relays.openSocket,
+        fetchJson: relays.fetchJson,
+      },
+      timeoutMs: 15_000,
+    })
+    cleanups.push(() => launched.stop())
+    return launched
+  }
+  const client = launch()
   await expect.poll(() => relays.relay(MAIN).hosts.get(relayId)?.profile, POLL).toBeTruthy()
 
   /** Connects from the list, as 连接 does; the computer's id once it was added. */
@@ -136,6 +142,9 @@ async function setup() {
     devices,
     hosts,
     client,
+    launch,
+    /** How often a device asked the relay for the owner's computer. */
+    dials: () => relays.relay(MAIN).deviceTokens.length,
     connect,
     listed,
     setGuests: (next: DeviceGuest[]) => {
@@ -177,6 +186,38 @@ describe('Huli: a computer shared with this account', { timeout: 60_000 }, () =>
     expect(await t.connect(2)).toBe(id)
     await expect.poll(() => t.client.statusOf(id)?.connection.state, POLL).toBe('online')
     expect(t.devices.list()).toHaveLength(1)
+  })
+
+  it('comes back by itself on the next launch, and is let go where it is no guest’s', async () => {
+    const t = await setup()
+    const id = await t.connect(1)
+    await expect.poll(() => t.client.statusOf(id)?.connection.state, POLL).toBe('online')
+    t.client.stop()
+    // As a version up to 0.20261230.167 kept it.
+    t.hosts.update(id, { account: OWNER })
+    const next = t.launch()
+    next.start()
+    await expect.poll(() => next.statusOf(id)?.connection.state, POLL).toBe('online')
+    expect(t.hosts.get(id)).toMatchObject({ account: null })
+    next.stop()
+
+    // One whose owner no longer lets this account in is asked once, and then left alone.
+    t.hosts.update(id, { account: OWNER })
+    t.setGuests([])
+    const last = t.launch()
+    last.start()
+    await expect.poll(() => t.hosts.get(id)?.otherAccount, POLL).toBe(FRIEND.id)
+    expect(t.hosts.get(id)).toMatchObject({ account: OWNER })
+    last.stop()
+    const asked = t.dials()
+    const after = t.launch()
+    after.start()
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(after.statusOf(id)?.connection).toMatchObject({
+      state: 'stopped',
+      reason: 'other_account',
+    })
+    expect(t.dials()).toBe(asked)
   })
 
   it('can be connected again after the owner took it back and shared it anew', async () => {

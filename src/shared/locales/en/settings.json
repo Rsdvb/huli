@@ -4269,8 +4269,8 @@
     "otherAccount": {
       "title_one": "{{count}} computer of another account",
       "title_other": "{{count}} computers of another account",
-      "body_one": "It belongs to another Kettu account than the one signed in here. Sign in with that account to bring it back.",
-      "body_other": "They belong to another Kettu account than the one signed in here. Sign in with that account to bring them back."
+      "body_one": "It is signed in to another Kettu account. If it is yours, sign in with that account to bring it back; if not, ask its owner to add you as a guest by your username, then refresh below.",
+      "body_other": "They are signed in to another Kettu account. If they are yours, sign in with that account to bring them back; if not, ask their owner to add you as a guest by your username, then refresh below."
     },
     "keyFailed": "The system could not decrypt the key this computer connects to other hosts with, so it connects to none.",
     "add": {
@@ -4687,8 +4687,8 @@
       }
     },
     "account": {
-      "group": "Other computers on your account",
-      "description": "Your other computers signed in to the same Kettu account, to connect to with one click.",
+      "group": "On your account or shared with you",
+      "description": "Your other computers signed in to the same Kettu account, and those shared with you, to connect to with one click.",
       "keywords": "account discover find computers connect pair code relay",
       "note": "Connecting shows a 6-digit code on both screens. Approve this computer on the target computer or on a paired phone.",
       "connect": "Connect",
@@ -4711,7 +4711,7 @@
       "codeLabel": "Code {{code}}",
       "empty": {
         "title": "No other computers yet",
-        "body": "Your other computers show up here once they sign in to the same Kettu account and turn on the relay and “Let devices on your account find this computer”."
+        "body": "Yours: sign them in to the same Kettu account and turn on the relay and “Let devices on your account find this computer”. Somebody else’s: ask them to add you by your username in Settings › Remote & computers › Guests, then refresh."
       },
       "signedOut": {
         "title": "Not signed in",

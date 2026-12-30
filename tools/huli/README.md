@@ -4729,8 +4729,9 @@ the list is turned away and its devices forgotten.
 
 Kettu's clients fold away a computer of another account than the one they are signed in to
 (`foldedHost`), which a guest's computer always is. So a guest's welcome names no account, nor the
-daemon's own; `parseWelcome` drops the one a host up to 0.20261230.167 still names, and
-`accountHosts` offers a shared computer that was folded away before for connecting anew.
+daemon's own; `parseWelcome` drops the one a host up to 0.20261230.167 still names. One folded away
+before comes back: it is asked once more, quietly, before it is left for good (`anotherAccount`),
+and `accountHosts` offers it for connecting anew while it is shared with the account.
 
 **What a guest sees** (`src/agent-host/guests.ts`, `state/guest-sessions.json`): a session a guest's
 device starts (`sessions.create`, `prepare`, `fork`) is that guest's, and so is every session

@@ -1256,11 +1256,16 @@ class HostLink {
     return host !== null && foldedHost(host, this.client.account())
   }
 
-  /** Whether the host's account, from its last welcome, is another than this computer's. */
+  /**
+   * Whether the host's account, from its last welcome, is another than this computer's, and the
+   * host turned this one away for it. Huli: until it does it is asked, quietly: up to
+   * 0.20261230.167 a computer this one is a guest of was kept as its owner's and left for good.
+   */
   private anotherAccount(): boolean {
     const current = this.client.account()
-    const account = this.host?.account
-    return current !== null && account !== undefined && account !== null && account !== current
+    const { account, otherAccount } = this.host ?? {}
+    if (current === null || otherAccount !== current) return false
+    return account !== undefined && account !== null && account !== current
   }
 
   /**
