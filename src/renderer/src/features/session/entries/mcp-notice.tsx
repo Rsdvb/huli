@@ -11,6 +11,7 @@ import { useEntry as useFeatureEntry } from '@renderer/lib/features'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { askMcpPanel } from '../mcp/mcp-panel'
+import { useMayHere } from '../share/use-shared'
 import { ConnectionHint } from '../connection-hint'
 
 export function RecoveredMcp({
@@ -101,6 +102,9 @@ export function McpNoticeActions({
     }
   }
   const [dismissing, setDismissing] = useState(false)
+  // Huli: the servers of a shared session are its owner's.
+  const may = useMayHere(sessionId, 'sessions.dismissNotice')
+  if (!may) return null
   const open = () => {
     const summary = useSessionsStore.getState().byId[sessionId]
     if (summary) askMcpPanel(summary, server)

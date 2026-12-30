@@ -96,6 +96,7 @@ import {
   useBrowserExtensionUpdatesStore,
 } from './browser-extension-updates'
 import { checkRunningWork, readRunningWork, WORK_CHECK_ATTEMPTS } from './host-running-work'
+import { guestKindAt, ownHosts } from './guest-hosts'
 import { syncHostScopeAgents } from './host-scope'
 import {
   dismissSshUpdate,
@@ -1244,7 +1245,8 @@ export async function syncRemoteHostUpdates(
     resyncIfInFlight?: boolean
   },
 ): Promise<void> {
-  if (isWeb) return
+  // Huli: another's computer this one is a guest on is its owner's to update.
+  if (isWeb || guestKindAt(hostId) !== null) return
   const existing = syncingHostInfo.get(hostId)
   if (existing) {
     if (options?.resyncIfInFlight) {
@@ -1709,7 +1711,7 @@ export async function evaluateAutoUpdateSshHosts(onlyHostId?: string): Promise<v
 
   const candidates = onlyHostId
     ? hostsStatus.hosts.filter((h) => h.id === onlyHostId)
-    : hostsStatus.hosts
+    : ownHosts(hostsStatus.hosts)
 
   const tasks: Promise<void>[] = []
   for (const host of candidates) {
@@ -1769,7 +1771,7 @@ export function initFleetUpdates(): () => void {
 
   const syncAllOnline = (): void => {
     reconcileRestartSessions()
-    const hosts = useHostsStore.getState().status?.hosts ?? []
+    const hosts = ownHosts(useHostsStore.getState().status?.hosts ?? [])
     const now = Date.now()
     const latestByChannel = latestKnownFleetVersionByChannel()
     for (const host of hosts) {
@@ -1982,7 +1984,7 @@ export async function checkAllFleetUpdates(): Promise<void> {
     checkedIdleTargets: {},
   })
   try {
-    const hosts = useHostsStore.getState().status?.hosts ?? []
+    const hosts = ownHosts(useHostsStore.getState().status?.hosts ?? [])
     const online = hosts.filter((h) => h.connection.state === 'online')
 
     const checkedIdleStatuses: Array<{ hostId: string; status: UpdateStatus }> = []
@@ -2714,7 +2716,7 @@ export function computeFleetHarnessSummary(): FleetHarnessSummary {
     ...selfMaps,
   })
 
-  for (const host of hostsStatus?.hosts ?? []) {
+  for (const host of ownHosts(hostsStatus?.hosts ?? [])) {
     const remoteAgents = agents.hosts[host.id]
     const remoteMaps = harnessMapsOf(countsByHost, host.id)
     hosts.push({
@@ -2848,7 +2850,7 @@ export function computeFleetSummary(now: number): FleetSummary {
     )
   }
 
-  const remoteHosts: HostStatus[] = [...(hostsStatus?.hosts ?? [])].sort((a, b) =>
+  const remoteHosts: HostStatus[] = ownHosts(hostsStatus?.hosts ?? []).sort((a, b) =>
     hostDisplayName(a).localeCompare(hostDisplayName(b)),
   )
   for (const host of remoteHosts) {

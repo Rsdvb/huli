@@ -3063,6 +3063,19 @@ export class SessionManager {
     return option?.kind === 'allow_once' || option?.kind === 'reject_once'
   }
 
+  /**
+   * Huli: how many of what waits in the session a guest the owner lets send can answer: the
+   * agent's questions, and with `approves` the plain requests (`answersOnce`).
+   */
+  guestWaits(sessionId: string, approves: boolean): number {
+    const pending = [...(this.live.get(sessionId)?.permissions ?? [])]
+    return pending.filter(
+      ([requestId, { questions, options }]) =>
+        Boolean(questions) ||
+        (approves && options.some(({ id }) => this.answersOnce(sessionId, requestId, id))),
+    ).length
+  }
+
   /** Huli: sends the session's summary again under a new revision, as who sees it changed. */
   resendSummary(sessionId: string): void {
     this.lastSummaries.delete(sessionId)

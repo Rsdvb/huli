@@ -4569,6 +4569,9 @@ one once upstream fixes the same thing:
 
 - `src/agent-host/git/{exec,executable}.ts`: git is looked for in Git for Windows' folders and in
   Homebrew's and the system's bin folders when it is not on `PATH`.
+- `src/agent-host/git/service.ts`: while GitHub does not answer, showing a project again waits as long
+  as its timer does before asking anew (`pollFailureDelayMs`); it asked every 30 seconds, ten seconds
+  a time.
 - `src/agent-host/files.ts`: on Windows a copy makes junctions again instead of following them.
 - `src/agent-host/marketplace/mcpb.ts`: an MCP bundle's paths in Windows' separators.
 - `src/agent-host/settings-file.ts`: an unreadable agent settings file is reported translated, with
@@ -4757,6 +4760,12 @@ refuses a request that names another session or another's terminal, refuses `ter
 terminals and held devices from lists and events; a session counts as the guest's when the agent
 host told the device of it or told this host a guest started it.
 
+A guest's own desktop knows on which of its computers it is one (`stores/guest-hosts.ts`, from the
+features each says, kept while it is away). It leaves those out of the update cards, update checks
+and agent CLI updates (`ownHosts`), and does not ask them for what only the owner may read or do,
+such as tasks, Bots, routines, the inbox and remote desktop (`mayAsk`, by `guest-may.ts`). It used
+to ask and be refused, hundreds of times a day in the owner's log.
+
 **Sessions the owner shares with a guest.** 共享给访客… in the menu of a top-level session, the
 owner's or a guest's (desktop and phone; also the chip of such a session in the desktop's top bar),
 gives each guest nothing, 只能看 (`view`), 可以发消息 (`send`) or 可以批准 (`approve`, for a guest
@@ -4769,8 +4778,9 @@ session, not its side chats. The session stays whose it was, and everything not 
 
 - `SHARED_READS`: the thread, its outputs and the files it names. Looking at it marks nothing read
   for the owner. `SHARED_SENDS`, from `send` on: messages of text, pictures and attachments (no
-  reference to a session, terminal, page or device), the queue, Stop, and answers to the agent's
-  questions. `SHARED_APPROVALS`, for `approve` alone: allow once or deny for a plain request, high
+  reference to a session, terminal, page or device), the queue, Stop, going on with what stopped
+  (`sessions.retry` with the same agent and conversation, `retryEmpty`, `resumeQueue`, `stall`), and
+  answers to the agent's questions. `SHARED_APPROVALS`, for `approve` alone: allow once or deny for a plain request, high
   ones too (`SessionManager.answersOnce`), and 全部同意 / 全部拒绝, which still leaves the high ones.
   What lasts, plans, forms, Kite's own confirmations, the model, the modes, the isolation, forks and
   every arrangement of it stay the owner's. What names an artifact or a workflow card by its id is
@@ -4785,8 +4795,13 @@ session, not its side chats. The session stays whose it was, and everything not 
   (`SharedEntry`), the same in the working line and the composer, and no quick allow in the sidebar.
   The desktop's composer names the mode and the model instead of their menus (`OwnerSettings`).
 - The guest gets the summary with `shared` and without the owner's pin, board, snooze, mutes and
-  read marks (`sharedSummary`); the owner gets `sharedWith`. No terminals or devices of it
+  read marks (`sharedSummary`), and its `permissionCount` counts only what this guest may answer
+  (`SessionManager.guestWaits`): one that waits on the owner alone (`waitsOnOwner`) shows as
+  running, not as needing the guest. The owner gets `sharedWith`. No terminals or devices of it
   (`SessionTitles.isShared`), and no push notifications yet.
+- The desktop draws no button there that the owner's computer would refuse (`useMayHere`): side
+  chats, forks, editing from here, undoing changes and switching the agent are gone from such a
+  session, while Try again stays for a guest that may send.
 - A guest's message carries `FromDevice.guest` and the name `<guest> · <device>`, and its turn is
   `outside` (`turn-origin.ts`), so Kite's own confirmations wait for the owner, and Kite's session
   tools reach no other session of the owner's from it (`apart`). The agent itself works with the

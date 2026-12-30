@@ -77,6 +77,7 @@ import { changeRowMenuModel, isChangeDeleted } from './change-row-menu'
 import { DiffBlock } from './diff-block'
 import { PANEL } from './helpers'
 import { ThemedChanges } from './themed-changes'
+import { useMayHere } from '../share/use-shared'
 import { cachedStats, diffsSettled, useDiffStats } from './use-diff-stats'
 import { rowGlide } from '@renderer/lib/row-glide'
 
@@ -197,6 +198,8 @@ export const ChangesCard = memo(function ChangesCard({
     [origin, botId, botRole, botVisibility],
   )
   const botWork = useBotWorkReadOnly(botSummary)
+  // Huli: a shared session's files are its owner's to put back.
+  const mayUndo = useMayHere(sessionId, 'sessions.undoTurn') && !botWork
   const sidePanelAvailable = useViewStore(
     (s) => s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
   )
@@ -388,7 +391,7 @@ export const ChangesCard = memo(function ChangesCard({
     })
   }
 
-  const dialog = !botWork && (
+  const dialog = mayUndo && (
     <PartBoundary>
       <TurnUndoDialog
         open={undoOpen}
@@ -407,14 +410,14 @@ export const ChangesCard = memo(function ChangesCard({
     undone,
     open: cardOpen,
     onToggle: () => setCardOpen((open) => !open),
-    undo: botWork
-      ? null
-      : {
+    undo: mayUndo
+      ? {
           label: undoLabel,
           tip: undoTitle,
           disabled: busy || undone,
           onPress: () => setUndoOpen(true),
-        },
+        }
+      : null,
     listRef: glideFiles,
     dialog,
     className,
@@ -494,7 +497,7 @@ export const ChangesCard = memo(function ChangesCard({
             {totals && <LineCounts insertions={totals.insertions} deletions={totals.deletions} />}
             {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
           </button>
-          {!botWork && (
+          {mayUndo && (
             <span className="ks-changes__actions">
               <Button
                 variant="outline"
@@ -607,7 +610,7 @@ export const ChangesCard = memo(function ChangesCard({
           {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
         </button>
         <span className="ks-changes__actions">
-          {!botWork && (
+          {mayUndo && (
             <Button
               variant="outline"
               className="ks-btn"

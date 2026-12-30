@@ -46,6 +46,7 @@ import { RefusalEnd } from './refusal-end'
 import { ThemedReplyFooter } from './themed-reply-footer'
 import { completedTurnDuration, turnEndTagText } from './turn-end'
 import { TurnEndTag } from './turn-end-tag'
+import { useMayHere } from '../share/use-shared'
 import { TurnUsageTrigger } from './turn-usage'
 import { userText } from './user-text'
 
@@ -339,7 +340,9 @@ export const ReplyFooter = memo(
       }
     }
     const inSide = useSideChat() !== null
-    const showFork = forkAt !== null && session?.origin === 'user' && !inSide
+    // Huli: a guest cannot fork a session shared with it, as the copy would be the owner's.
+    const mayFork = useMayHere(sessionId, 'sessions.fork')
+    const showFork = forkAt !== null && session?.origin === 'user' && !inSide && mayFork
     const blocked = session?.blocked ?? false
     const forkLabel = forking
       ? t('replyFooter.forking')

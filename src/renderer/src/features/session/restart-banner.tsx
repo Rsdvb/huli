@@ -27,6 +27,8 @@ export const RestartBanner = memo(function RestartBanner({
   const { t } = useTranslation('sidebar')
   const option = useRestartOption(summary)
   const state = session?.restart ?? null
+  // Huli: a shared session is its owner's to restart.
+  if (summary.shared) return null
   if (!option || option.state === 'refused' || (!state && !session?.restartHint)) return null
   const { id } = summary
   const dismiss = (): void =>

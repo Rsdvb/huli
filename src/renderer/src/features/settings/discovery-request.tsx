@@ -37,6 +37,7 @@ import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/pe
 import { isWeb } from '@renderer/lib/platform'
 import { secondsMonotonic, subscribeSeconds } from '@renderer/lib/use-now'
 import { useConnectionStore } from '@renderer/stores/connection'
+import { mayAsk } from '@renderer/stores/guest-hosts'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { LoadingDots, SetButton, WindowRevokedNotice } from './controls'
 import { askRemoveDevice } from './device-remove'
@@ -285,6 +286,8 @@ export function DiscoveryRequestDialog() {
           discovery: take,
           joined: (hostId, { device }) => joined(hostId, device, hostNamed(hostId) ?? ''),
           opened: (hostId) => {
+            // Huli: devices ask the computer's owner, never a guest of it.
+            if (!mayAsk(hostId, 'remote.pendingDiscovery')) return
             const before = held.current.filter((entry) => entry.hostId === hostId)
             window.kettu.hosts
               .request(hostId, 'remote.pendingDiscovery', undefined)

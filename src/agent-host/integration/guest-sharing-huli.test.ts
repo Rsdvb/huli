@@ -103,6 +103,9 @@ it('takes a guest’s message as an outsider’s, and leaves approvals to the ow
     content: text('/parallel-permissions'),
   })
   await window.until(() => window.summary(id)?.permissionCount === 3)
+  // None of them is this guest's to answer, so its list does not ask it to.
+  await labmate.until(() => labmate.summary(id)?.status === 'awaiting_permission')
+  expect(labmate.summary(id)).toMatchObject({ permissionCount: 0, attention: 'none' })
   expect(window.entries(id).find((entry) => entry.kind === 'user')).toMatchObject({
     device: { id: labmatePhone.id, name: 'labmate \u00b7 iPhone', guest: true },
   })

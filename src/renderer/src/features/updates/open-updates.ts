@@ -12,6 +12,7 @@ import { isNarrowWindow } from '@renderer/features/shell/narrow'
 import { isWeb } from '@renderer/lib/platform'
 import { usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useBrowserExtensionUpdatesStore } from '@renderer/stores/browser-extension-updates'
+import { ownHosts } from '@renderer/stores/guest-hosts'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
@@ -31,7 +32,7 @@ function buildOpenUpdatesPlan(hasMountedListCard: boolean): OpenUpdatesPlan {
   const view = useViewStore.getState()
   const updates = useUpdatesStore.getState()
   const agents = useAgentsStore.getState()
-  const hasRemoteHosts = !isWeb && (useHostsStore.getState().status?.hosts?.length ?? 0) > 0
+  const hasRemoteHosts = !isWeb && ownHosts(useHostsStore.getState().status?.hosts ?? []).length > 0
   const local = collectLocalPendingUpdates({
     status: updates.status,
     statuses: usableAgents(agents.order, agents.byId),

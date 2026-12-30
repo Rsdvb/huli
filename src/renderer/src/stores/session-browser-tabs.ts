@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { sameSessionBrowserTabs, type SessionBrowserTab } from '@shared/browser'
 import { errorCode, host, sessionHost } from '@renderer/lib/host'
+import { useSessionsStore } from './sessions'
 
 // Browser tabs reported to each session's agent host by a desktop window, kept separate from
 // `useBrowserStore.bySession` (which tracks only local Electron WebContentsViews of this window).
@@ -89,6 +90,8 @@ export function hostBrowserTabsOpened(hostId: string | null): void {
 export function loadSessionBrowserTabs(sessionId: string): Promise<SessionBrowserTab[]> {
   const hostId = sessionHost(sessionId)
   if (unsupportedHosts.has(hostId)) return Promise.resolve(NO_TABS)
+  // Huli: in a session its owner shared with this guest they are the owner's alone.
+  if (useSessionsStore.getState().byId[sessionId]?.shared) return Promise.resolve(NO_TABS)
   const existing = inFlight.get(sessionId)
   if (existing) return existing
   const request = host('browser.tabs', { sessionId })

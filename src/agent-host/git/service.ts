@@ -159,6 +159,9 @@ const PULL_REQUEST_MIN_INTERVAL_MS = 30_000
 /** gh 轮询连续失败时的基础与上限指数退避时长（毫秒）。 */
 const GH_POLL_FAILURE_BASE_MS = 60_000
 const GH_POLL_FAILURE_MAX_MS = 10 * 60_000
+/** How long after its last poll a project asks again, once that many in a row failed. */
+const pollFailureDelayMs = (failures: number): number =>
+  Math.min(GH_POLL_FAILURE_BASE_MS * 2 ** (failures - 1), GH_POLL_FAILURE_MAX_MS)
 /** 纯文件编辑工具结束后的 git status 合并防抖窗口（毫秒）。 */
 const EDIT_TOOL_REFRESH_DEBOUNCE_MS = 1_500
 /** 项目无人 retain 后的空闲状态驱逐延迟（毫秒），释放已销毁 worktree 缓存与 Map 条目。 */
@@ -1487,7 +1490,12 @@ export function createGitService(
   function requestPoll(state: ProjectState, force: boolean): Promise<void> {
     const active = resolveState(state)
     if (disposed || active.mergedInto !== null) return Promise.resolve()
-    if (!force && now() - active.lastPollAt < PULL_REQUEST_MIN_INTERVAL_MS) return Promise.resolve()
+    // Huli: what merely shows the project again waits out a failure as the timer does.
+    const interval =
+      active.pollFailures > 0
+        ? pollFailureDelayMs(active.pollFailures)
+        : PULL_REQUEST_MIN_INTERVAL_MS
+    if (!force && now() - active.lastPollAt < interval) return Promise.resolve()
     return active.poller.request()
   }
 
@@ -1607,10 +1615,7 @@ export function createGitService(
       if (state.pollTimer !== null) clearTimeout(state.pollTimer)
       const delay =
         state.pollFailures > 0
-          ? Math.min(
-              GH_POLL_FAILURE_BASE_MS * 2 ** (state.pollFailures - 1),
-              GH_POLL_FAILURE_MAX_MS,
-            )
+          ? pollFailureDelayMs(state.pollFailures)
           : nextPollDelayMs(state.pullRequest?.value ?? null)
       state.pollTimer = setTimeout(() => {
         state.pollTimer = null
@@ -1707,10 +1712,7 @@ export function createGitService(
       if (state.pollTimer !== null) clearTimeout(state.pollTimer)
       const delay =
         state.pollFailures > 0
-          ? Math.min(
-              GH_POLL_FAILURE_BASE_MS * 2 ** (state.pollFailures - 1),
-              GH_POLL_FAILURE_MAX_MS,
-            )
+          ? pollFailureDelayMs(state.pollFailures)
           : nextPollDelayMs(state.pullRequest?.value ?? null)
       state.pollTimer = setTimeout(() => {
         state.pollTimer = null

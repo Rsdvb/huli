@@ -11,6 +11,7 @@ import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { cn } from '@renderer/lib/utils'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { useMayHere } from '../share/use-shared'
 import { lastUserEntryId } from '../turn-phase'
 import { useEntryAnimation } from '../use-thread'
 
@@ -46,9 +47,10 @@ export function EmptyReply({
     return !!state && emptyReplyRetry(state, endId) !== null
   })
   const archived = useSessionsStore((s) => sessionArchived(s.byId, sessionId))
+  const mayRetry = useMayHere(sessionId, 'sessions.retryEmpty')
   const [error, setError] = useState<string | null>(null)
   if (!empty) return null
-  const offered = retryable && !archived
+  const offered = retryable && !archived && mayRetry
   return (
     <Alert role="status" className={cn('ks-notice my-1 py-2', animation)}>
       <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={1.9} aria-hidden />

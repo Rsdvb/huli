@@ -9,6 +9,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { backTime } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { fadeExit } from '@renderer/lib/motion'
+import { useMayHere } from '../share/use-shared'
 
 const MINUTE = 60_000
 
@@ -28,6 +29,7 @@ export function LimitPauseStrip({
 }) {
   const { t } = useTranslation(['composer', 'common'])
   const [busy, setBusy] = useState<'cancel' | 'now' | null>(null)
+  const may = useMayHere(sessionId, 'sessions.limitPause')
   const [error, setError] = useState<string | null>(null)
 
   const act = (action: 'cancel' | 'now') => {
@@ -64,15 +66,17 @@ export function LimitPauseStrip({
         </p>
         {error && <p className="text-xs text-danger">{error}</p>}
       </div>
-      <div className="ml-auto flex shrink-0 items-center gap-1.5">
-        <Button size="xs" variant="ghost" disabled={busy !== null} onClick={() => act('cancel')}>
-          {t('common:actions.cancel')}
-        </Button>
-        <Button size="xs" variant="outline" disabled={busy !== null} onClick={() => act('now')}>
-          {busy === 'now' && <Spinner className="size-3" />}
-          {t('limitPause.now')}
-        </Button>
-      </div>
+      {may && (
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <Button size="xs" variant="ghost" disabled={busy !== null} onClick={() => act('cancel')}>
+            {t('common:actions.cancel')}
+          </Button>
+          <Button size="xs" variant="outline" disabled={busy !== null} onClick={() => act('now')}>
+            {busy === 'now' && <Spinner className="size-3" />}
+            {t('limitPause.now')}
+          </Button>
+        </div>
+      )}
     </motion.div>
   )
 }

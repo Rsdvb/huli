@@ -1,4 +1,5 @@
 import type { SessionSummary } from './agent-host'
+import { waitsOnOwner } from './remote/guest'
 import type { TaskStatus, TaskSummary } from './workflow'
 
 export interface ActivityWorkflowSummary {
@@ -20,8 +21,10 @@ export interface ActivityWorkflowLabels {
 
 /** Whether a workflow step session (or a descendant sub-session) awaits user approval/input. */
 export function hasWorkflowSessionWaiting(
-  summary: Pick<SessionSummary, 'permissionCount' | 'attention' | 'status'>,
+  summary: Pick<SessionSummary, 'permissionCount' | 'attention' | 'status' | 'shared'>,
 ): boolean {
+  // Huli: one shared with this guest may wait on its owner alone.
+  if (waitsOnOwner(summary)) return false
   return (
     summary.permissionCount > 0 ||
     summary.attention === 'permission' ||

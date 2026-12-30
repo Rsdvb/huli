@@ -79,6 +79,8 @@ const OWNER_GROUPS: readonly string[] = [
   'agentInbox.',
   // The cards every session's replies may use, the reads below aside.
   'cards.',
+  // Seeing and driving the computer's whole screen, which the remote host gives its owner alone.
+  'remoteDesktop.',
 ]
 
 /**
@@ -99,6 +101,8 @@ const GROUP_READS: ReadonlySet<string> = new Set([
 
 /** Methods of a group a guest otherwise uses that read or change the owner's own. */
 const OWNER_METHODS: ReadonlySet<string> = new Set([
+  // Hands a session every New session terminal of its project, the owner's too.
+  'terminals.assign',
   // The agents' sign-ins, keys, installs and computer-wide settings.
   'agents.authenticate',
   'agents.cancelSignIn',
@@ -297,6 +301,20 @@ export function sharedOf(summary: SharedMarks | null | undefined): SharedAccess 
   return summary?.shared === 'send' && summary.sharedApproves ? 'approve' : summary?.shared
 }
 
+/**
+ * Whether a session shared with this guest waits on its owner alone. Its host counts for a guest
+ * only what that guest may answer, so the agent waits with nothing here for the guest to see to.
+ */
+export function waitsOnOwner(
+  summary: SharedMarks & { status: string; permissionCount: number },
+): boolean {
+  return (
+    summary.shared !== undefined &&
+    summary.status === 'awaiting_permission' &&
+    summary.permissionCount === 0
+  )
+}
+
 /** What a guest may do in a session: all of its own, or what the owner lets it. */
 export type GuestAccess = 'own' | SharedAccess
 
@@ -387,6 +405,11 @@ const SHARED_SENDS: ReadonlySet<string> = new Set([
   'sessions.discardUnqueued',
   'sessions.steer',
   'sessions.sendNow',
+  // What stopped, gone on with by the same agent: no more than sending the message again.
+  'sessions.retry',
+  'sessions.retryEmpty',
+  'sessions.resumeQueue',
+  'sessions.stall',
   // Its agent's questions, and with `approve` what a plain request offers for the one time; the
   // agent host refuses an answer to anything else that waits.
   'permissions.respond',
@@ -448,6 +471,11 @@ export function sharedContent(content: unknown): boolean {
 export function sharedAllows(access: SharedAccess, method: string, params: unknown): boolean {
   if (SHARED_READS.has(method)) return true
   if (!sharedDoes(access, method)) return false
+  if (method === 'sessions.retry') {
+    // Another agent, or a new conversation of this one, is the owner's choice.
+    const { switchAgent, startOver } = params as { switchAgent?: unknown; startOver?: unknown }
+    return switchAgent === undefined && startOver !== true
+  }
   if (method !== 'sessions.prompt' && method !== 'sessions.queue') return true
   const { content, commentBatch } = params as { content?: unknown; commentBatch?: unknown }
   return commentBatch === undefined && sharedContent(content)

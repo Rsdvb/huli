@@ -24,6 +24,7 @@ import { i18n } from '@renderer/lib/i18n'
 import { AGENT_NAMES, agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { useMayHere } from '../share/use-shared'
 import { EditConfirm, type EditFacts } from './edit-confirm'
 
 // Where each entry is and where the latest agent switch is, once per order of a thread.
@@ -59,6 +60,8 @@ export function useEditable(
     )
   })
   const archived = useSessionsStore((s) => sessionArchived(s.byId, sessionId))
+  // Huli: a shared session's turns are its owner's to take back.
+  const may = useMayHere(sessionId, 'sessions.rewind')
   const editable = useThreadsStore((s) => {
     const replica = s.replicas[sessionId]
     const state = replica?.state
@@ -71,7 +74,7 @@ export function useEditable(
     const hasOlderBefore = replica.older !== null || (gapAt >= 0 && at >= gapAt)
     return canEditAt(state, at, place.switchAt, hasOlderBefore)
   })
-  return ok && !archived && editable
+  return ok && may && !archived && editable
 }
 
 /** The session's agent, by name, for what the confirmation says it does. */

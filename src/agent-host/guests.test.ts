@@ -17,6 +17,7 @@ import type { ArtifactSummary } from '@shared/artifacts'
 import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import type { ModelProvider } from '@shared/providers'
 import type { PortDevice } from '@shared/remote/device'
+import { waitsOnOwner } from '@shared/remote/guest'
 import type { GuestLimit } from '@shared/remote/guest-limit'
 import type { SessionFolder } from '@shared/session-folders'
 import type { SshAccessLease } from '@shared/ssh-vault'
@@ -49,6 +50,8 @@ async function setup(dir = mkdtempSync(path.join(os.tmpdir(), 'kite-guests-'))) 
     sideOf: (id) => (id === 'aside' ? 'owners' : null),
     isQuestion: (_, requestId) => requestId === 'question',
     answersOnce: (_, requestId, optionId) => requestId === 'tool' && optionId === 'allow',
+    // Of what waits in every session, a question and a plain request; what else does is a plan's.
+    guestWaits: (_, approves) => (approves ? 2 : 1),
     artifactSession: (id) => Promise.resolve(artifacts[id] ?? null),
     suggestionSession: (id) => Promise.resolve(id === 'card' ? 'owners' : null),
     changed: (sessions) => told.push(sessions),
@@ -528,6 +531,10 @@ describe('Huli: a session the owner shares with a guest', () => {
       ['sessions.prompt', { content }],
       ['sessions.queue', { content }],
       ['sessions.cancel', {}],
+      ['sessions.retry', {}],
+      ['sessions.retryEmpty', {}],
+      ['sessions.resumeQueue', {}],
+      ['sessions.stall', { action: 'wait' }],
       ['permissions.respond', { requestId: 'question', answers: [] }],
     ] as const) {
       expect(allowed(guestPhone, method, params), method).toBe(false)
@@ -536,6 +543,8 @@ describe('Huli: a session the owner shares with a guest', () => {
     for (const [method, params] of [
       ['permissions.respond', { requestId: 'tool', optionId: 'allow' }],
       ['permissions.respondAll', { requestIds: ['question'], decision: 'allow' }],
+      ['sessions.retry', { switchAgent: { agentId: 'codex' } }],
+      ['sessions.retry', { startOver: true }],
       ['sessions.setConfigOption', { optionId: 'mode', value: 'bypass' }],
       ['sessions.isolationAccess', {}],
       ['sessions.fork', {}],
@@ -643,6 +652,31 @@ describe('Huli: a session the owner shares with a guest', () => {
     expect(hears({ type: 'browser.tabs', sessionId: 'owners', tabs: [] })).toBe(false)
     expect(hears({ type: 'reminder.changed', reminder: { sessionId: 'owners' } })).toBe(false)
     expect(hears({ type: 'reminder.changed', reminder: { sessionId: 'mine' } })).toBe(true)
+  })
+
+  it('counts for a guest what waits on that guest, and leaves the rest to the owner', async () => {
+    const t = await setup()
+    const waiting = {
+      id: 'owners',
+      status: 'awaiting_permission',
+      attention: 'permission',
+      permissionCount: 3,
+      folderAsk: 'C:\\lab',
+    } as unknown as SessionSummary
+    const seen = () =>
+      (t.guests.viewResult('sessions.list', [waiting], guestPhone) as SessionSummary[])[0]!
+    t.guests.share('owners', LABMATE, 'view')
+    expect(seen()).toMatchObject({ permissionCount: 0, attention: 'none' })
+    expect(waitsOnOwner(seen())).toBe(true)
+    expect(seen().folderAsk).toBeUndefined()
+    t.guests.share('owners', LABMATE, 'send')
+    expect(seen()).toMatchObject({ permissionCount: 1, attention: 'permission' })
+    expect(waitsOnOwner(seen())).toBe(false)
+    t.guests.share('owners', LABMATE, 'approve')
+    expect(seen()).toMatchObject({ permissionCount: 2, attention: 'permission' })
+    const [owner] = t.guests.viewResult('sessions.list', [waiting], ownerPhone) as SessionSummary[]
+    expect(owner).toMatchObject({ permissionCount: 3, attention: 'permission' })
+    expect(waitsOnOwner(owner!)).toBe(false)
   })
 
   it('keeps a turn a guest set off to what is shared, also once that is taken back', async () => {

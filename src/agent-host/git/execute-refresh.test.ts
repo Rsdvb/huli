@@ -410,6 +410,54 @@ describe('GitService execute refresh throttling and session event preservation',
     await service.dispose()
   })
 
+  it('Huli: asks GitHub less while it fails, also as the project is shown again', async () => {
+    const repo = createMockGitRepo()
+    let clock = 1_700_000_000_000
+    let asked = 0
+    let down = true
+    const exec: Exec = async (file, args, options) => {
+      if (file !== 'gh') return repo.exec(file, args, options)
+      if (args[0] === '--version') return ok('gh version 2.97.0 (2026-11-01)')
+      if (args[0] === 'auth') {
+        const entry = { state: 'success', active: true, host: 'github.com', login: 'someone' }
+        return ok(JSON.stringify({ hosts: { 'github.com': [entry] } }))
+      }
+      if (args[1] !== 'list') {
+        const stderr = 'no pull requests found for branch "main"'
+        return { code: 1, stdout: '', stderr, failure: null, message: stderr }
+      }
+      asked += 1
+      return down
+        ? { code: null, stdout: '', stderr: '', failure: 'timeout', message: 'timed out' }
+        : ok('[]')
+    }
+    const service = createGitService(
+      { env: {}, log: () => {} },
+      { exec, watch: createFakeWatch(), now: () => clock },
+    )
+    const show = async (after: number) => {
+      clock += after
+      const before = asked
+      await service.status(REPO)
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      return asked - before
+    }
+    service.retain(REPO, 'port-1')
+    await service.status(REPO)
+    await vi.waitFor(() => expect(asked).toBe(1))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    expect(await show(31_000)).toBe(0)
+    expect(await show(30_000)).toBe(1)
+    // Failed twice: two minutes from then.
+    expect(await show(61_000)).toBe(0)
+    down = false
+    expect(await show(60_000)).toBe(1)
+    // Answered: as often as ever.
+    expect(await show(31_000)).toBe(1)
+    await service.dispose()
+  })
+
   it('coalesces bursts of ordinary execute calls on a live retained repo into one debounced refresh', async () => {
     const repo = createMockGitRepo()
     let clock = 1_700_000_000_000

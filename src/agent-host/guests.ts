@@ -318,6 +318,8 @@ export interface GuestSessionsOptions {
   isQuestion?(sessionId: string, requestId: string): boolean
   /** Whether the option allows once or denies a plain request, as a guest that may approve can. */
   answersOnce?(sessionId: string, requestId: string, optionId: string): boolean
+  /** How many of what waits there a guest may answer: the questions, and plain requests too. */
+  guestWaits?(sessionId: string, approves: boolean): number
   /** The session an artifact, or a workflow card, is of; null when it is of none that is here. */
   artifactSession?(id: string): Promise<string | null>
   suggestionSession?(id: string): Promise<string | null>
@@ -719,7 +721,7 @@ export class GuestSessions {
       }
       if (access === null || !sharedHears(event.type)) return null
       return event.type === 'session.summary'
-        ? { ...event, summary: sharedSummary(event.summary, access) }
+        ? { ...event, summary: this.shown(event.summary, access) }
         : event
     }
     if (event.type === 'session.summary' || event.type === 'session.side') {
@@ -850,7 +852,16 @@ export class GuestSessions {
   private seen(summary: SessionSummary, guest: DeviceGuest | undefined): SessionSummary {
     if (!guest) return this.marked(summary)
     const access = this.accessOf(guest, summary.id)
-    return access === null || access === 'own' ? summary : sharedSummary(summary, access)
+    return access === null || access === 'own' ? summary : this.shown(summary, access)
+  }
+
+  /** A session of the owner's as the guest it is shared with sees it, with what waits on them. */
+  private shown(summary: SessionSummary, access: SharedAccess): SessionSummary {
+    const waits =
+      access === 'view' || summary.permissionCount === 0
+        ? 0
+        : (this.options.guestWaits?.(summary.id, access === 'approve') ?? summary.permissionCount)
+    return sharedSummary(summary, access, waits)
   }
 
   /** The owner's view: a guest's session marked with the guest, a shared one with whom. */
@@ -933,11 +944,19 @@ export class GuestSessions {
 /**
  * A session of the owner's as a guest it is shared with sees it: with what the guest may do, and
  * without the owner's own arrangement of it (its pin, board column, snooze, read marks and mutes)
- * or its links to other sessions, which the guest has none of.
+ * or its links to other sessions, which the guest has none of. `waits` is how much of what waits
+ * the guest may answer: the rest is the owner's to see to, and `status` still says that it waits.
  */
-export function sharedSummary(summary: SessionSummary, access: SharedAccess): SessionSummary {
+export function sharedSummary(
+  summary: SessionSummary,
+  access: SharedAccess,
+  waits = summary.permissionCount,
+): SessionSummary {
   const shown: SessionSummary = { ...summary, pinnedAt: null, ...sharedMarks(access) }
+  if (waits < shown.permissionCount) shown.permissionCount = waits
   if (shown.attention === 'unread') shown.attention = 'none'
+  if (shown.attention === 'permission' && shown.permissionCount === 0) shown.attention = 'none'
+  delete shown.folderAsk
   delete shown.manualUnread
   delete shown.pinScope
   delete shown.board

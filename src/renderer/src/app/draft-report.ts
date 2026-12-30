@@ -5,6 +5,7 @@ import { isTrackableSessionDraftId, NEW_SESSION_DRAFT_PREFIX } from '@shared/sid
 import { hostOfSessionKey } from '@shared/session-keys'
 import { draftedIds, subscribeDraftedIds } from '@renderer/features/session/composer/drafts'
 import { hostAt, resolveSessionHost } from '@renderer/lib/host'
+import { useSessionsStore } from '@renderer/stores/sessions'
 
 const REPORT_DELAY_MS = 500
 const NEW_SUB_SESSION = `${NEW_SESSION_DRAFT_PREFIX}sub:`
@@ -21,6 +22,8 @@ function draftsFor(hostId: string | null): string[] {
     // A new sub-session being written keeps its parent.
     const sessionId = id.startsWith(NEW_SUB_SESSION) ? id.slice(NEW_SUB_SESSION.length) : id
     if (!isTrackableSessionDraftId(sessionId)) continue
+    // Huli: a shared session is its owner's to keep, who refuses the whole report for naming it.
+    if (useSessionsStore.getState().byId[sessionId]?.shared) continue
     const embedded = hostOfSessionKey(sessionId)
     if (embedded !== null) {
       if (embedded === hostId) ids.add(sessionId)

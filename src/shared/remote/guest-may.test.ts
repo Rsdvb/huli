@@ -21,6 +21,15 @@ describe('Huli: what a guest’s own device shows', () => {
       expect(guestMay(null, method), method).toBe(true)
       expect(takes(method), method).toEqual([])
     }
+    for (const method of [
+      'updates.check',
+      'agents.updateCli',
+      'remoteDesktop.status',
+      'terminals.assign',
+    ]) {
+      expect(guestMay(null, method), method).toBe(true)
+      expect(takes(method), method).toEqual([])
+    }
   })
 
   it('offers each kind what the computer takes from it', () => {
@@ -51,5 +60,13 @@ describe('Huli: what a guest’s own device shows', () => {
     }
     expect(takes('permissions.respondAll', 'approve')).toEqual(['full'])
     expect(takes('sessions.rename', 'approve')).toEqual([])
+    // Going on with what stopped is as sending again; a side chat or another branch is not.
+    for (const method of ['sessions.retry', 'sessions.retryEmpty', 'sessions.resumeQueue']) {
+      expect(takes(method, 'view'), method).toEqual([])
+      expect(takes(method, 'send'), method).toEqual(['full', 'folder', 'watch'])
+    }
+    for (const method of ['sessions.sides', 'sessions.fork', 'sessions.rewind', 'browser.tabs']) {
+      expect(takes(method, 'approve'), method).toEqual([])
+    }
   })
 })

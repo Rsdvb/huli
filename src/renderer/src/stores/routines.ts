@@ -27,6 +27,7 @@ import { newRoutineHostScope, type NewRoutineFormDraft } from '@shared/routine-n
 import { withScheduleTimeZone } from '@shared/schedule'
 import { errorMessage, host, hostAt, routineHost } from '@renderer/lib/host'
 import { dropFormDrafts, dropHostFormDrafts, keepFormDraft, readFormDraft } from './form-drafts'
+import { mayAsk } from './guest-hosts'
 import { otherHosts, useHostsStore } from './hosts'
 
 export interface RunsState {
@@ -153,7 +154,10 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
 
   async load(hostId = null) {
     try {
-      const list: RoutineList = await hostAt(hostId, 'routines.list', undefined)
+      // Huli: a guest has none there.
+      const list: RoutineList = mayAsk(hostId, 'routines.list')
+        ? await hostAt(hostId, 'routines.list', undefined)
+        : { routines: [], problem: null }
       set((state) => {
         const { ids, ...lists } = withHostList(state, hostId, list.routines)
         if (hostId === null) {

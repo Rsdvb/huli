@@ -23,6 +23,7 @@ import {
   type RecentOverviewCandidate,
 } from '@shared/overview-sessions'
 import { scopedRoutineBotId } from '@shared/routine-bot'
+import { waitsOnOwner } from '@shared/remote/guest'
 import type { RoutineRun, RoutineView } from '@shared/routines'
 import { latestActivityOf } from '@shared/session-pin'
 import type { AgentId } from '@shared/thread'
@@ -259,6 +260,8 @@ function sessionState(node: SessionNode, workCtx?: BotWorkOverviewContext): Over
       node.children.some((c) => !c.summary.archivedAt && c.summary.attention === 'unread')
     return unread ? 'ready' : null
   }
+  // Huli: one that waits on its owner alone goes on without this guest.
+  if (node.permissionCount === 0 && waitsOnOwner(summary)) return 'running'
   if (node.permissionCount > 0 || summary.status === 'awaiting_permission') return 'you'
   if (summary.attention === 'error' || summary.status === 'failed') return 'stopped'
   const starting =

@@ -1725,6 +1725,7 @@ export class AgentHost {
       isQuestion: (sessionId, requestId) => this.sessions.isQuestion(sessionId, requestId),
       answersOnce: (sessionId, requestId, optionId) =>
         this.sessions.answersOnce(sessionId, requestId, optionId),
+      guestWaits: (sessionId, approves) => this.sessions.guestWaits(sessionId, approves),
       artifactSession: (id) =>
         this.artifacts.get(id).then(
           (found) => this.sessionHere(found.artifact.sessionId),

@@ -104,6 +104,7 @@ import {
   removeStashedPromptsByScope,
   removeStashedPromptsForBot,
 } from './prompt-stash'
+import { mayAsk } from './guest-hosts'
 import { useSessionsStore } from './sessions'
 
 /**
@@ -986,6 +987,11 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   remoteErrors: {},
 
   async load(hostId = null) {
+    // Huli: a guest has none there.
+    if (!mayAsk(hostId, 'bots.list')) {
+      get().receiveBotList({ bots: [], requests: [], channels: [] }, hostId)
+      return { ok: true }
+    }
     const hostKey = hostId ?? ''
     const nextCount = (loadingHostCounts.get(hostKey) ?? 0) + 1
     loadingHostCounts.set(hostKey, nextCount)

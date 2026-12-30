@@ -3,6 +3,7 @@
 // applies live `agentInbox.changed` events, and performs optimistic updates for actions.
 
 import { create } from 'zustand'
+import type { HostResult } from '@shared/agent-host'
 import {
   AGENT_INBOX_DEFAULT_LATER_MS,
   AGENT_INBOX_LIMITS,
@@ -26,6 +27,7 @@ import {
   type OverviewLoadResult,
 } from '@shared/home-inbox'
 import { errorCode, errorMessage, hostAt, learnAgentInboxHost } from '@renderer/lib/host'
+import { mayAsk } from './guest-hosts'
 
 const UNSUPPORTED_RPC_RE = /\bunknown method\b|\bnot implemented\b|\bmethod not found\b/i
 
@@ -83,11 +85,14 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
       try {
         let cursor: string | undefined
         do {
-          const result = await hostAt(hostId, 'agentInbox.list', {
-            status: 'all',
-            page: AGENT_INBOX_LIMITS.pageItems,
-            ...(cursor !== undefined ? { cursor } : {}),
-          })
+          // Huli: a guest has none there.
+          const result: HostResult<'agentInbox.list'> = mayAsk(hostId, 'agentInbox.list')
+            ? await hostAt(hostId, 'agentInbox.list', {
+                status: 'all',
+                page: AGENT_INBOX_LIMITS.pageItems,
+                ...(cursor !== undefined ? { cursor } : {}),
+              })
+            : { items: [] }
           if (taken()) return other()
           cursor = result.nextCursor
           for (const item of result.items) learnAgentInboxHost(item.id, hostId)

@@ -4,6 +4,7 @@ import { create } from 'zustand'
 import type { HostEvent } from '@shared/agent-host'
 import type { PluginProjectAddAsk } from '@shared/plugins'
 import { hostAt } from '@renderer/lib/host'
+import { mayAsk } from './guest-hosts'
 
 /** One pending plugin project-add confirmation, tagged with the host that raised it. */
 export type PluginProjectAddItem = PluginProjectAddAsk & { hostId: string | null }
@@ -47,6 +48,7 @@ export function receivePluginProjectAddEvent(event: HostEvent, hostId: string | 
 
 /** Reads any currently pending plugin project-add cards on `hostId` after connect or reload. */
 export async function loadPendingPluginProjectAdds(hostId: string | null): Promise<void> {
+  if (!mayAsk(hostId, 'plugins.pendingProjectAdds')) return
   try {
     const { asks } = await hostAt(hostId, 'plugins.pendingProjectAdds', undefined)
     const incoming = asks.map((ask): PluginProjectAddItem => ({ ...ask, hostId }))

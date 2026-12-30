@@ -221,7 +221,10 @@ export function ReplyToSelection({
   )
   const inSide = useSideChat() !== null
   const sideOn = useSessionsStore((s) => {
-    const origin = s.byId[sessionId]?.origin
+    const summary = s.byId[sessionId]
+    const origin = summary?.origin
+    // Huli: one shared with this guest has none for them.
+    if (summary?.shared) return false
     return sidePanelAvailable && !inSide && origin !== 'subagent' && origin !== 'bot_main'
   })
   const { hostId } = useSessionHost(sessionId)

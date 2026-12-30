@@ -8,6 +8,7 @@ import { ArrowUpRight01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import type { MiniWindowApi } from '@shared/mini-window'
+import { waitsOnOwner } from '@shared/remote/guest'
 import type { ThreadEntry } from '@shared/thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
@@ -45,6 +46,7 @@ function lastReply(entries: readonly ThreadEntry[]): string | null {
 type Shown = 'working' | 'waiting' | 'failed' | 'done' | 'ready'
 
 function shownState(summary: SessionSummary): Shown {
+  if (waitsOnOwner(summary)) return 'working'
   if (summary.status === 'awaiting_permission' || summary.permissionCount > 0) return 'waiting'
   if (summary.status === 'running' || summary.status === 'starting') return 'working'
   if (summary.status === 'failed' || summary.status === 'auth_required') return 'failed'

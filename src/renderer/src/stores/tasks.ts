@@ -41,6 +41,7 @@ import { sendOnce } from '@renderer/lib/send-once'
 import { TASK_START_SCOPE } from '@shared/pending-send'
 import { i18n } from '@renderer/lib/i18n'
 import { tooOldForTask } from '@renderer/lib/older-host'
+import { mayAsk } from './guest-hosts'
 import { useSessionsStore } from './sessions'
 
 export type TaskStepAttachmentDraft = SharedStepAttachmentDraft<File>
@@ -242,7 +243,8 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
     const pending = trackRequest(hostId)
     latestLoads.set(hostId, pending)
     try {
-      const list = await hostAt(hostId, 'tasks.list', undefined)
+      // Huli: a guest has none there.
+      const list = mayAsk(hostId, 'tasks.list') ? await hostAt(hostId, 'tasks.list', undefined) : []
       if (pending.closed) return
       const listed = new Set(list.map((summary) => summary.id))
       const current = get()

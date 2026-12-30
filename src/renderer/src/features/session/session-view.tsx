@@ -698,12 +698,16 @@ function SessionBody({
                       data-thread-body={sessionId}
                     >
                       {summary.task && <StepSentBack summary={summary} />}
-                      {!archived && !away && !sessionIsArchived && !archivedProject && (
-                        <ProjectConfigSkippedBanner
-                          sessionId={sessionId}
-                          skipped={session?.projectConfigSkipped}
-                        />
-                      )}
+                      {!archived &&
+                        !away &&
+                        !sessionIsArchived &&
+                        !archivedProject &&
+                        !summary.shared && (
+                          <ProjectConfigSkippedBanner
+                            sessionId={sessionId}
+                            skipped={session?.projectConfigSkipped}
+                          />
+                        )}
                       {!archived && !away && !sessionIsArchived && !archivedProject && (
                         <RestartBanner summary={summary} session={session} />
                       )}

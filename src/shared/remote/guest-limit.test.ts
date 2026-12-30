@@ -217,6 +217,13 @@ describe('Huli: what a guest held to a folder may ask', () => {
     expect(may('sessions.setConfigOption', { optionId: 'model', value: 'opus' })).toBe(true)
     expect(may('sessions.setConfigOption', { optionId: 'cage-environment', value: VM })).toBe(true)
     expect(may('files.read', { projectPath: PATH, path: 'a.md' })).toBe(true)
+    expect(may('sessions.retry', { startOver: true })).toBe(true)
+    // In one shared with it, only as sending again would.
+    const shared = (method: string, params: object = {}) =>
+      limitAllowsSession(folder, 'send', method, { sessionId: 's', ...params })
+    expect(shared('sessions.retry')).toBe(true)
+    expect(shared('sessions.retry', { startOver: true })).toBe(false)
+    expect(limitAllowsSession(folder, 'view', 'sessions.retry', { sessionId: 's' })).toBe(false)
     for (const [method, params] of [
       ['sessions.setConfigOption', { optionId: 'cage-environment', value: OTHER_VM }],
       ['sessions.prompt', { content: text, agentId: 'claude-code' }],

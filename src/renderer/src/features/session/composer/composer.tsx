@@ -1476,7 +1476,8 @@ function ComposerInner({
     (s) => !isBotMain && s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
   )
   const swarmPaneAvailable = sidePanelAvailable || isBotMain
-  const sideOn = sidePanelAvailable && !side && !isSwarmWorker && session.origin !== 'subagent'
+  const sideOn =
+    sidePanelAvailable && !side && !shared && !isSwarmWorker && session.origin !== 'subagent'
   const swarm = useSwarmContext(sessionId)
   const isSwarmBoardDraft = useBoxText(box, isSwarmBoardCommand)
   const builtin = useMemo(

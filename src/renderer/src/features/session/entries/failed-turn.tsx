@@ -33,6 +33,7 @@ import { dismissTurnFailedNotice, useThreadsStore } from '@renderer/stores/threa
 import { ConfirmedLink } from '../link-confirm'
 import { useFallback } from '../plan-quota'
 import { FailedActions } from '../session-states'
+import { useMayHere } from '../share/use-shared'
 import { splitLinks } from './text-links'
 
 /**
@@ -66,10 +67,13 @@ export function FailedTurnActions({
   })
   const now = useNow()
   const view = useLimitView()
+  // Huli: in a session shared with this guest the agent and its keys are the owner's.
+  const mayRetry = useMayHere(sessionId, 'sessions.retry')
+  const maySwitch = useMayHere(sessionId, 'sessions.switchAgent')
   const fallback = useFallback(
     hostId,
     agentId ?? null,
-    planLimit && !!content && content.length > 0,
+    planLimit && !!content && content.length > 0 && maySwitch,
     now,
   )
   const [retrying, setRetrying] = useState(false)
@@ -103,15 +107,15 @@ export function FailedTurnActions({
     <>
       <FailedActions
         className="col-start-2 mt-2 min-w-0"
-        onRetry={retry}
+        onRetry={mayRetry ? retry : undefined}
         retrying={busy}
         report={{ hostId, sessionId, ...(agentId ? { agentId } : {}) }}
         origin="turn"
         error={error}
         action={
-          (providerKey || fallback) && (
+          ((providerKey && maySwitch) || fallback) && (
             <>
-              {providerKey && (
+              {providerKey && maySwitch && (
                 <Button type="button" size="compact" onClick={checkKey}>
                   {t('failed.checkProviderKey')}
                 </Button>
@@ -161,7 +165,9 @@ export function ProtocolConversionFailedActions({
   const content = useThreadsStore((s) => failedTurnRetryContent(s.replicas[sessionId], entryId))
   const [retrying, setRetrying] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
-  if (!content) return null
+  const mayRetry = useMayHere(sessionId, 'sessions.retry')
+  const maySwitch = useMayHere(sessionId, 'sessions.setProvider')
+  if (!content || !mayRetry) return null
   const retry = (): void => {
     setRetrying(true)
     setFailed(null)
@@ -181,9 +187,11 @@ export function ProtocolConversionFailedActions({
   return (
     <>
       <div className="col-start-2 mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
-        <Button type="button" size="compact" onClick={useAnotherProvider}>
-          {t('protocolConversion.useAnotherProvider')}
-        </Button>
+        {maySwitch && (
+          <Button type="button" size="compact" onClick={useAnotherProvider}>
+            {t('protocolConversion.useAnotherProvider')}
+          </Button>
+        )}
         <Button type="button" size="compact" variant="outline" disabled={retrying} onClick={retry}>
           {retrying ? (
             <Spinner data-icon="inline-start" />
@@ -222,6 +230,7 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
   )
   const tokenUnit = useTokenUnit()
   const [stopping, setStopping] = useState(false)
+  const mayStop = useMayHere(sessionId, 'sessions.cancelContinue')
   const coldCacheResetsAt =
     lastTurn?.reason === 'limit' &&
     lastTurn.continuePaused?.reason === 'cold_cache' &&
@@ -311,7 +320,7 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
           {statusText}
         </span>
       </span>
-      {planned && (
+      {planned && mayStop && (
         <Button type="button" variant="outline" size="xs" disabled={stopping} onClick={stop}>
           {t('continueLimit.cancel')}
         </Button>

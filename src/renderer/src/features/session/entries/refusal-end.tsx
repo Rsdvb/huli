@@ -23,6 +23,7 @@ import { shortDuration } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { useMayHere } from '../share/use-shared'
 import { inLatestTurn } from '../turn-phase'
 import { useEditable, useEditFrom } from './edit-from-here'
 
@@ -130,11 +131,14 @@ export function RefusalEnd({
   )
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const maySend = useMayHere(sessionId, 'sessions.queue')
+  const maySet = useMayHere(sessionId, 'sessions.setConfigOption')
   // Huli: the session's other models, newest first as the menu lists them, without aliases of
   // the one in use.
   const current = turn?.models?.find((c) => c.value === turn.modelValue)
   const others = (turn?.models ?? []).filter(
     (c) =>
+      maySet &&
       !c.older &&
       c.value !== turn?.modelValue &&
       (c.modelId ?? c.shownAs ?? c.value) !==
@@ -195,7 +199,7 @@ export function RefusalEnd({
         )}
         <p>{turn?.explained ? t('refusal.saidBody') : t('refusal.body')}</p>
         {error && <p className="text-danger">{error}</p>}
-        {turn?.actionable && (turn.prompt || turn.text) && (
+        {turn?.actionable && maySend && (turn.prompt || turn.text) && (
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
             {turn.prompt && (
               <Button size="xs" variant="outline" disabled={sending} onClick={again}>

@@ -160,6 +160,10 @@ const SENDS: ReadonlySet<string> = new Set([
   'sessions.discardUnqueued',
   'sessions.steer',
   'sessions.sendNow',
+  'sessions.retry',
+  'sessions.retryEmpty',
+  'sessions.resumeQueue',
+  'sessions.stall',
   'permissions.respond',
 ])
 
@@ -183,14 +187,10 @@ const OWN: Readonly<Record<string, Check | true>> = {
   'sessions.unarchive': true,
   'sessions.delete': true,
   'sessions.discard': true,
-  'sessions.resumeQueue': true,
   'sessions.cancelContinue': true,
   'sessions.dismissNotice': true,
   'sessions.limitPause': true,
-  'sessions.stall': true,
   'permissions.respondAll': true,
-  // The same agent again: another one would run on the computer.
-  'sessions.retry': (params) => only(params, ['sessionId', 'startOver']),
   // The model, the effort and the mode. The VM is the owner's choice.
   'sessions.setConfigOption': (params, limit) =>
     params.optionId !== 'cage-environment' || params.value === limit.environment,
@@ -298,6 +298,10 @@ export function limitAllowsSession(
   if (THREAD_READS.has(method)) return true
   if (access === 'view') return false
   if (SENDS.has(method)) {
+    // The same agent again: another one would run on the computer.
+    if (method === 'sessions.retry') {
+      return only(fields, access === 'own' ? ['sessionId', 'startOver'] : ['sessionId'])
+    }
     if (method !== 'sessions.prompt' && method !== 'sessions.queue') return true
     return (
       only(fields, ['sessionId', 'content', 'language', 'clientId', 'requestId']) &&

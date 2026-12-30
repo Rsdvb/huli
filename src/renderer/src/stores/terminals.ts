@@ -37,6 +37,7 @@ import {
   replyRunInfo,
   replyRunTerminal,
 } from '@renderer/stores/reply-runs'
+import { mayAsk } from '@renderer/stores/guest-hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { foldSurface } from '@renderer/stores/surface-tabs'
 import {
@@ -800,6 +801,8 @@ export async function createSignInTerminal(
 
 /** Gives the terminals New session started in a project to the session it created. */
 export async function assignTerminals(projectPath: string, sessionId: string): Promise<void> {
+  // Huli: a guest's stay with New session, as that computer keeps them there.
+  if (!mayAsk(hostOfPath(projectPath), 'terminals.assign')) return
   const from = newSessionPanel(projectPath)
   useTerminalsStore.setState((s) => {
     const moving = terminalsOf(s.byId, from)

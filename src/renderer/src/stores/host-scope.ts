@@ -60,6 +60,7 @@ import {
 import { useDebugStore } from './debug'
 import { useLocalDiagnosticsStore, type DiagnosticsStore } from './diagnostics'
 import { hostGitOf, loadGitTools, receiveGitTools, useGitStore } from './git'
+import { mayAsk } from './guest-hosts'
 import { otherHosts, useHostsStore } from './hosts'
 import {
   createMarketplaceStore,
@@ -662,6 +663,8 @@ function adminEvent(other: OtherScope, event: HostAdminEvent): void {
 async function load(other: OtherScope): Promise<void> {
   const { scope } = other
   const admin = adminCall(scope.hostId!)
+  // Huli: a guest is told nothing of the computer's sharing, diagnostics and devices.
+  const may = (method: string): boolean => mayAsk(scope.hostId, method)
   const reads: [string, Promise<unknown>][] = [
     [
       'settings.get',
@@ -681,14 +684,14 @@ async function load(other: OtherScope): Promise<void> {
       admin('host.info').then(async (info) => {
         other.info.setState({ info })
         const extra: Promise<unknown>[] = []
-        if (info.sharing) {
+        if (info.sharing && may('sharing.status')) {
           extra.push(
             admin('sharing.status').then((status) => {
               scope.sharing.useSharingStore.setState({ status })
             }),
           )
         }
-        if (info.diagnostics) {
+        if (info.diagnostics && may('diagnostics.status')) {
           extra.push(
             admin('diagnostics.status').then((status) => {
               other.diagnostics.setState({ status })
@@ -706,20 +709,20 @@ async function load(other: OtherScope): Promise<void> {
     ],
     ['agents', scope.useAgentsStore.getState().refresh()],
     [
-      'remote.status',
-      (() => {
-        const remoteAt = other.remoteSync.rev
-        return admin('remote.status').then((status) => {
-          if (other.remoteSync.rev === remoteAt) other.remote.setState({ status })
-        })
-      })(),
-    ],
-    [
       'usage.status',
       scope.request('usage.status', undefined).then((status) => other.usage.setState({ status })),
     ],
     ['git tools', scope.loadGitTools()],
   ]
+  if (may('remote.status')) {
+    const remoteAt = other.remoteSync.rev
+    reads.push([
+      'remote.status',
+      admin('remote.status').then((status) => {
+        if (other.remoteSync.rev === remoteAt) other.remote.setState({ status })
+      }),
+    ])
+  }
   marketPluginsChanged(scope.useMarketplaceStore)
   const results = await Promise.allSettled(reads.map(([, read]) => read))
   results.forEach((result, index) => {

@@ -33,6 +33,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb, multiHost } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
+import { syncGuestHosts } from './guest-hosts'
 import { syncHostPlatforms } from './host-platforms'
 import { useSettingsStore } from './settings'
 import { mergeStructural } from './settings-store'
@@ -130,6 +131,7 @@ function syncKnownHostPlatforms(state: Pick<HostsStore, 'status' | 'kept'>): voi
     if (host.wsl?.distro) wslDistros[host.id] = host.wsl.distro
   }
   syncHostPlatforms(platforms, wslDistros)
+  if (state.status) syncGuestHosts(state.status.hosts ?? [])
 }
 
 syncKnownHostPlatforms(useHostsStore.getState())

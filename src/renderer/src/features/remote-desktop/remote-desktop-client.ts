@@ -18,6 +18,7 @@ import {
   type RemoteDesktopMethod,
   type RemoteDesktopRemoteMethod,
 } from '@shared/remote-desktop'
+import { mayAsk } from '@renderer/stores/guest-hosts'
 
 function decodeBase64Bytes(text: string): Uint8Array {
   const binary = atob(text)
@@ -263,6 +264,11 @@ function fetchRemoteDesktopHostStatus(
   if (!force) {
     const existing = inFlightStatus.get(key)
     if (existing) return existing
+  }
+  // Huli: a guest never sees the computer's screen, so it has no Remote Desktop for this one.
+  if (!mayAsk(hostId, 'remoteDesktop.status')) {
+    writeStatusCache(key, UNSUPPORTED_STATUS)
+    return Promise.resolve(UNSUPPORTED_STATUS)
   }
   const startRevision = force ? bumpStatusRevision(key) : (statusRevisions.get(key) ?? 0)
   const pending = requestRemoteDesktop(hostId, 'remoteDesktop.status', {})

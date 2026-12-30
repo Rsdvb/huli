@@ -77,6 +77,7 @@ import { carriedProvider } from './composer/carried-provider'
 import { setDraftDelegateTarget } from './composer/delegation'
 import { AgentMenu } from './new-session/agent-menu'
 import { canStart } from './new-session/start-options'
+import { useMayHere } from './share/use-shared'
 import { useSessionView } from './use-thread'
 
 const valuesOf = (config: readonly ConfigOption[]): Record<string, string | boolean> =>
@@ -164,6 +165,8 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   const lastTurnEndedAt = useSessionsStore((s) => s.byId[sessionId]?.lastTurn?.endedAt ?? 0)
   const summaryExists = summaryProjectPath !== undefined && summaryOrigin !== undefined
   const session = useSessionView(sessionId)
+  // Huli: in a session shared with this guest the owner picks the agent.
+  const maySwitch = useMayHere(sessionId, 'sessions.switchAgent')
   const hostId = summaryProjectPath !== undefined ? hostOfPath(summaryProjectPath) : null
   const otherHost = useOtherHost(hostId)
   const away = Boolean(otherHost && isAway(otherHost.connection))
@@ -377,8 +380,9 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
     locked,
   })
 
+  const canSwitch = switchAvailability.available && maySwitch
   const canRetryWithBackup =
-    backup !== null && switchAvailability.available && (hasRetryableTurn || limitLastTurn !== null)
+    backup !== null && canSwitch && (hasRetryableTurn || limitLastTurn !== null)
 
   const noteText = canRetryWithBackup
     ? backup.remainingPercent !== null
@@ -387,7 +391,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
           percent: backup.remainingPercent,
         })
       : t('limitReached.backupAvailableNoPercent', { agent: backup.name })
-    : t(switchAvailability.available ? 'limitReached.note' : 'limitReached.noteNoSwitch')
+    : t(canSwitch ? 'limitReached.note' : 'limitReached.noteNoSwitch')
   const disabledHint = !switchAvailability.available
     ? switchAvailability.reason === 'held_outside'
       ? t('limitReached.heldOutside')
@@ -515,7 +519,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
                 {t('limitReached.retryWithBackup', { agent: backup.name })}
               </Button>
             )}
-            {switchAvailability.available ? (
+            {!maySwitch ? null : canSwitch ? (
               <AgentMenu
                 agentId={session.agentId}
                 values={valuesOf(session.config)}

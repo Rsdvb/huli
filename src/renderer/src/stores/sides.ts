@@ -104,6 +104,8 @@ export function hasSideChats(summary: SessionSummary | undefined): boolean {
   return (
     summary !== undefined &&
     !summary.side &&
+    // Huli: one its owner shared with this guest starts none for them.
+    !summary.shared &&
     !summary.archivedAt &&
     summary.origin !== 'subagent' &&
     summary.origin !== 'bot_main' &&

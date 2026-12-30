@@ -14,6 +14,7 @@ import {
 import { MoreModelsFoot } from '@renderer/features/agents/provider-menu'
 import { useModelsNeedSession } from '@renderer/features/agents/use-models-need-session'
 import { useModelsWithheld } from '@renderer/features/agents/use-models-withheld'
+import { mayAsk } from '@renderer/stores/guest-hosts'
 
 /** The newer version of the agent that may list more models, or null. */
 function versionWithModels(status: AgentStatus | undefined): string | null {
@@ -42,7 +43,8 @@ export function useModelNotes({
   /** Without when they were read, for a menu without More models. */
   newerNote: (className?: string) => ReactNode
 } {
-  const version = versionWithModels(status)
+  // Huli: a guest of the computer cannot update its agents.
+  const version = mayAsk(hostId, 'agents.update') ? versionWithModels(status) : null
   const needSession = useModelsNeedSession(hostId, status)
   const withheld = useModelsWithheld(hostId, status)
   const newerNote = useCallback(
