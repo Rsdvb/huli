@@ -26,7 +26,8 @@ import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import type { ClosedTerminal } from '@shared/terminal-idle'
 import { loginIdOf } from '@shared/remote/agy-login'
 import { GuestSessions, guestAgentStatus } from './guests'
-import { guestVms, hasFolder, holdGuests, sharesWith } from './guest-holds'
+import { guestVms, hasFolder, holdGuests } from './guest-holds'
+import { GuestShares } from './guest-shares'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
@@ -163,7 +164,6 @@ import { sessionModel } from '@shared/session-groups'
 import type { PortChannel } from '@shared/port-channel'
 import type { FromPort } from '@shared/port-rpc'
 import { parseDeviceGuest, type DeviceGuest, type PortDevice } from '@shared/remote/device'
-import type { SessionShare, SharedAccess } from '@shared/remote/guest'
 import type { MemoryProvidersConfig } from '@shared/plugin-memory'
 import { DEFAULT_AGENT_NETWORK } from '@shared/agent-network'
 import { setIsolationRuntime } from './host/isolation'
@@ -1004,6 +1004,7 @@ export class AgentHost {
   private readonly deviceAccess: DeviceAccessStore
   /** Huli: which sessions guests of the computer started, and what each port sees of them. */
   readonly guestSessions: GuestSessions
+  private readonly guestShares: GuestShares
   /** Huli: the guests of the computer, as main tells them. */
   private guests: DeviceGuest[] = []
   /** Where each of the owner's devices last left each artifact. */
@@ -1748,6 +1749,13 @@ export class AgentHost {
             // A prepared session has no summary until its first message, which sends one.
           }
         }),
+    })
+    this.guestShares = new GuestShares({
+      guests: () => this.guests,
+      guestSessions: this.guestSessions,
+      sessions: () => this.sessions,
+      ports: (guestId) => this.hub.guestPorts(guestId),
+      send: (ports, event) => this.hub.send(ports, event),
     })
     this.artifactPositions = new ArtifactPositionStore(options.userDataPath, log)
     this.fileEncodings = new FileEncodingStore(options.userDataPath, log)
@@ -5827,7 +5835,9 @@ export class AgentHost {
           projects: () => host.projects.load(),
           sessions: () =>
             host.guestSessions.ready.then(() =>
-              host.sessions.load({ deferPromptPrefixSweep: true }),
+              host.sessions
+                .load({ deferPromptPrefixSweep: true })
+                .finally(() => host.guestSessions.tell()),
             ),
           remembered: () => host.remembered.load(),
           updates: () => host.updates.load(),
@@ -6985,9 +6995,7 @@ export class AgentHost {
     const running = this.sessions
       .list()
       .filter((s) => s.status === 'running' && this.guestSessions.guestOf(s.id)?.id === guestId)
-    for (const sessionId of this.guestSessions.sharedWith(guestId)) {
-      this.shareSession(sessionId, guestId, null)
-    }
+    this.guestShares.removed(guestId)
     await Promise.all(running.map((s) => this.sessions.cancel(s.id).catch(() => undefined)))
     return running.length
   }
@@ -7008,47 +7016,6 @@ export class AgentHost {
 
   private sessionHere(sessionId: string): string | null {
     return this.sessions.has(sessionId) ? sessionId : null
-  }
-
-  /** Huli: each guest of the computer, and what the owner lets it do in the session. */
-  private sessionShares(sessionId: string): SessionShare[] {
-    return sharesWith(this.guests, this.guestSessions.sharesOf(sessionId))
-  }
-
-  /**
-   * Huli: shares a session with a guest or takes it back. The summaries of the session and of what
-   * was started from it go out again, so the guest's devices list them, or are told they went.
-   */
-  private shareSession(sessionId: string, guestId: string, access: SharedAccess | null): void {
-    const guest =
-      this.guests.find((each) => each.id === guestId) ??
-      this.guestSessions.sharesOf(sessionId).find((each) => each.id === guestId)
-    if (!guest) {
-      if (access === null) return
-      throw new HostError('not_found', t('hostError.noGuest'))
-    }
-    if (access !== null) {
-      const { origin, parentId } = this.sessions.summary(sessionId)
-      const own = this.guestSessions.guestOf(sessionId) === null
-      if (origin !== 'user' || parentId !== null || !own || this.sessions.sideOf(sessionId)) {
-        throw new HostError('restricted', t('hostError.notShareable'))
-      }
-    }
-    if (!this.guestSessions.share(sessionId, guest, access)) return
-    const reached = this.guestSessions
-      .reach(
-        sessionId,
-        this.sessions.list().map((s) => s.id),
-      )
-      .filter((id) => this.sessions.has(id))
-    for (const id of reached) this.sessions.resendSummary(id)
-    if (access !== null) return
-    const ports = this.hub.guestPorts(guestId)
-    for (const id of reached) {
-      if (this.guestSessions.accessOf(guest, id) !== null) continue
-      for (const port of ports) this.sessions.unwatch(id, port)
-      this.hub.send(ports, { type: 'session.removed', sessionId: id })
-    }
   }
 
   /** Huli: whom a message or an answer in a session is from: a guest's is told from the owner's. */
@@ -13363,10 +13330,10 @@ export class AgentHost {
         if (this.guestSessions.isShared(device, sessionId)) return
         return sessions.setSeen(sessionId, { at, entry })
       },
-      'sessions.shares': ({ sessionId }) => ({ guests: this.sessionShares(sessionId) }),
-      'sessions.share': ({ sessionId, guestId, access }) => {
-        this.shareSession(sessionId, guestId, access)
-        return { guests: this.sessionShares(sessionId) }
+      'sessions.shares': ({ sessionId, all }) => this.guestShares.view(sessionId, all),
+      'sessions.share': ({ sessionId, guestId, access, all }) => {
+        this.guestShares.share(sessionId, guestId, access, all)
+        return this.guestShares.view(sessionId, all)
       },
       ...sessionChangeRequests({
         sessions,

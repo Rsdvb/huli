@@ -13,24 +13,28 @@ interface ShareStore {
 export const useShareStore = create<ShareStore>()(() => ({ summary: null, loaded: false }))
 
 /**
- * Whether the session can be shared with the computer's guests: a top-level one the owner started.
- * A guest's own, and one shared with the user here, are not the user's to share.
+ * Whether the session can be shared with the computer's guests: a top-level one the owner or a
+ * guest started. One shared with the user here is not the user's to share.
  */
 export function canShare(
   summary: Pick<
     SessionSummary,
-    'origin' | 'parentId' | 'archivedAt' | 'guest' | 'shared' | 'prepared' | 'side'
+    'origin' | 'parentId' | 'archivedAt' | 'shared' | 'prepared' | 'side'
   >,
 ): boolean {
   return (
     summary.origin === 'user' &&
     summary.parentId === null &&
     summary.archivedAt === null &&
-    !summary.guest &&
     !summary.shared &&
     !summary.prepared &&
     !summary.side
   )
+}
+
+/** Whether the session's top bar says whose it is or with whom it is shared: to its owner alone. */
+export function showsShare(summary: SessionSummary): boolean {
+  return canShare(summary) && (summary.guest !== undefined || summary.sharedWith !== undefined)
 }
 
 export function askShare(summary: SessionSummary): void {

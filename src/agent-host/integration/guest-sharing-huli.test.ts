@@ -1,6 +1,7 @@
 // Huli: the owner shares a session with a guest of the computer on a whole host: the guest's device
 // lists, reads and, when it may, writes in it, never answers the owner's approvals, and loses it the
-// moment the share is taken back, also when its device was away then.
+// moment the share is taken back, also when its device was away then. One a guest started is that
+// guest's whole until the owner says less, and another's once that guest is gone.
 
 import { afterEach, expect, it } from 'vitest'
 import type { SessionListDelta, SessionSummary } from '@shared/agent-host'
@@ -38,9 +39,16 @@ async function setup() {
 const share = (
   port: TestPort,
   sessionId: string,
-  access: 'view' | 'send' | null,
+  access: 'view' | 'send' | 'own' | null,
   guest = LABMATE,
-) => port.request('sessions.share', { sessionId, guestId: guest.id, access })
+  all?: boolean,
+) =>
+  port.request('sessions.share', {
+    sessionId,
+    guestId: guest.id,
+    access,
+    ...(all ? { all } : {}),
+  })
 
 const listed = async (port: TestPort): Promise<SessionSummary[]> =>
   (await port.request('sessions.list', {})) as SessionSummary[]
@@ -166,7 +174,7 @@ it('takes a share back at once, on an open device and on one that was away', asy
   expect(await listed(alice)).toEqual([])
 })
 
-it('drops the shares of a guest who was removed, and shares only the owner’s own sessions', async () => {
+it('drops the shares of a guest who was removed', async () => {
   const { host, window, id } = await setup()
   await share(window, id, 'send')
   await host.host.stopGuest(LABMATE.id)
@@ -174,14 +182,104 @@ it('drops the shares of a guest who was removed, and shares only the owner’s o
 
   const labmate = host.connect(labmatePhone)
   expect(await listed(labmate)).toEqual([])
-  const theirs = await labmate.request('sessions.create', {
-    agentId: 'fake-agent',
-    projectPath: host.project,
-  })
-  await expect(share(window, theirs.id, 'view', ALICE)).rejects.toMatchObject({
-    code: 'restricted',
-  })
   await expect(
     window.request('sessions.share', { sessionId: id, guestId: 'nobody', access: 'view' }),
   ).rejects.toMatchObject({ code: 'not_found' })
+  // One of the owner's own is nobody else's whole.
+  await expect(share(window, id, 'own')).rejects.toMatchObject({ code: 'restricted' })
+})
+
+/** Sessions labmate's phone started, open in the owner's window. */
+async function startedByLabmate(count: number) {
+  const { host, window } = await setup()
+  const labmate = host.connect(labmatePhone)
+  const ids: string[] = []
+  for (let n = 0; n < count; n++) {
+    const { id } = await labmate.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: host.project,
+    })
+    await labmate.open(id)
+    await labmate.untilStatus(id, 'ready')
+    ids.push(id)
+  }
+  return { host, window, labmate, ids }
+}
+
+it('lets the owner say what a guest may do in a session it started, and share it', async () => {
+  const { host, window, labmate, ids } = await startedByLabmate(1)
+  const id = ids[0]!
+  const alice = host.connect(alicePhone)
+  const mine = { ...LABMATE, creator: true, whole: true }
+  expect(await window.request('sessions.shares', { sessionId: id })).toEqual({
+    guests: [
+      { ...mine, access: 'own' },
+      { ...ALICE, access: null },
+    ],
+    creator: { ...LABMATE, here: true, sessions: 1 },
+  })
+
+  // Another guest sends in it, as in one of the owner's.
+  await share(window, id, 'send', ALICE)
+  await alice.until(() => alice.summary(id)?.shared === 'send')
+  await alice.open(id)
+  await alice.request('sessions.prompt', { sessionId: id, content: text('from alice') })
+  await labmate.untilEntry(id, (entry) => entry.kind === 'user')
+  expect(host.host.sessions.turnOrigin(id)).toBe('outside')
+  await window.untilStatus(id, 'ready')
+  await window.until(() => window.summary(id)?.sharedWith?.[0]?.name === 'Alice')
+  expect(window.summary(id)?.guest).toEqual(LABMATE)
+  await expect(share(window, id, 'own', ALICE)).rejects.toMatchObject({ code: 'restricted' })
+
+  // Its creator is left to read it, then to see nothing of it, then has it whole again.
+  await share(window, id, 'view')
+  await labmate.until(() => labmate.summary(id)?.shared === 'view')
+  await expect(
+    labmate.request('sessions.prompt', { sessionId: id, content: text('mine') }),
+  ).rejects.toEqual(forbidden)
+  await expect(labmate.request('sessions.rename', { sessionId: id, title: 'x' })).rejects.toEqual(
+    forbidden,
+  )
+  await window.until(() => window.summary(id)?.guest?.access === 'view')
+  await share(window, id, null)
+  await labmate.until(() =>
+    labmate.events.some((event) => event.type === 'session.removed' && event.sessionId === id),
+  )
+  expect(await listed(labmate)).toEqual([])
+  expect((await listed(alice)).map((s) => s.id)).toEqual([id])
+  expect((await share(window, id, 'own')).guests[0]).toEqual({ ...mine, access: 'own' })
+  await labmate.until(() => labmate.summary(id)?.shared === undefined)
+  await labmate.request('sessions.rename', { sessionId: id, title: 'Mine again' })
+})
+
+it('changes all sessions of a guest at once, and gives them to another once it is gone', async () => {
+  const { host, window, ids } = await startedByLabmate(3)
+  const [first, second] = ids as [string, string, string]
+  await share(window, first, 'view', ALICE)
+  const all = await window.request('sessions.shares', { sessionId: first, all: true })
+  expect(all.creator?.sessions).toBe(3)
+  expect(all.guests[1]).toEqual({ ...ALICE, access: null, mixed: true })
+  expect((await share(window, second, 'send', ALICE, true)).guests[1]).toEqual({
+    ...ALICE,
+    access: 'send',
+  })
+  const alice = host.connect(alicePhone)
+  expect((await listed(alice)).map((s) => s.shared)).toEqual(['send', 'send', 'send'])
+
+  // The creator was removed: nobody has them whole, so the owner gives them to a guest there is.
+  host.host.setGuests([ALICE])
+  await host.host.stopGuest(LABMATE.id)
+  const gone = await window.request('sessions.shares', { sessionId: first })
+  expect(gone).toEqual({
+    guests: [{ ...ALICE, access: 'send', whole: true }],
+    creator: { ...LABMATE, here: false, sessions: 3 },
+  })
+  expect((await share(window, first, 'own', ALICE, true)).creator).toEqual({
+    ...ALICE,
+    here: true,
+    sessions: 3,
+  })
+  expect((await listed(alice)).map((s) => s.shared)).toEqual([undefined, undefined, undefined])
+  await alice.request('sessions.rename', { sessionId: second, title: 'Alice’s now' })
+  await window.until(() => window.summary(second)?.guest?.name === 'Alice')
 })

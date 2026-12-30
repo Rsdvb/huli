@@ -634,6 +634,8 @@
     "shared": "已共享",
     "sharedView": "只能看",
     "sharedWithTitle": "已共享给 {{names}}",
+    "sharedCount_other": "已共享给 {{count}} 位访客",
+    "titleJoin": "；",
     "sharedViewTitle": "电脑主人共享给你的会话，只能看",
     "sharedSendTitle": "电脑主人共享给你的会话，可以发消息",
     "nameJoin": "、",
@@ -645,7 +647,10 @@
     "suggestingTitle": "正在写标题…",
     "mini": "在小窗中打开",
     "guest": "访客 {{name}}",
-    "guestTitle": "{{name}} 开的会话（访客）"
+    "guestTitle": "{{name}} 开的会话（访客）",
+    "guestLeftView": "{{name}} 开的会话（访客），对方现在只能看",
+    "guestLeftSend": "{{name}} 开的会话（访客），对方现在只能看和发消息",
+    "guestLeftNone": "{{name}} 开的会话（访客），已收回，对方看不到"
   },
   "botWork": {
     "groupTitle_other": "{{bot}} 在这个项目里开的 {{count}} 段会话",

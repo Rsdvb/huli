@@ -276,13 +276,39 @@ export function isSharedAccess(value: unknown): value is SharedAccess {
   return value === 'view' || value === 'send'
 }
 
+/** What a guest may do in a session: all of its own, or what the owner lets it. */
+export type GuestAccess = 'own' | SharedAccess
+
 /** A guest of the computer and what the owner lets it do in one session; null: not shared. */
 export interface SessionShare {
   id: string
   name: string
-  access: SharedAccess | null
+  access: GuestAccess | null
   /** A guest who may only watch, whatever a share says. */
   watch?: true
+  /** The guest who started the session. */
+  creator?: true
+  /** The guest may have the session whole (`own`): its creator, or anyone once that one is gone. */
+  whole?: true
+  /** Asked of all the creator's sessions: what the guest may do is not the same in each. */
+  mixed?: true
+}
+
+/** Who may do what in a session, as `sessions.shares` and `sessions.share` answer the owner. */
+export interface SessionShares {
+  guests: SessionShare[]
+  /**
+   * The guest who started it, whether that is a guest of the computer still, and how many sessions
+   * in the lists it started; null for the owner's own. Absent from hosts that share those alone.
+   */
+  creator?: { id: string; name: string; here: boolean; sessions: number } | null
+}
+
+/** Who started a session, and what the owner left that guest of it when that is not all. */
+export interface SessionGuest {
+  id: string
+  name: string
+  access?: SharedAccess | 'none'
 }
 
 /** The methods that name a shared session a guest may call to read it. */

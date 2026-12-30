@@ -4750,13 +4750,14 @@ refuses a request that names another session or another's terminal, refuses `ter
 terminals and held devices from lists and events; a session counts as the guest's when the agent
 host told the device of it or told this host a guest started it.
 
-**Sessions the owner shares with a guest.** 共享给访客… in the menu of a top-level session of the
-owner's (desktop and phone) gives each guest nothing, 只能看 (`view`) or 可以发消息 (`send`), and
-takes it back at any time (`sessions.shares`, `sessions.share`, the owner's windows and devices
-alone; main tells the agent host the guests with `host:guests`). The shares are kept by session and
-guest in `state/guest-sessions.json` (`shares`), and reach what was started from the session, not
-its side chats. The session stays the owner's, and everything not listed in `guest.ts` is refused
-for it, so a method or event added later is refused until it is listed there:
+**Sessions the owner shares with a guest.** 共享给访客… in the menu of a top-level session, the
+owner's or a guest's (desktop and phone; also the chip of such a session in the desktop's top bar),
+gives each guest nothing, 只能看 (`view`) or 可以发消息 (`send`), and takes it back at any time
+(`sessions.shares`, `sessions.share`, `src/agent-host/guest-shares.ts`, the owner's windows and
+devices alone; main tells the agent host the guests with `host:guests`). The shares are kept by
+session and guest in `state/guest-sessions.json` (`shares`), and reach what was started from the
+session, not its side chats. The session stays whose it was, and everything not listed in
+`guest.ts` is refused for it, so a method or event added later is refused until it is listed there:
 
 - `SHARED_READS`: the thread, its outputs and the files it names. Looking at it marks nothing read
   for the owner. `SHARED_SENDS`, for `send` alone: messages of text, pictures and attachments (no
@@ -4774,6 +4775,16 @@ for it, so a method or event added later is refused until it is listed there:
   the agent can, which the dialog says.
 - A share taken back stays as `none`: the guest's open devices hear `session.removed` at once, and
   one that was away hears it in its next list. Removing a guest takes back all its shares.
+- A session a guest started is that guest's whole, 完整操作 (`own`), until the owner picks less for
+  it: a share kept for the creator itself, which goes for the side chats too and takes the session
+  out of what the remote host hears is the guest's (its terminals and notifications). `own` again
+  drops that share. The owner's summary says what is left the creator in `guest.access`.
+- Once the creator is no guest any more, as one removed and paired again with a new code, `own`
+  gives the session to a guest there is, with what was started from it and its side chats
+  (`GuestSessions.give`); what the session was held to stays, and a guest held to another folder is
+  not offered it. An owner's own session is never given whole.
+- `all` asks about, and changes, every top-level session in the lists that the same guest started;
+  `mixed` marks a guest whose access differs between them.
 
 **What a guest may not do** (`src/shared/remote/guest.ts`, checked by the remote host and again by
 the agent host): the owner's calls beyond sessions past a few reads (settings, pairing, devices,

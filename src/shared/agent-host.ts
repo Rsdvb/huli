@@ -31,8 +31,13 @@ import {
 export { backgroundWorkState, isScheduledOnlyBackground, type BackgroundWorkState }
 import type { CommentBatchMessage } from './artifact-comments'
 import type { KettuBuiltinGroup } from './kettu-builtin'
-import type { DeviceGuest } from './remote/device'
-import type { SessionShare, SharedAccess } from './remote/guest'
+import type {
+  GuestAccess,
+  SessionGuest,
+  SessionShare,
+  SessionShares,
+  SharedAccess,
+} from './remote/guest'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
   McpTerminalBackup,
@@ -2164,7 +2169,7 @@ export interface SessionSummary {
   provider?: SessionProviderView | null
   // Huli: the guest of the computer who started it, or the session it came from; absent for the
   // owner's.
-  guest?: DeviceGuest
+  guest?: SessionGuest
   // Huli: for the owner alone, the guests it is shared with and what each may do; absent for none.
   sharedWith?: SessionShare[]
   // Huli: for a guest alone, a session of the owner's shared with it and what it may do there.
@@ -4863,14 +4868,16 @@ export interface HostContract
   }
   'sessions.isolationAccess': import('./isolation-panel').PanelMethod
   /** Huli: the guests of the computer and what the owner lets each do in this session. */
-  'sessions.shares': { params: { sessionId: string }; result: { guests: SessionShare[] } }
+  'sessions.shares': { params: { sessionId: string; all?: boolean }; result: SessionShares }
   /**
-   * Huli: shares a top-level session of the owner's with a guest of the computer, to read alone or
-   * to send in as well, or with null takes that back at once; the owner's windows and devices only.
+   * Huli: lets a guest of the computer read a top-level session or send in it as well, or with null
+   * takes that back at once; `own` gives one a guest started to its creator whole again, or to
+   * another once the creator is no guest any more. `all` asks and does the same for every session
+   * its creator started. The owner's windows and devices only.
    */
   'sessions.share': {
-    params: { sessionId: string; guestId: string; access: SharedAccess | null }
-    result: { guests: SessionShare[] }
+    params: { sessionId: string; guestId: string; access: GuestAccess | null; all?: boolean }
+    result: SessionShares
   }
   'sessions.isolationConnect': import('./isolation-panel').ConnectMethod
   // Lists the models the agent offers now in a session that listed them when it attached.

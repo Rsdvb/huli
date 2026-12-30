@@ -18,16 +18,15 @@ const INSET = 3
 
 export function SegmentedControl<K extends string>(props: {
   segments: readonly Segment<K>[]
-  value: K
+  /** Null while none is chosen. */
+  value: K | null
   onChange(key: K): void
 }) {
   const { c, scheme } = useTokens()
   const reduce = useReduceMotion()
   const [width, setWidth] = useState(0)
-  const index = Math.max(
-    0,
-    props.segments.findIndex((s) => s.key === props.value),
-  )
+  const chosen = props.segments.findIndex((s) => s.key === props.value)
+  const index = Math.max(0, chosen)
   const segment = width > 0 ? (width - INSET * 2) / props.segments.length : 0
   const x = useSharedValue(0)
   const placed = useRef(false)
@@ -50,7 +49,7 @@ export function SegmentedControl<K extends string>(props: {
       onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
       style={[styles.track, { backgroundColor: c.fill }]}
     >
-      {segment > 0 && (
+      {segment > 0 && props.value !== null && (
         <Reanimated.View
           style={[
             styles.thumb,

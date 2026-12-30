@@ -7,9 +7,11 @@
 // guest. The remote host checks the owner-only methods first (`@shared/remote/guest`); this is the
 // agent host's own check of them and the only check of the sessions, which only it knows.
 //
-// The owner may share a session of its own with a guest, to read or to send in as well. The share
-// is kept here too, by session and guest, and reaches what was started from the session but not its
-// side chats. A share taken back stays as `none`, so a device that was away hears the session went.
+// The owner may share a session with a guest, to read or to send in as well: one of its own, or one
+// another guest started. The share is kept here too, by session and guest, and reaches what was
+// started from the session but not its side chats. A share taken back stays as `none`, so a device
+// that was away hears the session went. One kept for the guest that started the session is what the
+// owner left it of its own, side chats included; without one the session is that guest's whole.
 //
 // A guest may be held to less than all this (`@shared/remote/guest-limit`): a `watch` guest reads
 // what is shared with it, a `folder` guest also starts sessions in one folder and one VM. A
@@ -40,6 +42,7 @@ import {
   sharedAllows,
   sharedHears,
   sharedReadsArtifact,
+  type GuestAccess,
   type SessionShare,
   type SharedAccess,
 } from '@shared/remote/guest'
@@ -65,7 +68,7 @@ interface GuestSessionsFile {
   version: 1
   /** By session id, the guest that started it. */
   sessions: Record<string, DeviceGuest>
-  /** By session id and guest id, the owner's sessions shared with guests; absent from older files. */
+  /** By session id and guest id, what the owner lets guests do there; absent from older files. */
   shares: Record<string, Record<string, StoredShare>>
   /** The folders guests were given, until the owner takes them back; absent from older files. */
   folders: string[]
@@ -301,9 +304,6 @@ export interface GuestSessionsOptions {
   suggestionSession?(id: string): Promise<string | null>
 }
 
-/** What a guest may do in a session: all of its own, or what the owner shared of its own. */
-export type GuestAccess = 'own' | SharedAccess
-
 export class GuestSessions {
   private readonly file: JsonFile<GuestSessionsFile>
   private sessions = new Map<string, DeviceGuest>()
@@ -423,10 +423,11 @@ export class GuestSessions {
     return owned
   }
 
-  /** Whether the session is `guest`'s, or with no guest the owner's. */
+  /** Whether the session is `guest`'s, whole, or with no guest the owner's. */
   owns(guest: DeviceGuest | null | undefined, sessionId: string): boolean {
     const owner = this.guestOf(sessionId)
-    return guest ? owner?.id === guest.id : owner === null
+    if (!guest) return owner === null
+    return owner?.id === guest.id && this.shareOf(guest.id, sessionId) === null
   }
 
   /** Restrict candidates before the search limit and snippet reads. */
@@ -435,37 +436,46 @@ export class GuestSessions {
     return guest ? (id) => this.accessOf(guest, id) !== null : undefined
   }
 
-  // ---- The owner's sessions shared with guests --------------------------------------------------
+  // ---- The sessions the owner shares with guests ------------------------------------------------
 
   /** What `guest` may do in a session; null for one it does not see. */
   accessOf(guest: DeviceGuest, sessionId: string): GuestAccess | null {
-    const owner = this.guestOf(sessionId)
-    if (owner) {
-      if (owner.id !== guest.id) return null
-      // One from before it was held to this, on the computer or in another folder, it only reads.
-      const held = owner.limit?.kind === 'folder' ? owner.limit : null
-      return !guest.limit || withinLimit(held, guest.limit) ? 'own' : 'view'
-    }
     const access = this.shareOf(guest.id, sessionId)
+    if (access === null && this.guestOf(sessionId)?.id === guest.id) {
+      return this.fits(guest, sessionId) ? 'own' : 'view'
+    }
     if (access === 'send' && guest.limit?.kind === 'watch') return 'view'
     return access === 'none' ? null : access
   }
 
-  /** Whether the device is a guest's and the session one the owner shared with it. */
+  /**
+   * Whether what `guest` is held to lets it work in a guest's session: one from before it was held
+   * to this, on the computer or in another folder, it only reads.
+   */
+  fits(guest: DeviceGuest, sessionId: string): boolean {
+    const held = this.heldTo(sessionId)
+    return !guest.limit || withinLimit(held?.kind === 'folder' ? held : null, guest.limit)
+  }
+
+  /** Whether the device is a guest's and has no more of the session than the owner lets it. */
   isShared(device: PortDevice | null, sessionId: string): boolean {
     if (!device?.guest) return false
     const access = this.accessOf(device.guest, sessionId)
     return access !== null && access !== 'own'
   }
 
-  /** The nearest share up the starters of the session, none past a side chat; null without one. */
+  /**
+   * The nearest share up the starters of the session, none past a side chat unless the guest
+   * started it; null without one.
+   */
   private shareOf(guestId: string, sessionId: string): StoredShare['access'] | null {
     if (this.shares.size === 0) return null
+    const creator = this.guestOf(sessionId)?.id === guestId
     let id: string | null = sessionId
     for (let depth = 0; id !== null && depth < MAX_DEPTH; depth++) {
       const share = this.shares.get(id)?.get(guestId)
       if (share) return share.access
-      if (this.options.sideOf?.(id)) return null
+      if (!creator && this.options.sideOf?.(id)) return null
       id = this.options.starterOf(id)
     }
     return null
@@ -490,31 +500,73 @@ export class GuestSessions {
     return null
   }
 
-  /** The guests a session itself is shared with now. */
+  /** The guests a session itself is shared with now, the one who started it aside. */
   sharesOf(sessionId: string): (SessionShare & { access: SharedAccess })[] {
+    const creator = this.guestOf(sessionId)?.id
     return [...(this.shares.get(sessionId) ?? [])].flatMap(([id, { name, access }]) =>
-      access === 'none' ? [] : [{ id, name, access }],
+      access === 'none' || id === creator ? [] : [{ id, name, access }],
     )
   }
 
-  /** The sessions shared with a guest directly. */
+  /** The sessions of others shared with a guest directly. */
   sharedWith(guestId: string): string[] {
     return [...this.shares].flatMap(([id, guests]) => {
       const share = guests.get(guestId)
-      return share && share.access !== 'none' ? [id] : []
+      return share && share.access !== 'none' && this.guestOf(id)?.id !== guestId ? [id] : []
     })
   }
 
-  /** Shares a session with a guest, or takes that back with null; false when nothing changed. */
+  /**
+   * Shares a session with a guest, or takes that back with null; of its own, what is left it. False
+   * when nothing changed.
+   */
   share(sessionId: string, guest: DeviceGuest, access: SharedAccess | null): boolean {
     const guests = this.shares.get(sessionId) ?? new Map<string, StoredShare>()
     const kept = guests.get(guest.id)
     const next = access ?? 'none'
-    if ((kept?.access ?? 'none') === next && (!kept || kept.name === guest.name)) return false
+    const now = kept?.access ?? (this.guestOf(sessionId)?.id === guest.id ? 'own' : 'none')
+    if (now === next && (!kept || kept.name === guest.name)) return false
     guests.set(guest.id, { name: guest.name, access: next })
     this.shares.set(sessionId, guests)
     this.save()
+    this.tell()
     return true
+  }
+
+  /**
+   * Gives a guest a session one started whole: back to that one, or in its place to another, with
+   * all the first started from it and its side chats. What the session is held to stays. False
+   * when nothing changed.
+   */
+  give(sessionId: string, guest: DeviceGuest): boolean {
+    const creator = this.guestOf(sessionId)
+    if (!creator) return false
+    const guests = this.shares.get(sessionId)
+    const shared = guests?.delete(guest.id) ?? false
+    if (creator.id === guest.id && !shared) return false
+    if (creator.id !== guest.id) {
+      guests?.delete(creator.id)
+      const theirs = [...this.sessions].filter(
+        ([id, each]) => each.id === creator.id && this.startedFrom(id, sessionId),
+      )
+      for (const [id, each] of [...theirs, [sessionId, creator] as const]) {
+        this.sessions.set(id, { ...each, id: guest.id, name: guest.name })
+      }
+    }
+    if (guests?.size === 0) this.shares.delete(sessionId)
+    this.save()
+    this.tell()
+    return true
+  }
+
+  /** Whether the session is `root` or was started from it, its side chats' too. */
+  private startedFrom(sessionId: string, root: string): boolean {
+    let id: string | null = sessionId
+    for (let depth = 0; id !== null && depth < MAX_DEPTH; depth++) {
+      if (id === root) return true
+      id = this.options.starterOf(id)
+    }
+    return false
   }
 
   /** The session and what was started from it, which a share of it reaches, among `all`. */
@@ -626,7 +678,7 @@ export class GuestSessions {
     if (guest) {
       const access = this.accessOf(guest, sessionId)
       if (access === 'own') return event
-      // The host tells a guest whose share was taken back that the session went.
+      // The host tells a guest that a session went which the owner took back from it.
       if (event.type === 'session.removed') {
         return this.shareOf(guest.id, sessionId) === null ? null : event
       }
@@ -769,9 +821,16 @@ export class GuestSessions {
   /** The owner's view: a guest's session marked with the guest, a shared one with whom. */
   private marked(summary: SessionSummary): SessionSummary {
     const guest = this.guestOf(summary.id)
-    if (guest) return { ...summary, guest: { id: guest.id, name: guest.name } }
+    const left = guest && this.shares.get(summary.id)?.get(guest.id)?.access
     const sharedWith = this.sharesOf(summary.id)
-    return sharedWith.length > 0 ? { ...summary, sharedWith } : summary
+    if (!guest && sharedWith.length === 0) return summary
+    return {
+      ...summary,
+      ...(guest
+        ? { guest: { id: guest.id, name: guest.name, ...(left ? { access: left } : {}) } }
+        : {}),
+      ...(sharedWith.length > 0 ? { sharedWith } : {}),
+    }
   }
 
   /**
@@ -815,9 +874,16 @@ export class GuestSessions {
     })
   }
 
-  /** Tells the remote host the sessions guests started directly, when they changed. */
-  private tell(): void {
-    const next = new Map([...this.sessions].map(([id, guest]) => [id, guest.id]))
+  /**
+   * Tells the remote host the sessions guests started directly and have whole, when they changed.
+   * Asked for once more when the sessions are read, as what was started from which is known then.
+   */
+  tell(): void {
+    const next = new Map(
+      [...this.sessions].flatMap(([id, guest]) =>
+        this.shareOf(guest.id, id) === null ? [[id, guest.id] as const] : [],
+      ),
+    )
     if (next.size === this.told.size && [...next].every(([id, g]) => this.told.get(id) === g)) {
       return
     }

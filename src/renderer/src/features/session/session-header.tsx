@@ -47,6 +47,8 @@ import { subagentRan, useSubagentNames } from './subagent/model'
 import { useSubagentDigest } from './subagent/progress'
 import { TurnDots } from './turn-dots'
 import { useSessionViewers } from './use-session-viewers'
+import { showsShare } from './share/share'
+import { ShareChip } from './share/share-chip'
 import { ViewersChip } from './viewers-chip'
 import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
@@ -415,7 +417,7 @@ export const SessionHeader = memo(function SessionHeader({
   const chipsRef = useRef<HTMLDivElement>(null)
   useGlideRows(groupRef, BAR_ITEMS)
   useGlideRows(chipsRef, BAR_ITEMS)
-  const hasChips = chipDescriptors.length > 0
+  const hasChips = chipDescriptors.length > 0 || showsShare(summary)
   // The workspace popover opens from its chip, or from the More menu's project scripts.
   const [workspaceOpen, setWorkspaceOpen] = useState(false)
   const scripts =
@@ -551,6 +553,7 @@ export const SessionHeader = memo(function SessionHeader({
                 <PrBarChip projectPath={folder} sessionId={summary.id} />
               )}
               {summary.issue && flowChips && <IssueBarChip issue={summary.issue} />}
+              <ShareChip summary={summary} />
               {!botWork && visibleChipSet.has('branch') && (
                 <BranchNavigator
                   summary={summary}

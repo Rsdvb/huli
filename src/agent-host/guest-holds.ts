@@ -4,7 +4,6 @@
 
 import type { Project, SessionSummary } from '@shared/agent-host'
 import type { DeviceGuest } from '@shared/remote/device'
-import type { SessionShare } from '@shared/remote/guest'
 import { sameFolder, sameLimit } from '@shared/remote/guest-limit'
 import type { GuestSessions } from './guests'
 import type { LogFn } from './storage'
@@ -65,21 +64,4 @@ export function hasFolder(guests: readonly DeviceGuest[], folder: string): boole
 /** The VMs guests are held to, which no other session may run in. */
 export function guestVms(guests: readonly DeviceGuest[]): string[] {
   return guests.flatMap(({ limit }) => (limit?.kind === 'folder' ? [limit.environment] : []))
-}
-
-/** Each guest of the computer, and what the owner lets it do in a session with these shares. */
-export function sharesWith(
-  guests: readonly DeviceGuest[],
-  shares: readonly SessionShare[],
-): SessionShare[] {
-  const known = new Set(guests.map((guest) => guest.id))
-  return [
-    ...guests.map(({ id, name, limit }): SessionShare => {
-      const access = shares.find((share) => share.id === id)?.access ?? null
-      return limit?.kind === 'watch'
-        ? { id, name, access: access && 'view', watch: true }
-        : { id, name, access }
-    }),
-    ...shares.filter((share) => !known.has(share.id)),
-  ]
 }

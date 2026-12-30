@@ -94,6 +94,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openNewSubSession, openSession, useViewStore } from '@renderer/stores/view'
 import { newSessionDraftId, useDraftedSelector } from '@renderer/features/session/composer/drafts'
+import { useShareTitle } from '@renderer/features/session/share/share-title'
 import { firstWaiting } from '@renderer/features/session/waiting-card'
 import { shownBotChatSessionId } from './activity-sessions'
 import { useArchivePending } from './archive-confirm-model'
@@ -363,6 +364,7 @@ export const SessionRow = memo(function SessionRow({
   if (menuOpen && !menuMounted) setMenuMounted(true)
   const [pinPopOpen, setPinPopOpen] = useState(false)
   const [cardOpen, setCardOpen] = useState(false)
+  const shareTitle = useShareTitle(summary)
   const [allowRoom, setAllowRoom] = useState<QuickAllowRoom | null>(null)
   const [allowOpen, setAllowOpen] = useState(false)
   const issueBadge = useEntry('sidebar.issueBadge')
@@ -846,25 +848,24 @@ export const SessionRow = memo(function SessionRow({
       {mark}
       {titleText}
       <RowHostName hostId={hostId} />
-      {/* Huli: a guest of this computer started it. */}
+      {/* Huli: a guest of this computer started it, and with how many others it is shared. */}
       {summary.guest && (
         <span
           data-guest-mark=""
-          title={t('row.guestTitle', { name: summary.guest.name })}
+          title={shareTitle}
           className="max-w-24 shrink-0 truncate rounded-sm bg-(--bg-subtle) px-1 text-caption text-tertiary"
         >
           {t('row.guest', { name: summary.guest.name })}
+          {summary.sharedWith && ` +${summary.sharedWith.length}`}
         </span>
       )}
       {/* Huli: the owner shared it with guests, or it is one shared with the user here. */}
-      {(summary.sharedWith || summary.shared) && (
+      {!summary.guest && (summary.sharedWith || summary.shared) && (
         <span
           data-share-mark=""
           title={
             summary.sharedWith
-              ? t('row.sharedWithTitle', {
-                  names: summary.sharedWith.map((guest) => guest.name).join(t('row.nameJoin')),
-                })
+              ? shareTitle
               : t(summary.shared === 'view' ? 'row.sharedViewTitle' : 'row.sharedSendTitle')
           }
           className="max-w-24 shrink-0 truncate rounded-sm bg-(--bg-subtle) px-1 text-caption text-tertiary"

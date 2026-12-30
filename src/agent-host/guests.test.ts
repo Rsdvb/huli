@@ -652,6 +652,107 @@ describe('Huli: a session the owner shares with a guest', () => {
   })
 })
 
+describe('Huli: a session a guest started, as the owner shares it', () => {
+  it('is its creator’s whole until the owner leaves it less, side chats and all', async () => {
+    const t = await setup()
+    t.guests.mark('owners', LABMATE)
+    const levels = () => ['owners', 'child', 'aside'].map((id) => t.guests.accessOf(LABMATE, id))
+    expect(levels()).toEqual(['own', 'own', 'own'])
+    expect(t.guests.owns(LABMATE, 'aside')).toBe(true)
+
+    expect(t.guests.share('owners', LABMATE, 'send')).toBe(true)
+    expect(levels()).toEqual(['send', 'send', 'send'])
+    expect(t.guests.owns(LABMATE, 'aside')).toBe(false)
+    // Its terminals and notifications go by what the remote host was told.
+    expect(t.told.at(-1)).toEqual({})
+    const refused = (method: string, params: object = {}) =>
+      t.guests.refuses(guestPhone, method, { sessionId: 'owners', ...params })
+    expect(refused('sessions.prompt', { content: [{ type: 'text', text: 'hi' }] })).toBe(false)
+    expect(refused('permissions.respond', { requestId: 'tool', optionId: 'allow' })).toBe(true)
+    expect(refused('sessions.setConfigOption', { optionId: 'mode', value: 'x' })).toBe(true)
+    expect(refused('sessions.archive')).toBe(true)
+    expect(t.guests.apart('owners', 'mine')).toBe(true)
+
+    // Taken back whole, its devices hear it went, also one that was away.
+    expect(t.guests.share('owners', LABMATE, null)).toBe(true)
+    expect(t.guests.share('owners', LABMATE, null)).toBe(false)
+    expect(levels()).toEqual([null, null, null])
+    const removed: HostEvent = { type: 'session.removed', sessionId: 'owners' }
+    expect(t.guests.viewEvent(removed, guestPhone)).toBe(removed)
+    const patches = { type: 'session.patches', batch: { sessionId: 'aside', seq: 1, patches: [] } }
+    expect(t.guests.viewEvent(patches as unknown as HostEvent, guestPhone)).toBeNull()
+    const delta = { revision: 2, full: false, changed: [summary('owners')], removed: [] }
+    expect(t.guests.viewResult('sessions.list', delta, guestPhone)).toMatchObject({
+      changed: [],
+      removed: ['owners'],
+    })
+    const seen = () =>
+      (t.guests.viewResult('sessions.list', [summary('owners')], null) as object[])[0]
+    expect(seen()).toEqual({ id: 'owners', guest: { ...LABMATE, access: 'none' } })
+
+    // It lasts a restart, and is told again once who started what is known.
+    await t.guests.flush()
+    const again = await setup(t.dir)
+    expect(again.guests.accessOf(LABMATE, 'aside')).toBeNull()
+
+    expect(t.guests.give('owners', LABMATE)).toBe(true)
+    expect(t.guests.give('owners', LABMATE)).toBe(false)
+    expect(levels()).toEqual(['own', 'own', 'own'])
+    expect(t.told.at(-1)).toEqual({ owners: LABMATE.id })
+    expect(seen()).toEqual({ id: 'owners', guest: LABMATE })
+  })
+
+  it('is shared with another guest, not its side chats, and stays its creator’s', async () => {
+    const t = await setup()
+    t.guests.mark('owners', LABMATE)
+    expect(t.guests.share('owners', OTHER, 'send')).toBe(true)
+    const levels = (guest: typeof OTHER) =>
+      ['owners', 'child', 'aside'].map((id) => t.guests.accessOf(guest, id))
+    expect(levels(OTHER)).toEqual(['send', 'send', null])
+    expect(levels(LABMATE)).toEqual(['own', 'own', 'own'])
+    expect(t.guests.isShared(otherPhone, 'owners')).toBe(true)
+    expect(t.guests.isShared(guestPhone, 'owners')).toBe(false)
+    expect(t.told.at(-1)).toEqual({ owners: LABMATE.id })
+    const list = (device: PortDevice | null) =>
+      t.guests.viewResult('sessions.list', [summary('owners')], device)
+    expect(list(otherPhone)).toEqual([{ id: 'owners', pinnedAt: null, shared: 'send' }])
+    expect(list(guestPhone)).toEqual([{ id: 'owners' }])
+    expect(list(null)).toEqual([
+      { id: 'owners', guest: LABMATE, sharedWith: [{ ...OTHER, access: 'send' }] },
+    ])
+    // Its creator is no guest it is shared with, whom a removal takes shares back from.
+    t.guests.share('owners', LABMATE, 'view')
+    expect(t.guests.sharedWith(LABMATE.id)).toEqual([])
+    expect(t.guests.sharesOf('owners').map(({ id }) => id)).toEqual([OTHER.id])
+  })
+
+  it('goes to another guest with all that was started from it, held as it was', async () => {
+    const t = await setup()
+    const limit: GuestLimit = {
+      kind: 'folder',
+      path: path.resolve('/lab/paper'),
+      environment: `cage-${'a'.repeat(24)}`,
+    }
+    t.guests.mark('owners', { ...LABMATE, limit })
+    t.guests.mark('aside', { ...LABMATE, limit })
+    t.guests.mark('mine', LABMATE)
+    t.guests.share('owners', LABMATE, 'view')
+    t.guests.share('owners', OTHER, 'view')
+    expect(t.guests.give('owners', OTHER)).toBe(true)
+    for (const id of ['owners', 'child', 'aside']) {
+      expect(t.guests.accessOf(OTHER, id), id).toBe('own')
+      expect(t.guests.accessOf(LABMATE, id), id).toBeNull()
+      expect(t.guests.heldTo(id), id).toEqual(limit)
+    }
+    expect(t.guests.accessOf(LABMATE, 'mine')).toBe('own')
+    expect(t.guests.give('private', OTHER)).toBe(false)
+    await t.guests.flush()
+    const again = await setup(t.dir)
+    expect(again.guests.accessOf(OTHER, 'aside')).toBe('own')
+    expect(again.guests.heldTo('owners')).toEqual(limit)
+  })
+})
+
 describe('Huli: a guest held to one folder, or to watching', () => {
   const VM = `cage-${'a'.repeat(24)}`
   const PATH = path.resolve('/lab/paper')

@@ -1488,16 +1488,19 @@ export function sessionsValidators(
       if (!isPanelRequest(params)) throw invalidParams('Invalid isolation settings')
       return params
     },
-    'sessions.shares': session,
+    'sessions.shares': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), ...(o.all === true ? { all: true } : {}) }
+    },
     'sessions.share': (params) => {
       const o = fields(params)
       const guestId = string(o, 'guestId', ID_CHARS)
       if (!GUEST_ID.test(guestId)) throw invalidParams('guestId is no guest')
       const { access } = o
-      if (access !== null && !isSharedAccess(access)) {
-        throw invalidParams("access must be 'view', 'send' or null")
+      if (access !== null && access !== 'own' && !isSharedAccess(access)) {
+        throw invalidParams("access must be 'view', 'send', 'own' or null")
       }
-      return { sessionId: sessionId(o), guestId, access }
+      return { sessionId: sessionId(o), guestId, access, ...(o.all === true ? { all: true } : {}) }
     },
     'sessions.refreshModels': session,
     'sessions.applyMcp': session,

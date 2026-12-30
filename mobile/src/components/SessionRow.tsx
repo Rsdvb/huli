@@ -369,11 +369,12 @@ export const SessionRow = memo(function SessionRow(props: {
                 numberOfLines={1}
               >
                 访客 {s.guest.name}
+                {s.sharedWith ? ` +${s.sharedWith.length}` : ''}
               </Text>
             </View>
           ) : null}
           {/* Huli: shared with the computer's guests, or by its owner with the user here. */}
-          {s.shared || s.sharedWith ? (
+          {!s.guest && (s.shared || s.sharedWith) ? (
             <View style={styles.mark}>
               <Text
                 style={[typeScale.footnote, styles.markName, { color: c.textTertiary }]}

@@ -701,6 +701,9 @@
     "shared": "Shared",
     "sharedView": "View only",
     "sharedWithTitle": "Shared with {{names}}",
+    "sharedCount_one": "Shared with {{count}} guest",
+    "sharedCount_other": "Shared with {{count}} guests",
+    "titleJoin": "; ",
     "sharedViewTitle": "Shared with you by the computer’s owner, to read only",
     "sharedSendTitle": "Shared with you by the computer’s owner; you can send messages",
     "nameJoin": ", ",
@@ -714,7 +717,10 @@
     "suggestingTitle": "Writing a title…",
     "mini": "Open in mini window",
     "guest": "Guest {{name}}",
-    "guestTitle": "Started by {{name}}, a guest"
+    "guestTitle": "Started by {{name}}, a guest",
+    "guestLeftView": "Started by {{name}}, a guest, who can only read it now",
+    "guestLeftSend": "Started by {{name}}, a guest, who can only read it and send messages now",
+    "guestLeftNone": "Started by {{name}}, a guest, who can’t see it any more"
   },
   "botWork": {
     "groupTitle_one": "{{count}} session {{bot}} started in this project",

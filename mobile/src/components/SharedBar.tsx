@@ -11,7 +11,7 @@ export function SharedBar(props: { bottomInset: number }) {
     <View style={[styles.outer, { paddingBottom: composerBottom(props.bottomInset) }]}>
       <View style={[styles.card, { backgroundColor: s.dockCard, borderColor: c.border }]}>
         <Text style={[styles.text, { color: c.textSecondary }]}>
-          电脑主人共享给你的对话，只能看，不能发消息。
+          电脑主人让你只能看这个对话，不能发消息。
         </Text>
       </View>
     </View>

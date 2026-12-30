@@ -24,14 +24,18 @@ export interface Segment<K extends string> {
 
 export function SegmentedControl<K extends string>(props: {
   segments: readonly Segment<K>[]
-  value: K
+  /** Null while none is chosen. */
+  value: K | null
   onChange(key: K): void
 }) {
   const { scheme } = useTokens()
-  const index = Math.max(
-    0,
-    props.segments.findIndex((s) => s.key === props.value),
-  )
+  const index =
+    props.value === null
+      ? -1
+      : Math.max(
+          0,
+          props.segments.findIndex((s) => s.key === props.value),
+        )
   return (
     <NativeSegmentedControl
       values={props.segments.map((s) => s.label)}
