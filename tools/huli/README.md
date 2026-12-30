@@ -4723,8 +4723,14 @@ owner add a guest. A guest's device pairing with a computer shared with its acco
 compare, as the owner is never asked: it shows 连接 instead of the digits.
 
 The owner's own devices (QR code, the owner's account) have no `guest`. Over the relay a device must
-also be of the account it was paired under (`identityHolds` in `src/remote-host/server.ts`); a guest
-whose Kite Cloud account was removed from the list is turned away and its devices forgotten.
+also be of the account it was paired under (`identityHolds` in `src/remote-host/server.ts`), except a
+pairing-code guest's, which was paired under none; a guest whose Kite Cloud account was removed from
+the list is turned away and its devices forgotten.
+
+Kettu's clients fold away a computer of another account than the one they are signed in to
+(`foldedHost`), which a guest's computer always is. So a guest's welcome names no account, nor the
+daemon's own; `parseWelcome` drops the one a host up to 0.20261230.167 still names, and
+`accountHosts` offers a shared computer that was folded away before for connecting anew.
 
 **What a guest sees** (`src/agent-host/guests.ts`, `state/guest-sessions.json`): a session a guest's
 device starts (`sessions.create`, `prepare`, `fork`) is that guest's, and so is every session

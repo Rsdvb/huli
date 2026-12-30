@@ -6654,6 +6654,7 @@ export class HostClient {
       if (!host.removed) pairedByKey.set(host.publicKey, host)
     }
     const byId = new Map<string, AccountHost>()
+    const account = this.account()
     const seenPairedOfficial = new Map<
       string,
       { host: KnownHost; relayId: string; relays: DiscoveredRelay[] }
@@ -6669,7 +6670,11 @@ export class HostClient {
         const publicKey = Buffer.from(decodeRelayBytes(entry.key)!).toString('base64')
         if (publicKey === ownKey) continue
         const existing = pairedByKey.get(publicKey)
-        if (existing) {
+        // Huli: one shared with this account that is folded away as its owner's, or for having
+        // turned this account away before, is offered again: pairing anew brings it back.
+        const foldedShare =
+          !target.own && entry.sharedBy !== undefined && existing && foldedHost(existing, account)
+        if (existing && !foldedShare) {
           if (target.own) {
             const healedOwn = seenPairedOwn.get(existing.id)
             if (healedOwn) {

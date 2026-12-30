@@ -2612,10 +2612,12 @@ class DeviceSession {
     this.readsRegions = this.regionsOffered && connection.readsRegions
     this.responseStream = connection.responseStream
     this.offersP2p = this.server.peers() !== null
-    const clientId =
-      this.server.account !== null ? (this.server.options.clientId?.() ?? null) : null
-    // Huli: a demo device may not attach an account, so it hears nothing of the daemon's own.
-    const daemon = this.server.options.demo ? null : (this.server.options.daemon?.() ?? null)
+    // Huli: a guest hears no account: its app folds a computer of another account than its own away.
+    const account = this.device.guest ? null : this.server.account
+    const clientId = account !== null ? (this.server.options.clientId?.() ?? null) : null
+    // Huli: nor does a guest or a demo device attach an account to a daemon, or hear of its own.
+    const attaches = !this.server.options.demo && !this.device.guest
+    const daemon = attaches ? (this.server.options.daemon?.() ?? null) : null
     const welcome: Welcome = {
       type: 'welcome',
       protocol: this.version,
@@ -2674,7 +2676,7 @@ class DeviceSession {
       ...this.server.relay(),
       ...(this.token ? { resume: this.token } : {}),
       ...(resumed ? { resumed } : {}),
-      ...(this.server.account !== null ? { account: this.server.account } : {}),
+      ...(account !== null ? { account } : {}),
       ...(isClientId(clientId) ? { clientId } : {}),
       ...(daemon ? { daemon } : {}),
     }

@@ -755,11 +755,14 @@ export function parseWelcome(value: unknown): Welcome | null {
     welcome.featuresOff = featuresOff.filter((id): id is string => typeof id === 'string')
   }
   // An account that is none reads as no account, as from a host before accounts.
-  if (isAccountId(account)) {
+  // Huli: so does the owner's to a guest, as older hosts name it: by it, whoever is signed in to
+  // their own account would take the computer they are let in to for a stranger's and leave it.
+  const guest = welcome.features.includes(GUEST_FEATURE)
+  if (isAccountId(account) && !guest) {
     welcome.account = account
     if (isClientId(clientId)) welcome.clientId = clientId
   }
-  const parsedDaemon = parseWelcomeDaemon(daemon)
+  const parsedDaemon = guest ? null : parseWelcomeDaemon(daemon)
   if (parsedDaemon) welcome.daemon = parsedDaemon
   if (protocol < RESUME_VERSION) return welcome
   if (typeof resume === 'string' && TOKEN.test(resume)) welcome.resume = resume

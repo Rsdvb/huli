@@ -21,6 +21,7 @@ import {
   relayTokenFamily,
   signInText,
   verifyRelaySignature,
+  type RelayDeviceAccount,
   type RelayHostProfile,
   type RelayListedHost,
   type RelayRegion,
@@ -164,6 +165,8 @@ export class FakeRelayServer {
   readonly deviceTokens: (string | null)[] = []
   /** Hosts signed in, by id. */
   readonly hosts = new Map<string, Host>()
+  /** Huli: hosts shared with an account other than their own, and the name of who shared them. */
+  readonly shares: { host: string; account: RelayDeviceAccount; owner: string }[] = []
   /** Every socket made, in order. */
   readonly sockets: FakeSocket[] = []
   /** The tokens hosts renewed theirs with, in order. */
@@ -225,6 +228,8 @@ export class FakeRelayServer {
           ...(host.clientId ? { clientId: host.clientId } : {}),
         })
       }
+      const share = this.shares.find((each) => each.host === id && each.account.id === account)
+      if (share && host.profile) hosts.push({ id, ...host.profile, sharedBy: share.owner })
     }
     return { status: 200, body: { hosts: hosts.slice(0, MAX_LISTED_HOSTS) } }
   }
@@ -354,16 +359,20 @@ export class FakeRelayServer {
       this.deviceTokens.push(message.token ?? null)
       const host = this.hosts.get(id)
       if (!host) return this.refuse(socket, RELAY_CLOSE.offline)
+      const account = message.token === undefined ? undefined : this.accounts.get(message.token)
+      const share = this.shares.find((each) => each.host === id && each.account.id === account)
       const allowed =
         this.accessKey !== null ||
-        (message.token !== undefined && this.accounts.get(message.token) === host.account)
+        share !== undefined ||
+        (account !== undefined && account === host.account)
       if (!allowed) return this.refuse(socket, RELAY_CLOSE.forbidden)
       if (this.devices(id) >= MAX_DEVICE_CONNECTIONS) {
         return this.refuse(socket, RELAY_CLOSE.tooMany)
       }
       const token = newRelayToken()
       this.waiting.set(token, { device: socket, host: id })
-      host.socket.receive(JSON.stringify({ type: 'incoming', token }))
+      const guest = share ? { account: share.account } : {}
+      host.socket.receive(JSON.stringify({ type: 'incoming', token, ...guest }))
     }
   }
 

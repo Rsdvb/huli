@@ -4,6 +4,7 @@ import { hello } from './link'
 import {
   DEVICE_LIST_WATCH_FEATURE,
   drawsDigests,
+  GUEST_FEATURE,
   LEAN_THREADS_FEATURE,
   parseClosing,
   parseHello,
@@ -50,6 +51,19 @@ describe("a welcome's account", () => {
     expect(parseWelcome({ ...WELCOME, account: 'acc_01J9' })?.account).toBe('acc_01J9')
     expect(parseWelcome(WELCOME)).not.toHaveProperty('account')
     expect(parseWelcome({ ...WELCOME, account: 'a\u0007b' })).not.toHaveProperty('account')
+  })
+
+  it('is no guest’s to hear: one an older host names is dropped, with its daemon’s', () => {
+    const family = '550e8400-e29b-41d4-a716-446655440000'
+    const daemon = {
+      ownRelayOnly: false,
+      clientInfo: { kind: 'daemon', name: 'Studio', os: 'linux', arch: 'x64', version: '1.0.0' },
+    }
+    const named = { ...WELCOME, account: 'acc_01J9', clientId: family, daemon }
+    expect(parseWelcome(named)).toMatchObject({ account: 'acc_01J9', clientId: family, daemon })
+    const guest = parseWelcome({ ...named, features: [GUEST_FEATURE] })
+    expect(guest).toMatchObject({ features: [GUEST_FEATURE] })
+    for (const kept of ['account', 'clientId', 'daemon']) expect(guest).not.toHaveProperty(kept)
   })
 
   it('keeps the device id the host connects as, ignoring one that is none', () => {

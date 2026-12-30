@@ -250,6 +250,23 @@ describe('Huli: who a device is', () => {
     expect(await again.first).toMatchObject({ type: 'welcome' })
     expect(t.ports.at(-1)?.guest).toEqual(guest)
     again.close()
+    // And over the relay, which joins it only where the computer is shared with its account too.
+    const relayed = await t.connect(key, LABMATE)
+    expect(await relayed.first).toMatchObject({ type: 'welcome' })
+    expect(t.ports.at(-1)?.guest).toEqual(guest)
+    relayed.close()
+  })
+
+  it('names its account to the owner’s devices alone, as a guest’s app leaves another’s', async () => {
+    const t = await setup()
+    const guestKey = await generateKeyPair()
+    expect(await t.ask(guestKey, LABMATE)).toBe(true)
+    const guest = await t.connect(guestKey, LABMATE, { ...PHONE, account: LABMATE.id })
+    expect(await guest.first).not.toHaveProperty('account')
+    guest.close()
+    const own = await t.pairWithCode(await generateKeyPair(), null)
+    expect(await own.first).toMatchObject({ type: 'welcome', account: OWNER })
+    own.close()
   })
 })
 

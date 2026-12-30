@@ -28,7 +28,8 @@ export function sameUser(a: PairedDevice, b: PairedDevice, guests: CloudGuests):
 
 /**
  * Whether the account the official relay named, if any, is the one the device was paired under:
- * the guest's, or the host's for the owner's own devices.
+ * the guest's, or the host's for the owner's own devices. A LAN guest was paired under none, so its
+ * key alone says who it is; the relay joins it only where the computer is shared with its account.
  */
 export function ofItsAccount(
   device: PairedDevice,
@@ -36,6 +37,6 @@ export function ofItsAccount(
   host: string | null,
 ): boolean {
   if (!named) return true
-  if (device.guest) return named.id === device.guest.id
+  if (device.guest) return isLanGuest(device.guest.id) || named.id === device.guest.id
   return host === null || named.id === host
 }
