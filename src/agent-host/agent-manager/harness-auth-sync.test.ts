@@ -560,7 +560,7 @@ describe('Batch 2 harness auth and config sync', () => {
     await h.agents.list()
     expect(h.agents.status('antigravity~work').signIn).toBe('signed-in')
     expect(h.agents.status('antigravity~work').credentialExpired).toBeUndefined()
-    expect(h.stops()).toBe(1)
+    await vi.waitFor(() => expect(h.stops()).toBe(1))
 
     // Re-launch, then externally delete the token file -> list() flips to required and stops idle agy.
     await h.agents.ensureReady('antigravity~work')
@@ -568,7 +568,7 @@ describe('Batch 2 harness auth and config sync', () => {
     await h.agents.list()
     expect(h.agents.status('antigravity~work').signIn).toBe('required')
     expect(h.agents.status('antigravity~work').account).toBeNull()
-    expect(h.stops()).toBe(2)
+    await vi.waitFor(() => expect(h.stops()).toBe(2))
   })
 
   it('heals default Antigravity from required when a fresh local file token appears externally', async () => {
@@ -682,7 +682,7 @@ describe('Batch 2 harness auth and config sync', () => {
     // and picks up Bob without a duplicate auth/info call.
     activeEmail = 'bob@x.ai'
     await h.agents.refreshAccount('grok', { force: true })
-    expect(h.stops()).toBe(1)
+    await vi.waitFor(() => expect(h.stops()).toBe(1))
     expect(h.launches()).toBe(2)
     expect(authInfoCalls).toBe(2)
     expect(h.agents.status('grok').account?.email).toBe('bob@x.ai')
@@ -693,7 +693,7 @@ describe('Batch 2 harness auth and config sync', () => {
     liveCount = 1
     activeEmail = 'carol@x.ai'
     await h.agents.refreshAccount('grok', { force: true })
-    expect(h.stops()).toBe(1)
+    await vi.waitFor(() => expect(h.stops()).toBe(1))
     expect(cachedTokenReloads).toBe(1)
     expect(h.agents.status('grok').account?.email).toBe('carol@x.ai')
   })
@@ -799,7 +799,7 @@ describe('Batch 2 harness auth and config sync', () => {
       'utf8',
     )
     await h.agents.refreshAccount('codebuddy', { force: true })
-    expect(h.stops()).toBe(1)
+    await vi.waitFor(() => expect(h.stops()).toBe(1))
     expect(h.launches()).toBe(2)
     expect(h.agents.status('codebuddy').signIn).toBe('signed-in')
     expect(h.agents.status('codebuddy').credentialExpired).toBeUndefined()
@@ -808,7 +808,7 @@ describe('Batch 2 harness auth and config sync', () => {
     // External logout writes .logged-out marker while running -> stops idle process & signs out.
     await writeFile(markerFile, 'logged-out', 'utf8')
     await h.agents.refreshAccount('codebuddy', { force: true })
-    expect(h.stops()).toBe(2)
+    await vi.waitFor(() => expect(h.stops()).toBe(2))
     expect(h.agents.status('codebuddy').signIn).toBe('required')
     expect(h.agents.status('codebuddy').account).toBeNull()
   })
@@ -864,14 +864,14 @@ describe('Batch 2 harness auth and config sync', () => {
     // External switch Alice -> Bob stops idle cursor-agent acp process.
     about = { userEmail: 'bob@cursor.test', subscriptionTier: 'Pro' }
     await usageLimits.readCursorSignIn(slot)
-    expect(h.stops()).toBe(1)
+    await vi.waitFor(() => expect(h.stops()).toBe(1))
     expect(h.agents.status('cursor').account?.email).toBe('bob@cursor.test')
 
     // Re-launch, then external logout stops idle cursor-agent acp and marks required.
     await h.agents.ensureReady('cursor')
     about = { userEmail: null }
     await usageLimits.readCursorSignIn(slot)
-    expect(h.stops()).toBe(2)
+    await vi.waitFor(() => expect(h.stops()).toBe(2))
     expect(h.agents.status('cursor').signIn).toBe('required')
     expect(h.agents.status('cursor').account).toBeNull()
   })
@@ -938,7 +938,7 @@ describe('Batch 2 harness auth and config sync', () => {
     await h.agents.refreshAccount('opencode', { force: true })
     expect(h.agents.status('opencode').signIn).toBe('signed-in')
     expect(h.agents.status('opencode').credentialExpired).toBeUndefined()
-    expect(h.stops()).toBe(1)
+    await vi.waitFor(() => expect(h.stops()).toBe(1))
     expect(h.accountChangedEvents).toContain('opencode')
   })
 
