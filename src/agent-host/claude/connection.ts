@@ -247,6 +247,7 @@ import type {
   UserInput,
   UserMessage,
 } from './sdk'
+import { limitSubagents } from './subagent-limits'
 
 /** Claude Code's tools that move a session into another worktree mid-session. */
 export const WORKTREE_TOOLS = ['EnterWorktree', 'ExitWorktree'] as const
@@ -1984,7 +1985,19 @@ export class ClaudeConnection implements AgentConnection {
       flags.env = { ...(flags.env as Record<string, string> | undefined), ...provider.plain }
     }
     // Huli: the output style Kite's settings start the agent's sessions in.
-    const startStyle = this.context.claudeRun?.()?.outputStyle
+    const run = this.context.claudeRun?.() ?? null
+    // And how many sub-agents it may run, on what: each of them spends the plan on its own.
+    if (!hidden && !bare) {
+      const own = settings.values.env
+      const ownNames = typeof own === 'object' && own !== null ? own : {}
+      const ownModels = Boolean(provider ?? options.providerLaunch?.claudeFlagEnv)
+      const about = { ownModels, ownNames, platform: cliPlatform }
+      const over = limitSubagents(env as Env, run, about)
+      if (Object.keys(over).length > 0) {
+        flags.env = { ...(flags.env as Record<string, string> | undefined), ...over }
+      }
+    }
+    const startStyle = run?.outputStyle
     if (startStyle && !hidden && !bare) flags.outputStyle = startStyle
     // Huli: the session's shell commands in Claude Code's own sandbox, which fails the start where
     // it cannot run rather than run them unheld. It goes in the flag settings' file, since the SDK

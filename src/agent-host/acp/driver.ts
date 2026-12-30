@@ -73,6 +73,7 @@ function connect(
                 platform,
               ),
               ...(kept.length > 0 ? { 'kite/guest-vms': kept } : {}),
+              ...(context.vmClaude ? { 'kite/claude': context.vmClaude() } : {}),
             }
           },
         }

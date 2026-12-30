@@ -6,6 +6,7 @@
 import type { ChildProcess } from 'node:child_process'
 import type { NodeRuntime } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
+import type { VmClaudeSettings } from '@shared/claude-subagents'
 import type { ClaudeRunSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import type { AgentDefinition, LaunchSpec } from './catalog'
@@ -60,6 +61,8 @@ export interface DriverContext {
   claudeTestEntrypoint?(): string | null
   /** Huli: the VMs kept for guests held to one, which no other session may run in. */
   guestVms?(): readonly string[]
+  /** Huli: the owner's Claude Code settings the chats in a VM follow, as they are now. */
+  vmClaude?(): VmClaudeSettings
 }
 
 export interface StoredConfig {

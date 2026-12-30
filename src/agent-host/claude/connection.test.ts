@@ -496,6 +496,33 @@ describe('the Claude Agent SDK driver', () => {
     expect(limits()).toEqual({ fallbackModel: undefined, maxBudgetUsd: 4 })
   })
 
+  it('limits the sub-agents of the sessions the user sees', async () => {
+    let run: ClaudeRunSettings | null = null
+    const { sdk, connection } = await setup({}, {}, { claudeRun: () => run })
+    await connection.newSession('/repo', {})
+    expect(sdk.last.options.env).toMatchObject({
+      CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: '3',
+      CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '1',
+    })
+    expect(sdk.last.options.env).not.toHaveProperty('CLAUDE_CODE_SUBAGENT_MODEL')
+
+    run = {
+      fallbackModel: null,
+      budgetUsd: null,
+      budgetAllSessions: false,
+      subagentsAtOnce: 8,
+      subagentModel: 'haiku',
+    }
+    await connection.newSession('/repo', {})
+    expect(sdk.last.options.env).toMatchObject({
+      CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: '8',
+      CLAUDE_CODE_SUBAGENT_MODEL: 'haiku',
+      CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1',
+    })
+    await connection.newSession('/repo', { hidden: 'titles' })
+    expect(sdk.last.options.env).not.toHaveProperty('CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS')
+  })
+
   it("offers Claude Code's output styles in the menu and starts in the settings' one", async () => {
     let run: ClaudeRunSettings | null = null
     const { sdk, connection } = await setup({}, {}, { claudeRun: () => run })

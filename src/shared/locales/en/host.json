@@ -714,7 +714,10 @@
     "goOn": "{{account}} · you can carry on",
     "sessionReached": "{{limit}} limit reached · resets {{time}}",
     "sessionReachedNoReset": "{{limit}} limit reached",
-    "sessionReset": "{{limit}} limit reset, it can carry on"
+    "sessionReset": "{{limit}} limit reset, it can carry on",
+    "soon": "{{limit}} limit going fast",
+    "soonUsed": "{{account}} · {{percent}}% used, at this pace out around {{out}}, resets {{time}}",
+    "soonLeft": "{{account}} · {{percent}}% left, at this pace out around {{out}}, resets {{time}}"
   },
   "planWindow": {
     "five_hour": "5-hour",

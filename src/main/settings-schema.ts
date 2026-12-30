@@ -4,6 +4,7 @@ import {
   readAtLimit,
   removeAgentFromAtLimit,
 } from './settings-at-limit'
+import { SUBAGENT_KEYS, subagentProblem } from '@shared/claude-subagents'
 import { startingAgent } from '@shared/agent-availability'
 import { join } from 'node:path'
 import {
@@ -529,7 +530,13 @@ const isStopShortcutValue: Check = (value, path) =>
     ? null
     : `"${path}" must be empty or two or more modifiers and a key, such as Control+Alt+Command+.`
 
-const CLAUDE_RUN_KEYS = ['fallbackModel', 'budgetUsd', 'budgetAllSessions', 'outputStyle']
+const CLAUDE_RUN_KEYS: readonly string[] = [
+  'fallbackModel',
+  'budgetUsd',
+  'budgetAllSessions',
+  'outputStyle',
+  ...SUBAGENT_KEYS,
+]
 
 /** Each Claude Code agent's fallback model and budget, every field given. */
 const isClaudeRuns: Check = (value, path) => {
@@ -556,6 +563,8 @@ const isClaudeRuns: Check = (value, path) => {
     ) {
       return `"${at}.outputStyle" must be null or a style name of at most ${OUTPUT_STYLE_CHARS} characters`
     }
+    const subagents = subagentProblem(run)
+    if (subagents) return `"${at}.${subagents}`
   }
   return null
 }

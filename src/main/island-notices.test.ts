@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentOptions, AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import { attentionTarget } from '@shared/attention'
+import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import type { LimitView } from '@shared/plan-limits'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { UpdateStatus } from '@shared/updates'
@@ -327,6 +328,117 @@ describe('Dynamic Island limit notices for Antigravity model pools', () => {
     const revoked = tracker.observe(baseAgent(reachedUncovered), NOW + 2_000)
     expect(revoked).toHaveLength(1)
     expect(revoked[0]?.level).toBe('reached')
+  })
+
+  it('says once that a window half used runs out well before its reset', () => {
+    const tracker = new LimitNotices()
+    const read = (usedPercent: number, resetsAt: number, now: number) =>
+      tracker.observe(
+        makeAgent({
+          id: 'claude-code',
+          harnessId: 'claude-code',
+          name: 'Claude Code',
+          limits: [makeLimit({ window: 'five_hour', label: '5-hour', usedPercent, resetsAt })],
+        }),
+        now,
+      )
+    const reset = NOW + 5 * HOUR
+    expect(read(0, reset, NOW + 1)).toEqual([])
+    // Fast, but under half used.
+    expect(read(40, reset, NOW + HOUR)).toEqual([])
+    const [soon, ...more] = read(62, reset, NOW + 2 * HOUR)
+    expect(more).toEqual([])
+    expect(soon?.level).toBe('soon')
+    expect(limitNoticeText(soon!, null, NOW + 2 * HOUR).body).toContain('62%')
+    expect(limitNoticeText(soon!, null, NOW + 2 * HOUR, 'left').body).toContain('38%')
+    expect(read(70, reset, NOW + 2.2 * HOUR)).toEqual([])
+    // A reset counted from the reading moves a little and is the same period.
+    expect(read(72, reset + 5 * 60_000, NOW + 2.3 * HOUR)).toEqual([])
+    // The later notices still come.
+    expect(read(91, reset, NOW + 3 * HOUR).map((n) => n.level)).toEqual(['near'])
+    expect(read(100, reset, NOW + 3.2 * HOUR).map((n) => n.level)).toEqual(['reached'])
+    expect(read(5, reset + 5 * HOUR, reset + 60_000).map((n) => n.level)).toEqual(['reset'])
+    expect(read(60, reset + 5 * HOUR, reset + 2 * HOUR).map((n) => n.level)).toEqual(['soon'])
+  })
+
+  it('says nothing early of a window that lasts, or nearly does, or was fast when first seen', () => {
+    const read = (tracker: LimitNotices, usedPercent: number, at: number) =>
+      tracker.observe(
+        makeAgent({
+          id: 'claude-code',
+          harnessId: 'claude-code',
+          name: 'Claude Code',
+          limits: [
+            makeLimit({
+              window: 'five_hour',
+              label: '5-hour',
+              usedPercent,
+              resetsAt: NOW + 5 * HOUR,
+            }),
+          ],
+        }),
+        NOW + at * HOUR,
+      )
+    const even = new LimitNotices()
+    expect(read(even, 10, 1)).toEqual([])
+    expect(read(even, 55, 3)).toEqual([])
+    expect(read(even, 84, 4)).toEqual([])
+    const started = new LimitNotices()
+    expect(read(started, 60, 1.5)).toEqual([])
+    expect(read(started, 65, 1.7)).toEqual([])
+  })
+
+  it("says the windows of a VM's account, once with an agent on the same account", () => {
+    const windows = (five: number, week: number, shift = 0): PlanLimit[] => [
+      makeLimit({ window: 'five_hour', label: '5-hour', usedPercent: five, resetsAt: NOW + HOUR }),
+      makeLimit({
+        window: 'seven_day',
+        label: 'Weekly',
+        usedPercent: week,
+        resetsAt: NOW + 3 * DAY + shift,
+      }),
+    ]
+    const local = (limits: PlanLimit[]) =>
+      makeAgent({ id: 'claude-code', harnessId: 'claude-code', name: 'Claude Code', limits })
+    const vms = (...plans: NonNullable<AgentStatus['isolationPlans']>) =>
+      makeAgent({
+        id: ISOLATION_AGENT_ID,
+        harnessId: 'external',
+        name: 'VM',
+        isolationPlans: plans,
+      })
+
+    const own = new LimitNotices()
+    own.observe(vms({ key: 'a', name: 'Work VM', limits: windows(50, 10) }), NOW)
+    // What an offline VM said before is no news.
+    expect(
+      own.observe(
+        vms({ key: 'a', name: 'Work VM', notice: 'cached', limits: windows(95, 10) }),
+        NOW,
+      ),
+    ).toEqual([])
+    const [near] = own.observe(vms({ key: 'a', name: 'Work VM', limits: windows(95, 10) }), NOW)
+    expect(near).toMatchObject({ level: 'near', account: 'Work VM', inVm: true })
+
+    const shared = new LimitNotices()
+    shared.observe(local(windows(50, 10)), NOW)
+    shared.observe(vms({ key: 'a', name: 'Work VM', limits: windows(50, 10) }), NOW)
+    const first = shared.observe(vms({ key: 'a', name: 'Work VM', limits: windows(95, 10) }), NOW)
+    expect(first.map((notice) => notice.level)).toEqual(['near'])
+    expect(shared.observe(local(windows(95, 10)), NOW)).toEqual([])
+    expect(shared.observe(local(windows(100, 10)), NOW).map((n) => n.level)).toEqual(['reached'])
+    expect(
+      shared.observe(vms({ key: 'a', name: 'Work VM', limits: windows(100, 10) }), NOW),
+    ).toEqual([])
+
+    // Another account's five hours may start at the same minute; its week does not.
+    const apart = new LimitNotices()
+    apart.observe(local(windows(50, 10)), NOW)
+    apart.observe(vms({ key: 'b', name: 'Other VM', limits: windows(50, 10, HOUR) }), NOW)
+    expect(apart.observe(local(windows(95, 10)), NOW)).toHaveLength(1)
+    expect(
+      apart.observe(vms({ key: 'b', name: 'Other VM', limits: windows(95, 10, HOUR) }), NOW),
+    ).toHaveLength(1)
   })
 
   it('says each workspace of one email on its own, by the agent that is in it', () => {

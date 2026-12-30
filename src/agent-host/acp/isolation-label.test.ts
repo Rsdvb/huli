@@ -1,5 +1,6 @@
 import { agent, methods } from '@agentclientprotocol/sdk/unstable'
 import { expect, it } from 'vitest'
+import type { VmClaudeSettings } from '@shared/claude-subagents'
 import { ISOLATION_OWNER } from '@shared/isolation'
 import type { AgentDefinition } from '../catalog'
 import { inProcessTransport } from './connection'
@@ -8,7 +9,7 @@ import { ACP_DRIVER } from './driver'
 const quiet = { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} }
 
 /** What an agent of the plugin `owner` is told with each of two prompts, the setting changed between. */
-async function told(owner: string, guestVms: string[] = []) {
+async function told(owner: string, guestVms: string[] = [], vmClaude?: () => VmClaudeSettings) {
   const metas: unknown[] = []
   const app = agent({ name: 'Bridge' })
     .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: {} }))
@@ -33,6 +34,7 @@ async function told(owner: string, guestVms: string[] = []) {
     platform: 'win32',
     claudeTestEntrypoint: () => label,
     guestVms: () => guestVms,
+    ...(vmClaude ? { vmClaude } : {}),
   })
   await connection.initialize('1.0.0')
   const { sessionId } = await connection.newSession('/w', {})
@@ -58,4 +60,14 @@ it('names the VMs guests have to the built-in isolation adapter alone', async ()
     { 'kite/guest-vms': vms },
   ])
   expect(await told('someoneelse00', vms)).toEqual([undefined, undefined])
+})
+
+it("tells the built-in isolation adapter the owner's Claude Code settings, as they are then", async () => {
+  let at = 0
+  const settings = () => ({ subagentsAtOnce: ++at })
+  expect(await told(ISOLATION_OWNER, [], settings)).toMatchObject([
+    { 'kite/claude': { subagentsAtOnce: 1 } },
+    { 'kite/claude': { subagentsAtOnce: 2 } },
+  ])
+  expect(await told('someoneelse00', [], settings)).toEqual([undefined, undefined])
 })

@@ -198,6 +198,16 @@ guest process and leaves Claude Code's Artifact tools off, as locally. The
 guest files stay as they are. An engine without this support, Direct.4 and
 earlier, ignores the variable and Claude Code keeps its `sdk-cli` label.
 
+## Sub-agents, auto-compact and the prompt cache
+
+A chat in a VM follows the computer's Claude Code settings. The host sends them
+with each prompt as `kite/claude`, and `saving.mjs` turns the ones it knows into
+settings for the CLI, which gets them with `apply_flag_settings` as it starts:
+how many sub-agents run at once, whether they start their own, their model and
+effort, the auto-compact windows and the prompt cache duration. Nothing else of
+the message is used. A host that sends none gets 3 at once and one layer. A
+quiet process started with other settings is not reused.
+
 ## Several chats in one VM
 
 Chats of one VM run side by side. A start reads and changes which folders the

@@ -4,9 +4,10 @@ import { ISOLATION_AGENT_ID } from '@shared/isolation'
 import { isolationSessions } from '@shared/isolation-connect'
 import { preparedFor, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { openAgentSettings } from '@renderer/stores/view'
 import { setStartOnSelect, useStartOnSelect } from '../session/use-start-on-select'
 import { IsolationAccess } from '../session/isolation-access'
-import { SettingSelect, SettingSwitch } from './controls'
+import { SetButton, SettingSelect, SettingSwitch } from './controls'
 import { Group, RowFrame, RowText } from './rows'
 
 /** What chats in a VM may do, one chat at a time, and whether choosing a VM starts it. */
@@ -79,6 +80,13 @@ export function IsolationConversationSettings() {
           checked={auto}
           onChange={setStartOnSelect}
         />
+      </RowFrame>
+      <RowFrame
+        text={<RowText name={t('isolation.claudeName')} description={t('isolation.claudeHint')} />}
+      >
+        <SetButton onClick={() => openAgentSettings('claude-code')}>
+          {t('isolation.claudeOpen')}
+        </SetButton>
       </RowFrame>
     </Group>
   )

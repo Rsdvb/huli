@@ -106,7 +106,7 @@ function isId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 200
 }
 
-const PLAN_LIMIT_LEVELS: readonly PlanLimitNoticeLevel[] = ['near', 'reached', 'reset']
+const PLAN_LIMIT_LEVELS: readonly PlanLimitNoticeLevel[] = ['soon', 'near', 'reached', 'reset']
 
 function scopeAttentionKey(key: string, hostId?: string | null): string {
   return hostId ? `${hostId}:${key}` : key

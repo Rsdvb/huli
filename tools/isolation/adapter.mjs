@@ -40,6 +40,7 @@ import { isFull, localEndpoint, surfaces } from './surfaces.mjs'
 import { callLane, hostCall, hostTools } from './host-calls.mjs'
 import { createQueue } from './host-tasks.mjs'
 import { createActivity } from './activity.mjs'
+import { savingSettings } from './saving.mjs'
 import { plainTitle, planInstruction, planSettings } from './tasks.mjs'
 import {
   createRecovery,
@@ -584,6 +585,7 @@ export class Bridge {
       '这台虚拟机留给访客用了，请换一台。要收回它，请在「设置 › 远程访问」里给访客换虚拟机或移除访客。',
     )
     this.client = clientLabel(p._meta?.['kite/client'])
+    this.saving = savingSettings(p._meta?.['kite/claude'])
     try {
       return await this.prompt(s, p.prompt)
     } catch (error) {
@@ -1113,6 +1115,7 @@ export class Bridge {
           !!extra?.vm,
           !!review,
           this.client,
+          this.saving,
         ])
       turn.extra = extra
       if (direct || extra || turn.surfaces) {
@@ -1856,6 +1859,7 @@ export class Bridge {
       })
       const sendPrompt = () => {
         s.guest = asks
+        const saving = this.saving ?? savingSettings()
         // As in Kite's own chats with Claude. A CLI that does not know it answers with an error.
         if (turn.thoughts && !reuse)
           write({
@@ -1863,7 +1867,11 @@ export class Bridge {
             request_id: randomUUID(),
             request: {
               subtype: 'apply_flag_settings',
-              settings: { showThinkingSummaries: true, ...planSettings },
+              settings: {
+                showThinkingSummaries: true,
+                ...saving,
+                env: { ...planSettings.env, ...saving.env },
+              },
             },
           })
         write(userMessage(content, randomUUID()))

@@ -236,7 +236,12 @@ test('thinking is asked for and shown apart, and the index holds no text', async
   // Without the variable, Claude Code has no task tools and the chat never shows a plan.
   expect(f.settings).toContainEqual({
     showThinkingSummaries: true,
-    env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' },
+    env: {
+      CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
+      // A Kite that sends no settings for sub-agents gets its defaults.
+      CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: '3',
+      CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '1',
+    },
   })
   expect(f.updates.find((u) => u.sessionUpdate === 'agent_thought_chunk')?.content?.text).toBe('想')
   const { readdirSync } = await import('node:fs')

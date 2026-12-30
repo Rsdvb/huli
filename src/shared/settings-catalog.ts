@@ -3041,6 +3041,18 @@ const ENTRIES = {
     item: 'agent',
     on: (ctx, item) => ctx.agents.some((a) => a.id === item && a.harnessId === 'claude-code'),
   },
+  // Huli: how many sub-agents Claude Code runs at once, and what they run at.
+  'agents.subagents': {
+    section: 'agents',
+    row: 'subagents',
+    name: 'agents.claudeSettings.subagents.name',
+    description: 'agents.claudeSettings.subagents.atOnce.description',
+    keywords: 'agents.claudeSettings.subagents.keywords',
+    part: 'host',
+    kind: 'info',
+    item: 'agent',
+    on: (ctx, item) => ctx.agents.some((a) => a.id === item && a.harnessId === 'claude-code'),
+  },
   'agents.config-folder': {
     section: 'agents',
     row: 'config',

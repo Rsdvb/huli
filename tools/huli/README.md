@@ -2916,6 +2916,32 @@ organization linked to a Max, Ultra or Team plan spends the plan's monthly API c
 signed in with the plan instead, the SDK draws on the plan's own limits. The Claude Code page's
 API profiles group says so, side by side and neutrally (`agent-profiles.tsx`).
 
+### What sub-agents may use (子代理省额度)
+
+Each sub-agent spends the plan on its own, and Claude Code lets 64 run at once, three layers deep.
+Kite starts its Claude Code sessions with 3 at once that start none of their own. A Claude Code
+agent's page changes it, on the computer and the phone (`claude-subagent-rows.tsx`,
+`ClaudeSubagentGroup.tsx`): how many run at once, up to Claude Code's own limit, whether they start
+more, and the model and effort they all run at. The choices are four optional keys of
+`claudeRuns[agent]` (`src/shared/claude-subagents.ts`), left out at the default.
+
+`src/agent-host/claude/subagent-limits.ts` puts them in the process's environment
+(`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`, `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`,
+`CLAUDE_CODE_SUBAGENT_MODEL` with `_FORCE`, `CLAUDE_CODE_SUBAGENT_EFFORT`). Kite's defaults give
+way to the user's own variables of those names; a choice in Kite goes before them, also before the
+`env` of Claude Code's `settings.json`. The model is left out with another provider's API. Hidden
+sessions take none of it. Workflows and agent teams have limits of their own in Claude Code.
+
+A chat in a VM follows the `claude-code` agent of the computer: the same four, and the auto-compact
+window and prompt cache duration of its `settings.json` (`claude/vm-settings.ts`), sent with each
+prompt as `kite/claude`. Settings › Isolated environment says so and opens that page.
+
+A window of a plan that runs out well before its reset at the pace so far is said once per period
+(`runsOutEarly` in `plan-quota.ts`, level `soon` of `LimitNotices`): from half used, when it would
+run out a tenth of its length and 20 minutes early at least. The accounts VMs use
+(`isolationPlans`) have the same notices, once with an agent of the computer on the same account,
+which is told by two windows that reset together.
+
 ### A ChatGPT plan's allowance used up (ChatGPT 套餐额度用完)
 
 An agent signed in with a ChatGPT plan stops when the plan has no allowance left for it, and each
@@ -3727,8 +3753,9 @@ Where both had built the same thing, as the 2026-11-23 merge settled it:
 - Plan limits: Kettu's `notifications.planLimits` is the one switch (a file's old
   `notifications.limits` carries into it). Kettu's `LimitNotices` send the notification and the
   island's pop; Kite's `PlanAlerts` only broadcast `agents.limitAlert`, the window's toast with
-  View usage and Switch agent and the phone's alert. `pushedAttention` pushes a limit at 90% or
-  used up to phones (Kettu's pushes none), its window read from the notice's key.
+  View usage and Switch agent and the phone's alert. `pushedAttention` pushes a limit at 90%,
+  used up or running out early to phones (Kettu's pushes none), its window read from the notice's
+  key.
 - DeepSeek Harness's balance is Kite's (see its section); Kettu's `dsh/balance.ts` and its rows
   are left out.
 - A file chip's menu is Kite's `FileLinkMenu`; Kettu's `FileChip` menu is left out.

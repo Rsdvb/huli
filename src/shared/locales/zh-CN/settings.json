@@ -201,7 +201,10 @@
     "startOnSelectHint": "在这台设备新建对话并选中虚拟机时，自动启动它并读取模型。",
     "advanced": "高级",
     "engineAuto": "自动检查引擎更新",
-    "off": "停用…"
+    "off": "停用…",
+    "claudeName": "子代理、自动压缩和缓存时长",
+    "claudeHint": "隔离对话跟随这台电脑上 Claude Code 的设置，从下一条消息起生效。",
+    "claudeOpen": "打开 Claude Code 设置"
   },
   "sections": {
     "isolation": "隔离环境",
@@ -1344,7 +1347,7 @@
     },
     "planLimits": {
       "name": "额度提醒",
-      "description": "套餐的某个限额用到 90%、用完，或用完后重置时，每个重置周期提醒一次。窗口在前台时显示在窗口里。",
+      "description": "套餐的某个限额用得太快、会提前用完，用到 90%、用完，或用完后重置时，每个重置周期各提醒一次。隔离环境里的账号也会提醒。窗口在前台时显示在窗口里。",
       "keywords": "额度 限额 套餐 用量 5 小时 每周 limit quota"
     },
     "plugins": {
@@ -2502,6 +2505,35 @@
         "description": "提示词缓存保留时长。Auto 下订阅在限额内用 1 小时、API key 用 5 分钟（1 小时写入费用更高）。项目设置优先，下个会话生效。",
         "5m": "5 分钟",
         "1h": "1 小时"
+      },
+      "subagents": {
+        "name": "子代理",
+        "keywords": "子代理 子智能体 并行 额度 限额 省额度 subagent",
+        "follow": "由 Claude Code 决定",
+        "atOnce": {
+          "name": "同时运行的子代理",
+          "description": "每个子代理都各自消耗额度，同时开得越多，5 小时额度用得越快。下个会话生效，隔离对话也跟随。",
+          "default": "{{n}}（默认）",
+          "none": "不另外限制（Claude Code 自己最多 64 个）"
+        },
+        "nest": {
+          "name": "子代理可以再开子代理",
+          "description": "关闭时，子代理自己做完分到的事，不再往下开。"
+        },
+        "model": {
+          "name": "子代理的模型",
+          "description": "所有子代理都用它，Claude 想指定别的模型时也一样。小一些的模型更省额度。",
+          "latest": "{{name}}（最新）"
+        },
+        "effort": {
+          "name": "子代理的思考强度",
+          "description": "子代理想得多深。强度低一些更省额度。",
+          "low": "低",
+          "medium": "中",
+          "high": "高",
+          "xhigh": "超高",
+          "max": "最高"
+        }
       },
       "runs": {
         "outputStyle": {

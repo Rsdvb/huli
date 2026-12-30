@@ -1164,8 +1164,11 @@ export function formatPlanReset(
   return time === null ? null : catalog.resetsIn(time)
 }
 
-/** A plan limit notice: a window at 90%, used up, or reset after it was used up. */
-export type PlanLimitNoticeLevel = 'near' | 'reached' | 'reset'
+/**
+ * A plan limit notice: a window at 90%, used up, or reset after it was used up. Huli: `soon` is one
+ * still under 90% that runs out well before its reset at the pace so far.
+ */
+export type PlanLimitNoticeLevel = 'soon' | 'near' | 'reached' | 'reset'
 
 /** How full a plan limit is: under 70% used, 70 to 89%, or 90% and over. */
 export type LimitLevel = 'ok' | 'warn' | 'bad'

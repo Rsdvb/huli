@@ -291,6 +291,21 @@ export function windowPace(limit: PlanLimit, now: number): WindowPace | null {
   return { passed, projected, outAt: outAt !== null && outAt < limit.resetsAt ? outAt : null }
 }
 
+/** Huli: the share of a window, in percent, that has to be used before its pace is worth a word. */
+const EARLY_FROM = 50
+
+/**
+ * Huli: when a window half used or more runs out at the pace so far, if that is well before its
+ * reset: by a tenth of its length, and 20 minutes at least. Null when it lasts, or nearly does.
+ */
+export function runsOutEarly(limit: PlanLimit, now: number): number | null {
+  const outAt = windowPace(limit, now)?.outAt ?? null
+  const length = windowLength(limit)
+  if (outAt === null || length === null || limit.resetsAt === null) return null
+  if ((limit.usedPercent ?? 0) < EARLY_FROM) return null
+  return limit.resetsAt - outAt >= Math.max(20 * MINUTE, length / 10) ? outAt : null
+}
+
 /**
  * Elapsed share (0 to 1) of a window's cycle, including monthly overage caps that report a future
  * reset time; null when untimed or already past reset.

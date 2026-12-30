@@ -161,7 +161,7 @@ export function parseAttention(value: unknown): Attention | null {
     if (!isId(agentId) || !isId(named)) return null
     attention.agentId = agentId
     attention.window = named
-    if (level === 'near') attention.limitLevel = 'warning'
+    if (level === 'near' || level === 'soon') attention.limitLevel = 'warning'
     else if (level === 'reached') attention.limitLevel = level
   } else {
     if (!isId(sessionId)) return null

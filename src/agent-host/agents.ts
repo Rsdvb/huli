@@ -3,6 +3,7 @@
 // are shared by its agents: its default agent and those added with folders of their own.
 
 import { createReadStream } from 'node:fs'
+import type { VmClaudeSettings } from '@shared/claude-subagents'
 import { ISOLATION_AGENT_ID, type IsolationPlan } from '@shared/isolation'
 import { updateIsolationPlans } from './acp/isolation-usage'
 import { lstat, mkdir, mkdtemp, realpath, rm, stat } from 'node:fs/promises'
@@ -198,6 +199,7 @@ import {
   writeClaudeSetting,
   type ListedModel,
 } from './claude/user-settings'
+import { VmClaude } from './claude/vm-settings'
 import { readOutputStyles } from './claude/output-styles'
 import { readCodexSettings, writeCodexSetting } from './codex/settings'
 import { defaultMode as harnessDefaultMode, isRanked } from './started-mode'
@@ -638,6 +640,8 @@ export class AgentManager {
     { triggerFresh: boolean; becameIdle: boolean }
   >()
   private stopped = false
+  /** Huli: the owner's Claude Code settings, for the chats in a VM. */
+  private readonly vmClaude = new VmClaude()
   /** DeepSeek Harness's sign-in and balance, read from its home without starting it. */
   private readonly dshAccounts: DshAccounts
   private readonly cliVersions: CliVersions
@@ -2599,6 +2603,7 @@ export class AgentManager {
       platform: this.deps.platform,
       claudeTestEntrypoint: () => this.deps.settings().claudeTestEntrypoint,
       ...(this.deps.guestVms ? { guestVms: this.deps.guestVms } : {}),
+      ...(slot.id === ISOLATION_AGENT_ID ? { vmClaude: () => this.vmClaudeSettings() } : {}),
       toolLoopAbortCap: () => effectiveToolLoopAbortCap(this.deps.settings().toolLoopAbortCap),
       ...(home ? { home } : {}),
     }
@@ -10313,6 +10318,13 @@ export class AgentManager {
     }
     if (!candidates[0]) throw new Error(t('agent.noSettingsFile', { agent: slot.name }))
     return candidates[0]
+  }
+
+  /** Huli: what a VM's Claude Code follows of the computer's own Claude Code agent. */
+  private vmClaudeSettings(): VmClaudeSettings {
+    const slot = this.slots.get('claude-code')
+    const run = this.deps.settings().claudeRuns['claude-code'] ?? null
+    return this.vmClaude.read(run, slot ? this.settingsFile(slot) : null)
   }
 
   /** The agent's settings file, where Claude Code reads the variables of its `env`. */

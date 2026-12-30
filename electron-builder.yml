@@ -150,6 +150,7 @@ mac:
         - offers.mjs
         - self-turn.mjs
         - outlast.mjs
+        - saving.mjs
         - accounts.mjs
         - image-shrink.mjs
         - host-ssh.mjs
@@ -264,6 +265,8 @@ win:
       to: kite-isolation/self-turn.mjs
     - from: tools/isolation/outlast.mjs
       to: kite-isolation/outlast.mjs
+    - from: tools/isolation/saving.mjs
+      to: kite-isolation/saving.mjs
     - from: tools/isolation/accounts.mjs
       to: kite-isolation/accounts.mjs
     - from: tools/isolation/image-shrink.mjs

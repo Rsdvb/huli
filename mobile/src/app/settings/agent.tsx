@@ -70,6 +70,7 @@ import {
   useRead,
   type Read,
 } from '../../manage/kit'
+import { ClaudeSubagentGroup } from '../../manage/ClaudeSubagentGroup'
 import { NodeNotice } from '../../manage/node'
 import { trashName } from '../../system/device'
 import { AgentAvatar } from '../../ui/AgentAvatar'
@@ -1374,6 +1375,10 @@ function ClaudeSettingsGroup({ agentId }: { agentId: AgentId }) {
           />
         ) : null}
       </ListGroup>
+      <ClaudeSubagentGroup
+        agentId={agentId}
+        models={settings.compact.filter((row) => row.name !== null)}
+      />
       <ListGroup
         header="提示词缓存时长"
         footer="Claude Code 让对话的提示词缓存保持多久。Auto：订阅账号在限额内用 1 小时，API key 和云服务商用 5 分钟；1 小时的缓存写入收费更高。项目自己的设置在该项目里优先，改动从下一个会话起生效。"

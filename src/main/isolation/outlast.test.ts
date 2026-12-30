@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, test, vi, type TestContext } from 'vites
 import { Bridge, validateStatus } from '../../../tools/isolation/adapter.mjs'
 import { patiently } from '../../../tools/isolation/engine.mjs'
 import { shellTool } from '../../../tools/isolation/direct-ssh.mjs'
+import { savingSettings } from '../../../tools/isolation/saving.mjs'
 import { UserError } from '../../../tools/isolation/workspaces.mjs'
 
 beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }))
@@ -15,7 +16,11 @@ afterEach(() => vi.useRealTimers())
 const unsure = () => Object.assign(new UserError('没有答复'), { unsure: true })
 
 /** One turn of a chat that may use this computer, with the VM's answers given by `validate`. */
-async function fixture(t: TestContext, validate = async () => Date.now() + 90_000) {
+async function fixture(
+  t: TestContext,
+  validate = async () => Date.now() + 90_000,
+  sent?: Record<string, unknown>,
+) {
   const dir = await mkdtemp(join(tmpdir(), 'kite-outlast-'))
   const proc = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(),
@@ -28,10 +33,12 @@ async function fixture(t: TestContext, validate = async () => Date.now() + 90_00
     await vi.advanceTimersByTimeAsync(0)
   }
   const replies: Record<string, unknown>[] = []
+  const flags: Record<string, unknown>[] = []
   proc.stdin.on('data', (chunk) => {
     for (const text of String(chunk).trim().split('\n')) {
       const msg = JSON.parse(text)
       if (msg.type === 'control_response') replies.push(msg.response)
+      if (msg.request?.subtype === 'apply_flag_settings') flags.push(msg.request.settings)
       if (msg.request?.subtype === 'initialize')
         void line({
           type: 'control_response',
@@ -58,7 +65,9 @@ async function fixture(t: TestContext, validate = async () => Date.now() + 90_00
     },
     start: (() => proc) as never,
   })
+  if (sent) bridge.saving = savingSettings(sent)
   const turn = {
+    thoughts: Boolean(sent),
     cancelled: false,
     abort: new AbortController(),
     extra: { windows: true },
@@ -88,6 +97,7 @@ async function fixture(t: TestContext, validate = async () => Date.now() + 90_00
     send,
     line,
     replies,
+    flags,
     run,
     stopped,
     done,
@@ -278,4 +288,22 @@ test('a question to the VM is put again only while the answer is not final', asy
   const failed = expect(patiently(never)).rejects.toThrow()
   await vi.advanceTimersByTimeAsync(60_000)
   await failed
+})
+
+test("gives the CLI the owner's settings for its sub-agents and long chats as it starts", async (t) => {
+  const f = await fixture(t, undefined, { subagentsAtOnce: 2, autoCompactWindow: 200_000 })
+  await f.system('init')
+  expect(f.flags).toHaveLength(1)
+  expect(f.flags[0]).toMatchObject({
+    showThinkingSummaries: true,
+    autoCompactWindow: 200_000,
+    env: {
+      CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
+      CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: '2',
+      CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '1',
+    },
+  })
+  await f.result('好了')
+  f.proc.emit('close', 0)
+  await f.done
 })

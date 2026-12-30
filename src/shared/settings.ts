@@ -13,6 +13,7 @@ import { DEFAULT_EXTERNAL_MCP_SETTINGS, type ExternalMcpSettings } from './exter
 import { AUTOFIX_MAX_FAILURES } from './autofix'
 import { AGY_AUTO_COMPACT_SPEC, inCompactRange } from './auto-compact'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
+import { SUBAGENT_KEYS, type SubagentSettings } from './claude-subagents'
 import type { IdleArchiveDays } from './idle-archive'
 import {
   DEFAULT_IDLE_COMPACT_LEAD_MINUTES,
@@ -1527,12 +1528,23 @@ export function isClaudeTestEntrypointLabel(value: unknown): value is string {
 }
 
 /** How a Claude Code agent's sessions run: a model for when the main one is overloaded, and a cap. */
-export interface ClaudeRunSettings {
+export interface ClaudeRunSettings extends SubagentSettings {
   fallbackModel: string | null
   budgetUsd: number | null // what one run may spend; null for no limit
   budgetAllSessions: boolean // false: the budget holds for routine runs only
   // Huli: the output style a new session starts in; null or absent keeps Claude Code's own setting.
   outputStyle?: string | null
+}
+
+/** Whether a run setting says no more than the defaults, so nothing is kept of the agent. */
+export function isDefaultClaudeRun(run: ClaudeRunSettings): boolean {
+  return (
+    run.fallbackModel === null &&
+    run.budgetUsd === null &&
+    !run.budgetAllSessions &&
+    !run.outputStyle &&
+    SUBAGENT_KEYS.every((key) => run[key] === undefined)
+  )
 }
 
 export const CLAUDE_RUN_DEFAULTS: ClaudeRunSettings = {

@@ -143,6 +143,9 @@ describe("Claude Code agents' fallback model and budget", () => {
       { outputStyle: 'Explanatory' },
       { outputStyle: 'My team style' },
       { outputStyle: '讲解' },
+      { subagentModel: 'haiku', subagentEffort: 'low', subagentsAtOnce: 1, subagentsNest: true },
+      { subagentModel: null, subagentEffort: null, subagentsAtOnce: null, subagentsNest: false },
+      { subagentsAtOnce: 64 },
     ]) {
       expect(() =>
         validateSettingsPatch({
@@ -171,6 +174,12 @@ describe("Claude Code agents' fallback model and budget", () => {
       { 'claude-code': { ...run, outputStyle: ' Explanatory' } },
       { 'claude-code': { ...run, outputStyle: 'a\nb' } },
       { 'claude-code': { ...run, outputStyle: 'x'.repeat(101) } },
+      { 'claude-code': { ...run, subagentModel: 'a b' } },
+      { 'claude-code': { ...run, subagentEffort: 'ultra' } },
+      { 'claude-code': { ...run, subagentsAtOnce: 0 } },
+      { 'claude-code': { ...run, subagentsAtOnce: 65 } },
+      { 'claude-code': { ...run, subagentsAtOnce: 1.5 } },
+      { 'claude-code': { ...run, subagentsNest: 'yes' } },
       { 'claude-code': { fallbackModel: null, budgetUsd: null } },
       { 'claude-code': { ...run, maxTurns: 3 } },
       { 'claude-code': null },

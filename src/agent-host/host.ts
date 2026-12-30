@@ -6482,7 +6482,7 @@ export class AgentHost {
   private sendLimitNotice(notice: LimitNotice): void {
     const now = Date.now()
     let sessionId: string | undefined
-    if (notice.level === 'reached') {
+    if (notice.level === 'reached' && !notice.inVm) {
       const failed = this.lastFailed.get(notice.agentId)
       if (
         failed &&

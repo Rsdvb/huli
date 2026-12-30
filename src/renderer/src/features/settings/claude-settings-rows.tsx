@@ -13,19 +13,19 @@ import type {
 } from '@shared/agent-host'
 import { KNOWN_CLAUDE_MODELS, PROMPT_CACHE_TTLS, type PromptCacheTtl } from '@shared/agents'
 import {
-  CLAUDE_RUN_DEFAULTS,
   CLAUDE_TEST_ENTRYPOINT_LABEL_CHARS,
   isClaudeBudgetUsd,
   isClaudeTestEntrypointLabel,
-  type ClaudeRunSettings,
 } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useAction } from './agent-helpers'
+import { ClaudeSubagentRows } from './claude-subagent-rows'
 import { SetButton, SettingSelect, SettingSwitch, Skel } from './controls'
 import { BlockLine, RowLine, RowShell, RowText } from './rows'
 import { DIALOG_MONO_FIELD } from './settings-dialog'
+import { useClaudeRun } from './use-claude-run'
 
 const AUTO = 'auto'
 const NO_FALLBACK = ''
@@ -64,6 +64,7 @@ export function ClaudeSettingsRows({ status }: { status: AgentStatus }) {
   const auto = t('agents.claudeSettings.auto')
   const cacheName = t('agents.claudeSettings.cache.name')
   const cacheNote = cacheError ?? (read.state === 'failed' ? read.error : null)
+  const models = settings ? settings.compact.filter((row) => row.name !== null) : []
 
   return (
     <>
@@ -105,9 +106,10 @@ export function ClaudeSettingsRows({ status }: { status: AgentStatus }) {
           </p>
         )}
       </RowShell>
+      <ClaudeSubagentRows agentId={status.id} models={models} />
       <ClaudeRunRows
         agentId={status.id}
-        models={settings ? settings.compact.filter((row) => row.name !== null) : []}
+        models={models}
         loading={read.state === 'loading'}
         styles={settings?.outputStyles ?? null}
         ownStyle={settings?.outputStyle ?? null}
@@ -141,13 +143,10 @@ function ClaudeRunRows({
   /** Huli: the style Claude Code's own settings name; null for its default. */
   ownStyle: string | null
 }) {
-  const { useSettingsStore } = useHostScope()
   const { t } = useTranslation('settings')
   const [save, busy, error] = useAction()
   const [draft, setDraft] = useState<string | null>(null)
-  // An older host sends none.
-  const run =
-    useSettingsStore((s) => s.settings.general.claudeRuns?.[agentId]) ?? CLAUDE_RUN_DEFAULTS
+  const [run, write] = useClaudeRun(agentId)
   const stored = run.budgetUsd === null ? '' : String(run.budgetUsd)
   const text = draft ?? stored
   const budget = parseBudget(text)
@@ -155,23 +154,6 @@ function ClaudeRunRows({
   const fallbackName = t('agents.claudeSettings.runs.fallback.name')
   const budgetName = t('agents.claudeSettings.runs.budget.name')
   const allName = t('agents.claudeSettings.runs.allSessions.name')
-
-  const write = (change: Partial<ClaudeRunSettings>): Promise<void> => {
-    const store = useSettingsStore.getState()
-    const runs = { ...store.settings.general.claudeRuns }
-    const next = { ...CLAUDE_RUN_DEFAULTS, ...runs[agentId], ...change }
-    if (
-      next.fallbackModel === null &&
-      next.budgetUsd === null &&
-      !next.budgetAllSessions &&
-      !next.outputStyle
-    ) {
-      delete runs[agentId]
-    } else {
-      runs[agentId] = next
-    }
-    return store.update({ general: { claudeRuns: runs } })
-  }
 
   const fallback = run.fallbackModel
   const fallbackOptions = [

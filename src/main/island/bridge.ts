@@ -215,7 +215,8 @@ const EMPTY_BUILT: BuiltView = {
 /** What a click on a pop with no row does. */
 type PopAction = { kind: 'notice'; action: NoticeAction } | { kind: 'open'; target: IslandTarget }
 
-const LIMIT_POP: Record<'near' | 'reached' | 'reset', PopKind> = {
+const LIMIT_POP: Record<'soon' | 'near' | 'reached' | 'reset', PopKind> = {
+  soon: 'limit-near',
   near: 'limit-near',
   reached: 'limit-reached',
   reset: 'limit-reset',

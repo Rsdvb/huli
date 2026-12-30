@@ -201,7 +201,10 @@
     "startOnSelectHint": "Starts the VM and loads its models when you select it in a new chat on this device.",
     "advanced": "Advanced",
     "engineAuto": "Check for engine updates",
-    "off": "Disable…"
+    "off": "Disable…",
+    "claudeName": "Sub-agents, auto-compact and prompt cache",
+    "claudeHint": "Isolated chats follow this computer's Claude Code settings. Applies from the next message.",
+    "claudeOpen": "Claude Code settings"
   },
   "sections": {
     "isolation": "Isolation",
@@ -1350,7 +1353,7 @@
     },
     "planLimits": {
       "name": "Plan limit alerts",
-      "description": "A plan limit at 90%, used up, or reset after it was used up, once per reset period. With a window in front, it shows there.",
+      "description": "A plan limit going so fast it runs out early, at 90%, used up, or reset after it was used up, each once per reset period, for the accounts in Kite's isolated environments too. With a window in front, it shows there.",
       "keywords": "limit quota plan usage 5-hour weekly"
     },
     "plugins": {
@@ -2518,6 +2521,35 @@
         "description": "How long prompt cache stays warm. Auto uses 1h on subscriptions within limits and 5m on API keys (1h writes cost more). Project settings win; applies next session.",
         "5m": "5 minutes",
         "1h": "1 hour"
+      },
+      "subagents": {
+        "name": "Sub-agents",
+        "keywords": "subagent sub-agent parallel usage limit quota tokens",
+        "follow": "Up to Claude Code",
+        "atOnce": {
+          "name": "Sub-agents at once",
+          "description": "Each sub-agent uses the plan on its own, so many at once empty a 5-hour limit fast. Applies from the next session, in isolated chats too.",
+          "default": "{{n}} (default)",
+          "none": "Claude Code's own limit (64)"
+        },
+        "nest": {
+          "name": "Sub-agents may start sub-agents",
+          "description": "Off, a sub-agent does its task itself and starts none of its own."
+        },
+        "model": {
+          "name": "Sub-agent model",
+          "description": "Every sub-agent runs on it, also when Claude asks for another. A smaller model uses less of the plan.",
+          "latest": "{{name}} (latest)"
+        },
+        "effort": {
+          "name": "Sub-agent effort",
+          "description": "How hard sub-agents think. A lower effort uses less of the plan.",
+          "low": "Low",
+          "medium": "Medium",
+          "high": "High",
+          "xhigh": "Extra high",
+          "max": "Max"
+        }
       },
       "runs": {
         "outputStyle": {
