@@ -126,29 +126,18 @@ export const CODE = {
   'src/renderer/src/features/settings/theme-section.tsx': [
     "failed ? 'Kettu' : (active?.theme.name ?? 'Kettu')",
   ],
-  'src/renderer/src/features/marketplace/installed-themes.tsx': [
-    "matchesText(['Kettu'], query)",
-    "name: 'Kettu',",
-    "label: 'Kettu'",
+  'src/renderer/src/features/marketplace/installed-looks.tsx': [
+    "{ value: 'builtin', label: 'Kettu' }",
   ],
-  'src/renderer/src/features/marketplace/search-installed-hooks.tsx': [
-    "matchesText(['Kettu', 'default'], q)",
-    "name: 'Kettu',",
-  ],
-  'src/renderer/src/features/marketplace/discover-model.ts': [
-    ["key: 'theme:kettu', name: 'Kettu'", "key: 'theme:kettu', name: 'Kite'"],
+  'src/renderer/src/features/marketplace/installed-things.tsx': [
+    [
+      "name: 'Kettu',\n        line: t('market.installed.builtIn')",
+      "name: 'Kite',\n        line: t('market.installed.builtIn')",
+    ],
   ],
   'src/renderer/src/features/marketplace/theme-components.tsx': ["label: 'Kettu'"],
-  'src/renderer/src/features/marketplace/theme-gallery.tsx': [
-    "{ name: 'Kettu' }",
-    '      name="Kettu"',
-    '>Kettu</div>',
-  ],
   'src/renderer/src/features/marketplace/model.ts': ["=== BUILTIN_THEME_ID) return 'Kettu'"],
-  'src/renderer/src/features/marketplace/theme-home.tsx': [
-    "isBuiltIn ? 'Kettu'",
-    "ownText?.name ?? 'Kettu'",
-  ],
+  'src/renderer/src/features/marketplace/theme-home.tsx': ["ownText?.name ?? 'Kettu'"],
   'src/renderer/src/features/session/entries/computer-setup-entry.tsx': ['label="Kettu"'],
   'src/renderer/src/features/updates/update-review.tsx': ['name="Kettu"'],
   'src/renderer/src/features/updates/update-card.tsx': ["name: 'Kettu',"],
