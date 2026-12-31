@@ -60,10 +60,10 @@ it('shows the download again when the settings are opened during it, then the re
 
   view = { spaces: [], engine: { ...engine, next: 5 } }
   await act(async () => finish({ ...view, update: 'saved' }))
-  expect(screen.getByText(/reopen Kite to switch to Direct\.5/)).toBeTruthy()
+  expect(screen.getByText(/To switch to Direct\.5/)).toBeTruthy()
   cleanup()
   await open()
-  expect(screen.getByText(/reopen Kite to switch to Direct\.5/)).toBeTruthy()
+  expect(screen.getByText(/To switch to Direct\.5/)).toBeTruthy()
 })
 
 it('shows once how an update ended while the settings were closed', async () => {

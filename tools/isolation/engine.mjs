@@ -82,6 +82,19 @@ export function callCage(cli, profile, action, payload, signal) {
           r.config_path !== profile ||
           (!accepted && !r.data)
         ) {
+          // The VM runs on, started by the engine Kite used before its last start. The CLI answers
+          // for its own version alone, and starting the VM again would fail the same way.
+          if (r?.error?.code === 'controller_mismatch') {
+            reject(
+              Object.assign(
+                new UserError(
+                  '虚拟机还在用更新前的隔离引擎运行，纸鸢已换成新引擎，连不上它。请到「设置 › 隔离环境」停止它（里面正在运行的任务会结束），再发一次消息，就会用新引擎启动',
+                ),
+                { otherEngine: true },
+              ),
+            )
+            return
+          }
           const status = action === 'status'
           const error = new UserError(
             status

@@ -228,8 +228,9 @@ export async function ensureEnvironment({
   }
   try {
     data = await call('status')
-  } catch {
+  } catch (error) {
     if (!current()) return 'changed'
+    if (error?.otherEngine) throw error
     if (start) begin()
     else {
       const service = await call('service.start')
@@ -282,7 +283,9 @@ export async function ensureEnvironment({
 
 // A message is the user's own start. It wakes and unlocks the VM it is for, and says so.
 export async function awake(bridge, s, profile, turn, call) {
-  const data = await call('status').catch(() => undefined)
+  const data = await call('status').catch((error) => {
+    if (error?.otherEngine) throw error
+  })
   if (turn.cancelled || !asleep(data)) return data
   bridge.update(s, {
     sessionUpdate: 'notice',

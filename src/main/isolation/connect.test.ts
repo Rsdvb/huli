@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest'
 import {
+  awake,
   ensureEnvironment,
   modelOptions,
   readModels,
@@ -220,6 +221,17 @@ test('the engine start unlocks, and only its own end makes a lock final', async 
     'locked',
   )
   expect(refused).toHaveBeenCalledTimes(1)
+})
+
+test('a VM the engine before an update still runs is told of, not started again', async () => {
+  const other = Object.assign(Error('other engine'), { otherEngine: true })
+  const call = vi.fn().mockRejectedValue(other)
+  const power = vi.fn(async () => true)
+  const update = vi.fn()
+  await expect(awake({ power, update, cli: '' }, {}, 'work', {}, call)).rejects.toBe(other)
+  await expect(ensureEnvironment({ call, start: power, current, wait })).rejects.toBe(other)
+  expect(power).not.toHaveBeenCalled()
+  expect(update).not.toHaveBeenCalled()
 })
 
 test('reading models unlocks a VM that runs, and never starts one', async () => {

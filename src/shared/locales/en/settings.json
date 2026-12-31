@@ -141,7 +141,7 @@
     "check": "Check for updates",
     "rollback": "Restore bundled engine",
     "current": "No newer compatible engine was found.",
-    "pending": "Save your work, stop the environments and reopen Kite to switch to Direct.{{version}}.",
+    "pending": "To switch to Direct.{{version}}, save your work and stop the environments first, then reopen Kite. A VM left running cannot be reached after that.",
     "rejected": "Update verification failed. Using the bundled engine.",
     "power": "Start VM",
     "resume": "Resume in setup",
