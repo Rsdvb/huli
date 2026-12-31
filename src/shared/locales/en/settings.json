@@ -135,6 +135,8 @@
     "engineHint": "Check Rsdvb/Cage-Direct for compatible updates with the GitHub CLI.",
     "engineAlerts": "When this page opens, at most once per launch. Downloads ask first.",
     "checking": "Checking for a compatible release…",
+    "downloading": "Downloading Direct.{{version}} · {{percent}}%. It goes on when you close the settings.",
+    "proving": "Checking the download of Direct.{{version}}…",
     "available": "Direct.{{version}} is available. Check for updates to review it.",
     "check": "Check for updates",
     "rollback": "Restore bundled engine",

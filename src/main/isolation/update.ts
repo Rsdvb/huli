@@ -12,12 +12,25 @@ let rejected = false
 let busy = false
 let alerts = false
 let checking = false
+/** The user's own check is asking GitHub. */
+let looking = false
+/** The engine being downloaded, then checked; the page shows it whenever it opens. */
+let download: { version: number; current: number; total: number } | undefined
 let checked = false
 let failed = false
 let available: number | undefined
 const alertFile = () => join(bundledRuntime().root, 'engine-alerts')
 export function updateInfo() {
-  return { active, next, rejected, alerts, checking, available, failed }
+  return {
+    active,
+    next,
+    rejected,
+    alerts,
+    checking: checking || looking,
+    available,
+    failed,
+    ...(download ? { download } : {}),
+  }
 }
 
 // Only the isolation settings page requests a check. Background checks cannot
@@ -28,6 +41,7 @@ export function checkAlerts() {
   void latest()
     .then((asset) => {
       available = alerts ? asset?.version : undefined
+      failed = false
     })
     .catch(() => {
       failed = alerts
@@ -128,6 +142,13 @@ async function api(asset?: Asset): Promise<Buffer> {
         else resolve(stdout)
       },
     )
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (asset && download)
+        download = {
+          ...download,
+          current: Math.min(download.total, download.current + chunk.length),
+        }
+    })
     child.stdin?.end()
   })
 }
@@ -163,7 +184,9 @@ export async function changeEngine(owner: BrowserWindow, rollback: boolean) {
       next = active === builtIn ? undefined : builtIn
       return 'saved'
     }
+    looking = true
     const asset = await latest()
+    looking = false
     checked = true
     failed = false
     available = asset?.version
@@ -187,6 +210,7 @@ export async function changeEngine(owner: BrowserWindow, rollback: boolean) {
     if (answer.response !== 1) return 'cancelled'
     if (!(await safeStorage.isAsyncEncryptionAvailable())) throw Error('release')
     await engine()
+    download = { version: asset.version, current: 0, total: asset.size }
     await stageEngine(root, bundle, asset, await api(asset), (value) =>
       safeStorage.encryptStringAsync(value),
     )
@@ -194,7 +218,11 @@ export async function changeEngine(owner: BrowserWindow, rollback: boolean) {
     available = undefined
     rejected = false
     return 'saved'
+  } catch (e) {
+    if (!rollback) failed = true
+    throw e
   } finally {
-    busy = false
+    busy = looking = false
+    download = undefined
   }
 }

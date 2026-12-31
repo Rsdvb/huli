@@ -592,7 +592,10 @@ Avoid running the old desktop and Kite against the same environment.
 
 Automatic alerts are off by default. When enabled, opening the isolation
 settings checks release metadata at most once per desktop launch. Download
-and activation still require confirmation through Check for updates.
+and activation still require confirmation through Check for updates. The
+download goes on when the settings close, and the page shows how far it is, or
+how it ended, when it opens again. A whole-VM package
+shows there too; how it ended is kept only while the window stays open.
 The Windows GitHub CLI needs read access to
 Rsdvb/Cage-Direct. Kite looks at the 50 latest releases for the same Direct
 series. For compatibility with Direct.3 runtime files, the release maintainer

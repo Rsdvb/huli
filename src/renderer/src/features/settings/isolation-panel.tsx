@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Add01Icon, ArrowDown01Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -9,12 +9,9 @@ import {
   CollapsibleTrigger,
 } from '@renderer/components/ui/collapsible'
 import { isMac } from '@renderer/lib/platform'
-import { openInKite } from '@renderer/features/isolation/dock-state'
 import { PANEL } from '@renderer/features/session/entries/helpers'
-import { refreshPreparedForAgent } from '@renderer/features/session/new-session/prepared'
-import { refreshAgentOptions } from '@renderer/stores/agent-options'
 import type { IsolationAction, IsolationResult } from '@shared/isolation'
-import { ISOLATION_AGENT_ID, supportsDedicatedVM } from '@shared/isolation'
+import { supportsDedicatedVM } from '@shared/isolation'
 import {
   DangerButton,
   IconAction,
@@ -26,6 +23,12 @@ import {
 } from './controls'
 import { VMTransfer } from './vm-transfer'
 import { IsolationConversationSettings } from './isolation-conversation-settings'
+import {
+  isolationPageOpened,
+  refreshAccounts,
+  runIsolation,
+  useIsolationRun,
+} from './isolation-run'
 import { SpaceRow } from './isolation-space'
 import {
   Group,
@@ -40,11 +43,6 @@ import {
 } from './rows'
 
 type ActivationSource = Extract<IsolationAction, { action: 'activation' }>['source']
-
-async function refreshAccounts() {
-  if ((await refreshAgentOptions(null, ISOLATION_AGENT_ID)) === 'read')
-    refreshPreparedForAgent(null, ISOLATION_AGENT_ID)
-}
 
 /** The components are not set up on this computer yet: what they are, and how to get them. */
 function Setup({
@@ -196,84 +194,60 @@ function CreateForm({
   )
 }
 
+/** What the engine's row says: its download first, then what waits for the user. */
+function EngineNote({
+  engine,
+  asked,
+  outcome,
+}: {
+  engine: NonNullable<IsolationResult['engine']>
+  /** The user just asked for a check, which the next reading tells of. */
+  asked: boolean
+  outcome: Pick<IsolationResult, 'error' | 'update'>
+}) {
+  const { t } = useTranslation('settings')
+  const { download, next, available } = engine
+  if (download) {
+    const { version, current: got, total } = download
+    if (got >= total) return t('isolation.proving', { version })
+    return t('isolation.downloading', { version, percent: Math.floor((100 * got) / total) })
+  }
+  if (engine.checking || (asked && !available)) return t('isolation.checking')
+  if (engine.rejected) return t('isolation.rejected')
+  if (next) return t('isolation.pending', { version: next })
+  // The notice above the page says it when the user's own check just failed.
+  if (engine.failed && outcome.error !== 'release') return t('isolation.error.release')
+  if (available) return t('isolation.available', { version: available })
+  return t(outcome.update === 'current' ? 'isolation.current' : 'isolation.engineHint')
+}
+
 export function IsolationPanel() {
   const { t } = useTranslation('settings')
-  const [data, setData] = useState<IsolationResult | null>(null)
+  const { data: read, outcome, operation } = useIsolationRun()
+  const data = read && { ...read, ...outcome }
   const [creating, setCreating] = useState(false)
   const [confirmLink, setConfirmLink] = useState<'link' | 'unlink' | null>(null)
   const [confirmOff, setConfirmOff] = useState(false)
+  const [advanced, setAdvanced] = useState<boolean | null>(null)
   const tracking =
     !!data?.installing ||
+    !!data?.transferring ||
     data?.engine?.checking ||
+    !!data?.engine?.download ||
     data?.spaces.some((item) => item.state === 'running' || item.installation?.mode === 'active')
   const linked = data?.spaces.some((space) => space.id === 'legacy')
-  const [busy, setBusy] = useState(false)
-  const [operation, setOperation] = useState<IsolationAction['action'] | null>(null)
-  const pending = useRef<'refresh' | 'user' | null>(null)
-  const sequence = useRef(0)
-  const run = useCallback(async (request: IsolationAction, quiet = false) => {
-    const call = window.kettu.app.isolation
-    if (!call || pending.current === 'user' || (quiet && pending.current)) return
-    // A refresh may take several seconds. It must never eat the next click.
-    const ticket = ++sequence.current
-    pending.current = quiet ? 'refresh' : 'user'
-    if (!quiet) {
-      setBusy(true)
-      setOperation(request.action)
-    }
-    const poll =
-      request.action === 'activation'
-        ? window.setInterval(() => {
-            void call({ action: 'list' })
-              .then((view) => {
-                if (ticket === sequence.current && pending.current === 'user' && view.installing)
-                  setData(view)
-              })
-              .catch(() => {})
-          }, 1000)
-        : undefined
-    try {
-      const result = [
-        'create',
-        'open',
-        'browser',
-        'terminal',
-        'project',
-        'settings',
-        'network',
-        'recovery',
-        'storage',
-        'reset',
-      ].includes(request.action)
-        ? await openInKite(request)
-        : await call(request)
-      if (sequence.current !== ticket) return
-      setData((old) => (quiet && old?.error ? { ...result, error: old.error } : result))
-      if (
-        (request.action === 'chatAccess' ||
-          request.action === 'remove' ||
-          result.vmTransfer === 'imported') &&
-        !result.error
-      ) {
-        void refreshAccounts().catch(() => {})
-      }
-      if ((request.action === 'create' || result.vmTransfer === 'imported') && !result.error)
-        setCreating(false)
-    } catch {
-      if (sequence.current !== ticket) return
-      setData((old) => ({ spaces: old?.spaces ?? [], error: 'failed' }))
-    } finally {
-      window.clearInterval(poll)
-      if (sequence.current === ticket) {
-        pending.current = null
-        setOperation(null)
-        setBusy(false)
-      }
-    }
+  // Another page of Kite may have started the package this one finds under way.
+  const doing = operation ?? data?.transferring ?? null
+  const busy = doing !== null
+  const run = useCallback(async (request: IsolationAction) => {
+    const result = await runIsolation(request)
+    if (!result || result.error) return
+    if (request.action === 'create' || result.vmTransfer === 'imported') setCreating(false)
   }, [])
+  useEffect(isolationPageOpened, [])
   useEffect(() => {
     const refresh = () => {
-      if (!document.hidden) void run({ action: 'list', checkAlerts: true }, true)
+      if (!document.hidden) void runIsolation({ action: 'list', checkAlerts: true }, true)
     }
     const start = window.setTimeout(refresh, 0)
     window.addEventListener('focus', refresh)
@@ -283,13 +257,17 @@ export function IsolationPanel() {
       window.clearInterval(timer)
       window.removeEventListener('focus', refresh)
     }
-  }, [run, tracking])
+  }, [tracking])
   const change = (source: ActivationSource) =>
     void run({ action: 'activation', source, confirmed: true })
   if (!data) return <PendingCard label={t('isolation.working')} />
   if (data.activation) return <Setup data={data} busy={busy} change={change} />
   const standard = !supportsDedicatedVM(data.macEngine)
   const { engine } = data
+  const { download } = engine ?? {}
+  const engineBusy = busy || !!engine?.checking || !!download
+  const engineNews =
+    operation === 'checkEngine' || !!download || !!engine?.next || outcome.error === 'release'
   const unavailable = data.error === 'unavailable'
   const empty = !data.spaces.length
   const confirmAction = confirmLink && (confirmLink === 'link' ? 'acceptLink' : 'acceptUnlink')
@@ -298,15 +276,15 @@ export function IsolationPanel() {
     <div className="-mt-5 grid">
       {data.error && <Notice variant="error" title={t(`isolation.error.${data.error}`)} />}
       {data.vmTransfer && <Notice variant="success" title={t(`isolation.${data.vmTransfer}`)} />}
-      {operation && operation !== 'list' && (
+      {doing && doing !== 'list' && doing !== 'checkEngine' && (
         <div role="status">
           <Notice
             variant="info"
             icon={<LoadingDots decorative />}
             title={t(
-              operation === 'exportVM'
+              doing === 'exportVM'
                 ? 'isolation.packing'
-                : operation === 'importVM'
+                : doing === 'importVM'
                   ? 'isolation.unpacking'
                   : 'isolation.working',
             )}
@@ -377,7 +355,7 @@ export function IsolationPanel() {
         ))}
       </Group>
       <IsolationConversationSettings />
-      <Collapsible className="k-group">
+      <Collapsible className="k-group" open={advanced ?? engineNews} onOpenChange={setAdvanced}>
         <CollapsibleTrigger className="ui-sg-head k-disclosure">
           <Icon icon={ArrowDown01Icon} size={14} />
           {t('isolation.advanced')}
@@ -401,19 +379,11 @@ export function IsolationPanel() {
                     <RowText
                       name={t('isolation.engine', { version: engine.active })}
                       description={
-                        engine.rejected
-                          ? t('isolation.rejected')
-                          : engine.next
-                            ? t('isolation.pending', { version: engine.next })
-                            : engine.checking
-                              ? t('isolation.checking')
-                              : engine.available
-                                ? t('isolation.available', { version: engine.available })
-                                : engine.failed
-                                  ? t('isolation.error.release')
-                                  : data.update === 'current'
-                                    ? t('isolation.current')
-                                    : t('isolation.engineHint')
+                        <EngineNote
+                          engine={engine}
+                          asked={operation === 'checkEngine'}
+                          outcome={outcome}
+                        />
                       }
                     />
                   }
@@ -422,14 +392,14 @@ export function IsolationPanel() {
                     engine.next !== 3 && (
                       <SetButton
                         variant="ghost"
-                        disabled={busy}
+                        disabled={engineBusy}
                         onClick={() => void run({ action: 'rollbackEngine' })}
                       >
                         {t('isolation.rollback')}
                       </SetButton>
                     )}
                   <SetButton
-                    disabled={busy || engine.checking || !!engine.next}
+                    disabled={engineBusy || !!engine.next}
                     onClick={() => void run({ action: 'checkEngine' })}
                   >
                     {t('isolation.check')}
@@ -448,7 +418,7 @@ export function IsolationPanel() {
                   <SettingSwitch
                     label={t('isolation.engineAuto')}
                     checked={engine.alerts}
-                    disabled={busy || engine.checking}
+                    disabled={engineBusy}
                     onChange={(enabled) => void run({ action: 'engineAlerts', enabled })}
                   />
                 </RowFrame>
@@ -504,7 +474,7 @@ export function IsolationPanel() {
                     </SetButton>
                   )}
                   <DangerButton
-                    disabled={busy || engine?.checking || data.spaces.some((s) => s.opened)}
+                    disabled={engineBusy || data.spaces.some((s) => s.opened)}
                     onClick={() => {
                       if (confirmOff) change('disable')
                       setConfirmOff(!confirmOff)

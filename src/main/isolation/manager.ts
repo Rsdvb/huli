@@ -36,6 +36,8 @@ import { activate, activationView, changingIsolation } from './activation'
 
 const windows = new Map<string, Surface>()
 const busy = new Set<string>()
+/** A whole VM going into or out of a package, which a page opened meanwhile shows. */
+let transferring: IsolationResult['transferring']
 const stopping = new Set<string>()
 const renewals = new Map<string, Set<Promise<URL>>>()
 // What a closed workbench still settles with its engine.
@@ -280,6 +282,7 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
     const id = action.action === 'exportVM' ? action.id : undefined
     if (busy.has('transfer') || (id && busy.has(id))) throw Error('busy')
     busy.add('transfer')
+    transferring = action.action
     if (id) busy.add(id)
     try {
       if (id) {
@@ -296,6 +299,7 @@ async function perform(request: unknown, root: string, owner?: BrowserWindow) {
     } finally {
       if (id) busy.delete(id)
       busy.delete('transfer')
+      transferring = undefined
     }
   }
   if (action.action === 'list') {
@@ -621,6 +625,7 @@ export async function manageIsolation(
       ...(process.platform === 'darwin'
         ? { macEngine: activeRuntime()?.macEngine, macNative: !!activeRuntime()?.helper }
         : { engine: updateInfo() }),
+      ...(transferring ? { transferring } : {}),
       ...(update ? { update } : {}),
       ...(error ? { error } : {}),
       ...opened,

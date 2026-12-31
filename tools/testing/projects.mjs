@@ -165,6 +165,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/browser/overlay.test.ts',
   'src/main/browser/tools.test.ts',
   'src/main/browser/upload.test.ts',
+  'src/main/isolation/update.test.ts',
   'src/main/browser/views.test.ts',
   'src/main/close-window.test.ts',
   'src/main/computer-overlay.test.ts',

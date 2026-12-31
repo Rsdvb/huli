@@ -135,6 +135,8 @@
     "engineHint": "使用 GitHub CLI 检查 Rsdvb/Cage-Direct 的兼容版本。",
     "engineAlerts": "打开此页面时检查，每次启动最多一次。下载前会先确认。",
     "checking": "正在检查兼容版本…",
+    "downloading": "正在下载 Direct.{{version}} · {{percent}}%。可以关闭设置，下载会继续。",
+    "proving": "正在校验 Direct.{{version}}…",
     "available": "发现兼容版本 Direct.{{version}}。点击检查更新可查看详情。",
     "check": "检查引擎更新",
     "rollback": "恢复内置版",

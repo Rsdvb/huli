@@ -177,7 +177,11 @@ export interface IsolationResult {
     checking: boolean
     available?: number
     failed: boolean
+    /** The engine being downloaded; all of it here, it is being checked. */
+    download?: { version: number; current: number; total: number }
   }
+  /** A whole VM is going into or out of a package. */
+  transferring?: 'importVM' | 'exportVM'
   update?: 'saved' | 'current' | 'cancelled'
   current?: string
   settingsPending?: boolean
