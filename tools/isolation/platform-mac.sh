@@ -15,6 +15,50 @@ if [[ "${1:-}" == --verify-archive ]]; then
   verify_archive
   exit 0
 fi
+# The engine a release of Kite already shipped, signed and notarized. Cage tells its own builds
+# apart by the hash of its program: with the same one in every release, an update of Kite neither
+# unpacks it again nor cuts off a VM that runs. A newer engine is built from source once, by the
+# archive above, and pinned here from the release that ships it. Never delete that release.
+engine_release=v0.20261226.151
+engine_asset=Kite-0.20261226.151-arm64-mac.zip
+engine_archive=360f73f8447a76fd8b8a2aa6265640f4412f5ae283b82a3141baef1eaced92db
+engine_cli=017e06eff82ca5eec301aec1ee4c75bb3b174cf2a9efe3326328849542ada530
+digest() { shasum -a 256 < "$1" | awk '{print $1}'; }
+verify_engine() {
+  [[ "$(uname -m)" == arm64 && -n "${RUNNER_TEMP:-}" && -f "$RUNNER_TEMP/kite-engine.zip" ]] || return 1
+  [[ "$(digest "$RUNNER_TEMP/kite-engine.zip")" == "$engine_archive" ]]
+}
+fetch_engine() {
+  local from="$RUNNER_TEMP/kite-engine-release" attempt
+  if [[ -f "$RUNNER_TEMP/cage-direct.tar.gz" ]]; then
+    echo 'Building the engine from the source given to this run'
+    return 0
+  fi
+  if [[ -z "${GH_TOKEN:-}" ]]; then
+    echo '::warning::No token for the private releases, so no Mac isolation engine' >&2
+    return 0
+  fi
+  for attempt in 1 2 3; do
+    rm -rf "$from"
+    if gh release download "$engine_release" -R Rsdvb/kite-releases -p "$engine_asset" -D "$from"; then
+      break
+    fi
+    echo "Fetch the Mac isolation engine failed (attempt $attempt)" >&2
+    [[ "$attempt" != 3 ]] || return 1
+    sleep 10
+  done
+  unzip -p "$from/$engine_asset" '*/Contents/Resources/kite-isolation/runtime.zip' \
+    > "$RUNNER_TEMP/kite-engine.zip"
+  rm -rf "$from"
+  if ! verify_engine; then
+    echo 'The Mac isolation engine is not the pinned one' >&2
+    return 1
+  fi
+}
+if [[ "${1:-}" == --fetch-engine ]]; then
+  fetch_engine
+  exit 0
+fi
 arch=$(uname -m)
 out="$PWD/resources/kite-isolation"
 mkdir -p "$out"
@@ -37,6 +81,11 @@ elif [[ -n "${RUNNER_TEMP:-}" && -f "$RUNNER_TEMP/cage-direct.tar.gz" ]]; then
   mkdir "$stage/direct"
   tar -xzf "$RUNNER_TEMP/cage-direct.tar.gz" -C "$stage/direct" --strip-components=1
   rm -f "$RUNNER_TEMP/cage-direct.tar.gz"
+elif verify_engine; then
+  ditto -x -k "$RUNNER_TEMP/kite-engine.zip" "$stage/engine"
+  [[ "$(digest "$stage/engine/Cage.app/Contents/Resources/cage")" == "$engine_cli" ]]
+  mv "$stage/engine/Cage.app" "$stage/runtime/Cage.app"
+  rm -f "$RUNNER_TEMP/kite-engine.zip"
 elif [[ -n "$token" ]]; then
   git init -q "$stage/direct"
   # Restrict the read token to this fetch. No credential is written to disk.
@@ -45,7 +94,7 @@ elif [[ -n "$token" ]]; then
     fetch -q --depth 1 https://github.com/Rsdvb/Cage-Direct.git "$revision"
   git -C "$stage/direct" checkout -q --detach "$revision"
 elif [[ "${KITE_CAGE_REQUIRED:-}" == 1 ]]; then
-  echo 'Kite Direct source unavailable' >&2
+  echo '::error::No Mac isolation engine for this package; see tools/isolation/README.md' >&2
   exit 1
 fi
 unset token
@@ -96,6 +145,9 @@ if [[ -d "$stage/direct" ]]; then
     CAGE_SIGNING_IDENTITY=- CAGE_BUILD_OUTPUT="$stage/runtime/Cage.app" bash scripts/build-app.sh)
   codesign --verify --strict --deep "$stage/runtime/Cage.app"
   sign_runtime app
+fi
+if [[ -d "$stage/runtime/Cage.app" ]]; then
+  codesign --verify --strict --deep "$stage/runtime/Cage.app"
   for file in cage mihomo; do
     xcrun lipo "$stage/runtime/Cage.app/Contents/Resources/$file" -verify_arch "$arch"
   done

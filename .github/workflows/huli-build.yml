@@ -39,7 +39,7 @@ on:
       require_mac_cage:
         description: Fail if the pinned Mac isolation app cannot be bundled
         type: boolean
-        default: false
+        default: true
       # Tries the iOS signing and both exports on a branch: no other job, no TestFlight upload, no
       # artifact and no release.
       ios_dry_run:
@@ -362,6 +362,13 @@ jobs:
           curl -q --silent --fail --proto '=https' --max-time 120 --retry 2 \
             -o "$RUNNER_TEMP/cage-direct.tar.gz" "$ARCHIVE_URL"
           bash tools/isolation/platform-mac.sh --verify-archive
+      # Otherwise the engine an earlier release shipped, from the private releases. The token is
+      # given to this step alone, before anything is installed.
+      - name: Fetch the pinned Mac isolation engine
+        if: runner.environment == 'github-hosted'
+        env:
+          GH_TOKEN: ${{ secrets.HULI_RELEASES_TOKEN }}
+        run: bash tools/isolation/platform-mac.sh --fetch-engine
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -420,7 +427,8 @@ jobs:
         env:
           KITE_SIGN_MAC_RUNTIME: '1'
           KITE_CAGE_TOKEN: ${{ secrets.KITE_CAGE_READ_TOKEN }}
-          KITE_CAGE_REQUIRED: ${{ inputs.require_mac_cage && '1' || vars.KITE_CAGE_REQUIRED }}
+          # A nightly run has no inputs, and must not ship a Mac app without its engine either.
+          KITE_CAGE_REQUIRED: ${{ (github.event_name == 'schedule' || inputs.require_mac_cage) && '1' || vars.KITE_CAGE_REQUIRED }}
       # With the Developer ID certificate kept on the Mac, the app is signed and notarized and
       # installs its updates itself, from the zip Squirrel.Mac takes; without it, it stays an
       # unsigned build whose updates link to the disk image.

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -51,12 +51,27 @@ it('uses signed, pinned components without needing an external app, including on
   const result = await restoreMacEngine(root, verify, second.candidate)
   expect(result.macEngine).toBe('direct')
   expect(result.engineDigest).toBe(pins.cli)
-  expect(result.bundle).toBe(
-    join(root, 'runtime-' + pins.archive, 'Cage.app', 'Contents', 'Resources'),
-  )
+  expect(result.bundle).toBe(join(root, 'engine-' + pins.cli, 'Cage.app', 'Contents', 'Resources'))
   await expect(restoreMacEngine(root, verify)).rejects.toThrow()
   await writeFile(second.helper, 'changed')
   await expect(macRuntime(root, bundle, pins, unpack, verify)).rejects.toThrow()
+})
+it('leaves the engine where it is when an update of Kite brings only a new helper', async () => {
+  const { root, bundle, unpack, verify } = await fixture()
+  const before = await macRuntime(root, bundle, pins, unpack, verify)
+  await writeFile(join(bundle, 'runtime.zip'), 'next zip')
+  const next = { ...pins, archive: hash('next zip'), helper: hash('next platform') }
+  const bring = vi.fn(async (_archive: string, dir: string) => {
+    await unpack(join(bundle, 'runtime.zip'), dir)
+    await writeFile(join(dir, 'kite-platform'), 'next platform')
+  })
+  const after = await macRuntime(root, bundle, next, bring, verify)
+  expect(after.candidate).toEqual(before.candidate)
+  expect(after.helper).toBe(join(root, 'helper-' + next.helper, 'kite-platform'))
+  const kept = (await readdir(root)).filter((name) => /^(engine|runtime-|\.stage)/.test(name))
+  expect(kept).toEqual(['engine-' + pins.cli])
+  await macRuntime(root, bundle, next, bring, verify)
+  expect(bring).toHaveBeenCalledOnce()
 })
 it('keeps native permissions available without advertising an unpinned external engine', async () => {
   const { root, bundle, unpack, verify } = await fixture()
@@ -82,12 +97,13 @@ it('refuses a substituted archive before extraction and does not publish a faile
     ).rejects.toThrow()
   }
   expect(result.candidate?.application).toContain('Cage.app')
+  expect((await readdir(root)).filter((name) => name.startsWith('.stage-'))).toEqual([])
 })
 it('never follows an installed runtime link or silently switches to an external app', async () => {
   const { root, bundle, unpack, verify } = await fixture()
   await symlink(
     bundle,
-    join(root, 'runtime-' + pins.archive),
+    join(root, 'engine-' + pins.cli),
     process.platform === 'win32' ? 'junction' : 'dir',
   )
   await expect(macRuntime(root, bundle, pins, unpack, verify)).rejects.toThrow()

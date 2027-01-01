@@ -40,6 +40,20 @@ async function extract(archive: string, to: string) {
   })
 }
 
+const missing = (path: string) =>
+  lstat(path).then(
+    () => false,
+    (e: NodeJS.ErrnoException) => {
+      if (e.code !== 'ENOENT') throw e
+      return true
+    },
+  )
+
+/**
+ * Unpacks the engine and the helper once each, into folders named after their contents. Kite builds
+ * its helper for every release and ships the same engine for many: an update then leaves the
+ * engine, and a VM that runs from it, where they are.
+ */
 export async function macRuntime(
   root: string,
   bundle: string,
@@ -48,13 +62,17 @@ export async function macRuntime(
   signature?: (application: string) => Promise<void>,
 ) {
   await privateDirectory(root)
-  const target = join(root, 'runtime-' + pins.archive)
-  const verify = async (dir: string) => {
+  const helpers = join(root, 'helper-' + pins.helper)
+  const engines = pins.cli && join(root, 'engine-' + pins.cli)
+  const verifyHelper = async (dir: string) => {
     await privateDirectory(dir)
     const helper = join(dir, 'kite-platform')
     await verifyFile(helper, pins.helper)
     await access(helper, constants.X_OK)
-    if (!pins.cli) return { helper, helperDigest: pins.helper, candidate: undefined }
+    return helper
+  }
+  const verifyEngine = async (dir: string) => {
+    await privateDirectory(dir)
     const application = join(dir, 'Cage.app')
     const candidate = await inspectMacEngine(application, signature)
     if (candidate.engineDigest !== pins.cli || !pins.signature || !pins.network)
@@ -64,29 +82,40 @@ export async function macRuntime(
       pins.signature,
     )
     await verifyFile(join(candidate.bundle, 'mihomo'), pins.network)
-    return { helper, helperDigest: pins.helper, candidate }
+    return candidate
   }
-  const installed = await lstat(target).catch((e: NodeJS.ErrnoException) => {
-    if (e.code !== 'ENOENT') throw e
-    return null
-  })
-  if (installed) return verify(target)
-  const archive = join(bundle, 'runtime.zip')
-  await verifyFile(archive, pins.archive)
-  const temp = await mkdtemp(join(root, '.stage-'))
-  try {
-    await unpack(archive, temp)
-    const checked = await verify(temp)
-    await rename(temp, target)
-    const application = join(target, 'Cage.app')
-    return {
-      helper: join(target, 'kite-platform'),
-      helperDigest: pins.helper,
-      candidate: checked.candidate
-        ? { ...checked.candidate, application, bundle: join(application, 'Contents', 'Resources') }
-        : undefined,
+  // What is there already is checked first: a changed one is refused, never unpacked over.
+  let helper = (await missing(helpers)) ? undefined : await verifyHelper(helpers)
+  let candidate = !engines || (await missing(engines)) ? undefined : await verifyEngine(engines)
+  if (!helper || (engines && !candidate)) {
+    const archive = join(bundle, 'runtime.zip')
+    await verifyFile(archive, pins.archive)
+    const temp = await mkdtemp(join(root, '.stage-'))
+    try {
+      await unpack(archive, temp)
+      // Nothing is put in place unless everything the archive brings is right.
+      await verifyHelper(temp)
+      if (engines) await verifyEngine(temp)
+      const place = async (name: string, target: string) => {
+        const dir = await mkdtemp(join(root, '.stage-'))
+        try {
+          await rename(join(temp, name), join(dir, name))
+          await rename(dir, target)
+        } finally {
+          await rm(dir, { recursive: true, force: true })
+        }
+      }
+      if (!helper) {
+        await place('kite-platform', helpers)
+        helper = await verifyHelper(helpers)
+      }
+      if (engines && !candidate) {
+        await place('Cage.app', engines)
+        candidate = await verifyEngine(engines)
+      }
+    } finally {
+      await rm(temp, { recursive: true, force: true })
     }
-  } finally {
-    await rm(temp, { recursive: true, force: true })
   }
+  return { helper, helperDigest: pins.helper, candidate }
 }

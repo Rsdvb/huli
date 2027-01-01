@@ -123,8 +123,22 @@ export function restoreIsolation() {
   })
   return restoring
 }
-export async function waitForRestore() {
-  if (restoring) await restoring
+/**
+ * Waits for the engine of an earlier opt-in to be checked after Kite starts. A page that only reads
+ * gives a slow check `patience` milliseconds, then gets what to show meanwhile.
+ */
+export async function waitForRestore(patience?: number): Promise<IsolationResult | undefined> {
+  if (!restoring) return
+  if (patience === undefined) return void (await restoring)
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<true>((resolve) => {
+    timer = setTimeout(() => resolve(true), patience)
+  })
+  const waiting = await Promise.race([restoring.then(() => false), late])
+  clearTimeout(timer)
+  if (!waiting) return
+  const view = await activationView()
+  return { ...view, installing: view.installing ?? { phase: 'extract', current: 0, total: 0 } }
 }
 async function restore() {
   try {

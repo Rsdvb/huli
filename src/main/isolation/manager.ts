@@ -543,7 +543,9 @@ export async function manageIsolation(
   }
   const kind = (request as { action?: unknown } | null)?.action
   if (process.platform === 'darwin') {
-    await (await import('./activation')).waitForRestore()
+    const { waitForRestore } = await import('./activation')
+    const preparing = await waitForRestore(kind === 'list' ? 1500 : undefined)
+    if (preparing) return preparing
     if (kind === 'checkEngine' || kind === 'rollbackEngine' || kind === 'engineAlerts')
       return { spaces: [], error: 'invalid' }
   }

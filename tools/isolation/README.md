@@ -65,11 +65,24 @@ under ~/.claude-cage are linked only on request.
 On the native Mac runner, stage the helper and engine **before** building
 the main process with `bash tools/isolation/platform-mac.sh`. The release
 workflow targets Apple Silicon. For local Intel builds Cage also needs its
-Intel runtime prerequisites. The script uses the reviewed commit of
-Rsdvb/Cage-Direct from `$KITE_CAGE_SOURCE` (default
-`~/.kite-build/Cage-Direct`) or a private checkout with read-only access.
-The workflow can supply `KITE_CAGE_READ_TOKEN` as a secret for this step.
-Set `KITE_CAGE_REQUIRED=1` to stop a package that lacks Direct source.
+Intel runtime prerequisites.
+
+A release takes the engine an earlier release shipped, signed and notarized:
+`--fetch-engine` downloads the Mac zip named in the script from the private
+Rsdvb/kite-releases with `HULI_RELEASES_TOKEN`, and the script checks the
+hashes of its `runtime.zip` and of `cage`. Keep that release. Cage compares
+the hash of its own program, so an engine built anew for every release would
+be a stranger to the VMs left running by the one before. Kite keeps it in
+`~/.kite-vm/engine-<hash>`, which an update that brings the same one leaves
+alone, and its helper, built for every release, in `helper-<hash>`.
+
+To ship another engine, build it once from the reviewed commit of
+Rsdvb/Cage-Direct named in the script: from `$KITE_CAGE_SOURCE` (default
+`~/.kite-build/Cage-Direct`), from a short-lived archive link in the
+`KITE_CAGE_ARCHIVE_URL` secret, or with a read-only `KITE_CAGE_READ_TOKEN`.
+Any of the first two wins over the pinned engine. Then pin the release that
+carries it. Releases set `KITE_CAGE_REQUIRED=1`, which stops a Mac package
+without an engine; clear `require_mac_cage` to ship one on purpose.
 Never include a working copy, user config or build credentials in runtime.zip.
 An unconfigured build includes the helper for use with a locally selected
 Cage.app. Without staging, development uses manual clipboard actions only.

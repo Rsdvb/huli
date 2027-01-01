@@ -87,3 +87,19 @@ it('shows a VM package another window of Kite started, and holds back other acti
   await settle()
   expect(check().disabled).toBe(true)
 })
+
+it('says on a Mac that it prepares the engine after a start, then shows the VMs', async () => {
+  view = {
+    spaces: [],
+    activation: 'mac',
+    macBuiltin: true,
+    installing: { phase: 'extract', current: 0, total: 0 },
+  }
+  await open()
+  expect(screen.getByText(/Verifying and preparing the VM components/)).toBeTruthy()
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: /Enable/ }).disabled).toBe(true)
+  view = { spaces: [{ id: '0123456789', name: 'work', opened: false, state: 'offline' }] }
+  await act(async () => void window.dispatchEvent(new Event('focus')))
+  await settle()
+  expect(screen.getByText('work')).toBeTruthy()
+})
