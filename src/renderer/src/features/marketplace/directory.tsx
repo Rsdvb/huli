@@ -10,7 +10,6 @@ import { PartBoundary } from '@renderer/components/part-boundary'
 import { useTranslation } from 'react-i18next'
 import type { PublishableKind } from '@shared/market-publish'
 import {
-  communitySortFor,
   type CatalogSort,
   type DiscoverSearchKind,
   type SortableMarketCategory,
@@ -49,7 +48,8 @@ import { RowBones } from './installed-bones'
 import { InstalledView, YourListingsPage } from './lazy-views'
 import { HomePage } from './market-home'
 import { KindPage } from './market-kind-page'
-import { LISTED_AS } from './market-kinds'
+import { CATEGORY_LISTING_KINDS } from './market-kinds'
+import { kindScopes } from './kind-model'
 import { SearchPage } from './market-search'
 import { MarketTrouble } from './market-trouble'
 import { useCategorySortPrefs } from './market-sort-prefs'
@@ -67,9 +67,24 @@ const SEARCH_DELAY_MS = 260
 const kindOfTab = (tab: MarketplaceTab): SortableMarketCategory | null =>
   tab === 'all' || tab === 'installed' || tab === 'published' || tab === 'sync' ? null : tab
 
-const tabToPublishKind = (tab: MarketplaceTab): PublishableKind | null => {
+const tabToPublishKinds = (tab: MarketplaceTab): readonly PublishableKind[] => {
   const kind = kindOfTab(tab)
-  return kind && LISTED_AS[kind]
+  return kind ? CATEGORY_LISTING_KINDS[kind] : []
+}
+
+function communityScopesFor(
+  tab: MarketplaceTab,
+  query: string,
+  sortPrefs?: Readonly<Record<SortableMarketCategory, CatalogSort>>,
+): CommunityScope[] {
+  const q = query.slice(0, SEARCH_MAX)
+  // Search loads the unified community scope so kind chips show counts across all categories.
+  if (q) return [{ q }]
+  if (tab === 'all') return [{}]
+  const kind = kindOfTab(tab)
+  if (!kind) return []
+  const sort = sortPrefs ? sortPrefs[kind] : 'popular'
+  return kindScopes(kind, sort)
 }
 
 function communityScopeFor(
@@ -77,13 +92,8 @@ function communityScopeFor(
   query: string,
   sortPrefs?: Readonly<Record<SortableMarketCategory, CatalogSort>>,
 ): CommunityScope {
-  const kind = tabToPublishKind(tab)
-  const q = query.slice(0, SEARCH_MAX)
-  // Search loads the unified community scope so kind chips show counts across all categories.
-  if (q) return { q }
-  if (!kind) return {}
-  const sort = sortPrefs ? communitySortFor(sortPrefs[tab as SortableMarketCategory]) : undefined
-  return sort ? { kind, sort } : { kind }
+  const scopes = communityScopesFor(tab, query, sortPrefs)
+  return scopes[0] ?? {}
 }
 
 export function Directory({
@@ -109,7 +119,7 @@ export function Directory({
   const tab: MarketplaceTab =
     (asked === 'sync' && !syncOn) ||
     (asked === 'published' && !COMMUNITY_PUBLISHING) ||
-    ((asked === 'themes' || asked === 'cards') && !COMMUNITY_MARKETPLACE)
+    (asked === 'themes' && !COMMUNITY_MARKETPLACE)
       ? 'all'
       : asked
   const scope = useHostScope()
@@ -174,18 +184,21 @@ export function Directory({
   const sortPrefs = useCategorySortPrefs()
 
   const effectiveSearchKind: DiscoverSearchKind = isSearching ? searchKind : 'all'
-  const primaryCommunityScope =
+  const primaryCommunityScopes =
     COMMUNITY_MARKETPLACE && !isInstalledView && !isSyncView
-      ? communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery, sortPrefs)
-      : null
-  const communityKey = primaryCommunityScope ? communityScopeKey(primaryCommunityScope) : null
-  const scopedSearchPublishKind =
-    isSearching && effectiveSearchKind !== 'all' ? tabToPublishKind(effectiveSearchKind) : null
-  const scopedSearchScope: CommunityScope | null =
-    isSearching && activeSearchQuery && scopedSearchPublishKind
-      ? { kind: scopedSearchPublishKind, q: activeSearchQuery.slice(0, SEARCH_MAX) }
-      : null
-  const scopedCommunityKey = scopedSearchScope ? communityScopeKey(scopedSearchScope) : null
+      ? communityScopesFor(isSearching ? 'all' : tab, activeSearchQuery, sortPrefs)
+      : []
+  const communityKey = primaryCommunityScopes.map(communityScopeKey).join('|')
+  const scopedSearchPublishKinds =
+    isSearching && effectiveSearchKind !== 'all' ? tabToPublishKinds(effectiveSearchKind) : []
+  const scopedSearchScopes: CommunityScope[] =
+    isSearching && activeSearchQuery
+      ? scopedSearchPublishKinds.map((kind) => ({
+          kind,
+          q: activeSearchQuery.slice(0, SEARCH_MAX),
+        }))
+      : []
+  const scopedCommunityKey = scopedSearchScopes.map(communityScopeKey).join('|')
 
   useEffect(() => {
     const store = useMarketplaceStore.getState()
@@ -196,11 +209,11 @@ export function Directory({
       }
       return
     }
-    if (primaryCommunityScope !== null) {
-      store.ensureCommunity(primaryCommunityScope)
+    for (const target of primaryCommunityScopes) {
+      store.ensureCommunity(target)
     }
-    if (scopedSearchScope !== null) {
-      store.ensureCommunity(scopedSearchScope)
+    for (const target of scopedSearchScopes) {
+      store.ensureCommunity(target)
     }
     // communityKey & scopedCommunityKey encode tab, sort, searchKind and activeSearchQuery together.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -217,20 +230,24 @@ export function Directory({
       }
       return
     }
+    const reloadActiveScopes = () => {
+      const store = useMarketplaceStore.getState()
+      const rootKey = communityScopeKey({})
+      for (const target of primaryCommunityScopes) {
+        if (communityScopeKey(target) !== rootKey) {
+          void store.loadCommunity(target, true)
+        }
+      }
+      for (const target of scopedSearchScopes) {
+        void store.loadCommunity(target, true)
+      }
+    }
     if (catalogToggled) {
       const store = useMarketplaceStore.getState()
       useMarketplaceStore.setState({ communityPages: {} })
       void store.loadCommunity({}, true)
       void store.loadFeatured(true)
-      if (primaryCommunityScope !== null && communityKey !== communityScopeKey({})) {
-        void store.loadCommunity(primaryCommunityScope, true)
-      }
-      if (scopedSearchScope !== null) {
-        void store.loadCommunity(scopedSearchScope, true)
-      }
-      if (tab === 'themes') {
-        void store.loadCommunity({ kind: 'avatar-pack' }, true)
-      }
+      reloadActiveScopes()
       void store.loadCommunityInstalled(true)
       return
     }
@@ -244,12 +261,7 @@ export function Directory({
     if (stale) {
       useMarketplaceStore.setState({ communityPages: {} })
       void store.loadCommunity({}, true)
-      if (primaryCommunityScope !== null && communityKey !== communityScopeKey({})) {
-        void store.loadCommunity(primaryCommunityScope, true)
-      }
-      if (scopedSearchScope !== null) {
-        void store.loadCommunity(scopedSearchScope, true)
-      }
+      reloadActiveScopes()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountState, cloudOff, catalogOff, scope.hostId, useMarketplaceStore])
@@ -394,7 +406,7 @@ function DiscoverBody({
     <MarketTrouble
       kind={kind}
       home={kind === 'all'}
-      community={communityScopeFor(kind, '', sortPrefs)}
+      community={communityScopesFor(kind, '', sortPrefs)}
       src={src}
     />
   )

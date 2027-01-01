@@ -15,10 +15,7 @@ import { TurnDots } from '../turn-dots'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { PermissionEntry } from './permission-card'
-import { PlanCard, PlanSettled } from './plan-card'
-import { AnsweredAsk, OptionQuestionCard } from './question-card'
 import { EndedAsk } from './ended-ask'
-import { AskCard } from './question-round'
 import { ThreadRequestQueue } from './request-queue'
 import { workflowCardOf } from './workflow-tools'
 import { StepCard } from './tool-call'
@@ -30,6 +27,16 @@ function endedUnanswered(entry: ToolEntry): boolean {
   if (entry.permission || typeof entry.permissionResult !== 'string') return false
   return Boolean(entry.questionEnd) || entry.question !== undefined
 }
+
+const PlanCard = lazyPart(() => import('./plan-card').then((m) => ({ default: m.PlanCard })))
+const PlanSettled = lazyPart(() => import('./plan-card').then((m) => ({ default: m.PlanSettled })))
+const OptionQuestionCard = lazyPart(() =>
+  import('./question-card').then((m) => ({ default: m.OptionQuestionCard })),
+)
+const AnsweredAsk = lazyPart(() =>
+  import('./question-card').then((m) => ({ default: m.AnsweredAsk })),
+)
+const AskCard = lazyPart(() => import('./question-round').then((m) => ({ default: m.AskCard })))
 
 const ElicitationCard = lazyPart(() =>
   import('./elicitation-card').then((m) => ({ default: m.ElicitationCard })),
@@ -156,7 +163,13 @@ function ToolCardBody({ sessionId, entryId, projectPath, agentName }: ToolCardPr
     const workQuestionOverride = botWork
       ? { agentIdOverride: summaryAgentId, hostIdOverride: workHostId }
       : {}
-    if (permission.plan) return <PlanCard key={permission.requestId} {...props} />
+    if (permission.plan) {
+      return (
+        <PartBoundary>
+          <PlanCard key={permission.requestId} {...props} />
+        </PartBoundary>
+      )
+    }
     if (permission.elicitation) {
       return (
         <PartBoundary>
@@ -165,10 +178,18 @@ function ToolCardBody({ sessionId, entryId, projectPath, agentName }: ToolCardPr
       )
     }
     if (permission.questions) {
-      return <AskCard key={permission.requestId} {...props} {...workQuestionOverride} />
+      return (
+        <PartBoundary>
+          <AskCard key={permission.requestId} {...props} {...workQuestionOverride} />
+        </PartBoundary>
+      )
     }
     if (entry.question !== undefined) {
-      return <OptionQuestionCard key={permission.requestId} {...props} {...workQuestionOverride} />
+      return (
+        <PartBoundary>
+          <OptionQuestionCard key={permission.requestId} {...props} {...workQuestionOverride} />
+        </PartBoundary>
+      )
     }
   }
   if (entry.subtask) {
@@ -201,7 +222,9 @@ function ToolCardBody({ sessionId, entryId, projectPath, agentName }: ToolCardPr
   if (entry.planVersion !== undefined) {
     return (
       <div ref={ref} className={cn('min-w-0', animation)}>
-        <PlanSettled sessionId={sessionId} entry={entry} />
+        <PartBoundary>
+          <PlanSettled sessionId={sessionId} entry={entry} />
+        </PartBoundary>
       </div>
     )
   }
@@ -217,7 +240,9 @@ function ToolCardBody({ sessionId, entryId, projectPath, agentName }: ToolCardPr
   if (typeof result === 'object' && result?.questions) {
     return (
       <div ref={ref} data-entry-id={entryId} className={cn('min-w-0', animation)}>
-        <AnsweredAsk questions={result.questions} device={result.device?.name ?? null} />
+        <PartBoundary>
+          <AnsweredAsk questions={result.questions} device={result.device?.name ?? null} />
+        </PartBoundary>
       </div>
     )
   }
@@ -236,10 +261,12 @@ function ToolCardBody({ sessionId, entryId, projectPath, agentName }: ToolCardPr
         : t('question.answeredOther'))
     return (
       <div ref={ref} data-entry-id={entryId} className={cn('min-w-0', animation)}>
-        <AnsweredAsk
-          questions={[{ question: entry.question, answered: true, answer }]}
-          device={result.device?.name ?? null}
-        />
+        <PartBoundary>
+          <AnsweredAsk
+            questions={[{ question: entry.question, answered: true, answer }]}
+            device={result.device?.name ?? null}
+          />
+        </PartBoundary>
       </div>
     )
   }

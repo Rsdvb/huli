@@ -2240,7 +2240,7 @@ describe('a turn', () => {
       autoCompactWindow: 160_000,
     })
     expect(breakdown!.categories.find((c) => c.name === 'Free space')?.tokens).toBe(
-      1_000_000 - 25_500,
+      160_000 - 25_500,
     )
 
     // Switching to a model with `autoCompactWindow: "auto"` clears the threshold while keeping 1M max.
@@ -5271,6 +5271,26 @@ describe('a turn', () => {
       kind: 'auth_required',
       message: 'Not logged in. Please run /login',
     })
+  })
+
+  it('asks for the events of every hook only from a CLI known to take the option (#13980)', async () => {
+    let cli = '/opt/claude/bin/claude'
+    const { sdk, connection } = await setup({}, {}, { currentCli: async () => cli })
+    const asks = async (claude_code_version: string, options = {}) => {
+      sdk.init = { ...sdk.init, claude_code_version }
+      await connection.newSession('/repo', options)
+      return sdk.last.options.includeHookEvents
+    }
+    expect(await asks('2.1.89', { hidden: 'side' })).toBe(false)
+    const olderCliMeanwhile = async () => {
+      cli = '/older/claude'
+      expect(await asks('2.1.88')).toBe(false)
+      sdk.init = { ...sdk.init, claude_code_version: '2.1.89' }
+      return '/repo'
+    }
+    expect(await asks('2.1.89', { resolveClaudeCwd: olderCliMeanwhile })).toBe(true)
+    sdk.last.emit({ type: 'system', subtype: 'init' } as SdkMessage)
+    expect(await asks('2.1.88')).toBe(false)
   })
 })
 
@@ -11523,6 +11543,41 @@ describe("Huli: a session's MCP panel", () => {
     expect(await shown('claude-opus-5-6', { officialProviderIsolation: true })).toBe('Opus 5.6')
     // Without either, the settings' own names hold.
     expect(await shown(gateway)).toBe('DeepSeek V4.1 Flash (Opus)')
+  })
+
+  it('names the model an alias runs on a provider when a variable in the settings names it', async () => {
+    const s = await setup()
+    const own = 'deepseek-v4.1-flash'
+    const label = 'DeepSeek V4.1 Flash (Opus)'
+    s.sdk.settings = {
+      env: {
+        ANTHROPIC_BASE_URL: 'https://gw.example',
+        ANTHROPIC_DEFAULT_OPUS_MODEL: own,
+        ANTHROPIC_DEFAULT_OPUS_MODEL_NAME: label,
+      },
+    }
+    const shown = async (resolvedModel: string, options: SessionOptions = {}) => {
+      s.sdk.init = {
+        ...s.sdk.init,
+        // Claude Code keeps the variable's name wherever the environment points the alias.
+        models: [
+          { value: 'opus', resolvedModel, displayName: label, description: 'Custom Opus model' },
+        ],
+      }
+      const { config } = await s.connection.newSession('/repo', options)
+      const model = config.find((option) => option.id === 'model')
+      return model?.choices?.find((choice) => choice.value === 'opus')?.name
+    }
+    const env = {
+      ANTHROPIC_BASE_URL: 'https://provider.example',
+      ANTHROPIC_AUTH_TOKEN: 'provider-key',
+      ANTHROPIC_MODEL: 'kimi-k3.2-flash',
+      ANTHROPIC_DEFAULT_OPUS_MODEL: 'kimi-k3.2-flash',
+    }
+    const providerLaunch = { env, claudeFlagEnv: env }
+    expect(await shown('kimi-k3.2-flash', { providerLaunch })).toBe('kimi-k3.2-flash')
+    expect(await shown('claude-opus-5-6', { officialProviderIsolation: true })).toBe('Opus 5.6')
+    expect(await shown(own)).toBe(label)
   })
 
   it('reads the plan limits and account away from a session on a model provider', async () => {

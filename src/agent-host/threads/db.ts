@@ -1287,6 +1287,8 @@ export class ThreadDb {
   status: ThreadDbStatus = 'ok'
   /** False once the content folder could not follow a damaged database aside. */
   private sweeps = true
+  /** The same for the media files. */
+  private sweepsBlobs = true
   /** How many times a damaged file was moved aside and an empty one started. */
   recoveries = 0
   /** Opened only to read, beside the connection that writes and recovers. */
@@ -1307,7 +1309,8 @@ export class ThreadDb {
     storage?: ThreadStorageOptions,
   ) {
     this.blobsDir = storage?.blobsDir === undefined ? blobsDirForDb(file) : storage.blobsDir
-    this.entryFormat = storage?.entryFormat ?? 'legacy'
+    this.entryFormat = storage?.entryFormat ?? 'zstd'
+    // Huli: Kite keeps large bytes in its own media (`mediaDir`), so Kettu's stay off.
     this.externalBlobs = storage?.externalBlobs ?? false
     this.mediaDir = mediaDirOf(file)
   }
@@ -1477,9 +1480,10 @@ export class ThreadDb {
           this.log('error', `The thread media blobs were moved to ${path.basename(movedBlobs)}`)
         }
       } catch (moveError) {
+        this.sweepsBlobs = false
         this.log(
           'error',
-          `The thread media blobs could not be moved aside (${(moveError as Error).message})`,
+          `The thread media blobs could not be moved aside (${(moveError as Error).message}); the sweep leaves them alone this run`,
         )
       }
     }
@@ -2947,6 +2951,11 @@ export class ThreadDb {
       const blob = this.readBlob(sql, sessionId, hash)
       return blob && blob !== 'cleared' ? { hash, mime: blob.mime, data: blob.data } : null
     }, null)
+  }
+
+  /** Removes media files no session names, which a crash leaves between a file and its row. */
+  sweepBlobs(): number {
+    return this.guard((_, db) => (this.sweepsBlobs ? (this.blobs?.sweep(db) ?? 0) : 0), 0)
   }
 
   /** Whether a session holds readable bytes under this hash, as `blob` would find. */

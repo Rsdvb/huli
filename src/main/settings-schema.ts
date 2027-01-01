@@ -115,6 +115,7 @@ import {
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
   NEW_SESSION_LISTS,
   NEW_SESSION_WORKSPACES,
+  QUESTION_LAYOUTS,
   ONBOARDING_STEPS,
   RUNNING_SENDS,
   SIDEBAR_PAGES,
@@ -220,6 +221,7 @@ import {
 import { MAX_TOOLS_OFF } from '@shared/mcp-insight'
 import { PLUGIN_NAME, pluginItem } from '@shared/plugins'
 import { withProjects } from '@shared/project-scope'
+import { imageSitesProblem } from '@shared/remote-images'
 import { addressKey, isPort, MAX_OWN_ADDRESSES, parseDirectAddress } from '@shared/remote/address'
 import { checkListen, readListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
@@ -1139,6 +1141,7 @@ const SECTION_FIELDS = {
     autoTranslateThoughts: isBoolean,
     promptCacheExpiryNotice: isBoolean,
     promptCacheDropNotice: isBoolean,
+    questionLayout: oneOf(...QUESTION_LAYOUTS),
     guidedQuestions: isBoolean,
     autoHideFloatingBoard: isBoolean,
     restorePromptOnCancel: isBoolean,
@@ -1153,6 +1156,7 @@ const SECTION_FIELDS = {
     toolCalls: oneOf(...TOOL_CALL_VIEWS),
     handoffOffer: isBoolean,
     webLinkPreviews: isBoolean,
+    autoLoadImagesFrom: imageSitesProblem,
   },
   browser: {
     defaultEngine: oneOf(...BROWSER_ENGINE_MODES),
@@ -3653,6 +3657,17 @@ export interface LoadedSettings {
   readOnly: boolean
 }
 
+const VERSION_MARKERS = [
+  'agentRegistrationVersion',
+  'remoteDirectVersion',
+  'sidePanelCloseVersion',
+  'startedSessionsLimitsVersion',
+  'usageLogsVersion',
+  'closeSidePanelWithLastTabVersion',
+] as const
+
+type VersionMarker = (typeof VERSION_MARKERS)[number]
+
 /**
  * Reads a parsed settings.json leniently: missing keys take their defaults, invalid values are
  * reported and replaced by defaults, unknown keys are ignored.
@@ -3666,20 +3681,10 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     return { settings, problems: ['"version" is missing or invalid'], readOnly: false }
   }
   const problems: string[] = []
-  if (raw.agentRegistrationVersion !== undefined && raw.agentRegistrationVersion !== 1) {
-    problems.push('"agentRegistrationVersion" must be 1')
-  }
-  if (raw.remoteDirectVersion !== undefined && raw.remoteDirectVersion !== 1) {
-    problems.push('"remoteDirectVersion" must be 1')
-  }
-  if (raw.sidePanelCloseVersion !== undefined && raw.sidePanelCloseVersion !== 1) {
-    problems.push('"sidePanelCloseVersion" must be 1')
-  }
-  if (raw.startedSessionsLimitsVersion !== undefined && raw.startedSessionsLimitsVersion !== 1) {
-    problems.push('"startedSessionsLimitsVersion" must be 1')
-  }
-  if (raw.usageLogsVersion !== undefined && raw.usageLogsVersion !== 1) {
-    problems.push('"usageLogsVersion" must be 1')
+  for (const marker of VERSION_MARKERS) {
+    if (raw[marker] !== undefined && raw[marker] !== 1) {
+      problems.push(`"${marker}" must be 1`)
+    }
   }
   if (Array.isArray(raw.projectMoves)) {
     settings.projectMoves = raw.projectMoves.filter((id) => typeof id === 'string')
@@ -4572,11 +4577,7 @@ export function terminalSettings(settings: SettingsFile): TerminalSettings {
 /** The keys of the file that only mark it, which no section holds. */
 const SETTINGS_MARKERS: ReadonlySet<string> = new Set([
   'version',
-  'agentRegistrationVersion',
-  'remoteDirectVersion',
-  'sidePanelCloseVersion',
-  'startedSessionsLimitsVersion',
-  'usageLogsVersion',
+  ...VERSION_MARKERS,
   'projectMoves',
 ])
 
@@ -4586,13 +4587,7 @@ function isSection(key: keyof SettingsFile): key is SettingsSection {
 
 export type SettingsSection = Exclude<
   keyof SettingsFile,
-  | 'version'
-  | 'agentRegistrationVersion'
-  | 'remoteDirectVersion'
-  | 'sidePanelCloseVersion'
-  | 'startedSessionsLimitsVersion'
-  | 'usageLogsVersion'
-  | 'projectMoves'
+  'version' | VersionMarker | 'projectMoves'
 >
 
 /** The sections whose values differ, so each consumer is told only about what it uses. */

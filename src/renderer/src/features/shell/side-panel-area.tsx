@@ -12,6 +12,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
+import { flushSync } from 'react-dom'
 import { SidebarRightIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -21,7 +22,12 @@ import {
   type LayoutChangedMeta,
 } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
-import { lazyPart, lazySoon } from '@renderer/components/lazy-part'
+import {
+  lazyPart,
+  lazySoon,
+  useReadyValue,
+  type LazyPartHandle,
+} from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { useEntry } from '@renderer/lib/features'
 import { onAppEvent } from '@renderer/app/events'
@@ -36,6 +42,7 @@ import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
+import { ownSession } from '@renderer/lib/window-role'
 import { notePanel } from '@renderer/stores/files'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { kindOfKey } from '@renderer/stores/surface-tabs'
@@ -95,6 +102,7 @@ import {
   SIDE_PANEL_GLIDE_FALLBACK_MS,
   type PaneGlidePosition,
 } from './side-panel-glide'
+import { createEdgeMotion, edgePlace, type EdgePlace } from './side-panel-fold'
 import { PaneBody, PaneEmpty, PaneIcon } from './panel-button'
 import { SURFACE_ICON } from './surface-icons'
 
@@ -139,6 +147,50 @@ const BrowserPane = lazyPart(() =>
   })),
 )
 
+function sidePaneLazyPart(
+  pane: SidePane | undefined,
+  panel: string | null,
+  projectPath: string | null,
+): LazyPartHandle | null {
+  if (!pane || !panel) return null
+  const hasSession = panelSession(panel) !== null
+  switch (pane) {
+    case 'terminal':
+      return projectPath ? TerminalPanel : null
+    case 'files':
+    case 'file':
+      return projectPath ? FilesPanel : null
+    case 'diff':
+      return projectPath ? DocPane : null
+    case 'git':
+      return projectPath ? GitPane : null
+    case 'browser':
+      return BrowserPane
+    case 'devices':
+      return hasSession ? DevicesPane : null
+    case 'surfaces':
+      return SurfacesPane
+    case 'computer':
+      return hasSession ? ComputerPane : null
+    case 'requests':
+      return hasSession ? RequestsPane : null
+    case 'board':
+      return hasSession || projectPath ? BoardPane : null
+    case 'swarm':
+      return hasSession ? SwarmPane : null
+    case 'artifacts':
+      return ArtifactsListPane
+    case 'plugin':
+      return PluginPane
+    case 'side':
+      return hasSession ? SideChatPane : null
+    case 'artifact':
+      return ArtifactViewer
+    default:
+      return null
+  }
+}
+
 // Stable kebab-case `data-kettu-pane` value for every side-panel pane kind.
 const SIDE_PANE_ATTR: Record<SidePane, string> = {
   terminal: 'terminal',
@@ -161,13 +213,16 @@ const SIDE_PANE_ATTR: Record<SidePane, string> = {
 
 // The content and the panel share one minimum width.
 const MIN_WIDTH = 360
+/** How long the content takes to be back in full once the drag that faded it ends. */
+const UNFADE_MS = 150
 // Latest measured pane area width; kept outside React state because it is only read when opening
 // an artifact panel and must not re-render the whole workspace on every resize frame.
 let lastAreaWidth = 0
 // The panel keeps one width whatever tab it shows.
 const PANEL = { id: 'side-panel', defaultSize: '440px', minSize: MIN_WIDTH } as const
 // The width the user last dragged the panel to, in pixels, for every session and window size.
-const WIDTH_KEY = 'side-panel:width'
+// A session's own window keeps its own.
+const WIDTH_KEY = ownSession() ? 'own-window-side-panel:width' : 'side-panel:width'
 
 // Cached in memory so renders do not hit localStorage synchronously on every update.
 let cachedSavedWidth: number | null | undefined
@@ -415,7 +470,7 @@ export function SidePanelArea({
   // connection, and its terminal while the host allows it.
   // Huli: a pane whose feature Settings > Features turned off does not show.
   const devicesOn = useEntry('pane.devices')
-  const pane = useViewStore((s) => {
+  const rawPane = useViewStore((s) => {
     const shown = visibleSidePane(s, panel, {
       remote,
       terminalAllowed: terminal,
@@ -424,6 +479,13 @@ export function SidePanelArea({
     })
     return shown === 'devices' && !devicesOn ? undefined : shown
   })
+  // Hold the previous tab on the same open panel while a lazy pane chunk loads so first tab
+  // switches never flash a blank panel body; opening from closed still starts its glide at once.
+  const paneTarget = useMemo(() => ({ panel, pane: rawPane }), [panel, rawPane])
+  const readyPaneTarget = useReadyValue(paneTarget, sidePaneLazyPart(rawPane, panel, projectPath), {
+    canHold: (previous, next) => previous.panel === next.panel && previous.pane !== undefined,
+  })
+  const pane = readyPaneTarget.pane
   const bottomOpen = useViewStore(
     (s) =>
       placement === 'bottom' &&
@@ -638,9 +700,9 @@ export function SidePanelArea({
   }
 
   // Direct synchronous DOM resize on the outer divider, mirroring AppShell's sidebar resizer:
-  // marks `.ui-as-app[data-resizing]` synchronously so layout ResizeObservers and xterm refits
-  // defer until release while active native browser views keep syncing bounds per frame, and
-  // commits to react-resizable-panels + storage once without per-frame rAF or ARIA-attribute lag.
+  // marks `.ui-as-app[data-resizing]` synchronously so the conversation's ResizeObservers defer
+  // until release while what the panel shows follows every step, and commits to
+  // react-resizable-panels + storage once without per-frame rAF or ARIA-attribute lag.
   const onResizerPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || maximized) return
     if (glide) cancelGlide()
@@ -682,12 +744,19 @@ export function SidePanelArea({
     let lastAppliedContentPx = startContentW
     let lastAppliedLayout: Layout = startLayout
     let moved = false
+    let released = false
     let finished = false
 
-    const applyPreview = (contentPx: number): void => {
+    const applyPreview = ({ contentPx, opacity }: EdgePlace): void => {
+      const mainEl = mainColRef.current
+      if (mainEl) mainEl.style.opacity = opacity < 1 ? String(opacity) : ''
       if (contentPx === lastAppliedContentPx) return
       moved = true
       lastAppliedContentPx = contentPx
+      // Narrower than its minimum only on its way in or out, when it holds that width.
+      const folding = contentPx < MIN_WIDTH
+      area.toggleAttribute('data-folding', folding)
+      if (mainEl) mainEl.style.width = folding ? `${MIN_WIDTH}px` : ''
       const nextLayout = buildSidePanelLayout(contentPx, available, PANEL.id)
       lastAppliedLayout = nextLayout
       liveDragLayoutRef.current = nextLayout
@@ -700,24 +769,44 @@ export function SidePanelArea({
       }
     }
 
-    const finish = (commit: boolean): void => {
-      if (finished) return
-      finished = true
+    const edge = createEdgeMotion(
+      { contentPx: startContentW, opacity: startFolded ? 0 : 1 },
+      prefersReducedMotion(),
+      applyPreview,
+    )
 
+    const letGo = (): void => {
+      if (released) return
+      released = true
       handle.removeEventListener('pointermove', onMove)
       handle.removeEventListener('pointerup', onUp)
       handle.removeEventListener('pointercancel', onCancel)
       handle.removeEventListener('lostpointercapture', onUp)
       window.removeEventListener('blur', onUp)
       window.removeEventListener('keydown', onEscape, true)
-      dragCleanupRef.current = null
-
       if (handle.hasPointerCapture?.(pointerId)) {
         handle.releasePointerCapture?.(pointerId)
       }
-
-      liveDragLayoutRef.current = null
       handle.removeAttribute('data-dragging')
+    }
+
+    const finish = (commit: boolean): void => {
+      if (finished) return
+      finished = true
+      letGo()
+      edge.stop()
+      dragCleanupRef.current = null
+      liveDragLayoutRef.current = null
+      area.removeAttribute('data-folding')
+      const mainEl = mainColRef.current
+      if (mainEl) {
+        const faded = mainEl.style.opacity
+        mainEl.style.opacity = ''
+        mainEl.style.width = ''
+        if (faded && lastAppliedContentPx !== 0 && !prefersReducedMotion()) {
+          mainEl.animate({ opacity: [faded, '1'] }, { duration: UNFADE_MS, easing: 'ease-out' })
+        }
+      }
 
       if (commit && moved) {
         if (lastAppliedContentPx === 0) {
@@ -727,11 +816,12 @@ export function SidePanelArea({
           sideEl.style.flexGrow = String(restoreLayout[PANEL.id] ?? '')
           handle.setAttribute('aria-valuenow', String(restoreLayout.content ?? ''))
           groupRef.current?.setLayout(restoreLayout)
-          if (foldedRef.current) {
+          // In one go, also from the last frame of the fold: the layout is back under the panel.
+          flushSync(() => {
             foldedRef.current = false
             setFolded(false)
-          }
-          useViewStore.setState({ sidePaneMaximized: true })
+            useViewStore.setState({ sidePaneMaximized: true })
+          })
         } else if (lastAppliedContentPx !== startContentW) {
           const applied = groupRef.current?.setLayout(lastAppliedLayout) ?? lastAppliedLayout
           contentEl.style.flexGrow = String(applied.content ?? '')
@@ -760,19 +850,19 @@ export function SidePanelArea({
     const onMove = (moveEvent: PointerEvent): void => {
       if (moveEvent.pointerId !== pointerId) return
       if (moveEvent.buttons === 0) {
-        finish(true)
+        onUp()
         return
       }
-      const nextPx = computeRightPanelDragPx(
-        startContentW,
-        (moveEvent.clientX - startX) / scale,
-        available,
-        MIN_WIDTH,
-      )
-      applyPreview(nextPx)
+      const delta = (moveEvent.clientX - startX) / scale
+      const nextPx = computeRightPanelDragPx(startContentW, delta, available, MIN_WIDTH)
+      edge.to(edgePlace(startContentW + delta, nextPx, MIN_WIDTH))
     }
 
-    const onUp = () => finish(true)
+    // Let go of while it folds, the content is folded once it is out of view.
+    const onUp = () => {
+      letGo()
+      edge.whenAtRest(() => finish(true))
+    }
     const onCancel = () => finish(false)
     const onEscape = (keyEvent: KeyboardEvent) => {
       if (keyEvent.key !== 'Escape') return
@@ -1023,8 +1113,9 @@ export function SidePanelArea({
       </ResizablePanel>
       {held && (
         <>
-          {/* The desk between the two sheets, with a thin fading line and wider hit strip. */}
+          {/* The desk between the two sheets, with a grip and a wider hit strip. */}
           <ResizableHandle
+            withHandle={!maximized}
             elementRef={resizerRef}
             onMouseDown={(event) => {
               if (event.button === 0) event.preventDefault()

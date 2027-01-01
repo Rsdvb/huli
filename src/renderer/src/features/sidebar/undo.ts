@@ -32,6 +32,22 @@ export function undoToast(title: string, undo: () => void, icon?: IconSvgElement
   )
 }
 
+/**
+ * Puts a toast's own Undo, such as an archive's, on offer to Mod+Z for `ms`, in place of the one
+ * before it; the answer takes it off again, for when that toast goes.
+ */
+export function offerUndo(
+  shown: ReturnType<typeof toast>,
+  run: () => void,
+  ms: number,
+): () => void {
+  const offer: Offer = { run, until: Date.now() + ms, toast: shown }
+  latest = offer
+  return () => {
+    if (latest === offer) latest = null
+  }
+}
+
 /** Runs the latest Undo while its toast shows, and closes that toast; false when none shows. */
 export function undoLatest(): boolean {
   const offer = latest

@@ -1,6 +1,7 @@
 import { ReminderMenu } from '@renderer/features/reminders/reminder-menu'
 import { useRemindable } from '@renderer/features/reminders/use-remindable'
-import { type CSSProperties, Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
+import { StepLeaveOutMenu } from '@renderer/features/tasks/leave-out-menu'
+import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
 import {
   Add01Icon,
   Archive03Icon,
@@ -26,6 +27,8 @@ import {
   NotificationOff03Icon,
   PencilEdit02Icon,
   PlugSocketIcon,
+  PictureInPictureExitIcon,
+  PinIcon,
   RefreshIcon,
   RepeatIcon,
   UserMultipleIcon,
@@ -56,11 +59,12 @@ import {
   muteSession,
   openNewSessionInWorktree,
   regenerateSessionTitle,
-  renameSession,
   retrySession,
   treeIds,
 } from '@renderer/app/actions'
+import { pinOwnWindow } from '@renderer/app/always-on-top'
 import { emitAppEvent } from '@renderer/app/events'
+import { bringHere, openInOwnWindow, putBack } from '@renderer/app/session-window'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ForkIcon } from '@renderer/components/fork-icon'
 import {
@@ -75,7 +79,7 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { Button } from '@renderer/components/ui/button'
-import { RingSpinner, Spinner } from '@renderer/components/ui/spinner'
+import { RingSpinner } from '@renderer/components/ui/spinner'
 import {
   DropdownMenuCheckboxItem,
   DropdownMenuGroup,
@@ -115,9 +119,9 @@ import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { currentLocale } from '@renderer/lib/i18n'
 import { fileManagerName, formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
-import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { shortcutKeysOf } from '@renderer/lib/shortcut-keys'
 import { cn } from '@renderer/lib/utils'
+import { ownSession } from '@renderer/lib/window-role'
 import {
   agentName,
   agentsOn,
@@ -141,6 +145,12 @@ import {
 } from '@renderer/stores/projects'
 import { clearSelection } from '@renderer/stores/session-selection'
 import {
+  closeOwnWindow,
+  showOwnWindow,
+  useInOwnWindow,
+  useSessionWindows,
+} from '@renderer/stores/session-windows'
+import {
   isMarkedUnread,
   hostOfSession,
   listedSubSessions,
@@ -148,8 +158,7 @@ import {
   unreadSubSessionIds,
   useSessionsStore,
 } from '@renderer/stores/sessions'
-import { resolveInlineRenameValue } from '@shared/inline-rename'
-import { extractEditableStepSuffix } from '@shared/workflow-step-title'
+export { SessionTitleField } from './session-title-field'
 import {
   allPanes,
   canSplit,
@@ -314,7 +323,10 @@ export function SessionMenuItems({
 }) {
   const { t } = useTranslation(['sidebar', 'common', 'session', 'shell', 'bots', 'composer'])
   const pane = usePane()
-  const canLeave = place === 'more' && !!pane && !pane.split && pane.view.kind === 'session'
+  const own = ownSession()
+  const canLeave = place === 'more' && !own && !!pane && !pane.split && pane.view.kind === 'session'
+  const elsewhere = useInOwnWindow(summary.id)
+  const pinnedWindow = useSessionWindows((s) => s.byId[summary.id]?.pinned === true)
   // The agents of the session's host that can run one now; More options opens New session with
   // every agent.
   const hostId = hostOfSession(summary)
@@ -883,6 +895,48 @@ export function SessionMenuItems({
       }
       case 'openInSplit':
         return <OpenInSplit summary={summary} key={name} />
+      case 'openInWindow':
+        return (
+          <DropdownMenuItem key={name} {...props} onClick={() => void openInOwnWindow(summary)}>
+            <MenuGlyph icon={LinkSquare02Icon} />
+            {t('row.openInWindow')}
+            {shortcut}
+          </DropdownMenuItem>
+        )
+      case 'showWindow':
+        return (
+          <DropdownMenuItem key={name} {...props} onClick={() => showOwnWindow(id)}>
+            <MenuGlyph icon={LinkSquare02Icon} />
+            {t('row.showWindow')}
+          </DropdownMenuItem>
+        )
+      case 'putBack':
+        return (
+          <DropdownMenuItem key={name} {...props} onClick={() => void putBack(id)}>
+            <MenuGlyph icon={PictureInPictureExitIcon} />
+            {t('row.putBack')}
+            {shortcut}
+          </DropdownMenuItem>
+        )
+      case 'pinWindow':
+        return (
+          <DropdownMenuCheckboxItem
+            key={name}
+            checked={pinnedWindow}
+            onCheckedChange={() => pinOwnWindow(id)}
+          >
+            <MenuGlyph icon={PinIcon} />
+            {t('row.pinWindow')}
+          </DropdownMenuCheckboxItem>
+        )
+      case 'closeWindow':
+        return (
+          <DropdownMenuItem key={name} onClick={() => closeOwnWindow()}>
+            <MenuGlyph icon={Cancel01Icon} />
+            {t('row.closeWindow')}
+            <DropdownMenuShortcut>{formatShortcut('Mod+W')}</DropdownMenuShortcut>
+          </DropdownMenuItem>
+        )
       case 'pullRequest': {
         const prs = sessionPullRequests(summary)
         if (prs.length === 1) {
@@ -1093,7 +1147,6 @@ export function SessionMenuItems({
             </DropdownMenuItem>
           )
         }
-        const title = t('row.archived', { title: sessionTitle(summary) })
         const archiveIcon = archivePending ? (
           <RingSpinner aria-hidden className="size-3.5" />
         ) : (
@@ -1105,7 +1158,7 @@ export function SessionMenuItems({
               key={name}
               {...props}
               disabled={archiveChecking}
-              onClick={() => archiveWithUndo([id], title)}
+              onClick={() => archiveWithUndo([id])}
             >
               {archiveIcon}
               {t('row.archive')}
@@ -1118,7 +1171,7 @@ export function SessionMenuItems({
             <DropdownMenuItem
               {...props}
               disabled={archiveChecking}
-              onClick={() => archiveWithUndo([id], title, true)}
+              onClick={() => archiveWithUndo([id], true)}
             >
               {archiveIcon}
               {t('row.archiveAll')}
@@ -1127,7 +1180,7 @@ export function SessionMenuItems({
             <DropdownMenuItem
               data-accelerator={ARCHIVE_ALONE}
               disabled={archiveChecking}
-              onClick={() => archiveWithUndo([id], title, false)}
+              onClick={() => archiveWithUndo([id], false)}
             >
               {archiveIcon}
               {t('row.archiveAlone')}
@@ -1223,6 +1276,13 @@ export function SessionMenuItems({
     restart: restart !== null,
     scripts: place === 'more' && scripts !== undefined,
     remind,
+    ownWindow: !window.kettu.sessionWindows
+      ? undefined
+      : own
+        ? ('this' as const)
+        : elsewhere
+          ? ('open' as const)
+          : ('none' as const),
   }
   const worktreeItems = rowWorktreeItems({
     topLevel: summary.parentId === null && summary.origin !== 'task',
@@ -1246,20 +1306,25 @@ export function SessionMenuItems({
             entry === 'unpin',
         )
         return (
-          <DropdownMenuGroup key={group[0]}>
-            {index === groups.length - 1 && (
-              <MenuSlot
-                place="session"
-                hostId={hostId}
-                sessionId={id}
-                subject={() => ({ kind: 'session', id })}
-              />
+          <Fragment key={group[0]}>
+            {index === groups.length - 1 && summary.task && (
+              <StepLeaveOutMenu summary={summary} disabled={hostAway} />
             )}
-            {index > 0 && <DropdownMenuSeparator />}
-            {group.map(item)}
-            {hasPinGroup && <MoveToFolderMenu ids={[id]} />}
-            {hasPinGroup && place === 'row' && <RowOrderItems sessionId={id} />}
-          </DropdownMenuGroup>
+            <DropdownMenuGroup>
+              {index === groups.length - 1 && (
+                <MenuSlot
+                  place="session"
+                  hostId={hostId}
+                  sessionId={id}
+                  subject={() => ({ kind: 'session', id })}
+                />
+              )}
+              {index > 0 && <DropdownMenuSeparator />}
+              {group.map(item)}
+              {hasPinGroup && <MoveToFolderMenu ids={[id]} />}
+              {hasPinGroup && place === 'row' && <RowOrderItems sessionId={id} />}
+            </DropdownMenuGroup>
+          </Fragment>
         )
       })}
     </>
@@ -1548,7 +1613,7 @@ export function MultiSessionMenuItems({
               case 'archive': {
                 const archive = (subSessions?: boolean) => () => {
                   clearSelection()
-                  archiveWithUndo(listed, t('row.archivedCount', { count }), subSessions)
+                  archiveWithUndo(listed, subSessions)
                 }
                 const archiveIcon = archivePending ? (
                   <RingSpinner aria-hidden className="size-3.5" />
@@ -1624,10 +1689,12 @@ function OpenInSplit({ summary }: { summary: SessionSummary }) {
   const below = size ? canSplit(layout, focusedPane(layout).id, 'bottom', size) : null
   const open = (side: 'right' | 'bottom') => {
     if (!size) return
-    openInSplit(
-      { kind: 'session', sessionId: summary.id, projectPath: summary.projectPath },
-      side,
-      size,
+    void bringHere(summary.id, () =>
+      openInSplit(
+        { kind: 'session', sessionId: summary.id, projectPath: summary.projectPath },
+        side,
+        size,
+      ),
     )
   }
   return (
@@ -1703,121 +1770,6 @@ function OpenInSplitItem({
  * flashes back. Huli: `suggest` adds Regenerate, which puts a title the session's agent writes
  * from its conversation in the field, for the user to edit before it is saved.
  */
-export function SessionTitleField({
-  summary,
-  caretAt,
-  onDone,
-  className,
-  style,
-  suggest = false,
-}: {
-  summary: SessionSummary
-  /** Where the title was pressed to rename it. */
-  caretAt: CaretPoint | null
-  onDone: (restoreFocus: boolean) => void
-  className?: string
-  style?: CSSProperties
-  suggest?: boolean
-}) {
-  const { t } = useTranslation(['sidebar', 'tasks'])
-  const current = summary.task ? extractEditableStepSuffix(summary) : sessionTitle(summary)
-  const [openedWith] = useState(current)
-  const [error, setError] = useState<string | null>(null)
-  const [writing, setWriting] = useState(false)
-  const field = useRef<HTMLInputElement>(null)
-  const regenerate = async (): Promise<void> => {
-    if (writing) return
-    setWriting(true)
-    setError(null)
-    try {
-      const { title } = await host('sessions.suggestTitle', { sessionId: summary.id })
-      const input = field.current
-      if (!input) return
-      input.value = title
-      input.focus()
-      input.select()
-    } catch (err) {
-      setError(errorMessage(err))
-      field.current?.focus()
-    } finally {
-      setWriting(false)
-    }
-  }
-  useRenameCaret(field, caretAt)
-  // Enter, Esc and the blur that follows can all land on one edit; only the first counts.
-  const settled = useRef(false)
-
-  const finish = async (value: string | null, restoreFocus: boolean) => {
-    if (settled.current) return
-    settled.current = true
-    const resolved = resolveInlineRenameValue({
-      value,
-      openedWith,
-      current,
-      allowEmpty: true,
-    })
-    if (!resolved.commit) return onDone(restoreFocus)
-    try {
-      await renameSession(summary.id, resolved.value || null)
-      onDone(restoreFocus)
-    } catch (err) {
-      settled.current = false
-      setError(errorMessage(err))
-      field.current?.focus()
-    }
-  }
-
-  const input = (
-    <input
-      ref={field}
-      autoFocus
-      aria-label={t('row.renameTitle')}
-      aria-invalid={error !== null}
-      title={error ?? (summary.task ? t('tasks:stepTitle.renameSuffixHint') : undefined)}
-      placeholder={summary.task ? t('tasks:stepTitle.renameSuffixHint') : undefined}
-      defaultValue={openedWith}
-      maxLength={200}
-      autoComplete="off"
-      spellCheck={false}
-      className={cn('min-w-0 outline-none', className)}
-      style={style}
-      onChange={() => setError(null)}
-      // Leaving a field that failed to save gives up instead of trying again.
-      onBlur={(event) => void finish(error ? null : event.currentTarget.value, false)}
-      onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return
-        if (event.key === 'Enter') {
-          event.preventDefault()
-          void finish(event.currentTarget.value, true)
-        } else if (event.key === 'Escape') {
-          event.preventDefault()
-          void finish(null, true)
-        }
-      }}
-    />
-  )
-  if (!suggest) return input
-  return (
-    <>
-      {input}
-      <Button
-        type="button"
-        variant="quiet"
-        size="icon-xs"
-        className="shrink-0 text-tertiary"
-        aria-label={writing ? t('row.suggestingTitle') : t('row.suggestTitle')}
-        title={writing ? t('row.suggestingTitle') : t('row.suggestTitle')}
-        disabled={writing}
-        // Pressed without taking the field's focus, whose blur would save the title as it is.
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => void regenerate()}
-      >
-        {writing ? <Spinner className="size-3.5" /> : <Glyph icon={SparklesIcon} size={14} />}
-      </Button>
-    </>
-  )
-}
-
 /** Uncommitted work in a session's folder, and whether that folder is a linked git worktree. */
 interface AtStake {
   /** Null when the host could not read the folder. */
@@ -2110,12 +2062,7 @@ function DeleteSessionDialogInner({
               onClick={() => {
                 onOpenChange(false)
                 clearSelection()
-                archiveWithUndo(
-                  targetIds,
-                  several
-                    ? t('row.archivedCount', { count: targets.length })
-                    : t('row.archived', { title }),
-                )
+                archiveWithUndo(targetIds)
               }}
             >
               {archivePending && <RingSpinner aria-hidden />}

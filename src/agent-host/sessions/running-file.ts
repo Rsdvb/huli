@@ -24,6 +24,8 @@ export interface RunningSessionSnapshot {
   waitingBackground?: boolean
   /** True when a loop, cron job or timer was set to wake the session again. */
   scheduled?: boolean
+  /** True when the active turn started from a report or already handed reporting work out. */
+  quietWhileWaiting?: boolean
   /** Session origin when recorded (`user`, `task`, `routine`, `bot_main`, `bot_work`, `subagent`). */
   origin?: SessionRecord['origin']
   /** Parent session id for child sessions or native subagents when present. */
@@ -152,6 +154,7 @@ export function parseRunningSessionsFile(
       if (item.waitingForUser) existing.waitingForUser = true
       if (waitingBackground) existing.waitingBackground = true
       if (item.scheduled === true) existing.scheduled = true
+      if (item.quietWhileWaiting === true) existing.quietWhileWaiting = true
       if (startedAt > existing.startedAt) existing.startedAt = startedAt
       if (origin && !existing.origin) existing.origin = origin
       if (parentId && !existing.parentId) existing.parentId = parentId
@@ -163,6 +166,7 @@ export function parseRunningSessionsFile(
         ...(waitingBackground ? { waitingBackground: true } : {}),
         ...(item.scheduled === true ? { scheduled: true } : {}),
         ...(item.resumed === true ? { resumed: true as const } : {}),
+        ...(item.quietWhileWaiting === true ? { quietWhileWaiting: true } : {}),
         ...(origin ? { origin } : {}),
         ...(parentId ? { parentId } : {}),
         ...heldOf(item),

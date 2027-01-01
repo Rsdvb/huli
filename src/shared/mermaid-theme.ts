@@ -21,7 +21,7 @@ export interface MermaidTokens {
 }
 
 export const MERMAID_THEME_CSS =
-  '.node rect, .node polygon { rx: 8px; ry: 8px; } .cluster rect { rx: 10px; ry: 10px; stroke-dasharray: 4 3; }'
+  '.node rect, .node polygon { rx: 10px; ry: 10px; } .cluster rect { rx: 14px; ry: 14px; stroke: none; } .grid .tick line, .grid path { stroke-opacity: 0.28; }'
 
 export const MERMAID_FLOWCHART = { htmlLabels: false, padding: 14 }
 
@@ -41,7 +41,7 @@ export function mermaidThemeVariables(tokens: MermaidTokens): MermaidThemeVariab
     tertiaryBorderColor: nodeBorder,
     nodeBorder: primaryBorder,
     clusterBkg: clusterBg,
-    clusterBorder: nodeBorder,
+    clusterBorder: clusterBg,
     primaryTextColor: primaryInk,
     secondaryTextColor: text,
     tertiaryTextColor: text,
@@ -67,7 +67,7 @@ export function mermaidThemeVariables(tokens: MermaidTokens): MermaidThemeVariab
     rowEven: clusterBg,
     attributeBackgroundColorOdd: nodeBg,
     attributeBackgroundColorEven: clusterBg,
-    pieStrokeColor: nodeBorder,
+    pieStrokeColor: labelBg || nodeBorder,
     pieOuterStrokeColor: nodeBorder,
     branchLabelColor: text,
     emUiFill: nodeBg,

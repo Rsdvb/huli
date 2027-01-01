@@ -11,11 +11,10 @@ import {
 } from '@renderer/stores/remote-data-services'
 import { openSettingsItem } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { systemHas, type GroupDef, type RowDef, type SectionDef } from './model'
-import { HostPage } from './host-page'
 import { ConnectPhoneButton } from './hosts-section'
 import { useComputerRows, useWebHostRows } from './remote-computers'
-import { DevicePage } from './remote-device'
 import { GuestsPanel } from './remote-guests'
 import { REMOTE_DESKTOP_OFFERED } from '@shared/native-plugins'
 import { DirectPortField, FoundAddresses, ListenPlaces, OwnAddresses } from './remote-direct'
@@ -38,6 +37,11 @@ import { ExpandTopology, TopologyCard } from '../topology/topology-card'
 import { useWebRemoteAdmin } from './remote-web-admin'
 import { RelayCard, RelayNote } from './remote-relay-choice'
 import { relayInUse } from './relay-text'
+
+const HostPage = lazyPart(() => import('./host-page').then((m) => ({ default: m.HostPage })))
+const DevicePage = lazyPart(() =>
+  import('./remote-device').then((m) => ({ default: m.DevicePage })),
+)
 import {
   AddDeviceButton,
   DeviceRow,

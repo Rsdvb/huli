@@ -27,8 +27,9 @@ export function offersSessionFlag(meta: unknown, flag: string): boolean {
  * once more after a while as claude-agent-acp needs (DELETE_AGAIN_MS), `session/close`, or
  * `close-and-clean`（先等待 worker 退出再由外部清理命令删除磁盘记录，如 agy 1.5.19+ 的
  * `agy conversations clean --yes`）。
- * `close-unprompted` and `delete-unprompted` leave no trace only for a session never prompted, so
- * such a session may only be opened and read, as the agent menu's options are.
+ * `close-unprompted`, `close-unprompted-file` and `delete-unprompted` leave no trace only for a
+ * session never prompted, so such a session may only be opened and read, as the agent menu's
+ * options are. After `close-unprompted-file` Kettu deletes the file the agent wrote for it.
  */
 export type Removal =
   | 'delete'
@@ -36,6 +37,7 @@ export type Removal =
   | 'delete-unprompted'
   | 'close'
   | 'close-unprompted'
+  | 'close-unprompted-file'
   | 'close-and-clean'
   | 'close-wipe'
 
@@ -65,6 +67,9 @@ const REMOVALS: Partial<Record<AgentId, Removal>> = {
   // session store and `session/list`. Keep it unprompted-only so Kettu never sends background
   // prompts whose prompt history has not been verified for cleanup.
   devin: 'delete-unprompted',
+  // OMP writes a session's `.jsonl` on `session/new`, keeps it through `session/close` and offers no
+  // delete, checked on 18.22.2 (`../omp/hidden-session.ts`).
+  omp: 'close-unprompted-file',
   // The fake agent removes a session as claude-agent-acp 0.94 did, which its tests keep.
   'fake-agent': 'delete-again',
 }
@@ -154,12 +159,7 @@ export function hiddenRemoval(
   const removal =
     later && version !== null && compareVersions(version, later.since) >= 0 ? later.removal : base
   const { closeSession, deleteSession } = capabilities
-  const closes =
-    removal === 'close' ||
-    removal === 'close-unprompted' ||
-    removal === 'close-and-clean' ||
-    removal === 'close-wipe'
-  if (!(closes ? closeSession : deleteSession)) return null
+  if (!(closesHidden(removal) ? closeSession : deleteSession)) return null
   if (
     harness === 'antigravity' &&
     removal === 'close-and-clean' &&
@@ -176,7 +176,12 @@ export function hiddenRemoval(
  */
 export function promptsHidden(removal: Removal | null, purpose?: HiddenPurpose): boolean {
   if (removal === 'close-wipe') return purpose === 'side'
-  return removal !== null && removal !== 'close-unprompted' && removal !== 'delete-unprompted'
+  return removal !== null && !removal.includes('unprompted')
+}
+
+/** Whether the removal goes through `session/close` rather than `session/delete`. */
+export function closesHidden(removal: Removal): boolean {
+  return removal.startsWith('close')
 }
 
 /** Huli: whether Kite removes the agent's own copy of a prompted hidden session after its removal. */

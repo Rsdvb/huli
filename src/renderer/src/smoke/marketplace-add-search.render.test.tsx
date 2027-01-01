@@ -414,7 +414,7 @@ describe('Marketplace category search Retry (#11472)', () => {
     fireEvent.click(screen.getByRole('button', { name: /retry/i }))
     await settle()
 
-    expect(calls).toEqual([{ kind: 'theme', q: 'zebra-no-results', refresh: true }])
+    expect(calls).toEqual([{ kind: 'theme', q: 'zebra-no-results', refresh: true, textOnly: true }])
     const after = build()
     expect(after.communityError).toBeNull()
     expect(searchFailedEmpty(after, 0)).toBe(false)
@@ -487,8 +487,8 @@ describe('Marketplace category search Retry (#11472)', () => {
     await settle()
 
     expect(calls).toEqual([
-      { kind: 'theme', q: 'zebra-no-results', refresh: true },
-      { q: 'zebra-no-results', refresh: true },
+      { kind: 'theme', q: 'zebra-no-results', refresh: true, textOnly: true },
+      { q: 'zebra-no-results', refresh: true, textOnly: true },
     ])
     const after = build()
     expect(after.communityError).toBeNull()

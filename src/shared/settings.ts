@@ -221,6 +221,15 @@ export type AutoExpandTools = (typeof AUTO_EXPAND_TOOLS)[number]
 export const AUTO_EXPAND_DEPTHS = ['groups', 'details', 'full'] as const
 export type AutoExpandDepth = (typeof AUTO_EXPAND_DEPTHS)[number]
 
+/** How a round of several questions is shown: one at a time or all at once. */
+export const QUESTION_LAYOUTS = ['steps', 'all'] as const
+export type QuestionLayout = (typeof QUESTION_LAYOUTS)[number]
+
+/** Returns a valid question layout, falling back to the default for missing or unknown values. */
+export function questionLayoutOf(value: unknown): QuestionLayout {
+  return value === 'all' ? 'all' : 'steps'
+}
+
 /** Whether thinking blocks in a thread start collapsed or expanded. */
 export const THOUGHT_EXPAND_MODES = ['collapsed', 'expanded'] as const
 export type ThoughtExpandMode = (typeof THOUGHT_EXPAND_MODES)[number]
@@ -348,6 +357,8 @@ export interface SettingsFile {
   startedSessionsLimitsVersion?: 1
   /** Set once Usage on this computer was turned on for a file from when it defaulted to off. */
   usageLogsVersion?: 1
+  /** Set once closing the side panel with its last tab was turned on for a file from when it defaulted to off. */
+  closeSidePanelWithLastTabVersion?: 1
   /** The changes of a project's folder the settings have followed, by id. */
   projectMoves?: string[]
   initialSetup: InitialSetup
@@ -418,6 +429,7 @@ export interface SettingsFile {
     outlineSummaries: boolean // a small model titles the outline's messages
     promptCacheExpiryNotice: boolean // warn above the composer when starting a message on an expired prompt cache
     promptCacheDropNotice: boolean // warn after a turn when measured prompt cache hits drop sharply
+    questionLayout: QuestionLayout // show several questions one at a time or all at once
     guidedQuestions: boolean // single-select advances questions and multi-question cards open a review step
     autoHideFloatingBoard: boolean // temporarily collapse the floating board rail while the right side panel is open
     restorePromptOnCancel: boolean // restore the last sent prompt into the composer when stopping a turn
@@ -436,6 +448,8 @@ export interface SettingsFile {
     handoffOffer: boolean
     autoTranslateThoughts: boolean // translate each finished thought that is not in the app's language
     webLinkPreviews: boolean // automatically fetch Open Graph previews for public web links in replies
+    // Whole hosts whose pictures in replies load by themselves. Only the user adds one.
+    autoLoadImagesFrom: string[]
   }
   browser: {
     defaultEngine: BrowserEngineMode // built-in by default; sessions may switch on demand
@@ -1626,6 +1640,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   sidePanelCloseVersion: 1,
   startedSessionsLimitsVersion: 1,
   usageLogsVersion: 1,
+  closeSidePanelWithLastTabVersion: 1,
   initialSetup: { done: false },
   general: {
     language: 'system',
@@ -1671,6 +1686,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     outlineSummaries: true,
     promptCacheExpiryNotice: true,
     promptCacheDropNotice: false,
+    questionLayout: 'steps',
     guidedQuestions: false,
     autoHideFloatingBoard: true,
     restorePromptOnCancel: false,
@@ -1686,6 +1702,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     handoffOffer: false,
     autoTranslateThoughts: false,
     webLinkPreviews: true,
+    autoLoadImagesFrom: [],
   },
   browser: {
     defaultEngine: 'builtin',

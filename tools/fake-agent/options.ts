@@ -55,6 +55,7 @@ export const SCENARIOS = [
   'approvals',
   'content',
   'media',
+  'web-images',
   'screenshots',
   'documents',
   'write',
@@ -264,6 +265,10 @@ export const SCENARIO_DESCRIPTIONS: Record<ScenarioName, { description: string; 
   content: {
     description:
       'Every kind of reply content: text, lists, links, a table, maths, commands, a diff and blocks',
+  },
+  'web-images': {
+    description:
+      'Pictures on the web: alone, in a table, behind a redirect, gone and in a sentence',
   },
   media: {
     description: "Pictures, a video and a file that cannot play, from the project's media folder",

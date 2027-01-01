@@ -37,7 +37,6 @@ import {
 import type { GateAction, GateDecision } from '../permission-gates'
 import type { SessionRecord } from '../storage'
 import type { StoredThread } from '../threads/model'
-import type { ReadImages } from './thread-pages'
 import type { FolderQuestion, FolderQuestions } from './folder-questions'
 import type { Live, ProjectState, ProjectAsk } from './live'
 import type { SessionManagerDeps } from './deps'
@@ -66,7 +65,7 @@ export interface ProjectGateHost {
   revive(sessionId: string): Promise<Live>
   readThread(record: SessionRecord, window?: boolean): Promise<StoredThread | null>
   ensureWhole(live: Live): Promise<void>
-  open(sessionId: string, images?: ReadImages, digest?: boolean): Promise<SessionSnapshot>
+  open(sessionId: string): Promise<SessionSnapshot>
   canReopen(live: Live): boolean
   detachStale(live: Live): Promise<void>
   holdReason(live: Live, options?: { ignorePromptSubmitHold?: boolean }): string | null

@@ -331,6 +331,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
   const rememberedSiteCount = useSettingsStore(
     (s) => Object.keys(s.settings.thread.alwaysOpenIn).length,
   )
+  const imageSiteCount = useSettingsStore((s) => s.settings.thread.autoLoadImagesFrom?.length ?? 0)
 
   const hostSystem = useHostPlatform()
   const clusters = useMemo(() => {
@@ -452,6 +453,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
           'board-placement',
           'auto-hide-floating-board',
           'new-session-board',
+          'question-layout',
           'guided-questions',
           'archive-inactive',
         ]),
@@ -493,7 +495,8 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     )
 
     const isBrowserSiteRow = (row: RowDef) =>
-      row.id === 'allowed-sites' || row.id.startsWith('site-') || row.id === 'remembered-sites'
+      ['allowed-sites', 'remembered-sites', 'image-sites'].includes(row.id) ||
+      row.id.startsWith('site-')
 
     const browserPage: SectionDef = {
       ...browser,
@@ -607,7 +610,8 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     const browserRememberedRows = take(browser, ['remembered-sites'])
     const allowedSitesCount =
       (isWeb ? 0 : browserAllowedSiteRows.filter((row) => row.id.startsWith('site-')).length) +
-      rememberedSiteCount
+      rememberedSiteCount +
+      imageSiteCount
     const allowedSitesPage: SectionDef = {
       id: 'always-allow-sites' as SectionDef['id'],
       title: t('permissions.alwaysAllow.sites.name'),
@@ -628,6 +632,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
                 } satisfies RowDef,
               ]
             : []),
+        ...take(browser, ['image-sites']),
       ],
     }
 
@@ -979,6 +984,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     sharing,
     advanced,
     rememberedSiteCount,
+    imageSiteCount,
   ])
   return useMemo(() => onTheirSystems(clusters, hostSystem), [clusters, hostSystem])
 }

@@ -36,7 +36,7 @@ import type { ChangedFile, PullRequest } from '@shared/git'
 import type { PullRequestDiscussionThread } from '@shared/git-discussions'
 import { prepareDiffTabView } from '@shared/inline-diff-model'
 import { mediaKindOfName } from '@shared/media'
-import { buildSplitLayout } from '@shared/split-diff'
+import { buildSplitLayout, type SplitDiffLayout } from '@shared/split-diff'
 import {
   extractSplitSelectionText,
   isSplitSelectionCollapsed,
@@ -132,7 +132,7 @@ import { DiffFindBar } from './diff-find-bar'
 import { DiffImagesView, type ImageLayout } from './diff-images'
 import { onlyWhitespaceDiffers, useParsedDiffTab } from './diff-nav'
 import { DiffNotice, type DiffNoticeView } from './diff-notice'
-import { DiffOverview } from './diff-overview'
+import { SplitOverview, UnifiedOverview } from './diff-overview'
 import {
   extractDiffChangeContext,
   extractDiffSelectionContext,
@@ -1256,8 +1256,9 @@ function Changes({
       const viewport = scroller.current
       if (!viewport) return
       const el = viewport.querySelector<HTMLElement>(`[data-thread-id="${CSS.escape(mark.id)}"]`)
-      if (el) {
-        const rect = el.getBoundingClientRect()
+      const rect = el?.getBoundingClientRect()
+      // Match the overview's fallback for an unslotted discussion in a partial patch.
+      if (rect && (rect.width !== 0 || rect.height !== 0)) {
         const bounds = viewport.getBoundingClientRect()
         viewport.scrollTop = Math.max(
           0,
@@ -1272,6 +1273,18 @@ function Changes({
   )
 
   const stepper = useChangeStepper(projectPath, diff, scroller, changes, splitRef, isSplit)
+  const renderSplitOverview = useCallback(
+    (layout: SplitDiffLayout, height: number) => (
+      <SplitOverview
+        layout={layout}
+        height={height}
+        onGoTo={stepper.goTo}
+        discussions={discussionMarks}
+        onGoToDiscussion={handleGoToDiscussion}
+      />
+    ),
+    [stepper.goTo, discussionMarks, handleGoToDiscussion],
+  )
   useLayoutEffect(() => {
     stepperRef.current = stepper
     return () => {
@@ -1960,16 +1973,7 @@ function Changes({
                 renderNote={splitNotes.length > 0 ? renderSplitNote : undefined}
                 revert={revertControl}
                 partial={partialControl}
-                overview={
-                  <DiffOverview
-                    changes={changes}
-                    split
-                    gone={false}
-                    onGoTo={stepper.goTo}
-                    discussions={discussionMarks.length > 0 ? discussionMarks : undefined}
-                    onGoToDiscussion={handleGoToDiscussion}
-                  />
-                }
+                overview={renderSplitOverview}
               />,
             )
           ) : (
@@ -2051,12 +2055,13 @@ function Changes({
                   />
                 )}
               </div>
-              <DiffOverview
-                changes={changes}
-                split={false}
+              <UnifiedOverview
+                changes={changes.list}
+                scrollerRef={scroller}
+                drawnTick={unifiedDrawTick}
                 gone={fileDiff.type === 'deleted'}
                 onGoTo={stepper.goTo}
-                discussions={discussionMarks.length > 0 ? discussionMarks : undefined}
+                discussions={discussionMarks}
                 onGoToDiscussion={handleGoToDiscussion}
               />
             </>

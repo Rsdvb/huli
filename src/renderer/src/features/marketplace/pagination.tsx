@@ -1,4 +1,4 @@
-// Standard numbered pagination bar for Marketplace Discover kind pages.
+// Huli: the numbered pagination bar under a repository's plugins (plugin-directory.tsx).
 
 import { ArrowLeft01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'

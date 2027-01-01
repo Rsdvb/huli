@@ -5,6 +5,7 @@ import {
   type AnyToolContent,
   type ThreadEntry,
 } from '@shared/thread'
+import { countCache } from '@renderer/lib/cache-sizes'
 import { onMediaCacheInvalidate } from '../media/grants'
 import { thoughtTitle, toolStep, type RunStep } from './helpers'
 import { drawnTiles, trailingPictures, type DrawnTile, type RowPicture } from './row-pictures'
@@ -304,6 +305,7 @@ function revisionOf(byId: Readonly<Record<string, ThreadEntry>> | undefined): ob
 }
 
 const runSnapshotCache = new Map<string, CachedRunSelection>()
+countCache('runs', () => runSnapshotCache.size)
 
 onMediaCacheInvalidate((event) => {
   if (event.kind === 'all' && event.cleared) {

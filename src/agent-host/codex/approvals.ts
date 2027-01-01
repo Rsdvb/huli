@@ -292,6 +292,10 @@ export function commandApproval(
     .map((decision, index) => commandOption(decision, index, unsafe))
     .filter((choice) => choice !== null)
   const options = ordered(choices.map((choice) => choice.option))
+  const shell =
+    ctx.platform === 'win32' && !/^(?:\/bin\/)?(?:bash|zsh|sh)\b/.test(params.command ?? '')
+      ? ('powershell' as const)
+      : undefined
   return {
     request: {
       toolCallId: params.itemId,
@@ -299,6 +303,7 @@ export function commandApproval(
       output: out,
       options,
       subject: commandSubject(params),
+      ...(shell ? { shell } : {}),
     },
     respond: (answer) => {
       const chosen =

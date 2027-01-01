@@ -1100,6 +1100,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       apiKey: 'sk-chat-secret',
     })
     expect(chatSpec.env).toEqual({})
+    expect(chatSpec.effortLevels).toEqual(['off', 'low', 'high', 'max'])
     expect(chatSpec.dshProvider).toEqual({
       providerKey: 'kettu_custom-ds',
       displayName: 'Custom DS',
@@ -1116,11 +1117,13 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
           contextWindow: 200_000,
           maxTokens: 8_192,
           input: ['text', 'image'],
+          reasoningEfforts: ['off', 'low', 'high', 'max'],
         },
         {
           id: 'deepseek-mini',
           name: 'deepseek-mini',
           input: ['text', 'image'],
+          reasoningEfforts: ['off', 'low', 'high', 'max'],
         },
       ],
     })
@@ -1927,6 +1930,14 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
           source: 'custom',
         },
         {
+          id: 'reasoning-unknown',
+          name: 'Reasoning Unknown',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
           id: 'reasoning-off-only',
           name: 'Reasoning Off Only',
           contextWindow: 64_000,
@@ -1975,6 +1986,13 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
         reasoningEfforts: ['off', 'low', 'high', 'max'],
       },
       {
+        id: 'reasoning-unknown',
+        name: 'Reasoning Unknown',
+        contextWindow: 128_000,
+        input: ['text', 'image'],
+        reasoningEfforts: ['off', 'low', 'high', 'max'],
+      },
+      {
         id: 'reasoning-off-only',
         name: 'Reasoning Off Only',
         contextWindow: 64_000,
@@ -1999,6 +2017,31 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     })
     expect(defaultSpec.effortLevels).toEqual(['off', 'low', 'high', 'max'])
 
+    const unknownSpec = buildSessionProviderLaunch({
+      harnessId: 'deepseek',
+      provider,
+      binding: { providerId: 'ds-relay', mainModel: 'reasoning-unknown' },
+      protocol: 'chat',
+      model: 'reasoning-unknown',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-ds-relay',
+    })
+    expect(unknownSpec.effortLevels).toEqual(['off', 'low', 'high', 'max'])
+
+    const unlistedSpec = buildSessionProviderLaunch({
+      harnessId: 'deepseek',
+      provider,
+      binding: { providerId: 'ds-relay', mainModel: 'manual-unknown' },
+      protocol: 'chat',
+      model: 'manual-unknown',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-ds-relay',
+    })
+    expect(unlistedSpec.effortLevels).toEqual(['off', 'low', 'high', 'max'])
+    expect(unlistedSpec.dshProvider?.models.find((m) => m.id === 'manual-unknown')).toMatchObject({
+      reasoningEfforts: ['off', 'low', 'high', 'max'],
+    })
+
     const disabledSpec = buildSessionProviderLaunch({
       harnessId: 'deepseek',
       provider,
@@ -2009,6 +2052,35 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       apiKey: 'sk-ds-relay',
     })
     expect(disabledSpec.effortLevels).toEqual([])
+
+    // Pre-start menu resolution matches launch effortLevels across every model metadata state.
+    for (const modelId of [
+      'reasoning-explicit',
+      'reasoning-default',
+      'reasoning-unknown',
+      'reasoning-off-only',
+      'plain-chat',
+      'manual-unknown',
+    ]) {
+      const shown = resolveProviderEffortOption({
+        harnessId: 'deepseek',
+        providerView: { providerId: 'ds-relay', protocol: 'chat', model: modelId },
+        providerRecord: provider,
+        knownLevels: undefined,
+        fallbackOption: undefined,
+        pickedValue: undefined,
+      })
+      const launched = buildSessionProviderLaunch({
+        harnessId: 'deepseek',
+        provider,
+        binding: { providerId: 'ds-relay', mainModel: modelId },
+        protocol: 'chat',
+        model: modelId,
+        baseUrl: 'https://relay.example.com/v1',
+        apiKey: 'sk-ds-relay',
+      })
+      expect(shown?.choices.map((choice) => choice.value) ?? []).toEqual(launched.effortLevels)
+    }
   })
 })
 

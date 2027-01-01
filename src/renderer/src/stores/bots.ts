@@ -72,6 +72,8 @@ import {
   type StashedPrompt,
 } from '@shared/prompt-stash'
 import { isPermissionScope } from '@shared/routines'
+import { preloadRenderers } from '@renderer/features/session/markdown/preload'
+import { i18n } from '@renderer/lib/i18n'
 import { scopeBotRequestForWindow } from '@renderer/lib/host-session-qualify'
 import type { UserContent } from '@shared/thread'
 import {
@@ -885,6 +887,9 @@ export function normalizeBotView(raw: BotView): BotView {
   }
 }
 
+/** Bots currently awaiting their first-message `sendMain` RPC so early `bots.updated` events do not drop `pendingMain` mid-handoff. */
+const inFlightFirstMain = new Set<string>()
+
 export const useBotsStore = create<BotsStore>()((set, get) => ({
   byId: {},
   homes: {},
@@ -1246,6 +1251,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const pendingKey = botEmptyStartKey(botId, chatId)
     const startingFirst = !chat?.sessionId
     if (startingFirst) {
+      preloadRenderers()
       const content: UserContent[] =
         options?.content && options.content.length > 0
           ? options.content
@@ -1263,6 +1269,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         botId,
         chatId,
         text,
+        ...(i18n.language ? { language: i18n.language } : {}),
         ...(options?.content ? { content: options.content } : {}),
         ...(options?.start ? { start: options.start } : {}),
         ...(options?.preparedId ? { preparedId: options.preparedId } : {}),
@@ -1379,6 +1386,8 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const home = get().homes[botId] ?? botHost(botId)
     const startingFirst = !existing?.mainSessionId
     if (startingFirst) {
+      preloadRenderers()
+      inFlightFirstMain.add(botId)
       const content: UserContent[] =
         options?.content && options.content.length > 0
           ? options.content
@@ -1399,6 +1408,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         botId,
         chatId,
         text,
+        ...(i18n.language ? { language: i18n.language } : {}),
         ...(options?.content ? { content: options.content } : {}),
         ...(options?.start ? { start: options.start } : {}),
         ...(options?.preparedId ? { preparedId: options.preparedId } : {}),
@@ -1408,13 +1418,16 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       get().receiveBot(scopedBot, home)
       return { ...res, bot: scopedBot }
     } finally {
-      if (startingFirst && botId in get().pendingMain) {
-        set((state) => {
-          if (!(botId in state.pendingMain)) return state
-          const pendingMain = { ...state.pendingMain }
-          delete pendingMain[botId]
-          return { pendingMain }
-        })
+      if (startingFirst) {
+        inFlightFirstMain.delete(botId)
+        if (botId in get().pendingMain) {
+          set((state) => {
+            if (!(botId in state.pendingMain)) return state
+            const pendingMain = { ...state.pendingMain }
+            delete pendingMain[botId]
+            return { pendingMain }
+          })
+        }
       }
     }
   },
@@ -1875,7 +1888,8 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       const existing = state.byId[bot.id]
       const sameBot = existing !== undefined && sameBotValue(existing, bot)
       const sameHome = state.homes[bot.id] === hostId
-      const clearPending = bot.mainSessionId !== null && bot.id in state.pendingMain
+      const clearPending =
+        bot.mainSessionId !== null && bot.id in state.pendingMain && !inFlightFirstMain.has(bot.id)
       const pruned = pruneBotEmptyStarts(state.emptyStart, bot)
       const prevShownId = state.chatShown[bot.id]
       const nextShownId =

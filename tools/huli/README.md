@@ -4543,6 +4543,37 @@ And as the 2026-12-30 merge (Kettu v0.1.111 to v0.2.0, `2edaff527`) settled it:
 - Outside tests the `kettu.sh` count is 163, the four new lines two partners' links.
 - Kettu's `outside-pr.yml` is left out; Kite keeps its own `feature.yml`.
 
+And as the 2027-01-01 merge (Kettu v0.2.2 to v0.2.4, `6073550c9`) settled it:
+
+- Databases: no migration; the thread database stays at 21, the usage database at 11.
+- Kettu split `sessions.ts` and `host.ts` into modules (`sessions/*.ts`, `host/*.ts`) that take a
+  `Host` interface of what they call. What Kite adds to a module's interface is marked
+  `// Huli: what the fork adds to it.`; a new call of Kite's in one goes there and where
+  `sessions.ts` wires the module.
+- The one-letter keys of `src/shared/thread-items.ts`: `q` is Kettu's end of a workflow, so Kite's
+  requests that wait behind another are `y`.
+- Next-message suggestions come by the marker alone (`sessions/suggestions.ts`,
+  `resolvedSuggestMode`, `offerSuggestion`); the run of a model of their own is gone.
+- Two stall watches live side by side: Kite's `stall-watch.ts` (`TurnStalls`) and Kettu's
+  `sessions/stall-watch.ts`.
+- Kettu's reveal of a reply letter by letter (`markdown/reveal*`, `smooth-stream.ts`) is left out.
+- Pictures on the web in a reply (`links.image`, `links.cancelImage`) are Kettu's: fetched by the
+  agent host on a click, or at once from a site the user trusts. A full guest may ask in its own
+  sessions, a limited guest and the demo computer may not. The request names Kite, not Kettu.
+- `market.communityTexts` and `tasks.skipStep`, `tasks.finishEarly` and `tasks.changeOutcome` are
+  the owner's, as their groups are. `roles.changed` and `botTemplates.changed` carry nothing.
+- Archiving is Kettu's one toast that adds up (`sidebar/archive-toast.ts`); `offerUndo` in
+  `sidebar/undo.ts` puts it on offer to Mod+Z beside Kite's own.
+- The plugin directory keeps `marketplace/pagination.tsx`, which Kettu dropped.
+- A window of a side panel's own keeps its width apart (`own-window-side-panel:width`).
+- Hover styles go through the variants in `theme.css` (`hover-left-out`, `hover-step-tile`, …), which
+  Kettu's new lint rule asks for.
+- Outside tests and Markdown the `kettu.sh` count is 142, nine more than before: four partners'
+  links in `providers/presets.json` and five of the Marketplace's sponsors, which
+  `COMMUNITY_MARKETPLACE` hides.
+- `node tools/huli/rebrand.mjs` takes no `--help`: any run rewrites the tree and, without
+  `--no-update-path`, fills in the update path. Commit or stage first, and put the tree back after.
+
 ### Kettu's public Marketplace (社区市场)
 
 **Off since 2026-12-09.** The owner chose to turn it off again because installs need a Kettu

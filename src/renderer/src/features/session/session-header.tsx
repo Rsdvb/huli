@@ -1,5 +1,10 @@
-import { memo, useMemo, useRef, useState, type MouseEvent } from 'react'
-import { ArrowLeft01Icon, ArrowRight01Icon, BubbleChatIcon } from '@hugeicons/core-free-icons'
+import { memo, useMemo, useRef, useState } from 'react'
+import {
+  ArrowLeft01Icon,
+  ArrowRight01Icon,
+  BubbleChatIcon,
+  StopCircleIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import { resolveBotSessionTargetId } from '@shared/bot-nav'
@@ -23,8 +28,10 @@ import { SwarmHeaderChip } from '@renderer/features/swarm/swarm-header-chip'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
 import { StepRoundBadge, TaskCrumb, TaskCrumbLink } from '@renderer/features/tasks/step-crumb'
+import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
 import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
-import { HeaderChips } from './header-chip'
+import { showWorkflowStepHeaderStop, stepHeldState } from '@renderer/features/tasks/workflow-stop'
+import { HeaderChips, useHeaderChip } from './header-chip'
 import { BranchNavigator } from './branch-navigator'
 import { GoalChip } from './goal-chip'
 import { PlanChip } from './plan-chip'
@@ -56,7 +63,7 @@ import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { BAR_TITLE } from '@renderer/features/shell/top-bar-layout'
 import { RemoteHostPill } from '@renderer/features/sidebar/host-pill'
 import type { RemoteHostPillData } from '@renderer/features/sidebar/host-pill-model'
-import { SessionTitleField } from '@renderer/features/sidebar/session-menu'
+import { SessionTitleField } from '@renderer/features/sidebar/session-title-field'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { agentName } from '@renderer/stores/agents'
 import { useGitStore } from '@renderer/stores/git'
@@ -231,10 +238,20 @@ export const SessionHeader = memo(function SessionHeader({
     density: 'tree',
     summary: summary.task ? summary : null,
   })
-  // The conversation a task started from, which the task's row holds as Started here.
-  const originTask = useTasksStore((s) =>
-    summary.task ? undefined : taskFrom(s.summaries, summary.id),
+  // The conversation a task started from, which the task's row holds as Started here while not stopped.
+  const originTask = useTasksStore((s) => {
+    if (summary.task) return undefined
+    const task = taskFrom(s.summaries, summary.id)
+    return task && task.status !== 'cancelled' ? task : undefined
+  })
+  const stepTask = useTasksStore((s) =>
+    summary.task ? s.summaries[summary.task.taskId] : undefined,
   )
+  const stepView = useTasksStore((s) => (summary.task ? s.views[summary.task.taskId] : undefined))
+  const stepHeld = summary.task
+    ? stepHeldState(stepTask, stepView, summary.id, summary.task.stepId)
+    : null
+  const [stoppingWorkflow, setStoppingWorkflow] = useState(false)
   const hasRoundBadge = useTasksStore((s) => {
     if (!summary.task) return false
     const round = s.views?.[summary.task.taskId]?.rounds.findLast(
@@ -255,6 +272,27 @@ export const SessionHeader = memo(function SessionHeader({
   const routineLink = useEntry('session.routineLink')
   const flowChips = useEntry('header.flowChips')
   const botWork = useBotWorkReadOnly(summary)
+  const showWorkflowStop = Boolean(
+    summary.task &&
+    stepTask &&
+    !archived &&
+    !botWork &&
+    showWorkflowStepHeaderStop({
+      taskStatus: stepTask.status,
+      held: stepHeld,
+      sessionRun: session
+        ? {
+            status: session.status,
+            waitingBackground: session.waitingBackground,
+            heldOutside: session.heldOutside === true,
+          }
+        : {
+            status: summary.status,
+            waitingBackground: summary.phase === 'waiting_background',
+            heldOutside: false,
+          },
+    }),
+  )
 
   const folder = sessionFolder(summary)
   const branchState = useBranchNavigatorState(summary, session, archived, !botWork)
@@ -411,6 +449,17 @@ export const SessionHeader = memo(function SessionHeader({
         compactWidth: 26,
       })
     }
+    if (showWorkflowStop) {
+      list.push({
+        id: 'workflowStop',
+        priority: HEADER_CHIP_PRIORITY.workflowStop,
+        fullWidth: 112,
+        midWidth: 112,
+        compactWidth: 112,
+        iconWidth: 26,
+        iconAtNarrow: true,
+      })
+    }
     return list
   }, [
     swarm.hasSwarm,
@@ -424,6 +473,7 @@ export const SessionHeader = memo(function SessionHeader({
     planState,
     viewersState,
     summary.goal,
+    showWorkflowStop,
   ])
 
   const layout = useSessionHeaderLayout(groupRef, {
@@ -456,6 +506,7 @@ export const SessionHeader = memo(function SessionHeader({
         className={cn(
           'ks-header-group ks-glide-zone overflow-x-clip',
           BAR_TITLE,
+          layout.tier === 'xs' && 'min-w-0',
           compactBar ? 'gap-1' : 'gap-1.5',
         )}
       >
@@ -487,7 +538,7 @@ export const SessionHeader = memo(function SessionHeader({
             <AgentMark agent={summary.agentId} size={16} hostId={sessionHostId} />
           )}
         </span>
-        {summary.task && stepTitleParts.prefix && (
+        {summary.task && stepTitleParts.prefix && (stepTitleParts.suffix || rename.renaming) && (
           <span
             data-step-prefix=""
             title={stepTitleParts.full}
@@ -499,7 +550,6 @@ export const SessionHeader = memo(function SessionHeader({
         {rename.renaming && !botWork ? (
           <SessionTitleField
             summary={summary}
-            caretAt={rename.caretAt}
             onDone={rename.finish}
             suggest={summary.origin !== 'subagent'}
             style={{ minWidth: titleWidth }}
@@ -517,9 +567,9 @@ export const SessionHeader = memo(function SessionHeader({
             onRename={
               botWork
                 ? undefined
-                : (press) => {
+                : () => {
                     measureTitle()
-                    rename.start(press)
+                    rename.start()
                   }
             }
           />
@@ -600,6 +650,12 @@ export const SessionHeader = memo(function SessionHeader({
                   onOpenChange={setWorkspaceOpen}
                 />
               )}
+              {showWorkflowStop && visibleChipSet.has('workflowStop') && (
+                <WorkflowStopHeaderChip
+                  label={tt('stepTray.stopWorkflow')}
+                  onStop={() => setStoppingWorkflow(true)}
+                />
+              )}
               {layout.hiddenIds.length > 0 && (
                 <SessionHeaderOverflow
                   hiddenIds={layout.hiddenIds}
@@ -612,11 +668,19 @@ export const SessionHeader = memo(function SessionHeader({
                   goal={summary.goal ?? null}
                   viewersState={viewersState}
                   swarmState={swarmOverflowState}
+                  workflowStop={
+                    showWorkflowStop
+                      ? {
+                          label: tt('stepTray.stopWorkflow'),
+                          onStop: () => setStoppingWorkflow(true),
+                        }
+                      : null
+                  }
                 />
               )}
             </HeaderChips>
           </BarGroup>
-          <span aria-hidden className="ks-header-sep" />
+          {layout.tier !== 'xs' && <span aria-hidden className="ks-header-sep" />}
         </>
       )}
       {workspaceModel && !visibleChipSet.has('workspace') && (
@@ -634,9 +698,43 @@ export const SessionHeader = memo(function SessionHeader({
         summary={summary}
         session={session}
       />
+      {stepTask && (
+        <CancelTaskDialog
+          task={stepTask}
+          open={stoppingWorkflow}
+          onOpenChange={setStoppingWorkflow}
+          returnToOrigin
+        />
+      )}
     </TopBar>
   )
 })
+
+function WorkflowStopHeaderChip({ label, onStop }: { label: string; onStop: () => void }) {
+  const chip = useHeaderChip()
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={chip(
+          <button
+            type="button"
+            aria-label={label}
+            data-testid="step-header-stop-workflow"
+            className="ks-chip ks-workflow-stop-chip app-region-no-drag"
+            onClick={onStop}
+          >
+            <span className="ks-chip__icon">
+              <Glyph icon={StopCircleIcon} size={15} />
+            </span>
+            <span className="ks-workflow-stop-chip__label">{label}</span>
+          </button>,
+          { id: 'workflowStop', label },
+        )}
+      />
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  )
+}
 
 /**
  * The title: a click renames it, and a press drags its pane to another place. Out of focus its text
@@ -659,7 +757,7 @@ function TitleButton({
   regenerating?: boolean
   description: string
   focused: boolean
-  onRename?: (press: MouseEvent) => void
+  onRename?: () => void
 }) {
   const { t } = useTranslation('sidebar')
   const drag = usePaneDragSource(paneId ?? '', sessionId, !paneId)

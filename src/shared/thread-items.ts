@@ -4,16 +4,18 @@
 // u user, s user message steered into a running turn, a agent, h thought, g groupable lookup,
 // t other tool, w tool waiting for permission, r tool whose request was answered, p compaction,
 // n plan (hidden), v approval message (hidden), x finished artifact write (hidden),
-// d dismissed notice (hidden), q a request waiting behind an older one (Huli; hidden),
+// d dismissed notice (hidden), y a request waiting behind an older one (Huli; hidden),
+// q the end of a workflow, which the thread turns into o or x before it builds its items,
 // e normal turn end, E abnormal turn end (cancelled, token limit, refusal),
 // m direct project/Bot memory write (folds as work),
 // k SSH command that succeeded (folds with the ones next to it), K SSH command that runs, failed or
 // was stopped (a row of its own, never folded),
 // i agent/extension info notice (folds alongside turn work, stays top-level when standalone),
 // b legacy background-ended notice (splits rounds in turnsOf, renders no divider row),
+// f card of a suggested or started workflow, drawn after the rest of its round,
 // o anything else (warnings, errors, Kettu notices, questions, cards -- never folded).
 
-const HIDDEN = /[nvxdq]/g
+const HIDDEN = /[nvxdy]/g
 
 /**
  * The entries and their signature without the ones the thread does not draw: the plans, which
@@ -25,7 +27,7 @@ export function withoutHidden(
   signature: string,
 ): { order: string[]; signature: string } {
   if (signature.search(HIDDEN) === -1) return { order, signature }
-  const shown = order.filter((_, i) => !'nvxdq'.includes(signature[i]!))
+  const shown = order.filter((_, i) => !'nvxdy'.includes(signature[i]!))
   return { order: shown, signature: signature.replace(HIDDEN, '') }
 }
 
@@ -44,7 +46,7 @@ export function gapSplitIndex(
   if (rawIdx <= 0) return null
   let visibleBefore = 0
   for (let i = 0; i < rawIdx; i++) {
-    if (!'nvxd'.includes(signature[i]!)) visibleBefore++
+    if (!'nvxdy'.includes(signature[i]!)) visibleBefore++
   }
   return visibleBefore
 }
@@ -327,13 +329,42 @@ export function buildItems(
   return buildSegmentItems(order, signature, live, autoCollapseAfterTurn, true)
 }
 
+/**
+ * The entries with each workflow card (`f`) after what else its round shows, so what the agent says
+ * and does stays above it, while it still writes as much as once it ended.
+ */
+function cardsLast(order: string[], signature: string): { order: string[]; signature: string } {
+  if (!signature.includes('f')) return { order, signature }
+  const ids: string[] = []
+  let chars = ''
+  let cards: string[] = []
+  const settle = (): void => {
+    ids.push(...cards)
+    chars += 'f'.repeat(cards.length)
+    cards = []
+  }
+  for (let i = 0; i < order.length; i++) {
+    const char = signature[i]!
+    if (char === 'f') {
+      cards.push(order[i]!)
+      continue
+    }
+    if ('usbeE'.includes(char)) settle()
+    ids.push(order[i]!)
+    chars += char
+  }
+  settle()
+  return { order: ids, signature: chars }
+}
+
 function buildSegmentItems(
-  order: string[],
-  signature: string,
+  given: string[],
+  givenSignature: string,
   live: boolean,
   autoCollapseAfterTurn: boolean,
   isTailSegment: boolean,
 ): Item[] {
+  const { order, signature } = cardsLast(given, givenSignature)
   const items: Item[] = []
   const ranged: RangedItem[] | null = autoCollapseAfterTurn ? [] : null
   const push = (item: Item, start: number, end: number): void => {

@@ -124,6 +124,8 @@ export const ToolBody = memo(function ToolBody({
   const fields = toolInputFields(entry)
   const failureDetails = command ? null : failedToolFallbackDetails(entry)
   const fromHook = !command && parseHookFailureEntry(entry) !== null
+  const heldBySide =
+    typeof entry.permissionResult === 'object' && entry.permissionResult?.by === 'side'
   // The card's own row already names the file and its counts, so a diff alone needs no head.
   const onlyBlock =
     visibleContent.length === 1 &&
@@ -137,6 +139,7 @@ export const ToolBody = memo(function ToolBody({
   // Nothing to show but what the call itself is, so the card says that nothing was printed.
   const bare =
     !fromHook &&
+    !heldBySide &&
     visibleContent.length === 0 &&
     media.length === 0 &&
     !Object.values(failureDetails ?? {}).some(Boolean)
@@ -149,6 +152,7 @@ export const ToolBody = memo(function ToolBody({
       status={entry.status}
       {...(entry.exitCode !== undefined ? { exitCode: entry.exitCode } : {})}
       bare={bare}
+      heldBySide={heldBySide}
       full={full}
       fullKey={fullKey}
       forceOpenNonce={revealNonce}
@@ -158,6 +162,7 @@ export const ToolBody = memo(function ToolBody({
   const unwritten = running && entry.rawInput === undefined
   return (
     <>
+      {heldBySide && <p className="ks-hook-origin">{t('side.heldBackDetail')}</p>}
       {!command && entry.description && (
         <ToolCallSection
           label={t('toolCall.section.prompt')}

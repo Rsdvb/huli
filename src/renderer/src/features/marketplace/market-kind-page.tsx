@@ -1,8 +1,8 @@
 // The page of one kind: its name and one line on it, a row of filters that stays on top, and
-// everything of that kind.
+// everything of that kind loaded continuously via infinite scroll.
 
 import { MakerAvatar } from './market-person'
-import { useEffect, useMemo, useRef, type ReactNode } from 'react'
+import { useEffect, useMemo, type ReactNode } from 'react'
 import { AiMagicIcon, PaintBoardIcon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -10,9 +10,12 @@ import type { CatalogSort, SortableMarketCategory } from '@shared/marketplace-di
 import { DropdownMenuSeparator } from '@renderer/components/ui/dropdown-menu'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { communityScopeKey } from '@renderer/stores/marketplace'
 import { CatalogOffCard } from './catalog-off-card'
 import type { DiscoverEntry, DiscoverSources } from './discover-model'
-import { buildKindModel, PACKS_SCOPE, type KindFilter, type KindModel } from './kind-model'
+import { MarketInfiniteFooter } from './infinite-scroll'
+import { DEFAULT_MARKET_BATCH_SIZE, useMarketInfiniteScroll } from './infinite-scroll-model'
+import { buildKindModel, kindScopes, type KindFilter, type KindModel } from './kind-model'
 import { useListMemory } from './list-memory'
 import { CardBones, CardGrid } from './market-cards'
 import { EntryCard } from './market-entries'
@@ -27,14 +30,11 @@ import {
   PageHeading,
 } from './market-ui'
 import { KIND_ICON } from './market-kinds'
-import { MarketPagination } from './pagination'
-import { useMarketPagination } from './pagination-model'
 import { usePeople } from './people-data'
 import { PluginDirectory } from './plugin-directory'
 import { ReloadButton } from './reload-button'
 import { askAgent } from './published-model'
 
-const PAGE_SIZE = 24
 /** How many makers the menu lists; the rest are found by searching. */
 const MAKERS = 6
 
@@ -50,7 +50,6 @@ export function KindPage({
   const { t, i18n } = useTranslation('marketplace')
   const { useMarketplaceStore } = useHostScope()
   const { focusSearch } = useMarketSearch()
-  const section = useRef<HTMLDivElement | null>(null)
   const [filter, setFilter] = useListMemory<KindFilter | null>(`${kind}.filter`, null)
   const [maker, setMaker] = useListMemory<string | null>(`${kind}.maker`, null)
   const [sort, setSort] = useCategorySort(kind)
@@ -59,23 +58,28 @@ export function KindPage({
     !off && (kind === 'mcp' || kind === 'skills') ? { do: 'counts' } : null,
   )
 
+  const scopes = useMemo(() => kindScopes(kind, sort), [kind, sort])
+  const scopesKey = scopes.map(communityScopeKey).join('|')
   useEffect(() => {
-    if (kind === 'themes' && !off) useMarketplaceStore.getState().ensureCommunity(PACKS_SCOPE)
-  }, [kind, off, useMarketplaceStore])
+    if (off) return
+    const store = useMarketplaceStore.getState()
+    for (const scope of scopes) store.ensureCommunity(scope)
+    // scopesKey encodes the exact scope list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopesKey, off, useMarketplaceStore])
 
   const model = useMemo(
     () =>
       buildKindModel(kind, src, { filter, maker, sort }, counted?.counts ?? null, i18n.language),
     [kind, src, filter, maker, sort, counted, i18n.language],
   )
-  const pager = useMarketPagination({
+  const infinite = useMarketInfiniteScroll({
     ...model,
     list: kind,
     scopeKey: `${filter ?? ''}|${maker ?? ''}|${sort}`,
-    pageSize: PAGE_SIZE,
-    sectionRef: section,
+    batchSize: DEFAULT_MARKET_BATCH_SIZE,
   })
-  const waiting = model.pending ? 12 : pager.pendingSlots
+  const waiting = model.pending ? 12 : infinite.skeletonCount
   // Huli: the GitHub directory has no uses or makers to narrow it by, so it stands under the whole
   // list only; a host that reads one has something here even while nothing else is listed.
   const directory =
@@ -83,7 +87,13 @@ export function KindPage({
     filter === null &&
     maker === null &&
     (!src.pluginCatalog || src.pluginCatalog.sources.length > 0)
-  const empty = !model.pending && !pager.pageLoading && model.entries.length === 0
+  const empty = !model.pending && !infinite.loadingNext && model.entries.length === 0
+  const showCount = !model.pending && infinite.totalCount > 0
+  const countLabel = showCount
+    ? t(infinite.totalIsOpen ? 'pagination.totalOpen' : 'pagination.total', {
+        total: infinite.totalCount,
+      })
+    : null
 
   return (
     <>
@@ -100,47 +110,55 @@ export function KindPage({
           value={filter}
           onChange={(next) => setFilter(next as KindFilter | null)}
           end={
-            <OrderPick
-              kind={kind}
-              model={model}
-              sort={sort}
-              onSort={(next) => {
-                setMaker(null)
-                setSort(next)
-              }}
-              maker={maker}
-              onMaker={setMaker}
-            />
+            <div className="mkt-filter-end">
+              {countLabel && <span className="mkt-list-count">{countLabel}</span>}
+              <OrderPick
+                kind={kind}
+                model={model}
+                sort={sort}
+                onSort={(next) => {
+                  setMaker(null)
+                  setSort(next)
+                }}
+                maker={maker}
+                onMaker={setMaker}
+              />
+            </div>
           }
         />
       )}
       {!off && trouble}
-      {empty && (directory || (!off && model.failed)) ? null : empty && !off && kind !== 'cards' ? (
+      {empty && (directory || (!off && model.failed)) ? null : empty &&
+        !off &&
+        kind !== 'themes' ? (
         <MarketEmpty
           icon={KIND_ICON[kind]}
           title={t('market.empty.kind')}
           line={t('market.empty.kindLine')}
         />
       ) : (
-        <div ref={section} className="mkt-list">
+        <div className="mkt-list">
           <Cards
             kind={kind}
-            entries={pager.shown}
+            filter={filter}
+            entries={infinite.shown}
             waiting={waiting}
             headed={filter === null}
             tips={sort === 'tips' && model.tipped}
-            last={!model.pending && pager.isLastPage && !off}
+            last={!model.pending && infinite.isComplete && !off}
           />
           {!model.pending && (
-            <MarketPagination
-              {...pager}
-              loading={pager.pageLoading}
-              error={pager.moreError}
-              onPageChange={pager.goToPage}
-              onRetry={pager.retryLoad}
+            <MarketInfiniteFooter
+              shownCount={infinite.shown.length}
+              totalCount={infinite.totalCount}
+              hasMore={infinite.hasMore}
+              loading={infinite.loadingNext}
+              error={infinite.moreError}
+              sentinelRef={infinite.sentinelRef}
+              onRetry={infinite.retryLoad}
             />
           )}
-          {kind === 'mcp' && filter === null && !model.pending && (
+          {kind === 'mcp' && filter === null && !model.pending && infinite.isComplete && (
             <div className="mkt-end">
               {t('market.mcp.registry')}
               <MarketButton onClick={focusSearch}>{t('market.mcp.registryGo')}</MarketButton>
@@ -155,6 +173,7 @@ export function KindPage({
 
 function Cards({
   kind,
+  filter,
   entries,
   waiting,
   headed,
@@ -162,6 +181,7 @@ function Cards({
   last,
 }: {
   kind: SortableMarketCategory
+  filter: KindFilter | null
   entries: readonly DiscoverEntry[]
   waiting: number
   headed: boolean
@@ -169,7 +189,7 @@ function Cards({
   last: boolean
 }) {
   const { t } = useTranslation('marketplace')
-  const pictures = kind === 'workflow' || kind === 'themes' || kind === 'cards'
+  const pictures = kind === 'workflow' || kind === 'themes'
   const card = (entry: DiscoverEntry) => (
     <EntryCard key={entry.key} entry={entry} tab={kind} tips={tips} />
   )
@@ -178,30 +198,68 @@ function Cards({
       <CardGrid>
         {entries.map(card)}
         {waiting > 0 && <CardBones count={waiting} picture={pictures} />}
-        {kind === 'cards' && last && <MakeCardCard />}
       </CardGrid>
     )
   }
+
+  // Single filtered Appearance sub-kind: render one flat grid with its Make card at the end.
+  if (filter !== null) {
+    return (
+      <CardGrid>
+        {entries.map(card)}
+        {waiting > 0 && <CardBones count={waiting} picture />}
+        {filter === 'theme' && last && <MakeThemeCard />}
+        {filter === 'card' && last && <MakeCardCard />}
+      </CardGrid>
+    )
+  }
+
+  // Unfiltered Appearance: sequential sections (Themes -> Bot avatars -> Cards) matching the
+  // section-ordered infinite slice so newly fetched batches always append at the bottom.
+  const themes = entries.filter(
+    (entry) => entry.kind !== 'community' || entry.item.kind === 'theme',
+  )
   const packs = entries.filter(
     (entry) => entry.kind === 'community' && entry.item.kind === 'avatar-pack',
   )
-  const themes = entries.filter((entry) => !packs.includes(entry))
+  const cards = entries.filter((entry) => entry.kind === 'community' && entry.item.kind === 'card')
+
+  const waitingSection = cards.length > 0 ? 'card' : packs.length > 0 ? 'avatarPack' : 'theme'
+  const showThemes = themes.length > 0 || (waiting > 0 && waitingSection === 'theme') || last
+  const showPacks = packs.length > 0 || (waiting > 0 && waitingSection === 'avatarPack')
+  const showCards = cards.length > 0 || (waiting > 0 && waitingSection === 'card') || last
+
   return (
     <>
-      {(themes.length > 0 || waiting > 0) && (
+      {showThemes && (
         <>
           {headed && <h2 className="mkt-h">{t('market.uses.theme')}</h2>}
           <CardGrid>
             {themes.map(card)}
-            {waiting > 0 && <CardBones count={waiting} picture />}
-            {last && <MakeThemeCard />}
+            {waiting > 0 && waitingSection === 'theme' && <CardBones count={waiting} picture />}
+            {(last || packs.length > 0 || cards.length > 0) && <MakeThemeCard />}
           </CardGrid>
         </>
       )}
-      {packs.length > 0 && (
+      {showPacks && (
         <>
           {headed && <h2 className="mkt-h">{t('market.uses.avatarPack')}</h2>}
-          <CardGrid>{packs.map(card)}</CardGrid>
+          <CardGrid>
+            {packs.map(card)}
+            {waiting > 0 && waitingSection === 'avatarPack' && (
+              <CardBones count={waiting} picture />
+            )}
+          </CardGrid>
+        </>
+      )}
+      {showCards && (
+        <>
+          {headed && <h2 className="mkt-h">{t('market.uses.card')}</h2>}
+          <CardGrid>
+            {cards.map(card)}
+            {waiting > 0 && waitingSection === 'card' && <CardBones count={waiting} picture />}
+            {last && <MakeCardCard />}
+          </CardGrid>
         </>
       )}
     </>

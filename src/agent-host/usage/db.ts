@@ -1412,6 +1412,7 @@ export class UsageDb {
             changed++
             continue
           }
+          if (row.insertOnly) continue
           const previous = fromRow(stored)
           this.placeCopy(sql, previous, row)
           const nextRow = { ...row, cost }

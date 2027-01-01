@@ -210,6 +210,7 @@ import {
 } from './quick-reply'
 import { TerminalCommands } from './terminal-commands'
 import type { RiskSubject } from '../risk/classify'
+import { versionAtLeast } from '../versions'
 import { askedQuestions, toolView } from './tools'
 import { lastReply } from './workflow-progress'
 import type {
@@ -639,7 +640,8 @@ interface Session {
   quiet: boolean
   /** Its Claude Code process, while it runs. */
   process: ChildProcess | null
-  /** That process's Claude Code version, when it says. */
+  /** The CLI that process was started from, and its version, when it says. */
+  cli?: string
   version: string | undefined
   /** A turn's result came and no prompt since, so a predicted next prompt may be offered. */
   suggestable: boolean
@@ -1119,6 +1121,8 @@ export class ClaudeConnection implements AgentConnection {
   private done = false
   private sdk: ClaudeSdk | null = null
   private cli: string | null = null
+  /** Detected or observed Claude Code CLI version used for capability gating. */
+  private cliVersion: string | null = null
   private readonly sessions = new Map<string, Session>()
   private readonly limitsSessions = new LimitsSessionTracker()
   /**
@@ -1159,6 +1163,7 @@ export class ClaudeConnection implements AgentConnection {
     options?: ClaudeConnectionOptions,
   ) {
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve))
+    this.cliVersion = context.cliVersion ?? null
     this.terminalCommands = new TerminalCommands(context.kettuDir, (level, message) =>
       context.hooks.log(level, message),
     )
@@ -1381,6 +1386,7 @@ export class ClaudeConnection implements AgentConnection {
   private async runnableCli(): Promise<string> {
     const started = this.requireCli()
     const cli = this.context.currentCli ? await this.context.currentCli(started) : started
+    if (cli !== this.cli) this.cliVersion = null // Another CLI, which may be older.
     this.cli = cli
     return cli
   }
@@ -2019,20 +2025,15 @@ export class ClaudeConnection implements AgentConnection {
       ...settings.values,
       env: { ...baseSettingsEnv, ...flagEnv },
     }
+    const envOf = (name: string): string | null =>
+      effectiveClaudeEnv(env as Env, effectiveTitleSettings, name, cliPlatform)
     // Claude Code runs every request at this variable's level, whatever level the session picks, and
     // reads it again whenever its settings change. The session only starts at it.
-    const pinnedEffort = effectiveClaudeEnv(
-      env as Env,
-      effectiveTitleSettings,
-      EFFORT_ENV,
-      cliPlatform,
-    )?.toLowerCase()
+    const pinnedEffort = envOf(EFFORT_ENV)?.toLowerCase()
     if (pinnedEffort || !hidden) flags.env = { ...flagEnv, [EFFORT_ENV]: '' }
     session.inheritedEffort = { ...session.inheritedEffort, env: pinnedEffort }
     const startEffort = startingEffort(pinnedEffort, session.customEffortLevels)
-    session.provider = providerKey((name) =>
-      effectiveClaudeEnv(env as Env, effectiveTitleSettings, name, cliPlatform),
-    )
+    session.provider = providerKey(envOf)
     session.foregroundSteer.disabled = isBackgroundTasksDisabled(
       env as Env,
       effectiveTitleSettings,
@@ -2145,6 +2146,7 @@ export class ClaudeConnection implements AgentConnection {
           ...(options.botContext ? [options.botContext] : []),
         ]
     const cli = await this.runnableCli()
+    session.cli = cli
     if (getEnv(env as Env, CLI_VARIABLE, cliPlatform) !== undefined) {
       deleteEnv(env as Env, CLI_VARIABLE, cliPlatform)
       env[CLI_VARIABLE] = cli
@@ -2193,6 +2195,7 @@ export class ClaudeConnection implements AgentConnection {
     const STDERR_TAIL_LIMIT = 4 * 1024
     let stderrTail = ''
     const stderrCleanup: (() => void)[] = []
+    const cliVersion = cli === this.cli ? this.cliVersion : null
     const extra = [
       ...new Set([...(options.additionalDirectories ?? []), ...(options.folders ?? [])]),
     ]
@@ -2249,6 +2252,8 @@ export class ClaudeConnection implements AgentConnection {
         return child
       },
       includePartialMessages: true,
+      // Claude Code before 2.1.89 does not start with the flag this sets.
+      includeHookEvents: !hidden && versionAtLeast(cliVersion, '2.1.89'),
       forwardSubagentText: true,
       perTaskStopAffordance: true,
       // Huli: a subagent's row says what it does now, in a line its own model writes.
@@ -2392,11 +2397,12 @@ export class ClaudeConnection implements AgentConnection {
     }
     const gateway = (await gatewayModels) ?? null
     session.models = claudeModelsOn(
-      namedAsLaunched(init.models ?? [], settings.values.modelPicker, providerFlagEnv ?? {}),
+      namedAsLaunched(init.models ?? [], settings.values.modelPicker, providerFlagEnv ?? {}, envOf),
       // A folder's own settings may send its sessions elsewhere.
       gateway && claudeGoesTo(gateway.address, env as Env, effectiveSettings, cliPlatform)
         ? gateway
         : null,
+      (name) => effectiveClaudeEnv(env as Env, effectiveSettings, name, cliPlatform),
     )
     // A hidden session's forwarded user settings may name the model when the files do not.
     const flagModel = typeof flags.model === 'string' ? flags.model : null
@@ -2410,6 +2416,7 @@ export class ClaudeConnection implements AgentConnection {
     session.choices.fast = init.fast_mode_state !== undefined && init.fast_mode_state !== 'off'
     if (typeof init.claude_code_version === 'string') {
       session.version = init.claude_code_version
+      if (cli === this.cli) this.cliVersion = init.claude_code_version
     }
     session.capabilities = collectCapabilities(init.capabilities)
     session.commands = init.commands ?? []
@@ -2587,6 +2594,7 @@ export class ClaudeConnection implements AgentConnection {
         collectCapabilities(system.capabilities, session.capabilities)
         const version = session.version ?? system.claude_code_version
         if (typeof version === 'string') {
+          if (session.cli === this.cli) this.cliVersion = version
           this.terminalCommands.remember(version, session.terminal)
         }
         this.publishCommands(session)

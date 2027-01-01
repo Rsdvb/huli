@@ -597,7 +597,8 @@ export function BrowserExternalConnectionRow() {
         const isLive = mode === 'autoconnect' && connected && status?.browserName === browser.name
         const directStatus = isLive
           ? t('browser.engine.portConnected')
-          : browser.devToolsActivePortFound
+          : browser.devToolsActivePortFound ||
+              (readyPort !== null && status?.browserName === browser.name)
             ? t('browser.engine.portReady')
             : t('browser.engine.installed')
         const subText =

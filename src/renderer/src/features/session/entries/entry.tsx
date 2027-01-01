@@ -14,7 +14,6 @@ import {
   TurnEndEntry,
   UserEntry,
 } from './basic'
-import { FileAccessEntry } from './file-access-entry'
 import { RecallEntry } from './recall-entry'
 import { SecretRequestEntry } from './secret-request-entry'
 import { ThemeChangeEntry } from './theme-change-entry'
@@ -24,6 +23,9 @@ import { ToolCard } from './tool-card'
 import { SessionStartedEntry } from './session-started-entry'
 
 // Rare and cross-feature entry cards load on demand when a thread contains that entry kind.
+const FileAccessEntry = lazyPart(() =>
+  import('./file-access-entry').then((m) => ({ default: m.FileAccessEntry })),
+)
 const ArtifactEntry = lazyPart(() =>
   import('./artifact-entry').then((m) => ({ default: m.ArtifactEntry })),
 )
@@ -187,8 +189,6 @@ function EntryCard({ sessionId, entryId, endId, projectPath, agentName }: EntryP
       return <TurnEndEntry {...props} />
     case 'git':
       return <GitEventEntry {...props} />
-    case 'file_access':
-      return <FileAccessEntry {...props} agentName={agentName} />
     case 'memory':
       return <MemoryEntry {...props} agentName={agentName} />
     default:
@@ -197,6 +197,9 @@ function EntryCard({ sessionId, entryId, endId, projectPath, agentName }: EntryP
 
   let lazyEntry: ReactNode
   switch (kind) {
+    case 'file_access':
+      lazyEntry = <FileAccessEntry {...props} agentName={agentName} />
+      break
     case 'takeover':
       lazyEntry = <TakeoverEntry {...props} />
       break

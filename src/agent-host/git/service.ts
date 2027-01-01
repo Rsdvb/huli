@@ -143,6 +143,7 @@ import {
   type InferredUpstream,
   type RepoCache,
 } from './status'
+import { because } from '../spawn-counts'
 import { WatchedFolderGoneError, whenBack } from '../watch-until-gone'
 import { createGitDirWatchPool, type GitDirChange, type GitDirWatch, type WatchFn } from './watch'
 
@@ -546,7 +547,7 @@ export function createGitService(
     clearAutoFixTimer(entry)
     entry.timer = setTimeout(() => {
       entry.timer = null
-      void track(pollAutoFixWatch(url))
+      void because('timer', () => track(pollAutoFixWatch(url)))
     }, delayMs)
     entry.timer.unref()
   }
@@ -1622,7 +1623,7 @@ export function createGitService(
           : nextPollDelayMs(state.pullRequest?.value ?? null)
       state.pollTimer = setTimeout(() => {
         state.pollTimer = null
-        background(requestPoll(state, true))
+        because('timer', () => background(requestPoll(state, true)))
       }, delay)
       state.pollTimer.unref()
     }
@@ -1719,7 +1720,7 @@ export function createGitService(
           : nextPollDelayMs(state.pullRequest?.value ?? null)
       state.pollTimer = setTimeout(() => {
         state.pollTimer = null
-        background(requestPoll(state, true))
+        because('timer', () => background(requestPoll(state, true)))
       }, delay)
       state.pollTimer.unref()
     }
@@ -3086,7 +3087,7 @@ export function createGitService(
     setBackgroundFetch(enabled) {
       if (enabled && backgroundFetch === null && !disposed) {
         backgroundFetch = setInterval(
-          () => background(track(runBackgroundFetch())),
+          () => because('timer', () => background(track(runBackgroundFetch()))),
           BACKGROUND_FETCH_INTERVAL_MS,
         )
         backgroundFetch.unref()

@@ -23,6 +23,7 @@ import { endingWindow, expiryOf, knownExpiry } from '@shared/prompt-cache'
 import {
   activeSubagentCount,
   groupSessions,
+  hasUnreadReply,
   isGroupRunning,
   listed,
   needsYou,
@@ -729,7 +730,7 @@ function buildRow(
             ? 'failed'
             : limit
               ? 'limited'
-              : summary.attention === 'unread' && !background
+              : hasUnreadReply(summary) && !background
                 ? 'unread'
                 : 'idle'
   const asked = requests ? Object.values(requests.askedAt) : []

@@ -19,6 +19,7 @@ import {
 import { hostRequestLimit } from '@shared/host-request-limits'
 import { PatchPacer } from '@shared/patch-pacer'
 import type { PortChannel } from '@shared/port-channel'
+import { isWorkCause, type WorkCause } from '@shared/perf'
 import type { FromPort, PortError } from '@shared/port-rpc'
 import { withOperation, writeLog } from '@shared/log/process-log'
 import { isReadMethod, logDeviceAnswer, logRequest } from '@shared/log/requests'
@@ -30,6 +31,7 @@ import { HostError, isHostError } from './errors'
 import { t } from './i18n'
 import { recordHostPacerFlush, recordHostRpcTiming, rpcOpRing } from './perf'
 import { eventWithoutPluginAgents, resultWithoutPluginAgents } from './plugin-runtime/older-clients'
+import { because } from './spawn-counts'
 
 export interface RequestContext {
   portId: string
@@ -97,6 +99,9 @@ export const DEVICE_WAITING = 256
 /** Places for the requests in `LIVE_METHODS`, apart from `DEVICE_RUNNING`'s. */
 export const DEVICE_LIVE_RUNNING = 8
 
+/** Places for interactive session opens/turns, apart from both `normal` and `live`. */
+export const DEVICE_INTERACTIVE_RUNNING = 8
+
 /**
  * The requests that follow a session or settle what it waits for, with places of their own so a
  * session page that opens, or an answer, never waits behind reads that take seconds. Only quick
@@ -106,6 +111,14 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'sessions.watch',
   'sessions.unwatch',
   'sessions.show',
+  'sessions.snapshot',
+  'sessions.page',
+  'sessions.pageWindow',
+  'sessions.entry',
+  'sessions.requests',
+  'sessions.list',
+  'sessions.summary',
+  'sessions.outline',
   'bots.show',
   'host.load.watch',
   'host.load.unwatch',
@@ -175,6 +188,26 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'ssh.answerSignIn',
 ])
 
+/**
+ * User-initiated session open and turn-sending calls that may wake an agent process. They run on
+ * their own bounded lane so background directory/git scans never stall opening or messaging a
+ * session, while slow agent startup never blocks `LIVE_METHODS` cancellations or approvals.
+ */
+const INTERACTIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
+  'sessions.open',
+  'sessions.prompt',
+  'sessions.send',
+  'sessions.steer',
+  'sessions.queue',
+  'sessions.sendNow',
+])
+
+/** What a request was made for, as its window says; devices and older windows do not say. */
+function causeOf(given: unknown, method: string): WorkCause {
+  if (isWorkCause(given)) return given
+  return INTERACTIVE_METHODS.has(method) ? 'user' : 'other'
+}
+
 /** Reads that tell the host something of the port, which each request must reach. */
 const UNSHARED_READS = new Set(['watch', 'unwatch', 'waiting'])
 
@@ -198,6 +231,7 @@ interface DeviceLoad {
   closed: boolean
   normal: Lane
   live: Lane
+  interactive: Lane
   /** Reads in flight by method and params, whose answer every identical request gets. */
   shared: Map<string, Promise<Outcome>>
 }
@@ -383,6 +417,7 @@ export class PortHub {
         closed: false,
         normal: { limit: DEVICE_RUNNING, running: 0, waiting: [] },
         live: { limit: DEVICE_LIVE_RUNNING, running: 0, waiting: [] },
+        interactive: { limit: DEVICE_INTERACTIVE_RUNNING, running: 0, waiting: [] },
         shared: new Map(),
       })
     } else if (typeof windowId === 'number' && Number.isSafeInteger(windowId) && windowId > 0) {
@@ -625,7 +660,7 @@ export class PortHub {
     channel: PortChannel<FromPort<HostEvent>>,
     data: unknown,
   ): Promise<void> {
-    const message = data as { type?: unknown; id?: unknown; method?: unknown; params?: unknown }
+    const message = data as Partial<Record<'type' | 'id' | 'method' | 'params' | 'cause', unknown>>
     if (typeof message !== 'object' || message === null || message.type !== 'request') {
       this.deps.log('warn', `Port ${portId} sent a message that is not a request`)
       return
@@ -738,7 +773,7 @@ export class PortHub {
               return dispatch()
             }
           : dispatch
-        return withOperation(op, answered).then(
+        return because(causeOf(message.cause, method), () => withOperation(op, answered)).then(
           (result): Outcome => ({ ok: true, result }),
           (error: unknown): Outcome => ({ ok: false, error }),
         )
@@ -833,7 +868,11 @@ export class PortHub {
       return { outcome: inFlight, shared: true }
     }
     if (hostRequestLimit(method) === null) return { outcome: run(), shared: false }
-    const lane = LIVE_METHODS.has(method) ? load.live : load.normal
+    const lane = LIVE_METHODS.has(method)
+      ? load.live
+      : INTERACTIVE_METHODS.has(method)
+        ? load.interactive
+        : load.normal
     if (lane.running >= lane.limit && lane.waiting.length >= DEVICE_WAITING) {
       return { outcome: Promise.resolve('busy'), shared: false }
     }

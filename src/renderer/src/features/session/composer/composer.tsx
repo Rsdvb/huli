@@ -1,5 +1,5 @@
 import { SessionIsolation } from '../isolation-connection'
-import { lazySoon } from '@renderer/components/lazy-part'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   memo,
@@ -113,7 +113,6 @@ import {
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { beginArchivedSend } from '../send-with-switch'
-import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import {
   AgentModelPicker,
@@ -141,6 +140,7 @@ import { isSwarmBoardCommand } from '@renderer/features/swarm/swarm-model'
 import { useSwarmModel, type SwarmModelLabel } from '@renderer/features/swarm/use-swarm-model'
 import { SwarmWorkerModelControl } from '@renderer/features/swarm/swarm-worker-bar'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
+import { useStartedTask } from '@renderer/features/tasks/workflow-leave-out'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { canOpenNewSide, openNewSide } from '@renderer/features/side-window/side-actions'
 import { withSideComposer, type SideComposer } from '@renderer/features/side-window/side-lazy'
@@ -295,7 +295,7 @@ import { useAgentNewestLimits, useComposerProviderLimits } from './use-agent-pla
 import { useStableCallback } from './use-stable-callback'
 import type { InputHistoryPosition } from './use-input-history'
 
-const CrossHostDelegateDialog = lazySoon(() =>
+const CrossHostDelegateDialog = lazyPart(() =>
   import('./cross-host-delegate-dialog').then((module) => ({
     default: module.CrossHostDelegateDialog,
   })),
@@ -1027,8 +1027,6 @@ function ComposerInner({
   const ownBot = useBotsStore((s) =>
     isBotMain && session.bot ? s.byId[session.bot.botId] : undefined,
   )
-  // A task this conversation started still runs; what is said here goes to this agent alone.
-  const taskRunning = useTasksStore((s) => taskFrom(s.summaries, sessionId)?.status === 'running')
   // Workflow suggestion card the user clicked Edit on, while it is still waiting for an answer.
   const editingEntry = useSuggestionsStore((s) => s.editing[sessionId] ?? null)
   const editingCard = useSuggestionsStore((s) =>
@@ -1051,6 +1049,7 @@ function ComposerInner({
   }, [pendingSatisfied, sessionId, session, mustSwitch])
   // Every agent here is one of the host the session is on.
   const hostId = hostOfSession(session)
+  const startedTask = useStartedTask(sessionId, hostId)
   const pendingEntry = useAgentOptionsStore((s) =>
     pending ? optionsOn(s, hostId)[pending.agentId] : undefined,
   )
@@ -3246,7 +3245,7 @@ function ComposerInner({
     hasSide: Boolean(side),
     sideRunningLine: side ? side.runningLine : null,
     runningPlaceholder,
-    taskRunning,
+    startedTask,
     idleLine,
   })
   const placeholder =

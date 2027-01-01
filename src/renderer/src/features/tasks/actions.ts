@@ -4,9 +4,8 @@ import type { SessionPinScope } from '@shared/agent-host'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import { sessionPinScope } from '@shared/session-pin'
 import type { TaskSummary } from '@shared/workflow'
-import { Archive03Icon } from '@hugeicons/core-free-icons'
-import { toast } from '@renderer/components/ui/toast'
-import { undoToast } from '@renderer/features/sidebar/undo'
+import { namedTitle, toast } from '@renderer/components/ui/toast'
+import { archivedToast } from '@renderer/features/sidebar/archive-toast'
 import { i18n } from '@renderer/lib/i18n'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { hostSupportsSidebarPins, useProjectsStore } from '@renderer/stores/projects'
@@ -67,18 +66,19 @@ export function archiveTask(task: TaskSummary): void {
   const priorPin = sessionPinScope(task)
   void updateTask(task.id, { archived: true }).then(
     () =>
-      undoToast(
-        i18n.t('tasks:menu.archived', { title: task.title }),
-        () => {
-          void (async () => {
+      archivedToast({
+        title: namedTitle((title) => i18n.t('tasks:menu.archived', { title }), task.title),
+        tasks: [task.id],
+        restore: async () => {
+          try {
             await updateTask(task.id, { archived: false })
-            if (priorPin) {
-              await updateTask(task.id, { pinned: true, pinScope: priorPin })
-            }
-          })().catch(() => {})
+            if (priorPin) await updateTask(task.id, { pinned: true, pinScope: priorPin })
+          } catch {
+            // updateTask has said so.
+          }
+          return []
         },
-        Archive03Icon,
-      ),
+      }),
     () => {},
   )
 }

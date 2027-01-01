@@ -563,7 +563,7 @@ export const HostPinnedGroup = memo(function HostPinnedGroup({
             <AnimatePresence initial={false}>
               {rows.map((row) =>
                 row.kind === 'session' ? (
-                  <SessionRow key={row.id} node={row.node} />
+                  <SessionRow key={row.id} node={row.node} stoppedTasks={row.stoppedTasks} />
                 ) : row.kind === 'task' ? (
                   <TaskRow key={row.id} task={row.task} origin={row.origin} />
                 ) : null,

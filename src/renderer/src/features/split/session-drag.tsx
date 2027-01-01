@@ -30,6 +30,7 @@ import {
 import { rowDragEnded, rowDragMoved, rowDragStarted } from '@renderer/features/sidebar/row-drag'
 import { selectionFor, useSessionSelection } from '@renderer/stores/session-selection'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { bringHere } from '@renderer/app/session-window'
 import { dropViewAt } from '@renderer/stores/view'
 import {
   clearSessionComposerSettling,
@@ -110,7 +111,10 @@ export function SplitDragProvider({ children }: { children: React.ReactNode }) {
     const size = splitSize()
     if (!drop || !size) return
     const view = viewOf(drop.data)
-    if (view) dropViewAt(view, drop.place, size)
+    if (!view) return
+    const place = (): void => dropViewAt(view, drop.place, size)
+    if (view.kind === 'session') void bringHere(view.sessionId, place)
+    else place()
   }
   return (
     <DragDropProvider

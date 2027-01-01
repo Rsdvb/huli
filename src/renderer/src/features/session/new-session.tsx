@@ -72,6 +72,7 @@ import {
 import { limitsForModel } from '@shared/plan-limits'
 import { planQuota } from '@shared/plan-quota'
 import { startNewSession } from '@renderer/app/actions'
+import { emitAppEvent } from '@renderer/app/events'
 import { MissingProjectNote } from '@renderer/features/session/new-session/missing-project-note'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
@@ -124,8 +125,8 @@ import { useEntry } from '@renderer/lib/features'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { backTime, basename, limitPhrase, longAgo, resetTime } from '@renderer/lib/format'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
-import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { useLaunchContent } from '@renderer/lib/launch-content'
 import { isMod } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
@@ -208,6 +209,7 @@ import { mentionSurfacesOf } from './composer/mention-surfaces'
 import { hasMessage, newSessionDraftId } from './composer/drafts'
 import { useAddMenu } from './composer/add-menu'
 import { StartStyles } from './composer/affect-styles'
+import { measureLead } from './composer/measure-lead'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
 import { toastRemovedMentions } from './composer/session-mentions'
@@ -230,6 +232,7 @@ import {
   buildBotTargetChange,
   buildHostTargetChange,
   buildProjectTargetChange,
+  currentActiveNewSessionTarget,
   predictNextNewSessionTarget,
   transferNewSessionDraft,
   type DisplacedTargetDraft,
@@ -312,6 +315,15 @@ import { runsSteps, workflowName } from './new-session/workflow-picks'
 const WorkflowLaunchCard = lazyPart(() =>
   import('./new-session/workflow-launch-card').then((m) => ({ default: m.WorkflowLaunchCard })),
 )
+const WorktreeMenu = lazyPart(() =>
+  import('./new-session/worktree-menu').then((m) => ({ default: m.WorktreeMenu })),
+)
+const WorktreeNote = lazyPart(() =>
+  import('./new-session/worktree-menu').then((m) => ({ default: m.WorktreeNote })),
+)
+const FoldersWorktreeNote = lazyPart(() =>
+  import('./new-session/worktree-menu').then((m) => ({ default: m.FoldersWorktreeNote })),
+)
 import { WorktreeTrayTag } from './worktree/worktree-tag'
 import {
   currentBase,
@@ -328,7 +340,6 @@ import {
   resolveWorktreeBaseRepo,
   shouldUseMultiRepoWorktree,
 } from './new-session/worktree-repos'
-import { FoldersWorktreeNote, WorktreeMenu, WorktreeNote } from './new-session/worktree-menu'
 import { ParentLink } from './session-header'
 import { ColumnScroller } from './session-states'
 import { StatusGlint, TurnDots } from './turn-dots'
@@ -453,10 +464,20 @@ export function NewSessionView({
   const taskProject =
     !parent && !inBotMode && !noProject && project && !folderMissing ? project : null
   const taskPathForMode = taskProject ? (startPath ?? taskProject.path) : null
-  const sessionMode = useWorkflowChoice((s) =>
+  const liveSessionMode = useWorkflowChoice((s) =>
     taskPathForMode ? (s.modes[taskPathForMode] ?? 'chat') : 'chat',
   )
-  const inWorkflowMode = workflowEnabled && !!taskPathForMode && sessionMode === 'workflow'
+  // Keep workflow mode stable during the deferred urgent frame after startTask opens TaskPage
+  // and resets workflow mode back to chat, avoiding a one-frame flash of the chat start screen.
+  const leavingForTask = useViewStore((s) => s.main.kind === 'task')
+  const [heldWorkflowMode, setHeldWorkflowMode] = useState(
+    () => workflowEnabled && !!taskPathForMode && liveSessionMode === 'workflow',
+  )
+  const liveWorkflowMode = workflowEnabled && !!taskPathForMode && liveSessionMode === 'workflow'
+  if (liveWorkflowMode !== heldWorkflowMode && !leavingForTask) {
+    setHeldWorkflowMode(liveWorkflowMode)
+  }
+  const inWorkflowMode = leavingForTask ? heldWorkflowMode : liveWorkflowMode
 
   const drop = useFileDrop(draftKey, false, {
     disabled: inWorkflowMode,
@@ -478,9 +499,7 @@ export function NewSessionView({
       {...drop.handlers}
     >
       {/* The screen's own bar names nothing and draws no line: the heading below says where you
-          are. A sub-session still leads with its parent. The start section pins from a fixed top
-          offset inside the scroller so menus stay clear of the bar and typing does not create
-          phantom bottom overflow. */}
+          are. A sub-session still leads with its parent. */}
       <TopBar className="shadow-none" cornered={cornered}>
         {parent && (
           <BarGroup className={cn('gap-0.5', BAR_TITLE)}>
@@ -501,10 +520,9 @@ export function NewSessionView({
       >
         <div className="ks-session-stage__main flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="ks-session-stage__body relative isolate flex min-h-0 flex-1 flex-col">
-            <ColumnScroller className="flex flex-col">
-              <section className="ui-as-start kettu-start" data-phase="start">
+            <ColumnScroller className="kettu-mid-page">
+              <section className="ui-as-start kettu-start kettu-mid" data-phase="start">
                 <StartStyles />
-                <WelcomeHeading />
                 <DraftComposer
                   key={parent?.id ?? 'root'}
                   draftKey={draftKey}
@@ -518,7 +536,10 @@ export function NewSessionView({
                   scratchFolder={scratchFolder}
                   parent={parent}
                   selectedBot={selectedBot}
+                  workflowEnabled={workflowEnabled}
+                  inWorkflowMode={inWorkflowMode}
                   draftBridge={draftBridge}
+                  heading={<WelcomeHeading />}
                 >
                   {!inWorkflowMode && <StartListSlot bridge={draftBridge} draftKey={draftKey} />}
                 </DraftComposer>
@@ -600,7 +621,10 @@ function DraftComposer({
   scratchFolder,
   parent,
   selectedBot,
+  workflowEnabled,
+  inWorkflowMode,
   draftBridge,
+  heading,
   children,
 }: {
   draftKey: string
@@ -615,8 +639,13 @@ function DraftComposer({
   scratchFolder: string | null
   parent: SessionSummary | undefined
   selectedBot: BotView | null
+  workflowEnabled: boolean
+  inWorkflowMode: boolean
   /** Shared live text bridge so Pick up / StarLine hide in the same commit without re-rendering NewSessionView. */
   draftBridge: DraftTextBridge
+  /** What stands over the composer, in the room above it. */
+  heading: ReactNode
+  /** What hangs under the composer, after its notes. */
   children?: ReactNode
 }) {
   const { t, i18n } = useTranslation('session')
@@ -723,9 +752,8 @@ ${parent?.projectPath ?? project?.path ?? ''}`
   const taskProject =
     !parent && !inBotMode && !inScratch && project && !folderMissing ? project : null
   const taskPath = taskProject ? (workingPath ?? taskProject.path) : null
-  const workflowEnabled = useSettingsStore((s) => s.settings.workflow.enabled !== false)
-  const sessionMode = useWorkflowChoice((s) => (taskPath ? (s.modes[taskPath] ?? 'chat') : 'chat'))
-  const workflowMode = workflowEnabled && !!taskPath && sessionMode === 'workflow'
+  const workflowMode = workflowEnabled && !!taskPath && inWorkflowMode
+  const sessionMode = workflowMode ? 'workflow' : 'chat'
   const sending = useRef(false)
   const [submitting, setSubmitting] = useState(false)
   const box = usePromptBox({
@@ -1332,12 +1360,18 @@ ${parent?.projectPath ?? project?.path ?? ''}`
     if (consumeSkipNewSessionAutoFocus()) return
     if (!isPhoneWindow()) editor.current?.focus()
   }, [editor])
+  useLaunchContent('new')
 
   // Attach after `usePromptBox`'s draft-switch effect so `box.source` already holds `draftKey`'s text.
   useEffect(() => {
     draftBridge.attach(draftKey, box.source)
     return () => draftBridge.attach(null, null)
   }, [draftBridge, draftKey, box.source])
+
+  useEffect(() => {
+    draftBridge.setSubmitting(submitting)
+    return () => draftBridge.setSubmitting(false)
+  }, [draftBridge, submitting])
 
   // 选中工作流后，按用户当前所选模型（及单步 Pin 覆盖）直接启动任务，关闭前台自动选模型。
   const startTask = async (
@@ -1585,6 +1619,7 @@ ${parent?.projectPath ?? project?.path ?? ''}`
         let targetEntry: WireWorkflowEntry | undefined = workflow
         if (aiDraftReady && aiDraft) {
           try {
+            const { prepareWorkflowForHostSave } = await import('@renderer/lib/workflow-host-save')
             const prepared = prepareWorkflowForHostSave(aiDraft.yaml, hostId)
             const saved = await hostAt(hostId, 'workflows.save', {
               text: prepared.text,
@@ -1907,6 +1942,8 @@ ${parent?.projectPath ?? project?.path ?? ''}`
   const projects = useProjectsStore((s) => s.projects)
   const switchTarget = (change: NewSessionTargetChange, applyTarget: () => void) => {
     const nextTarget = predictNextNewSessionTarget(change)
+    // The menu may have opened a project since this was drawn, and the box then shows its draft.
+    const shown = currentActiveNewSessionTarget()?.draftKey === draftKey
     let result: TransferNewSessionDraftResult | null = null
     if (nextTarget && nextTarget.draftKey !== draftKey) {
       result = transferNewSessionDraft({
@@ -1915,10 +1952,12 @@ ${parent?.projectPath ?? project?.path ?? ''}`
         toDraftKey: nextTarget.draftKey,
         toHostId: nextTarget.hostId,
         toBotId: change.botId ?? null,
-        liveText: editor.current?.text() ?? box.source.text,
+        liveText: shown ? (editor.current?.text() ?? box.source.text) : undefined,
         displaced: displacedRef.current,
       })
       displacedRef.current = result.displaced
+      if (!shown && result.transferred)
+        emitAppEvent({ kind: 'draft-written', draft: nextTarget.draftKey })
     }
     applyTarget()
     if (result) {
@@ -2231,7 +2270,12 @@ ${parent?.projectPath ?? project?.path ?? ''}`
 
   return (
     <>
-      {!inBotMode && noAgent && guide && <AgentGuide statuses={guide} />}
+      <div className="kettu-mid__lead">
+        <div ref={measureLead} className="kettu-mid__heading">
+          {heading}
+        </div>
+        {!inBotMode && noAgent && guide && <AgentGuide statuses={guide} />}
+      </div>
       <div
         className="ui-as-start__composer kettu-composer"
         data-kettu-region="composer"
@@ -2561,30 +2605,34 @@ ${parent?.projectPath ?? project?.path ?? ''}`
               branch={
                 !inBotMode &&
                 (startingTask && taskWorktreeEligible && workingPath ? (
-                  <WorktreeMenu
-                    projectPath={workingPath}
-                    status={gitStatus}
-                    where={taskWhere}
-                    onChangeWhere={handleChangeTaskWhere}
-                    ownerProjectPath={project?.path}
-                    multiRepo={multiRepoWorktree}
-                    plainRoot={plainProjectRoot}
-                    repoCandidates={repoCandidates}
-                  />
+                  <PartBoundary>
+                    <WorktreeMenu
+                      projectPath={workingPath}
+                      status={gitStatus}
+                      where={taskWhere}
+                      onChangeWhere={handleChangeTaskWhere}
+                      ownerProjectPath={project?.path}
+                      multiRepo={multiRepoWorktree}
+                      plainRoot={plainProjectRoot}
+                      repoCandidates={repoCandidates}
+                    />
+                  </PartBoundary>
                 ) : showWorktreeMenu && workingPath ? (
-                  <WorktreeMenu
-                    projectPath={workingPath}
-                    status={gitStatus}
-                    where={effectiveWhere}
-                    onChangeWhere={handleChangeWhere}
-                    existingWorktree={listedExistingWorktree}
-                    onSelectExistingWorktree={handleSelectExistingWorktree}
-                    onPickExistingWorktree={handlePickExistingWorktree}
-                    ownerProjectPath={project?.path}
-                    multiRepo={multiRepoWorktree}
-                    plainRoot={plainProjectRoot}
-                    repoCandidates={repoCandidates}
-                  />
+                  <PartBoundary>
+                    <WorktreeMenu
+                      projectPath={workingPath}
+                      status={gitStatus}
+                      where={effectiveWhere}
+                      onChangeWhere={handleChangeWhere}
+                      existingWorktree={listedExistingWorktree}
+                      onSelectExistingWorktree={handleSelectExistingWorktree}
+                      onPickExistingWorktree={handlePickExistingWorktree}
+                      ownerProjectPath={project?.path}
+                      multiRepo={multiRepoWorktree}
+                      plainRoot={plainProjectRoot}
+                      repoCandidates={repoCandidates}
+                    />
+                  </PartBoundary>
                 ) : parent?.worktree ? (
                   <WorktreeTrayTag worktree={parent.worktree} />
                 ) : (
@@ -2610,82 +2658,90 @@ ${parent?.projectPath ?? project?.path ?? ''}`
           }
         />
       </div>
-      {workflowMode && taskPath && (
-        <div className="relative z-0 isolate w-full">
-          <PartBoundary>
-            <WorkflowLaunchCard
-              hostId={hostId}
-              projectPath={taskPath}
-              agentId={agentId}
-              sessionPick={sessionPick}
-              onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
-            />
-          </PartBoundary>
-        </div>
-      )}
-      <div className="kettu-start__notes">
-        {submitting && (
-          <div role="status" className="ks-status mt-0 px-[11px]">
-            <TurnDots phase="working" />
-            <span className="ks-status__label ks-status__label--shimmer min-w-0 truncate">
-              {t('agentStart.sending')}
-              <StatusGlint text={t('agentStart.sending')} />
-            </span>
+      <div className="kettu-mid__below">
+        {workflowMode && taskPath && (
+          <div className="relative z-0 isolate w-full">
+            <PartBoundary>
+              <WorkflowLaunchCard
+                hostId={hostId}
+                projectPath={taskPath}
+                agentId={agentId}
+                sessionPick={sessionPick}
+                onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
+              />
+            </PartBoundary>
           </div>
         )}
-        {(projectError || folderMissing) && (
-          <MissingProjectNote projectError={projectError} projectPath={project?.path ?? null} />
-        )}
-        {shownError && (
-          <p className="kettu-start__error" role="alert">
-            {shownError}
-          </p>
-        )}
-        {!inBotMode &&
-          (startingTask && taskWorktreeEligible && workingPath ? (
-            <WorktreeNote
-              projectPath={workingPath}
-              status={gitStatus}
-              where={taskWhere}
-              multiRepo={multiRepoWorktree}
-              selectedRepoCount={selectedWorktreeRepos.length}
+        <div className="kettu-start__notes">
+          {submitting && (
+            <div role="status" className="ks-status mt-0 px-[11px]">
+              <TurnDots phase="working" />
+              <span className="ks-status__label ks-status__label--shimmer min-w-0 truncate">
+                {t('agentStart.sending')}
+                <StatusGlint text={t('agentStart.sending')} />
+              </span>
+            </div>
+          )}
+          {(projectError || folderMissing) && (
+            <MissingProjectNote projectError={projectError} projectPath={project?.path ?? null} />
+          )}
+          {shownError && (
+            <p className="kettu-start__error" role="alert">
+              {shownError}
+            </p>
+          )}
+          {!inBotMode &&
+            (startingTask && taskWorktreeEligible && workingPath ? (
+              <PartBoundary>
+                <WorktreeNote
+                  projectPath={workingPath}
+                  status={gitStatus}
+                  where={taskWhere}
+                  multiRepo={multiRepoWorktree}
+                  selectedRepoCount={selectedWorktreeRepos.length}
+                />
+              </PartBoundary>
+            ) : severalFolders && !workflowMode && !parent && !inScratch && project ? (
+              <PartBoundary>
+                <FoldersWorktreeNote projectPath={project.path} where={effectiveWhere} />
+              </PartBoundary>
+            ) : (
+              showWorktreeMenu &&
+              workingPath && (
+                <PartBoundary>
+                  <WorktreeNote
+                    projectPath={workingPath}
+                    status={gitStatus}
+                    where={effectiveWhere}
+                    existingWorktree={activeExistingWorktree}
+                    multiRepo={multiRepoWorktree}
+                    selectedRepoCount={selectedWorktreeRepos.length}
+                  />
+                </PartBoundary>
+              )
+            ))}
+          {!inBotMode && agentId && signedOut && status && (
+            <StartSignIn
+              status={status}
+              hostId={hostId}
+              name={name ?? status.name}
+              unsure={triedAnyway === agentId}
+              onSignedIn={() => setTriedAnyway(agentId)}
             />
-          ) : severalFolders && !workflowMode && !parent && !inScratch && project ? (
-            <FoldersWorktreeNote projectPath={project.path} where={effectiveWhere} />
-          ) : (
-            showWorktreeMenu &&
-            workingPath && (
-              <WorktreeNote
-                projectPath={workingPath}
-                status={gitStatus}
-                where={effectiveWhere}
-                existingWorktree={activeExistingWorktree}
-                multiRepo={multiRepoWorktree}
-                selectedRepoCount={selectedWorktreeRepos.length}
-              />
-            )
-          ))}
-        {!inBotMode && agentId && signedOut && status && (
-          <StartSignIn
-            status={status}
-            hostId={hostId}
-            name={name ?? status.name}
-            unsure={triedAnyway === agentId}
-            onSignedIn={() => setTriedAnyway(agentId)}
-          />
-        )}
-        {!inBotMode && agentId && role && (
-          <RoleNotices role={role} agentId={agentId} agents={roleAgents} hostId={hostId} />
-        )}
-        {!inBotMode && agentId && <StartNotices agentId={agentId} hostId={hostId} />}
-        {!inBotMode && stopped && !(noAgent && guide) && (
-          <NoAgentLine stopped={stopped} hostId={hostId} />
-        )}
-        {!inBotMode && onAgents && (
-          <FailedAgentsLine picked={status} agents={onAgents} hostId={hostId} />
-        )}
+          )}
+          {!inBotMode && agentId && role && (
+            <RoleNotices role={role} agentId={agentId} agents={roleAgents} hostId={hostId} />
+          )}
+          {!inBotMode && agentId && <StartNotices agentId={agentId} hostId={hostId} />}
+          {!inBotMode && stopped && !(noAgent && guide) && (
+            <NoAgentLine stopped={stopped} hostId={hostId} />
+          )}
+          {!inBotMode && onAgents && (
+            <FailedAgentsLine picked={status} agents={onAgents} hostId={hostId} />
+          )}
+        </div>
+        {children}
       </div>
-      {children}
     </>
   )
 }

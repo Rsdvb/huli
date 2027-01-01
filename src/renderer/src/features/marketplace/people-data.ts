@@ -31,7 +31,7 @@ export async function askPeople<K extends MarketPeopleCall['do']>(
 ): Promise<MarketPeopleResults[K]> {
   let answer: MarketPeopleAnswer
   try {
-    answer = await scope.request('market.people', { call })
+    answer = await scope.request('market.people', { call, textOnly: true })
   } catch (error) {
     const code = errorCode(error)
     throw new PeopleError({

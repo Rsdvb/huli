@@ -59,7 +59,6 @@ import { SidebarFold } from './sidebar-fold'
 import { ThemedRowMenu } from './themed-row-menu'
 import { statusFields } from './themed-rows'
 import { retryHostState } from '@renderer/app/bootstrap'
-import { RemoteDesktopMenuItem } from '@renderer/features/remote-desktop/remote-desktop-entry'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -74,7 +73,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { lazySoon } from '@renderer/components/lazy-part'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -86,7 +85,6 @@ import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { HostNoticeCard } from '@renderer/features/shell/host-notice-card'
 import { useHostNotice } from '@renderer/features/shell/use-host-notice'
-import { UpdateCardView } from '@renderer/features/updates/update-card'
 import { NoticeCard } from '@renderer/features/updates/update-notice'
 import { useUpdates } from '@renderer/features/updates/use-updates'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
@@ -243,9 +241,19 @@ import { RowHostName } from './row-host-name'
 import { UnreadHosts } from './unread-hosts'
 
 // Not among the code that every start reads.
-const FleetSidebarCard = lazySoon(() =>
+const FleetSidebarCard = lazyPart(() =>
   import('@renderer/features/updates/fleet-sidebar-card').then((module) => ({
     default: module.FleetSidebarCard,
+  })),
+)
+const UpdateCardView = lazyPart(() =>
+  import('@renderer/features/updates/update-card').then((module) => ({
+    default: module.UpdateCardView,
+  })),
+)
+const RemoteDesktopMenuItem = lazyPart(() =>
+  import('@renderer/features/remote-desktop/remote-desktop-entry').then((module) => ({
+    default: module.RemoteDesktopMenuItem,
   })),
 )
 
@@ -1616,7 +1624,11 @@ export const HostSection = memo(function HostSection({
             : t('settings:hosts.page.ssh.disconnect')}
         </DropdownMenuItem>
       )}
-      {hostId !== null && <RemoteDesktopMenuItem hostId={hostId} hostName={label} online={!away} />}
+      {hostId !== null && (
+        <PartBoundary>
+          <RemoteDesktopMenuItem hostId={hostId} hostName={label} online={!away} />
+        </PartBoundary>
+      )}
       <DropdownMenuItem onClick={() => openComputerSettings(hostId)}>
         <MenuGlyph icon={Settings02Icon} />
         {t('rowMenu.hostSettings')}
@@ -2429,6 +2441,7 @@ function groupRow(
       <SessionRow
         key={row.id}
         node={row.node}
+        stoppedTasks={row.stoppedTasks}
         indent={indent}
         tabStopDisabled={tabStopDisabled}
         showHost={showHost}
@@ -2484,9 +2497,11 @@ export function SidebarNotices() {
         <PartBoundary>
           <FleetSidebarCard fleet={fleet} />
         </PartBoundary>
-      ) : (
-        card && <UpdateCardView card={card} items={items} batch={batch} />
-      )}
+      ) : card ? (
+        <PartBoundary>
+          <UpdateCardView card={card} items={items} batch={batch} />
+        </PartBoundary>
+      ) : null}
       <StarCard
         blocked={
           insecure ||

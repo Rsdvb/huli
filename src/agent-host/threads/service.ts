@@ -17,6 +17,9 @@ import { prepareTransferable } from './transfer'
  * Opens the database at `file`, reports how with a `ready` reply, and returns the handler that
  * answers each request in the order it arrives.
  */
+/** How long after the start the media files a crash left behind are removed. */
+const BLOB_SWEEP_DELAY_MS = 60_000
+
 export function startThreadService(
   {
     file,
@@ -54,6 +57,7 @@ export function startThreadService(
   let reads: IndexReads | null = null
   let diffCompactor: DiffCompactor | null = null
   let stopWalFolding: (() => void) | null = null
+  let blobSweep: ReturnType<typeof setTimeout> | null = null
   let closed = false
   let nextReaderToken = 1
   const readerAcks = new Map<number, () => void>()
@@ -96,6 +100,15 @@ export function startThreadService(
       diffCompactor = new DiffCompactor(db, log, compaction)
       diffCompactor.start()
       const writer = db
+      blobSweep = setTimeout(() => {
+        try {
+          const removed = writer.sweepBlobs()
+          if (removed > 0) log('info', `Removed ${removed} media files no session names`)
+        } catch (error) {
+          log('warn', `Could not sweep the media files: ${(error as Error).message}`)
+        }
+      }, BLOB_SWEEP_DELAY_MS)
+      blobSweep.unref()
       stopWalFolding = startWalFolding(
         {
           'thread database': (minBytes) => writer.foldWal(minBytes),
@@ -187,6 +200,7 @@ export function startThreadService(
       for (const resolve of readerAcks.values()) resolve()
       readerAcks.clear()
       stopWalFolding?.()
+      if (blobSweep) clearTimeout(blobSweep)
     }
     try {
       const answered = run(db, request, indexer, reads, diffCompactor)

@@ -70,6 +70,7 @@ type Section = Exclude<
   | 'sidePanelCloseVersion'
   | 'startedSessionsLimitsVersion'
   | 'usageLogsVersion'
+  | 'closeSidePanelWithLastTabVersion'
   | 'projectMoves'
   | 'manager'
 >
@@ -85,6 +86,7 @@ const CLIENT_KEYS: Partial<Record<Section, readonly string[]>> = Object.fromEntr
       section === 'sidePanelCloseVersion' ||
       section === 'startedSessionsLimitsVersion' ||
       section === 'usageLogsVersion' ||
+      section === 'closeSidePanelWithLastTabVersion' ||
       section === 'projectMoves' ||
       section === 'hostWorkspaces' ||
       section === 'manager'
@@ -118,7 +120,22 @@ export class WebSettings {
     private readonly storage: Pick<Storage, 'getItem' | 'setItem'> | null,
     private readonly wait = HOST_WAIT_MS,
   ) {
-    this.client = merge(DEFAULT_SETTINGS, read(storage))
+    const stored = readStored(storage)
+    this.client = merge(DEFAULT_SETTINGS, stored ?? {})
+    // Closing the last tab in the side panel now collapses the panel by default. Stored browser
+    // settings from before this change turn it on once; turning it off again stays persisted.
+    if (stored !== null && stored.closeSidePanelWithLastTabVersion !== 1) {
+      this.client = {
+        ...this.client,
+        appearance: { ...this.client.appearance, closeSidePanelWithLastTab: true },
+        closeSidePanelWithLastTabVersion: 1,
+      }
+      try {
+        storage?.setItem(KEY, JSON.stringify(clientPart(this.client)))
+      } catch {
+        // Private browsing or a full quota: the change holds until the page closes.
+      }
+    }
   }
 
   /**
@@ -222,12 +239,14 @@ export class WebSettings {
   }
 }
 
-function read(storage: Pick<Storage, 'getItem'> | null): SettingsPatch {
+type StoredWebSettings = SettingsPatch & { closeSidePanelWithLastTabVersion?: unknown }
+
+function readStored(storage: Pick<Storage, 'getItem'> | null): StoredWebSettings | null {
   try {
     const value: unknown = JSON.parse(storage?.getItem(KEY) ?? 'null')
-    return typeof value === 'object' && value !== null ? (value as SettingsPatch) : {}
+    return typeof value === 'object' && value !== null ? (value as StoredWebSettings) : null
   } catch {
-    return {}
+    return null
   }
 }
 
@@ -243,6 +262,7 @@ function clientPart(settings: SettingsFile): Record<string, unknown> {
         ]
       }),
     ),
+    closeSidePanelWithLastTabVersion: 1,
     hostWorkspaces: settings.hostWorkspaces,
   }
 }

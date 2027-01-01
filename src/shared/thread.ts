@@ -30,6 +30,7 @@ export {
 import { isValidUserRefAndQuickReply, type UserQuickReply } from './quick-reply'
 import { isAtLimitTakeoverDetails, type AtLimitTakeoverDetails } from './at-limit'
 import { isBotToolReceipt, type BotToolReceipt } from './bot-tools'
+import { isTemplateExtensionRestore, isTemplateSuggestedTools } from './template-guards'
 import { isAgentId, type AgentId } from './agents'
 import type { CommentBatchMessage } from './artifact-comments'
 import type { PublishThemeCheckSummary } from './market-inspect'
@@ -1531,15 +1532,19 @@ export function isStackableCommand(command: Pick<SlashCommand, 'kind' | 'stackab
 }
 
 /**
- * Where a command Kettu keeps in a file comes from: a plugin, whose `name` qualifies its commands
- * as `name:command`, or the user's own folder.
+ * Where a command or role Kettu keeps in a file comes from: a plugin, whose `name` qualifies its
+ * entries as `name:item`, a Marketplace role listing, or the user's own folder.
  */
 export type CommandOrigin =
-  { kind: 'plugin'; id: string; name: string; title: string } | { kind: 'user' }
+  | { kind: 'plugin'; id: string; name: string; title: string }
+  | { kind: 'marketplace'; listingId: string; handle: string; slug: string; version: string }
+  | { kind: 'user' }
 
-/** What qualifies a command's name where two share it: `name:command`. */
+/** What qualifies a command's or role's name where two share it: `name:command`. */
 export function commandQualifier(origin: CommandOrigin): string {
-  return origin.kind === 'plugin' ? origin.name : 'user'
+  if (origin.kind === 'plugin') return origin.name
+  if (origin.kind === 'marketplace') return origin.handle || 'market'
+  return 'user'
 }
 
 /**
@@ -2446,6 +2451,8 @@ export interface TaskDeliveryEntry {
   steps: number
   durationMs: number
   deliverables: TaskDeliverable[]
+  /** What came out of it, in one or two sentences; absent without any and from older hosts. */
+  result?: string
   written: { agentId: AgentId } | null
   publishAsked?: number
   /** The agent's entry before it, to put it back after a replay. */
@@ -2765,7 +2772,7 @@ export interface McpChangeEntry {
 }
 
 /** Extension kinds manageable by built-in Marketplace extension tools. */
-export type ExtensionKind = 'plugin' | 'skill' | 'theme'
+export type ExtensionKind = 'plugin' | 'skill' | 'theme' | 'bot-template' | 'role'
 export type ExtensionTrust = 'official' | 'verified' | 'community' | 'private' | 'external'
 export type ExtensionRiskLevel = 'low' | 'caution' | 'high'
 
@@ -2806,6 +2813,10 @@ export interface ExtensionInstallPreview {
   hasHooks?: boolean
   /** What a skill's `allowed-tools`, or a plugin's skills and commands, allow without asking. */
   allowedTools?: string[]
+  /** Short plain-text preview of a Bot template or role template's instructions. */
+  rolePreview?: string
+  /** Recommended skills and MCP servers declared by a Bot template or role template. */
+  suggestedTools?: { skills?: string[]; mcp?: string[] }
 }
 
 /** One atomic change item inside `switch_extension`. */
@@ -2823,6 +2834,9 @@ export type ExtensionRestore =
   | { kind: 'uninstall_plugin'; pluginId: string; installedAt: number }
   | { kind: 'uninstall_skill'; skillId: string; skillName: string; agents: 'all' | AgentId[] }
   | { kind: 'uninstall_theme'; themeId: string; previousThemeId: string | null }
+  | { kind: 'remove_bot_template'; templateId: string }
+  | { kind: 'uninstall_role'; roleId: string }
+  | { kind: 'role_enabled'; roleId: string; from: boolean; to: boolean }
   | { kind: 'plugin_enabled'; pluginId: string; from: boolean; to: boolean }
   | { kind: 'plugin_agents'; pluginId: string; from: 'all' | AgentId[]; to: 'all' | AgentId[] }
   | { kind: 'skill_enabled'; skillId: string; from: boolean; to: boolean }
@@ -4522,7 +4536,7 @@ export function applyPatches(
           if (partial) break
           throw new UnknownEntryError(patch.id)
         }
-        const merged = { ...entry, ...patch.changes } as ThreadEntry & {
+        const merged = updatedEntry(entry, patch.changes) as ThreadEntry & {
           rawInputDigest?: ToolInputDigest
           titleSize?: number
         }
@@ -4534,7 +4548,6 @@ export function applyPatches(
           delete merged.rawInputDigest
         }
         if (merged.kind === 'tool' && 'title' in patch.changes) delete merged.titleSize
-        preserveUnchangedTextLineage(entry, merged, patch.changes)
         writableById()[patch.id] = merged
         break
       }
@@ -4605,9 +4618,7 @@ export function applyPatchInPlace(state: ThreadState, patch: Patch): ThreadState
       if (!isValidEntryId(patch.id)) return state
       const entry = state.byId[patch.id]
       if (!entry) throw new UnknownEntryError(patch.id)
-      const merged = { ...entry, ...patch.changes } as ThreadEntry
-      preserveUnchangedTextLineage(entry, merged, patch.changes)
-      state.byId[patch.id] = merged
+      state.byId[patch.id] = updatedEntry(entry, patch.changes)
       return state
     }
     case 'session.update':
@@ -4762,11 +4773,18 @@ export function entryTextLineage(entry: ThreadEntry): symbol {
   return token
 }
 
-function preserveUnchangedTextLineage(
-  prev: ThreadEntry,
-  next: ThreadEntry,
-  changes: EntryChanges,
-): void {
+function updatedEntry(prev: ThreadEntry, changes: EntryChanges): ThreadEntry {
+  const next = { ...prev, ...changes } as ThreadEntry
+  // JSON drops undefined fields, so both appliers clear the failed answer on rollback.
+  if (
+    prev.kind === 'genui' &&
+    prev.status === 'submitted' &&
+    next.kind === 'genui' &&
+    next.status === 'active'
+  ) {
+    delete next.submission
+    delete next.device
+  }
   if (
     (prev.kind === 'agent' || prev.kind === 'thought') &&
     (!('markdown' in changes) || changes.markdown === prev.markdown)
@@ -4778,6 +4796,7 @@ function preserveUnchangedTextLineage(
   ) {
     textLineages.set(next, entryTextLineage(prev))
   }
+  return next
 }
 
 function appendText(entry: ThreadEntry, text: string): ThreadEntry {
@@ -5663,6 +5682,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.steps === 'number' &&
         typeof value.durationMs === 'number' &&
         isListOf(value.deliverables, isTaskDeliverable) &&
+        (value.result === undefined || typeof value.result === 'string') &&
         (value.written === null || (isRecord(value.written) && isAgentId(value.written.agentId))) &&
         (value.publishAsked === undefined || typeof value.publishAsked === 'number') &&
         (value.after === null || typeof value.after === 'string')
@@ -5939,9 +5959,9 @@ function isMcpChangeOutcome(value: unknown): value is McpChangeOutcome {
   }
 }
 
-function isExtensionKind(value: unknown): value is ExtensionKind {
-  return value === 'plugin' || value === 'skill' || value === 'theme'
-}
+const EXTENSION_KINDS = new Set<string>(['plugin', 'skill', 'theme', 'bot-template', 'role'])
+const isExtensionKind = (value: unknown): value is ExtensionKind =>
+  typeof value === 'string' && EXTENSION_KINDS.has(value)
 
 function isExtensionAgents(value: unknown): value is 'all' | AgentId[] {
   return value === 'all' || (Array.isArray(value) && value.every(isAgentId))
@@ -6023,6 +6043,9 @@ function isExtensionInstallPreview(value: unknown): value is ExtensionInstallPre
   ) {
     return false
   }
+  if (value.rolePreview !== undefined && typeof value.rolePreview !== 'string') return false
+  if (value.suggestedTools !== undefined && !isTemplateSuggestedTools(value.suggestedTools))
+    return false
   return true
 }
 
@@ -6054,6 +6077,10 @@ function isExtensionRestore(value: unknown): value is ExtensionRestore {
         typeof value.themeId === 'string' &&
         (value.previousThemeId === null || typeof value.previousThemeId === 'string')
       )
+    case 'remove_bot_template':
+    case 'uninstall_role':
+    case 'role_enabled':
+      return isTemplateExtensionRestore(value)
     case 'plugin_enabled':
       return (
         typeof value.pluginId === 'string' &&
@@ -6282,6 +6309,12 @@ export function coalescePatches(patches: readonly Patch[]): Patch[] {
         }
         break
       case 'entry.update': {
+        // A GenUI rollback must clear the failed answer even if a retry follows in this batch.
+        if ('status' in patch.changes && patch.changes.status === 'active') {
+          open.delete(patch.id)
+          out.push(patch)
+          break
+        }
         const at = open.get(patch.id)
         const earlier = at === undefined ? undefined : out[at]
         if (at !== undefined && earlier?.op === 'entry.update') {

@@ -18,7 +18,7 @@ import { isArtifactWrite } from './entries/artifact-writes'
 import { isQuietSwarmTool } from './entries/agy-tools'
 import { drawnHeight } from './entries/drawn-rows'
 import { drawnTiles } from './entries/row-pictures'
-import { workflowCardOf } from './entries/workflow-tools'
+import { isWorkflowDraft, isWorkflowRunCard, workflowCardOf } from './entries/workflow-tools'
 import { FOLDED_LINES, FOLD_OVER } from './markdown/code-meta'
 
 export {
@@ -90,7 +90,7 @@ function estimateCacheFor(
  */
 export function shareSignatureSlot(previous: ThreadState, next: ThreadState): void {
   if (previous === next) return
-  // Huli: the requests waiting behind an older one ('q') count only while the session waits.
+  // Huli: the requests waiting behind an older one ('y') count only while the session waits.
   if (
     (previous.session?.status === 'awaiting_permission') !==
     (next.session?.status === 'awaiting_permission')
@@ -112,11 +112,14 @@ export function shareSignatureSlot(previous: ThreadState, next: ThreadState): vo
 // waited for another's picture, which shows in that one's place, e normal turn end,
 // E abnormal turn end (cancelled, token limit, refusal), m an agent's direct write to project or
 // Bot memory, which folds as work, i an agent/extension info notice, which folds alongside turn
-// work, d a notice the user dismissed and q a request that waits behind an older one (Huli: the
+// work, d a notice the user dismissed and y a request that waits behind an older one (Huli: the
 // older one's card counts it until its turn comes), which the thread leaves out, k an SSH command
 // that succeeded, K one that runs, failed or was stopped, both for the call whose row shows it,
-// its outcome being x, b the line that opens a round background work set off, o anything else,
-// which warnings, errors, Kettu notices, a new site's request, an agent's
+// its outcome being x, b the line that opens a round background work set off,
+// f the card of a suggested or started workflow, which stays below what its agent says, q how a
+// workflow ended, which workflow-places.ts places, c the draft of a suggestion, x once its card
+// follows and t until then,
+// o anything else, which warnings, errors, Kettu notices, a new site's request, an agent's
 // question and a proposed write to global or Bot memory are: of their own, never folded into a run.
 export function signatureOf(state: ThreadState | null | undefined): string {
   if (!state) return ''
@@ -131,7 +134,7 @@ export function signatureOf(state: ThreadState | null | undefined): string {
     : NO_SSH_LINKS
   for (const id of state.order) {
     if (behind?.has(id)) {
-      signature += 'q'
+      signature += 'y'
       continue
     }
     const entry = state.byId[id]
@@ -151,9 +154,23 @@ export function signatureOf(state: ThreadState | null | undefined): string {
     }
     signature += ch
   }
+  signature = withoutDrafts(signature)
   slot.value = signature
   slot.sshLinks = sshLinks
   return signature
+}
+
+/** Drafts whose card follows before the user writes again are left out for it; others are work. */
+function withoutDrafts(signature: string): string {
+  if (!signature.includes('c')) return signature
+  return signature.replace(/c(?=[^us]*f)/g, 'x').replaceAll('c', 't')
+}
+
+/** The item before a running turn's status, past the workflow cards that stay below its work. */
+export function lastWork(items: readonly Item[]): number {
+  return items.findLastIndex(
+    (item) => item.type !== 'status' && !(item.type === 'entry' && item.char === 'f'),
+  )
 }
 
 /** What came of the SSH command a tool call ran, which its row shows; null for any other call. */
@@ -183,6 +200,7 @@ function charOf(entry: ThreadEntry | undefined): string {
   if (entry.kind === 'thought') return 'h'
   if (entry.kind === 'plan') return 'n'
   if (entry.kind === 'compaction') return 'p'
+  if (entry.kind === 'task_delivery') return 'q'
   if (entry.kind === 'memory') return isMemoryStep(entry) ? 'm' : 'o'
   if (entry.kind === 'notice' && entry.dismissed) return 'd'
   if (entry.kind === 'notice' && entry.backgroundEnded) return 'b'
@@ -200,7 +218,8 @@ function charOf(entry: ThreadEntry | undefined): string {
   if (entry.permission) return 'w'
   if (entry.drawingOf !== undefined) return 'x'
   // A call of Kettu's workflow tools that ended is a card of its own, like a question.
-  if (workflowCardOf(entry)) return 'o'
+  if (workflowCardOf(entry)) return isWorkflowRunCard(entry) ? 'f' : 'o'
+  if (isWorkflowDraft(entry)) return 'c'
   // A write to an artifact that succeeded is its card; a failed one stays a step.
   if (entry.status === 'completed' && isArtifactWrite(entry)) return 'x'
   // An answered request keeps its folded card, so it stands on its own as the request did; one
@@ -471,10 +490,14 @@ export function estimateOf(item: Item, byId: Record<string, ThreadEntry> | undef
     // A compaction's divider.
     case 'p':
       return 28
+    // A workflow's card with a few steps, which is shorter folded.
+    case 'f':
+      return 200
     // A notice, a marker, a git event or a card.
     default: {
       const entry = byId?.[item.id]
       if (entry?.kind === 'artifact') return ARTIFACT_CARD_PX[entry.action]
+      if (entry?.kind === 'task_delivery') return 150
       if (entry?.kind === 'decision') return entry.status === 'waiting' ? 210 : 44
       if (entry?.kind === 'tool') {
         if (entry.permission?.plan) return 420

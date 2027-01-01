@@ -109,7 +109,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { runningFor } from '@renderer/lib/format'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { resolveInlineRenameValue } from '@shared/inline-rename'
-import { pressPoint, useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
+import { useRenameSelection } from '@renderer/lib/rename-selection'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
@@ -1768,7 +1768,6 @@ const SurfaceTab = memo(function SurfaceTab({
 }: SurfaceTabProps) {
   const { t } = useTranslation(['terminal', 'browser', 'devices', 'common', 'shell', 'session'])
   const [editing, setEditing] = useState(false)
-  const [caretAt, setCaretAt] = useState<CaretPoint | null>(null)
   const button = useRef<HTMLButtonElement | null>(null)
   const refocus = useRef(false)
   const renameAfterMenu = useRef(false)
@@ -1793,16 +1792,13 @@ const SurfaceTab = memo(function SurfaceTab({
     button.current?.focus()
   }, [editing])
 
-  const startRename = (at: CaretPoint | null) => {
-    setCaretAt(at)
-    setEditing(true)
-  }
+  const startRename = () => setEditing(true)
 
   useEffect(() => {
     if (!realSide || readOnly) return
     return onAppEvent((event) => {
       if (event.kind === 'rename-side-tab' && event.panel === panel && event.sideId === item.id) {
-        requestAnimationFrame(() => startRename(null))
+        requestAnimationFrame(startRename)
       }
     })
   }, [realSide, item.id, panel, readOnly])
@@ -1838,9 +1834,9 @@ const SurfaceTab = memo(function SurfaceTab({
       role="tab"
       aria-selected={item.selected}
       onClick={onSelect}
-      onDoubleClick={(event) => {
+      onDoubleClick={() => {
         if (terminal || realSide) {
-          if (!readOnly) startRename(pressPoint(event))
+          if (!readOnly) startRename()
         } else if (item.doc) {
           keepDoc(panel, item.key)
         }
@@ -1897,7 +1893,7 @@ const SurfaceTab = memo(function SurfaceTab({
       onOpenChangeComplete={(open) => {
         if (open || !renameAfterMenu.current) return
         renameAfterMenu.current = false
-        startRename(null)
+        startRename()
       }}
     >
       <ContextMenuTrigger
@@ -1954,7 +1950,6 @@ const SurfaceTab = memo(function SurfaceTab({
         />
         {editing ? (
           <TabNameInput
-            caretAt={caretAt}
             initial={item.name}
             label={realSide ? t('session:side.name') : t('terminal:tab.nameLabel')}
             onFinish={finishRename}
@@ -2109,12 +2104,10 @@ const SurfaceTab = memo(function SurfaceTab({
 
 /** A terminal tab's label as a text field over the tab. Enter or a blur accepts; Esc cancels. */
 function TabNameInput({
-  caretAt,
   initial,
   label,
   onFinish,
 }: {
-  caretAt: CaretPoint | null
   initial: string
   label: string
   onFinish: (value: string | null, restoreFocus: boolean) => void
@@ -2123,7 +2116,7 @@ function TabNameInput({
   const [openedWith] = useState(initial)
   const finished = useRef(false)
   const field = useRef<HTMLInputElement>(null)
-  useRenameCaret(field, caretAt)
+  useRenameSelection(field)
   const finish = (value: string | null, restoreFocus: boolean) => {
     if (finished.current) return
     finished.current = true

@@ -24,7 +24,7 @@ import {
 import { Spinner } from '@renderer/components/ui/spinner'
 import { useHostNoticeRoom } from '@renderer/features/shell/host-notice'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
-import { createShellResizeDeferrer, isShellResizing } from '@renderer/features/shell/shell-resize'
+import { createShellResizeThrottle, isShellResizing } from '@renderer/features/shell/shell-resize'
 import { formatShortcut, isMac } from '@renderer/lib/platform'
 import { shortcutKeysOf } from '@renderer/lib/shortcut-keys'
 import { agentName } from '@renderer/stores/agents'
@@ -66,6 +66,9 @@ function useAsk(): { label: string; agentId: AgentId | null; hostId: string | nu
     hostId,
   }
 }
+
+/** The least time between two fits while an edge of the shell is dragged. */
+const DRAG_FIT_GAP_MS = 100
 
 /** Whether any panel, split, or shell resize handle is actively being dragged. */
 function isDraggingResizeHandle(element: Element | null): boolean {
@@ -152,7 +155,8 @@ export function TerminalView({
     useTerminalsStore.setState({ focusing: null })
   }, [instance, focused, wanted])
 
-  // Fit on resize; defer reflow while a panel/split handle is dragged and snap immediately on release.
+  // Fit on resize: a few times a second while an edge of the shell is dragged, since each fit wraps
+  // the scrollback again and tells the shell, and at once on release. A split's handle fits on release.
   useEffect(() => {
     const el = container.current
     if (!el || !instance) return
@@ -185,11 +189,15 @@ export function TerminalView({
       }, 180)
     }
 
-    const shellResizeDefer = createShellResizeDeferrer(el, fitAfterDrag)
+    const shellDrag = createShellResizeThrottle(el, {
+      minGapMs: DRAG_FIT_GAP_MS,
+      follow: () => fitNow(instance),
+      onSettle: fitAfterDrag,
+    })
 
     const observer = new ResizeObserver(() => {
       clearTimeout(timer)
-      if (shellResizeDefer.defer()) {
+      if (shellDrag.step()) {
         clearPointerWait()
         return
       }
@@ -218,7 +226,7 @@ export function TerminalView({
     if (area) glide.observe(area, { attributes: true, attributeFilter: ['data-glide'] })
     return () => {
       clearTimeout(timer)
-      shellResizeDefer.dispose()
+      shellDrag.dispose()
       clearPointerWait()
       observer.disconnect()
       glide.disconnect()

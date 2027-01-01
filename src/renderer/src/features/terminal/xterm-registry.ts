@@ -8,7 +8,7 @@ import { TerminalInputQueue, TerminalReplayGate } from '@shared/terminal-input'
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { openSessionLink } from '@renderer/features/session/open-link'
-import { isShellResizing } from '@renderer/features/shell/shell-resize'
+import { countCache } from '@renderer/lib/cache-sizes'
 import { copyOrTell, tellPasteBlocked } from '@renderer/lib/clipboard'
 import { ClipboardBlocked, readClipboardText } from '@renderer/lib/clipboard-access'
 import { createCssColorResolver } from '@renderer/lib/css-color'
@@ -19,6 +19,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { holdsTerminalInput, setSink, useTerminalsStore } from '@renderer/stores/terminals'
 import { onColorsChange } from '@renderer/stores/themes'
+import { isShellResizing } from '@renderer/features/shell/shell-resize'
 import { attachShellIntegration, type ShellIntegration } from './shell-integration'
 import { createTerminalKeyController, terminalPasteShortcut } from './terminal-keys'
 import {
@@ -141,6 +142,7 @@ export interface Instance {
 
 const instances = new Map<string, Promise<Instance>>()
 const ready = new Map<string, Instance>()
+countCache('terminals', () => ready.size)
 
 setLiveTerminalSizeProvider((panel, split) => {
   if (split) return null
@@ -822,12 +824,7 @@ function isGlidingClosed(instance: Instance): boolean {
 }
 
 export function fitNow(instance: Instance): boolean {
-  if (
-    !instance.visible ||
-    !instance.element.isConnected ||
-    isGlidingClosed(instance) ||
-    isShellResizing(instance.element)
-  ) {
+  if (!instance.visible || !instance.element.isConnected || isGlidingClosed(instance)) {
     return false
   }
   const dims = instance.fit.proposeDimensions()

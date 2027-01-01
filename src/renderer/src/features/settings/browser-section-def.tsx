@@ -28,6 +28,7 @@ import {
   AllowedSiteRow,
   AllowedSitesState,
   ClearBrowsingData,
+  ImageSitesList,
   RememberedSitesList,
 } from './browser-controls'
 import { ConfirmLinks, OpenLinksIn } from './conversation-controls'
@@ -54,6 +55,7 @@ export function useBrowserSection(): SectionDef {
   const rememberedGroup = group('remembered-sites', t('browser.rememberedSites.name'), {
     count: remembered > 0 ? remembered : undefined,
   })
+  const imageSites = useSettingsStore((s) => s.settings.thread.autoLoadImagesFrom?.length ?? 0)
   const links = group('links-from-agents', t('browser.groups.links'))
   const savedStates = useSavedStates(!isWeb)
   const savedGroup = group('saved-states', t('browser.groups.savedStates'), {
@@ -227,6 +229,15 @@ export function useBrowserSection(): SectionDef {
             render: () => <SavedStateRow state={state} />,
           })),
         ]),
+    {
+      id: 'image-sites',
+      setting: 'browser.image-sites',
+      group: group('image-sites', t('browser.imageSites.group'), {
+        count: imageSites > 0 ? imageSites : undefined,
+      }),
+      layout: 'block',
+      render: (text) => <ImageSitesList label={text} />,
+    },
     {
       id: 'clear-data',
       setting: 'browser.clear-data',
