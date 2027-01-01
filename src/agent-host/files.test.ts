@@ -138,20 +138,24 @@ describe('queued git file lists', () => {
     const { root, files } = await setup(exec)
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     try {
+      // Huli: each command starts once the event loop has come round (git/exec.ts), which the
+      // faked clock does not wait for, so each step waits for its commands to have started.
+      const started = async (count: number) => {
+        while (pid - 1000 < count) await new Promise<void>((resolve) => setImmediate(resolve))
+      }
       const start = Date.now()
       const blockers = Array.from({ length: 5 }, () =>
         exec('git', ['log'], { cwd: root, timeoutMs: 10000 }),
       )
+      await started(5)
       let listed = false
       const listing = Promise.allSettled([files.list(root)]).finally(() => (listed = true))
-      // Let list's deferred scan enter the pool before advancing the clock. Huli: each start waits
-      // for the event loop to come round (git/exec.ts), which the faked clock does not wait for.
-      while (!listed) {
-        for (let turn = 0; turn < 20; turn++) {
-          await new Promise<void>((resolve) => setImmediate(resolve))
-        }
-        await vi.advanceTimersToNextTimerAsync()
-      }
+      await vi.advanceTimersByTimeAsync(wait)
+      // The five commands of a list take the slots the blockers leave.
+      await started(10)
+      await vi.advanceTimersByTimeAsync(Math.min(runtime, 10000) - 1)
+      expect(listed).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
       await Promise.all(blockers)
       const [result] = await listing
       if (runtime < 10000) {
