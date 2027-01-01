@@ -4571,6 +4571,9 @@ And as the 2027-01-01 merge (Kettu v0.2.2 to v0.2.4, `6073550c9`) settled it:
 - Outside tests and Markdown the `kettu.sh` count is 142, nine more than before: four partners'
   links in `providers/presets.json` and five of the Marketplace's sponsors, which
   `COMMUNITY_MARKETPLACE` hides.
+- `app/window-front.ts` (Kite's) looks up a frame's new loops once, as `lib/loop-beat.ts` does;
+  looked up for each, a thousand animations at once froze the window for six seconds.
+- `mobile/` installs `yaml`, which the types of `bot-templates.ts` and `role-templates.ts` reach.
 - `node tools/huli/rebrand.mjs` takes no `--help`: any run rewrites the tree and, without
   `--no-update-path`, fills in the update path. Commit or stage first, and put the tree back after.
 

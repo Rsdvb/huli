@@ -12,6 +12,7 @@
       "@lezer/*": ["./node_modules/@lezer/*"],
       "i18next": ["./node_modules/i18next"],
       "jsonc-parser": ["./node_modules/jsonc-parser"],
+      "yaml": ["./node_modules/yaml"],
       "css-tree": ["./node_modules/@types/css-tree"]
     }
   },

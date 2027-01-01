@@ -180,23 +180,54 @@ function track(animation: Animation, element: Element, frame: Element = element)
   wake()
 }
 
-/** A CSS animation that just started: one that repeats forever becomes a stepped loop. */
+// The endless CSS animations that started in this frame: each element with the names of its own and
+// of its pseudo-elements.
+let begun: Map<Element, Set<string>> | null = null
+
+const nameOf = (animation: string, pseudo: string | null): string => `${pseudo ?? ''} ${animation}`
+
+/**
+ * A CSS animation that just started: one that repeats forever becomes a stepped loop. Its style
+ * tells those at little cost; asking the browser for the animations of an element goes through all
+ * of the page's, so a frame's are looked up once, before it is drawn. Asked for each, a thousand
+ * that started at once froze the window for seconds.
+ */
 function started(event: AnimationEvent): void {
   const target = event.target
   if (!(target instanceof Element)) return
   const pseudo = event.pseudoElement || null
-  const candidates = pseudo ? target.getAnimations({ subtree: true }) : target.getAnimations()
-  for (const animation of candidates) {
-    if (!(animation instanceof CSSAnimation) || animation.animationName !== event.animationName)
-      continue
+  if (!getComputedStyle(target, pseudo).animationIterationCount.includes('infinite')) return
+  if (!begun) {
+    begun = new Map()
+    // These events come before the callbacks of the same frame.
+    requestAnimationFrame(holdBegun)
+  }
+  const names = begun.get(target)
+  if (names) names.add(nameOf(event.animationName, pseudo))
+  else begun.set(target, new Set([nameOf(event.animationName, pseudo)]))
+}
+
+function holdBegun(): void {
+  const targets = begun
+  begun = null
+  if (!targets) return
+  const found: { animation: Animation; target: Element }[] = []
+  // All are read before any is written, so the styles are worked out once.
+  for (const animation of document.getAnimations()) {
+    if (!(animation instanceof CSSAnimation)) continue
     const effect = animation.effect as KeyframeEffect | null
-    if (!effect || effect.target !== target || (effect.pseudoElement || null) !== pseudo) continue
+    const target = effect?.target
+    if (!effect || !target) continue
+    const name = nameOf(animation.animationName, effect.pseudoElement || null)
+    if (!targets.get(target)?.has(name)) continue
     if (effect.getTiming().iterations !== Infinity) continue
     // Scroll-driven ones follow the scroll, not time.
     if (animation.timeline !== document.timeline) continue
-    // The loop may fade its own element, so whether it can be seen is its parent's to say.
-    track(animation, target, target.parentElement ?? target)
+    found.push({ animation, target })
   }
+  // The loop may fade its own element, so whether it can be seen is its parent's to say.
+  for (const { animation, target } of found)
+    track(animation, target, target.parentElement ?? target)
 }
 
 /** Starts following the window's focus and visibility; the first call is the one that counts. */

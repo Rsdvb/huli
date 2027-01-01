@@ -34,6 +34,8 @@ const KIND = {
   theme: '主题',
   'avatar-pack': '头像包',
   card: '卡片',
+  'bot-template': 'Bot 模板',
+  role: '角色',
 }
 const VISIBILITY = { public: '所有人', private: '只有我', unlisted: '已下架', link: '持有链接的人' }
 const VISIBILITY_HINT = {
