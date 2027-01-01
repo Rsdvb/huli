@@ -2,7 +2,7 @@
 // and signed-out authentication errors matching @bytedance/doubao-cli 2.42.1 and GitLab Duo 10.11.0.
 
 import { PassThrough } from 'node:stream'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { DOUBAO } from '../agents/doubao'
 import { GITLAB_DUO } from '../agents/gitlab-duo'
 import type { AgentDefinition } from '../catalog'
@@ -54,6 +54,9 @@ function connectFakeAcp(def: AgentDefinition, handler: Handler) {
 
   return ACP_DRIVER.connect({ kind: 'stdio', stdin, stdout }, context)
 }
+
+// Huli: whichever file runs first in a worker has to read the driver's code.
+beforeAll(() => ACP_DRIVER.load?.())
 
 describe('Doubao CLI over ACP', () => {
   it('reads initialize capabilities, modes, configOptions, and slash commands', async () => {
