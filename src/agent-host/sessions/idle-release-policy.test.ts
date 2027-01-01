@@ -207,7 +207,8 @@ describe('idleSessions.release policy across Pi and all harnesses (#7429)', () =
   afterEach(async () => {
     vi.useRealTimers()
     for (const fn of cleanups.splice(0)) await fn()
-    await rm(tmpDir, { recursive: true, force: true })
+    // Huli: a prompt's prefix may still be on its way to the disk, as in `tempFolder`.
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
 
   it('keeps Pi sessions alive indefinitely when idleSessions.release is "never", even after >60s and >30m out of view', async () => {
@@ -573,7 +574,7 @@ describe('reports to a session that idle release or a close reaches first (#9176
 
   afterEach(async () => {
     for (const fn of cleanups.splice(0)) await fn()
-    await rm(tmpDir, { recursive: true, force: true })
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
 
   interface SentPrompt {
