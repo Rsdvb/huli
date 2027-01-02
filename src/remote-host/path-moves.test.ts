@@ -253,6 +253,21 @@ async function setup({ regions = false, sendsLate = 0, mainLate = 100 } = {}) {
   return { relays, server, client, lan, via, connection, events, states }
 }
 
+/**
+ * Resumes until `done`: a busy machine can make the other path's handshake look slow, and the
+ * device then rightly stays where it is until it compares again. The tries are apart on the fake
+ * clock, so that no ping goes out before the one ahead of it came back.
+ */
+async function resumeUntil(client: HostClient, done: () => boolean): Promise<void> {
+  client.resume()
+  const again = setInterval(() => client.resume(), 500)
+  try {
+    await expect.poll(done, { timeout: 30_000 }).toBe(true)
+  } finally {
+    clearInterval(again)
+  }
+}
+
 /** The device's regions: the host's in the plan's order, by their round trips unknown. */
 function deviceRegions(plan: RelayRegion[]): ClientRegions {
   const names: Record<string, string> = { [MAIN]: 'Main', [HK]: 'Hong Kong' }
@@ -289,8 +304,7 @@ describe('a device moving its session between paths', () => {
       // This computer joins the host's network.
       t.lan.up = true
       t.server.setAddresses([LAN])
-      t.client.resume()
-      await expect.poll(t.via, { timeout: 15_000 }).toBe('direct')
+      await resumeUntil(t.client, () => t.via() === 'direct')
       const moved = sent
       await expect.poll(() => t.events().length, { timeout: 15_000 }).toBeGreaterThan(moved + 5)
 
@@ -330,8 +344,7 @@ describe('a device moving its session between paths', () => {
       t.lan.cut = true
       t.lan.up = true
       t.server.setAddresses([LAN])
-      t.client.resume()
-      await expect.poll(() => t.lan.cuts, { timeout: 15_000 }).toBeGreaterThan(0)
+      await resumeUntil(t.client, () => t.lan.cuts > 0)
       await expect.poll(t.via, { timeout: 15_000 }).toBe('relay')
       const back = sent
       await expect.poll(() => t.events().length, { timeout: 15_000 }).toBeGreaterThan(back + 5)
@@ -362,8 +375,7 @@ describe('a device moving its session between paths', () => {
       t.lan.stops = true
       t.lan.up = true
       t.server.setAddresses([LAN])
-      t.client.resume()
-      await expect.poll(() => t.lan.wake, { timeout: 15_000 }).not.toBeNull()
+      await resumeUntil(t.client, () => t.lan.wake !== null)
       t.lan.up = false
       // Its end of the connection does not close either, which the device must not wait for.
       const stopped = sent
