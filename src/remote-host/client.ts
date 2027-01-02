@@ -35,8 +35,8 @@ import {
 } from '@shared/remote/discovery'
 import type { AccountAttachResult } from '@shared/remote/host-admin'
 import {
-  DEVICE_KEEPALIVE,
-  DEVICE_RELAY_KEEPALIVE,
+  deviceKeepalive,
+  KEPT_RETRY_MS,
   Keepalive,
   KEEPALIVE_VERSION,
   keepaliveMessage,
@@ -206,6 +206,7 @@ import {
 import {
   dial,
   pathKey,
+  viaKind,
   probe,
   RelayMissed,
   type Candidate,
@@ -364,9 +365,9 @@ function sshAddressOf(address: SshAddress): SshAddress {
   }
 }
 
-/** About 1 s after the first failure, doubling to a minute, give or take a fifth. */
-export function retryDelay(failures: number): number {
-  const base = Math.min(MAX_RETRY_MS, 1000 * 2 ** Math.max(0, failures - 1))
+/** About 1 s after the first failure, doubling to `maxMs`, give or take a fifth. */
+export function retryDelay(failures: number, maxMs = MAX_RETRY_MS): number {
+  const base = Math.min(maxMs, 1000 * 2 ** Math.max(0, failures - 1))
   return Math.round(base * (0.8 + Math.random() * 0.4))
 }
 
@@ -595,7 +596,7 @@ export interface HostClientOptions {
     checksums?: string
     signal: AbortSignal
   }) => Promise<SshRun | null>
-  retryDelay?: (failures: number) => number
+  retryDelay?: (failures: number, maxMs?: number) => number
   now?: () => number
   /** When a quiet host is pinged and given up, DEVICE_KEEPALIVE unless a test shortens it. */
   keepalive?: KeepaliveTimings
@@ -676,12 +677,10 @@ class HostSession {
     readonly channel: DeviceChannel,
     readonly via: Via,
     private readonly log: LogFn,
-    private readonly timings: KeepaliveTimings = 'relay' in via
-      ? DEVICE_RELAY_KEEPALIVE
-      : DEVICE_KEEPALIVE,
+    private readonly timings: KeepaliveTimings = deviceKeepalive(viaKind(via)),
     /** A ping's round trip on this connection. */
     private readonly rtt?: (ms: number) => void,
-    /** Early non-destructive path compare callback for waiting relay requests. */
+    /** Early non-destructive path compare callback for requests waiting over a far route. */
     private readonly earlyCompare?: () => void,
     /** The SSH address this session was opened through, when connected over SSH. */
     readonly sshAddress?: SshAddress,
@@ -2847,9 +2846,7 @@ class HostLink {
       const region = this.client.options.relay?.regions?.regionId?.(via.relay)
       return region ? `relay ${region}` : 'relay'
     }
-    if (this.host?.ssh) return 'ssh'
-    if ('peer' in via) return 'direct'
-    return addressKind(via.address.host)
+    return this.host?.ssh ? 'ssh' : viaKind(via)
   }
 
   private welcomed(session: HostSession, welcome: Welcome, askedResume: boolean): void {
@@ -3357,7 +3354,15 @@ class HostLink {
     // lasted STABLE_MS started the backoff over; one that dropped sooner keeps counting.
     this.failures++
     this.set({ state: 'connecting' })
-    this.schedule(this.client.retryDelay(this.failures))
+    this.schedule(this.backoff())
+  }
+
+  /** Huli: the wait before the next try, a short one while the host still keeps the session. */
+  private backoff(): number {
+    const { client, failures } = this
+    return this.resumeToken
+      ? client.retryDelay(failures, KEPT_RETRY_MS)
+      : client.retryDelay(failures)
   }
 
   /** Returns live capability & route metadata for this host's Control Lane session. */
@@ -3595,7 +3600,7 @@ class HostLink {
     ) {
       this.client.maybeAutoHeal()
     }
-    this.schedule(this.client.retryDelay(this.failures))
+    this.schedule(this.backoff())
   }
 
   private schedule(delay: number): void {
@@ -5106,7 +5111,7 @@ export class HostClient {
     checksums?: string
     signal: AbortSignal
   }) => Promise<WslRun | null>
-  readonly retryDelay: (failures: number) => number
+  readonly retryDelay: (failures: number, maxMs?: number) => number
   readonly now: () => number
   private readonly links = new Map<string, HostLink>()
   /** Each known host's last try per route, for 连接诊断. */

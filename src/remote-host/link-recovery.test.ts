@@ -7,7 +7,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { hello, HostLink, type LinkRoute } from '@shared/remote/link'
+import { KEPT_RETRY_MS } from '@shared/remote/keepalive'
+import { hello, HostLink, retryDelay, type LinkRoute } from '@shared/remote/link'
 import { linkLine, type LinkEvent } from '@shared/remote/link-log'
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
 import type { Transport } from '@shared/remote/transport'
@@ -67,6 +68,7 @@ async function setup(options: { stableMs: number }) {
     down: false,
     open: [] as Transport[],
     asked: [] as number[],
+    caps: [] as number[],
     events: [] as LinkEvent[],
   }
   const route: LinkRoute = {
@@ -86,8 +88,9 @@ async function setup(options: { stableMs: number }) {
     hostKey: hostKey.publicKey,
     key: phone,
     hello: hello({ kind: 'ios', version: '1.0.0', platform: 'iOS 26' }),
-    retryDelay: (failures) => {
+    retryDelay: (failures, maxMs) => {
       t.asked.push(failures)
+      t.caps.push(maxMs)
       return 20
     },
     keepalive: { quietMs: 60_000, answerMs: 60_000 },
@@ -125,6 +128,27 @@ describe('the backoff after a connection that drops at once', () => {
     t.drop()
     await expect.poll(() => t.asked.length, { timeout: 5_000 }).toBe(before + 2)
     expect(t.asked.at(-1)).toBe(1)
+  })
+})
+
+describe('the longest wait between tries', () => {
+  it('stays within seconds while the host still keeps the session, and grows without one', async () => {
+    const t = await setup({ stableMs: 30_000 })
+    t.down = true
+    t.link.start()
+    await expect.poll(() => t.caps.length, { timeout: 5_000 }).toBeGreaterThanOrEqual(1)
+    expect(t.caps[0]).toBe(30_000)
+    t.down = false
+    await expect.poll(connected(t.link), { timeout: 5_000 }).toBe('connected')
+
+    t.down = true
+    const before = t.caps.length
+    t.drop()
+    await expect.poll(() => t.caps.length, { timeout: 5_000 }).toBeGreaterThanOrEqual(before + 3)
+    expect(new Set(t.caps.slice(before))).toEqual(new Set([KEPT_RETRY_MS]))
+    expect(
+      Math.max(...Array.from({ length: 20 }, () => retryDelay(9, KEPT_RETRY_MS))),
+    ).toBeLessThan(7_000)
   })
 })
 

@@ -4,6 +4,7 @@
 
 import { HandshakeDropped, type DeviceChannel } from '@shared/remote/device-channel'
 import type { RelayProblem } from '@shared/remote/hosts'
+import { addressKind, type RouteKind } from '@shared/remote/link-log'
 import type { DirectAddress } from '@shared/remote/protocol'
 import {
   directRouteTry,
@@ -312,6 +313,12 @@ export function probe(
       })()
     }
   })
+}
+
+/** What kind of route `via` is, which its keepalive goes by. */
+export function viaKind(via: Via): RouteKind {
+  if ('relay' in via) return 'relay'
+  return 'peer' in via ? 'direct' : addressKind(via.address.host)
 }
 
 /** The key that names a path when ranking. */

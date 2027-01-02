@@ -11,7 +11,7 @@ import { claudeOutside, type OutsideReader } from '../outside-sessions'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
-import { returnedFile, sessionsFile } from '../storage'
+import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import type { StoredThread, ThreadPage, ThreadWrite } from '../threads/model'
 import type { ThreadStore } from '../threads/store'
 import type { SessionEvents } from './deps'
@@ -415,6 +415,44 @@ describe('Antigravity outside-session tail-baseline sync (#12976)', () => {
     expect(agy.loadCalls).toHaveLength(3)
     const snap3 = await sessions.open(imported.id)
     expect(snap3.entries.map((e) => e.id)).toEqual(['u-1', 'a-1', 'u-2', 'a-2', 'u-3', 'a-3'])
+  })
+
+  it('keeps the turns of the agents before when an outside program wrote to one that took over', async () => {
+    let entries: ThreadEntry[] = makeTurnEntries(1, 'Turn 1', 'Reply 1')
+    const agy = createFakeAgyConnection({ getEntries: () => entries, repo })
+    const threads = createMemoryThreadStore()
+    const { sessions } = buildManager({
+      connection: agy.connection,
+      threads: threads.store,
+      home: sourceHome,
+    })
+    await sessions.load()
+    const { id } = await sessions.importSession({
+      agentId: 'antigravity',
+      projectPath: repo,
+      acpSessionId: AGY_SESSION_ID,
+    })
+    await sessions.open(id)
+    await sessions.close(id)
+
+    // Claude Code had the session first: its turns are in the stored thread alone.
+    const records = (sessions as unknown as { records: Map<string, SessionRecord> }).records
+    records.get(id)!.earlier = [
+      { agentId: 'claude-code', acpSessionId: 'claude-session', endedAt: 'u-1' },
+    ]
+    const stored = threads.stored.get(id)!
+    const before = [
+      ...makeTurnEntries(901, 'Asked Claude', 'Claude answered'),
+      ...stored.entries.map((item) => item.entry),
+    ]
+    threads.stored.set(id, { ...stored, entries: before.map((entry, pos) => ({ pos, entry })) })
+
+    // Antigravity's own history has none of them, and a replay would put it in their place.
+    entries = [...entries, ...makeTurnEntries(2, 'Turn 2 external', 'Reply 2 external')]
+    await appendAgyStep(2, 'Reply 2 external')
+    const reopened = await sessions.open(id)
+    expect(agy.loadCalls).toHaveLength(1)
+    expect(reopened.entries.map((entry) => entry.id)).toEqual(['u-901', 'a-901', 'u-1', 'a-1'])
   })
 
   it('preserves un-replayed external appends across idle close so subsequent reopen replays them', async () => {

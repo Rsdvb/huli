@@ -16,8 +16,8 @@ import {
   type LaneTarget,
 } from '@shared/remote/data-lane'
 import {
-  DEVICE_KEEPALIVE,
-  HOST_KEEPALIVE,
+  DEVICE_FAR_KEEPALIVE,
+  HOST_FAR_KEEPALIVE,
   KEEPALIVE_VERSION,
   Keepalive,
   keepaliveMessage,
@@ -327,7 +327,7 @@ export class HostDataLane {
 
     if (options.version >= KEEPALIVE_VERSION) {
       this.keepalive = new Keepalive({
-        ...(options.keepalive ?? HOST_KEEPALIVE),
+        ...(options.keepalive ?? HOST_FAR_KEEPALIVE),
         ping: () => this.sendKeepalive({ type: 'ping' } satisfies Ping),
         silent: () => {
           this.log('info', `Data lane for device ${this.device.id} stopped answering`)
@@ -524,7 +524,7 @@ export class ClientDataLane {
 
     if (options.welcome.protocol >= KEEPALIVE_VERSION) {
       this.keepalive = new Keepalive({
-        ...(options.keepalive ?? DEVICE_KEEPALIVE),
+        ...(options.keepalive ?? DEVICE_FAR_KEEPALIVE),
         ping: () => {
           this.channel.send({ type: 'ping' } satisfies Ping).catch(() => {})
         },

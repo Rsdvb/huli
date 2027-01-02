@@ -13,7 +13,7 @@ import {
 } from './data-lane'
 import type { DeviceChannel } from './device-channel'
 import {
-  DEVICE_KEEPALIVE,
+  DEVICE_FAR_KEEPALIVE,
   KEEPALIVE_VERSION,
   Keepalive,
   keepaliveMessage,
@@ -252,7 +252,7 @@ export class WebDataLane {
     keepalive =
       answer.welcome.protocol >= KEEPALIVE_VERSION
         ? new Keepalive({
-            ...DEVICE_KEEPALIVE,
+            ...DEVICE_FAR_KEEPALIVE,
             ping: () => {
               void opened.channel.send({ type: 'ping' } satisfies Ping).catch(() => {})
             },

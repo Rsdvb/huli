@@ -2727,8 +2727,16 @@ link: …` (40 lines a message, 200 an hour, printable ASCII cut to 200 characte
   up to 3 MB list goes again only once it changed.
 - **Kept as they were.** Pings every 10 s from a quiet device, 15 s from the host and 30 s from the
   relay, well within NAT and firewall idle cuts; the seq/ack resume, the outbox and `clientId`
-  sends were there already. Tighter pings while a request waits (Kettu's 2 s + 3 s) were left out:
-  on the owner's proxy at peak hours they would drop live connections.
+  sends were there already.
+- **Near and far routes (2027-01-02).** Kettu's pings while a request waits (2 s + 3 s, 3 s + 6 s
+  on a relay) came in with v0.1.65, though this page said they were left out. They took Tailscale
+  for a direct route, so one that goes through a DERP relay abroad was dropped after 5 s without a
+  word; on the owner's that lost one ping in five, several in a row, and a Mac in front was dropped
+  every few minutes. `deviceKeepalive` and `hostKeepalive` (`shared/remote/keepalive.ts`) now go by
+  `routeKindOf`: the local network, SSH and the loopback keep Kettu's times; a relay, Tailscale and
+  a public address compare the other routes at 5 s and are given up after 18 s (22 s idle), and the
+  host waits longer (30 s) so the device decides first. While the host keeps the session a try
+  waits at most `KEPT_RETRY_MS` (5 s), not up to a minute. On a merge keep these over Kettu's.
 - **Compatibility.** Everything is negotiated or ignored: an older host drops `link.log` and
   `known` (it sends the list), and keeps a session one minute (a later resume gets a new session,
   as before); an older phone sends neither. An older relay refuses the address's `Origin` with 403,
@@ -4715,6 +4723,15 @@ one once upstream fixes the same thing:
 - A `*` that multiplies stays (`src/shared/markdown-times.ts`): `2/8*0+6/8*1` read as italics and
   hid its signs in the message box, the conversation, the phone and an exported session. One between
   digits, letters or their brackets opens no emphasis now, and still closes one.
+
+- **A session another agent took over keeps its turns (2027-01-02).** When a program outside Kite
+  wrote to a session, its agent's own history is replayed in place of the thread. An agent that
+  took the session over has only the turns since, so the replay dropped every turn before, and
+  the cards without a place (artifacts, memories, turn ends) piled up at the end. Seen on
+  2026-12-31 on a session from Claude Code to Codex to Antigravity; Kettu has the same.
+  `writtenOutside` (`agent-host/sessions/outside-tail.ts`) now says no for a record with
+  `earlier`, so what was written outside stays out of its thread. Check:
+  `antigravity-outside-sync.test.ts`.
 
 ## Kept from Kettu
 

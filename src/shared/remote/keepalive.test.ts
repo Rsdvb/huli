@@ -4,13 +4,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DEVICE_KEEPALIVE,
-  DEVICE_RELAY_KEEPALIVE,
+  DEVICE_FAR_KEEPALIVE,
+  deviceKeepalive,
   DIRECT_WAITING_ANSWER_MS,
   DIRECT_WAITING_QUIET_MS,
+  FAR_WAITING_ANSWER_MS,
+  FAR_WAITING_EARLY_COMPARE_MS,
+  FAR_WAITING_QUIET_MS,
+  HOST_FAR_KEEPALIVE,
+  HOST_KEEPALIVE,
+  hostKeepalive,
   Keepalive,
-  RELAY_WAITING_ANSWER_MS,
-  RELAY_WAITING_EARLY_COMPARE_MS,
-  RELAY_WAITING_QUIET_MS,
   type KeepaliveTimings,
 } from './keepalive'
 
@@ -245,7 +249,7 @@ describe('Huli: a ping after the network changed', () => {
 })
 
 describe('two-tier waiting-request keepalive', () => {
-  it('keeps direct waiting keepalive at 2s quiet -> ping -> 3s answer (5s hard drop)', () => {
+  it("keeps the local network's waiting keepalive at 2s quiet -> ping -> 3s answer (5s hard drop)", () => {
     expect(DIRECT_WAITING_QUIET_MS).toBe(2_000)
     expect(DIRECT_WAITING_ANSWER_MS).toBe(3_000)
     expect(DEVICE_KEEPALIVE).toMatchObject({
@@ -286,15 +290,15 @@ describe('two-tier waiting-request keepalive', () => {
     keepalive.stop()
   })
 
-  it('uses 3s quiet -> ping -> 5s early compare -> 9s hard drop on waiting relay sessions', () => {
-    expect(RELAY_WAITING_QUIET_MS).toBe(3_000)
-    expect(RELAY_WAITING_EARLY_COMPARE_MS).toBe(2_000)
-    expect(RELAY_WAITING_ANSWER_MS).toBe(6_000)
-    expect(DEVICE_RELAY_KEEPALIVE).toEqual({
+  it('uses 3s quiet -> ping -> 5s early compare -> 18s hard drop on a route off the local network', () => {
+    expect(FAR_WAITING_QUIET_MS).toBe(3_000)
+    expect(FAR_WAITING_EARLY_COMPARE_MS).toBe(2_000)
+    expect(FAR_WAITING_ANSWER_MS).toBe(15_000)
+    expect(DEVICE_FAR_KEEPALIVE).toEqual({
       quietMs: 10_000,
-      answerMs: 5_000,
+      answerMs: 12_000,
       waitingQuietMs: 3_000,
-      waitingAnswerMs: 6_000,
+      waitingAnswerMs: 15_000,
       waitingEarlyCompareMs: 2_000,
     })
 
@@ -302,7 +306,7 @@ describe('two-tier waiting-request keepalive', () => {
     let earlyCompares = 0
     let silents = 0
     const keepalive = new Keepalive({
-      ...DEVICE_RELAY_KEEPALIVE,
+      ...DEVICE_FAR_KEEPALIVE,
       ping: () => {
         pings++
       },
@@ -328,8 +332,8 @@ describe('two-tier waiting-request keepalive', () => {
     expect(silents).toBe(0)
     expect(keepalive.pingPending).toBe(true)
 
-    // 9s (6s after ping): hard drop fires once, earlyCompare does not fire again.
-    vi.advanceTimersByTime(3_999)
+    // 18s (15s after ping): hard drop fires once, earlyCompare does not fire again.
+    vi.advanceTimersByTime(12_999)
     expect(silents).toBe(0)
     vi.advanceTimersByTime(1)
     expect(silents).toBe(1)
@@ -337,12 +341,12 @@ describe('two-tier waiting-request keepalive', () => {
     keepalive.stop()
   })
 
-  it('cancels hard drop when traffic arrives between early compare (5s) and 9s', () => {
+  it('cancels hard drop when traffic arrives between early compare (5s) and 18s', () => {
     let pings = 0
     let earlyCompares = 0
     let silents = 0
     const keepalive = new Keepalive({
-      ...DEVICE_RELAY_KEEPALIVE,
+      ...DEVICE_FAR_KEEPALIVE,
       ping: () => {
         pings++
       },
@@ -356,8 +360,9 @@ describe('two-tier waiting-request keepalive', () => {
     expect(earlyCompares).toBe(1)
     expect(silents).toBe(0)
 
-    // Host finally replies at 6s: pingPending clears and 9s check does not disconnect.
-    vi.advanceTimersByTime(1_000)
+    // Host finally replies at 16s, past what Kettu waits: the 18s check does not disconnect.
+    vi.advanceTimersByTime(11_000)
+    expect(silents).toBe(0)
     keepalive.heard()
     keepalive.setWaiting(false)
     expect(keepalive.pingPending).toBe(false)
@@ -367,10 +372,28 @@ describe('two-tier waiting-request keepalive', () => {
     keepalive.stop()
   })
 
+  it('takes only the local network, SSH and the loopback for near', () => {
+    for (const kind of ['lan', 'ssh'] as const) expect(deviceKeepalive(kind)).toBe(DEVICE_KEEPALIVE)
+    // Tailscale may go through a relay in another country, whatever its address looks like.
+    for (const kind of ['tailscale', 'relay', 'direct'] as const) {
+      expect(deviceKeepalive(kind)).toBe(DEVICE_FAR_KEEPALIVE)
+      expect(hostKeepalive(kind)).toBe(HOST_FAR_KEEPALIVE)
+    }
+    for (const kind of ['lan', 'ssh', 'loopback'] as const)
+      expect(hostKeepalive(kind)).toBe(HOST_KEEPALIVE)
+  })
+
+  it('has the host wait longer than the device on the same route', () => {
+    const wait = (t: { quietMs: number; answerMs: number }) => t.quietMs + t.answerMs
+    expect(wait(HOST_KEEPALIVE)).toBeGreaterThan(wait(DEVICE_KEEPALIVE))
+    expect(wait(HOST_FAR_KEEPALIVE)).toBeGreaterThan(wait(DEVICE_FAR_KEEPALIVE))
+    expect(wait(HOST_FAR_KEEPALIVE)).toBeGreaterThan(FAR_WAITING_QUIET_MS + FAR_WAITING_ANSWER_MS)
+  })
+
   it('does not immediately ping when entering waiting mode after partial idle time', () => {
     let pings = 0
     const keepalive = new Keepalive({
-      ...DEVICE_RELAY_KEEPALIVE,
+      ...DEVICE_FAR_KEEPALIVE,
       ping: () => {
         pings++
       },

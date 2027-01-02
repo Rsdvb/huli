@@ -16,13 +16,12 @@ export const IsolationSettings = memo(function IsolationSettings() {
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(0)
   const auto = usePrefs().isolationAutoStart
+  // What the computer last said stays while the connection comes back; only changing it waits.
   const recent = useMemo(
-    () =>
-      connected
-        ? isolationSessions([...sessions.values()].filter((s) => s.origin !== 'subagent'))
-        : [],
-    [connected, sessions],
+    () => isolationSessions([...sessions.values()].filter((s) => s.origin !== 'subagent')),
+    [sessions],
   )
+  const listed = connected || recent.length > 0
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase()
     return expanded && term
@@ -43,7 +42,11 @@ export const IsolationSettings = memo(function IsolationSettings() {
     <ListGroup
       header="隔离环境"
       footer={
-        connected ? '新建对话选好虚拟机后，发送前就能设置权限。' : '连接电脑后可以管理隔离权限。'
+        connected
+          ? '新建对话选好虚拟机后，发送前就能设置权限。'
+          : listed
+            ? '正在重新连接电脑，连上后才能修改。'
+            : '连接电脑后可以管理隔离权限。'
       }
     >
       <ListRow
@@ -60,7 +63,7 @@ export const IsolationSettings = memo(function IsolationSettings() {
       {connected && !recent.length && (
         <ListRow title="隔离权限" subtitle="还没有使用虚拟机的对话" />
       )}
-      {connected && expanded && recent.length > 2 && (
+      {listed && expanded && recent.length > 2 && (
         <TextInput
           value={query}
           accessibilityLabel="搜索隔离对话"
@@ -73,10 +76,10 @@ export const IsolationSettings = memo(function IsolationSettings() {
           }}
         />
       )}
-      {connected && expanded && recent.length > 2 && !visible.length && (
+      {listed && expanded && recent.length > 2 && !visible.length && (
         <ListRow title="没有匹配的隔离对话" />
       )}
-      {connected &&
+      {listed &&
         visible.map((s) => {
           const busy = s.status === 'running' || s.status === 'awaiting_permission'
           return (
@@ -85,22 +88,26 @@ export const IsolationSettings = memo(function IsolationSettings() {
               title={s.title || '隔离对话'}
               subtitle={busy ? '本轮结束后可修改' : s.projectPath}
               trailing={
-                <IsolationAccess sessionId={s.id} choice={s.isolationChoice} disabled={busy} />
+                <IsolationAccess
+                  sessionId={s.id}
+                  choice={s.isolationChoice}
+                  disabled={busy || !connected}
+                />
               }
             />
           )
         })}
-      {connected && expanded && current > 0 && (
+      {listed && expanded && current > 0 && (
         <ListRow action title="上一页" onPress={() => setPage(current - 1)} />
       )}
-      {connected && expanded && current < last && (
+      {listed && expanded && current < last && (
         <ListRow
           action
           title={'下一页（' + (current + 1) + ' / ' + (last + 1) + '）'}
           onPress={() => setPage(current + 1)}
         />
       )}
-      {connected && recent.length > 2 && (
+      {listed && recent.length > 2 && (
         <ListRow
           action
           title={expanded ? '收起' : '查看全部隔离对话（' + recent.length + '）'}

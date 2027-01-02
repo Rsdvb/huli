@@ -10,6 +10,8 @@
 // answers a ping, and a side also pings when it has written nothing for a while, so the other side
 // hears it while it only listens. None of this changes what goes on the wire.
 
+import type { RouteKind } from './link-log'
+
 /** The first version whose sides answer `ping` with `pong`. */
 export const KEEPALIVE_VERSION = 3
 
@@ -47,14 +49,24 @@ export interface KeepaliveTimings {
   waitingEarlyCompareMs?: number
 }
 
-/** Direct / SSH waiting-for-request-answer keepalive: 2s quiet -> ping -> 3s answer (5s drop). */
+/** LAN / SSH waiting-for-request-answer keepalive: 2s quiet -> ping -> 3s answer (5s drop). */
 export const DIRECT_WAITING_QUIET_MS = 2_000
 export const DIRECT_WAITING_ANSWER_MS = 3_000
 
-/** Relay waiting-for-request-answer keepalive: 3s quiet -> ping -> +2s compare (5s) -> 6s answer (9s drop). */
-export const RELAY_WAITING_QUIET_MS = 3_000
-export const RELAY_WAITING_EARLY_COMPARE_MS = 2_000
-export const RELAY_WAITING_ANSWER_MS = 6_000
+/**
+ * The same over a route that leaves the local network, a relay or Tailscale, whose packets may go
+ * through another country: 3s quiet -> ping -> +2s compare (5s) -> 15s answer (18s drop).
+ *
+ * Huli: Kettu drops a relay after 9 s, and takes Tailscale for a direct route dropped after 5 s.
+ * Measured on the owner's (2027-01-02), such a route lost one packet in five and nothing came for
+ * several seconds at a time, which TCP gets over by itself: dropping there ended a live connection
+ * every few minutes. The comparison still moves the session at 5 s once another route answers.
+ */
+export const FAR_WAITING_QUIET_MS = 3_000
+export const FAR_WAITING_EARLY_COMPARE_MS = 2_000
+export const FAR_WAITING_ANSWER_MS = 15_000
+/** How long an idle connection over such a route waits for a ping's answer. */
+export const FAR_ANSWER_MS = 12_000
 
 /**
  * A device pings first, so on an idle connection one ping about every 10 s, and its answer, are all
@@ -67,15 +79,39 @@ export const DEVICE_KEEPALIVE: KeepaliveTimings = {
   waitingAnswerMs: DIRECT_WAITING_ANSWER_MS,
 }
 
-export const DEVICE_RELAY_KEEPALIVE: KeepaliveTimings = {
+/** For a route that leaves the local network: a relay, Tailscale, or a public address. */
+export const DEVICE_FAR_KEEPALIVE: KeepaliveTimings = {
   quietMs: 10_000,
-  answerMs: 5_000,
-  waitingQuietMs: RELAY_WAITING_QUIET_MS,
-  waitingAnswerMs: RELAY_WAITING_ANSWER_MS,
-  waitingEarlyCompareMs: RELAY_WAITING_EARLY_COMPARE_MS,
+  answerMs: FAR_ANSWER_MS,
+  waitingQuietMs: FAR_WAITING_QUIET_MS,
+  waitingAnswerMs: FAR_WAITING_ANSWER_MS,
+  waitingEarlyCompareMs: FAR_WAITING_EARLY_COMPARE_MS,
 }
 
 export const HOST_KEEPALIVE: KeepaliveTimings = { quietMs: 15_000, answerMs: 5_000 }
+/** Longer than the device waits, so the device decides first and resumes at once. */
+export const HOST_FAR_KEEPALIVE: KeepaliveTimings = { quietMs: 15_000, answerMs: 15_000 }
+
+/**
+ * Huli: the longest wait while the host still keeps the session, so one that just dropped comes
+ * back within seconds of the route and not at the end of a grown backoff.
+ */
+export const KEPT_RETRY_MS = 5_000
+
+/** Whether a route of `kind` stays on the local network, or on this computer as SSH's does. */
+function near(kind: RouteKind | 'loopback'): boolean {
+  return kind === 'lan' || kind === 'ssh' || kind === 'loopback'
+}
+
+/** How a device watches a connection over a route of `kind`. */
+export function deviceKeepalive(kind: RouteKind): KeepaliveTimings {
+  return near(kind) ? DEVICE_KEEPALIVE : DEVICE_FAR_KEEPALIVE
+}
+
+/** How a host watches one. */
+export function hostKeepalive(kind: RouteKind | 'loopback'): KeepaliveTimings {
+  return near(kind) ? HOST_KEEPALIVE : HOST_FAR_KEEPALIVE
+}
 
 /** A link through a proxy carries a few MB a second, or less; a backlog leaves within this. */
 export const STALL_MS = 15_000

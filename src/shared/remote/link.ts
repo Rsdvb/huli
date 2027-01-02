@@ -19,8 +19,8 @@ import { BYTES_PER_FRAME, type ChannelMessage } from './channel'
 import { HandshakeDropped, startDeviceChannel, type DeviceChannel } from './device-channel'
 import { isHostAdminEvent, type HostAdminEvent } from './host-admin'
 import {
-  DEVICE_KEEPALIVE,
-  DEVICE_RELAY_KEEPALIVE,
+  deviceKeepalive,
+  KEPT_RETRY_MS,
   Keepalive,
   KEEPALIVE_VERSION,
   keepaliveMessage,
@@ -28,7 +28,7 @@ import {
   type Ping,
   type Pong,
 } from './keepalive'
-import type { LinkEnd, LinkEvent } from './link-log'
+import { routeKindOf, type LinkEnd, type LinkEvent } from './link-log'
 import type { KeyPair } from './noise'
 import {
   isP2pMessage,
@@ -200,9 +200,9 @@ export function channelUrl(location: { protocol: string; host: string }): string
   return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${CHANNEL_PATH}`
 }
 
-/** About 1 s after the first failure, doubling to 30 s, give or take a fifth. */
-export function retryDelay(failures: number): number {
-  const base = Math.min(MAX_RETRY_MS, 1000 * 2 ** Math.max(0, failures - 1))
+/** About 1 s after the first failure, doubling to `maxMs`, give or take a fifth. */
+export function retryDelay(failures: number, maxMs = MAX_RETRY_MS): number {
+  const base = Math.min(maxMs, 1000 * 2 ** Math.max(0, failures - 1))
   return Math.round(base * (0.8 + Math.random() * 0.4))
 }
 
@@ -499,7 +499,7 @@ export interface HostLinkOptions {
   adopt?: { opened: Opened; welcome: Welcome; later: Later[]; route?: LinkRoute }
   /** Whether the page is in front; a link in the back waits to reconnect until it is. */
   visible?: () => boolean
-  retryDelay?: (failures: number) => number
+  retryDelay?: (failures: number, maxMs: number) => number
   /** When a quiet host is pinged and given up, DEVICE_KEEPALIVE unless a test shortens it. */
   keepalive?: KeepaliveTimings
   /**
@@ -1292,7 +1292,8 @@ export class HostLink {
       this.setState({ kind: 'reconnecting', reason, kept: this.resumeToken !== null })
     }
     if (this.options.visible && !this.options.visible()) return
-    const delay = this.hurry ? 0 : (this.options.retryDelay ?? retryDelay)(++this.failures)
+    const maxMs = this.resumeToken !== null ? KEPT_RETRY_MS : MAX_RETRY_MS
+    const delay = this.hurry ? 0 : (this.options.retryDelay ?? retryDelay)(++this.failures, maxMs)
     this.hurry = false
     this.timer = setTimeout(() => {
       this.timer = null
@@ -1369,8 +1370,7 @@ export class HostLink {
       end: null,
     }
     if (welcome.protocol >= KEEPALIVE_VERSION) {
-      const timings =
-        this.options.keepalive ?? (route.relay ? DEVICE_RELAY_KEEPALIVE : DEVICE_KEEPALIVE)
+      const timings = this.options.keepalive ?? deviceKeepalive(routeKindOf(route))
       session.keepalive = new Keepalive({
         ...timings,
         ping: (timed) => {

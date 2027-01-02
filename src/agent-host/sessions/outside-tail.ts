@@ -53,6 +53,9 @@ export class OutsideTailTracker {
   /** Whether an outside program wrote to the session since its thread last captured the tail. */
   async writtenOutside(record: SessionRecord): Promise<boolean> {
     if (!this.host.isSharedOutside(record)) return false
+    // Huli: once another agent took the session over, its own history starts at the takeover. A
+    // replay would put that in place of the whole thread and lose every turn before it.
+    if (record.earlier?.length) return false
     const outside = this.host.outside()
     if (!outside) return false
     if (this.broughtIn.has(record.id)) return true

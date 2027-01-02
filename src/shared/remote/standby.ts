@@ -4,7 +4,7 @@
 
 import type { DeviceChannel } from './device-channel'
 import {
-  DEVICE_KEEPALIVE,
+  DEVICE_FAR_KEEPALIVE,
   Keepalive,
   keepaliveMessage,
   type KeepaliveTimings,
@@ -36,7 +36,7 @@ export class AsideConnection<V = unknown> {
     private readonly options: AsideOptions = {},
   ) {
     this.keepalive = new Keepalive({
-      ...(options.timings ?? DEVICE_KEEPALIVE),
+      ...(options.timings ?? DEVICE_FAR_KEEPALIVE),
       ping: (timed) => {
         this.pingedAt = timed ? Date.now() : null
         return this.channel.send({ type: 'ping' } satisfies Ping).catch(() => this.channel.close())

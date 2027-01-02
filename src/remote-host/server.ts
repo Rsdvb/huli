@@ -77,7 +77,7 @@ import {
   type JoinedVia,
 } from '@shared/remote/host-admin'
 import {
-  HOST_KEEPALIVE,
+  hostKeepalive,
   Keepalive,
   KEEPALIVE_VERSION,
   keepaliveMessage,
@@ -420,7 +420,7 @@ export interface RemoteServerOptions {
   changed(): void
   log: LogFn
   helloTimeoutMs?: number
-  /** When a quiet device is pinged and given up, HOST_KEEPALIVE unless a test shortens it. */
+  /** When a quiet device is pinged and given up, as `hostKeepalive` says unless a test shortens it. */
   keepalive?: KeepaliveTimings
   /** How long a device the owner disconnected is turned away; 30 s when absent. */
   disconnectHoldMs?: number
@@ -1922,7 +1922,7 @@ class DeviceConnection {
   private keepAlive(version: number): void {
     if (version < KEEPALIVE_VERSION) return
     this.keepalive = new Keepalive({
-      ...(this.server.options.keepalive ?? HOST_KEEPALIVE),
+      ...(this.server.options.keepalive ?? hostKeepalive(this.route)),
       ping: () => {
         this.probedAt = Date.now()
         return this.sendNow({ type: 'ping' } satisfies Ping)
