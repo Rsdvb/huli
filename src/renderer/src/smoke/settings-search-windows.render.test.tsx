@@ -47,3 +47,8 @@ it('draws the rows only some systems have', () => {
     'terminal.ctrl-copy-paste',
   ])
 })
+
+it('leaves no section with its title and description alone', () => {
+  settings.seed()
+  expect(settings.emptySections()).toEqual([])
+})

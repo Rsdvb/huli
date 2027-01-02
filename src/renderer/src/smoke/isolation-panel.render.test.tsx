@@ -6,7 +6,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { IsolationAction, IsolationResult } from '@shared/isolation'
 import { IsolationPanel } from '@renderer/features/settings/isolation-panel'
 import { isolationPageOpened, useIsolationRun } from '@renderer/features/settings/isolation-run'
+import { SettingsContent } from '@renderer/features/settings/settings-page'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { openSettings } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 const engine = { active: 4, rejected: false, alerts: false, checking: false, failed: false }
@@ -119,4 +121,17 @@ it('says that the VMs of another computer are not on this page, until it has one
   await settle()
   expect(screen.getByText('work')).toBeTruthy()
   expect(screen.queryByText(/shows only this computer’s/)).toBeNull()
+})
+
+it('draws the page on a Mac, and not its title and description alone', async () => {
+  expect(window.kettu.platform).toBe('darwin')
+  view = { spaces: [], activation: 'mac', macBuiltin: true }
+  openSettings('isolation')
+  render(<SettingsContent />)
+  await wait(20)
+  await settle()
+  expect(document.querySelector('[data-isolation-setup="mac"]')).not.toBeNull()
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Enable isolation' }).disabled).toBe(
+    false,
+  )
 })

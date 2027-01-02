@@ -123,6 +123,22 @@ export async function settingsOn(platform: Platform, webHost?: Platform) {
       cleanup()
       return { all, limited }
     },
+    /** The sections that show nothing under their title and description. */
+    emptySections(): string[] {
+      let ids: string[] = []
+      const Sections = () => {
+        ids = useSettingsSections(useClientParts())
+          .flat()
+          .filter(
+            ({ hero, footer, rows }) => !hero && !footer && rows.every((row) => row.searchOnly),
+          )
+          .map((section) => section.id)
+        return null
+      }
+      render(<Sections />)
+      cleanup()
+      return ids
+    },
     /** The rows of the page that only some systems have, by their settings. */
     limitedRows(hostId: string | null = null): string[] {
       let ids: string[] = []

@@ -40,6 +40,7 @@ it('draws the rows only some systems have', () => {
   expect(settings.limitedRows()).toEqual([
     'appearance.mac-sync-app-bundle-icon',
     'general.background',
+    'isolation.spaces',
     'notifications.badge',
     'notifications.island',
     'notifications.island-sides',
@@ -60,4 +61,9 @@ it('leaves a paired Linux computer without the permissions of a Mac', () => {
   settings.seed()
   settings.pair('studio', 'linux')
   expect(settings.limitedRows('studio').filter((id) => id.startsWith('system-'))).toEqual([])
+})
+
+it('leaves no section with its title and description alone', () => {
+  settings.seed()
+  expect(settings.emptySections()).toEqual([])
 })

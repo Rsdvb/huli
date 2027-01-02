@@ -4814,7 +4814,7 @@ const ENTRIES = {
   },
   'isolation.spaces': {
     section: 'isolation',
-    systems: ['win32'],
+    systems: ['darwin', 'win32'],
     row: 'spaces',
     group: 'isolation.group',
     name: 'isolation.group',
