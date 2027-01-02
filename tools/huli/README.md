@@ -36,6 +36,10 @@ The regular installer can fetch the pinned engine when requested or import
 it offline. See [the isolation guide](../isolation/README.md) for bundling
 the engine, reusing existing VM profiles and testing without real accounts.
 
+Each computer keeps its own VMs, and Settings → Isolation lists only those of
+the computer it runs on. Until that computer has one, the page says so and how
+to use a VM of another computer: choose that computer in a new chat first.
+
 ## What differs from upstream
 
 Code (kept small so upstream merges stay clean):

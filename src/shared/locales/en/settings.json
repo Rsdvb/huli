@@ -8,6 +8,7 @@
   },
   "isolation": {
     "optional": "Enable the VM workbench",
+    "perComputer": "Each computer keeps its own VMs, and this page shows only this computer’s. To use a VM on another computer, choose that computer in a new chat, then 纸鸢虚拟机.",
     "macHint": "Select a trusted full installation of Cage.app on macOS 14 or later. Kite checks the signature and pins the engine. Select the app again after updating Cage. New VM profiles are kept in ~/.kite-vm.",
     "macChoose": "Choose Cage.app and enable",
     "macIncluded": "Cage Direct is included. Kite verifies and unpacks it on first use. New VMs use ~/.kite-vm. Requires macOS 14 or later.",

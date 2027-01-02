@@ -8,6 +8,7 @@
   },
   "isolation": {
     "optional": "启用虚拟机工作台",
+    "perComputer": "每台电脑的虚拟机各自独立，这里只显示这台电脑的。要用其他电脑上的虚拟机，在新对话中先选那台电脑，再选「纸鸢虚拟机」。",
     "macHint": "选择你信任的完整版 Cage.app。纸鸢将校验签名完整性并记录引擎指纹。更新 Cage 后需要重新选择。仅支持 macOS 14 或更高版本。新环境默认保存在 ~/.kite-vm。",
     "macChoose": "选择 Cage.app 并启用",
     "macIncluded": "已内置 Cage Direct，无需另装应用。首次启用会校验并解压组件。新环境默认保存在 ~/.kite-vm。需要 macOS 14 或更高版本。",

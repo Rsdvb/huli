@@ -103,3 +103,20 @@ it('says on a Mac that it prepares the engine after a start, then shows the VMs'
   await settle()
   expect(screen.getByText('work')).toBeTruthy()
 })
+
+it('says that the VMs of another computer are not on this page, until it has one of its own', async () => {
+  view = { spaces: [], activation: 'mac', macBuiltin: true }
+  await open()
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: /Enable/ }).disabled).toBe(false)
+  expect(screen.getByText(/shows only this computer’s/)).toBeTruthy()
+  view = { spaces: [] }
+  await act(async () => void window.dispatchEvent(new Event('focus')))
+  await settle()
+  expect(screen.getByText('No virtual machines yet')).toBeTruthy()
+  expect(screen.getByText(/shows only this computer’s/)).toBeTruthy()
+  view = { spaces: [{ id: '0123456789', name: 'work', opened: false, state: 'offline' }] }
+  await act(async () => void window.dispatchEvent(new Event('focus')))
+  await settle()
+  expect(screen.getByText('work')).toBeTruthy()
+  expect(screen.queryByText(/shows only this computer’s/)).toBeNull()
+})

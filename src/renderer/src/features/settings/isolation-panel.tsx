@@ -72,17 +72,20 @@ function Setup({
     <div data-isolation-setup={data.activation}>
       <Group
         note={
-          <GroupNote>
-            {t(
-              mac
-                ? ready
-                  ? 'isolation.macIncluded'
-                  : 'isolation.macHint'
-                : ready
-                  ? 'isolation.included'
-                  : 'isolation.obtain',
-            )}
-          </GroupNote>
+          <>
+            <GroupNote>{t('isolation.perComputer')}</GroupNote>
+            <GroupNote>
+              {t(
+                mac
+                  ? ready
+                    ? 'isolation.macIncluded'
+                    : 'isolation.macHint'
+                  : ready
+                    ? 'isolation.included'
+                    : 'isolation.obtain',
+              )}
+            </GroupNote>
+          </>
         }
       >
         <RowFrame
@@ -318,17 +321,20 @@ export function IsolationPanel() {
           </>
         }
         note={
-          <GroupNote>
-            {t(
-              isMac
-                ? data.macNative
-                  ? standard
-                    ? 'isolation.macSharedNotice'
-                    : 'isolation.macNativeNotice'
-                  : 'isolation.macNotice'
-                : 'isolation.notice',
-            )}
-          </GroupNote>
+          <>
+            {empty && <GroupNote>{t('isolation.perComputer')}</GroupNote>}
+            <GroupNote>
+              {t(
+                isMac
+                  ? data.macNative
+                    ? standard
+                      ? 'isolation.macSharedNotice'
+                      : 'isolation.macNativeNotice'
+                    : 'isolation.macNotice'
+                  : 'isolation.notice',
+              )}
+            </GroupNote>
+          </>
         }
       >
         {empty && (
